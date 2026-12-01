@@ -261,6 +261,34 @@ OpenAlex and IEEE (`apikey` in the URL) error logs use it. The OpenAlex
 as pyalex does); `/rate-limit` keeps the `api_key` parameter (the only
 form documented for it).
 
+## Citation answers (`chain_answer`, #377)
+
+providers.nw `sec:chain-answers`, `sec:openalex-chain`.
+`fetch_citations`/`fetch_references` (TUI, enrich) keep their habits:
+limit 100, failures logged as [], providers merged; they now include
+OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
+wos only with the Expanded key). `chain_answer(provider, doi,
+direction)` asks one provider with `limit=None` and returns
+`ChainAnswer(papers, error, total)`; `.label()` = `hits_label`.
+Providers report via the tolerant `last_related_error` /
+`last_related_total` (cleared by `chain_answer` before the call;
+`NotImplementedError` and escaped exceptions = failed). S2: `limit=None`
+pages to a short page; a 404 is cached as `None` and reads as
+`S2_RELATED_NOT_FOUND` (failed), also from the cache (old caches hold
+[] = 0). WoS: still one page (`WOS_RELATED_PAGE` 100, paging untried and
+no live request allowed): a full page is `WOS_PAGE_FILLED` (incomplete,
+also from the cache), no UID = `WOS_NO_RECORD_FOR_DOI`. OpenAlex: source
+by DOI (memo per provider instance, not persisted), citing works by
+`filter=cites:W...` (cursor with a key; page numbers without one: a
+keyless cursor's 2nd page answers 401 "API key required for cursor
+paging", recorded 2026-12-01, page= reaches 10,000), stops at
+`meta.count`; references = `referenced_works` resolved in batches of
+`OPENALEX_CHAIN_ID_BATCH` (50) via `Works()[ids]`; a refused page/batch
+(`OPENALEX_CHAIN_REFUSALS`, incl. pyalex `QueryError`) = incomplete; 404
+= `OPENALEX_CHAIN_NOT_FOUND`. Answers are not cached. Tests replay the
+recording (`TestOpenAlexChain`); two parts are assembled from it
+(numbered-page `meta`; page 2's work), said in the prose.
+
 ## Provider Health Checks
 
 Because search errors degrade silently, `scholar providers check` probes each
