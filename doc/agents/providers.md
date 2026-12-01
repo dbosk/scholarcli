@@ -464,3 +464,27 @@ records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
 `get_default_providers()`; exit 0 with findings, 1 if a query is
 unreadable or the session is missing, 2 on usage. Not run in `search`.
+
+## Asking whether a search returns one work (`search_finds_doi`, #378)
+
+Optional protocol method `search_finds_doi(doi, query=None,
+filters=None) -> bool` (providers.nw `sec:search-finds-doi`; probed
+with `getattr`, one line in the `SearchProvider` body); `query=None`
+asks whether the provider's index has the work. A failed request
+raises `WorkQueryFailed(reason)`, never False. No search cache read or
+written. Implemented only for OpenAlex (`sec:openalex-search-finds-doi`):
+`_base_query` + `<<openalex apply filters>>` (what `search` sends) +
+`filter(doi=https://doi.org/D)`, `select(id, doi)`, `per_page=1`,
+through the limiter; alone: `_index_works()` (preprint-source
+subclasses pin their source); `OPENALEX_DOI_UNSAFE` DOIs refused
+without a request. Docs (read 2026-12-01): help.openalex.org/api/filtering
+(doi filter, comma = AND); /api/searching and /api/works do NOT show
+`search=` with `filter=` in one request; the recorded answers' `oql`
+("... in the title, abstract, or full text where DOI is ...") show they
+combine. Recorded 2026-12-01 (no key, no contact): `RECORDED_WORK_*` in
+`TestOpenAlexSearchFindsDoi`. Not implemented: S2 (graph/v1 swagger,
+read 2026-12-01: `/paper/search` and `/paper/search/bulk` take no DOI
+or id restriction), WoS (Starter swagger lists the `DO` tag; not
+implemented here, no live answer recorded), Scopus and IEEE (no
+requests to them), DBLP, arXiv, HAL; the semantic provider inherits
+the method but `RANKED_LIST` keeps it from being asked.
