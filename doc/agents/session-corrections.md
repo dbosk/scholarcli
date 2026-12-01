@@ -276,40 +276,69 @@ nothing, `keep_copy_before_run(session, "pre-retire-search")`, one
 `_utcnow()` per run. `sessions show` heading "Queries by provider: N
 current, M retired" (only when any is retired), line suffix
 "(retired <date>: note)", JSON `retired` when set.
+
 **`scholar sessions retry S [-p P]... [--incomplete] [--dry-run]`**
 (#376, cli.nw `sec:sessions-retry`) runs again the current searches
 that `failed_outright` (failed without a paper, or skipped for a spent
 quota; retired ones never), with `--incomplete` also those with papers
-and an error; `-p` takes providers or groups (`expand_provider_names`;
-no usage error for an unknown name, it just selects nothing). Each is
-run by calling the `search` command function itself
+and an error; `-p` takes providers or groups (`expand_provider_names`,
+which logs a WARNING for an unknown name, as `search -p` does). An
+empty selection prints `nothing_to_retry_line`: with `-p` and failures
+of other providers "K current searches of the session failed, none on
+P; nothing to run again." ("1 current search ..., not on P"), an
+unknown name added as "(X is not a registered provider or group)".
+Each is run by calling the `search` command function itself
 (`run_search_again`: stored query, `provider=[p]`, `-f json`, `-n
 session.name`, filters and limit from `search_options_of`; stdout
 caught with `redirect_stdout`, its JSON is the run's outcome), so
 appending, cache, limiters, outcome and refusals are `search -n`'s; no
-refactoring of `search`. Not run, with a "not run again: reason" line:
-merged records (`is_merged`), ranked providers, a session without a
-name or not in its own file (`retry_session_problem`), filters whose
-`filters_key` does not survive the round trip through the options,
-a refusal of `search` (`typer.Exit` != 0, `ClickException`) and an
-empty JSON (provider not registered). Outcome per record on stdout
-(`_record_line: 12` / `failed again (reason)` / the `skipped: ...`
-reason; "; the record stays ..." when the run did not replace it,
-told by `after != before`, since `searched_at` has second resolution),
-last line "K of N searches now have a result; M failed again." plus
-" J could not be run again." when J > 0. Exit 0 unless the session
-cannot be opened (1). `--dry-run`: per record `[id] <stored outcome>`
-and the `prov found-via` line (`_search_command`), "would not be run:
-reason", nothing requested or written. The warning
-(`unretried_failures_warning(session)` -> line or None;
-`warn_of_unretried_failures` prints it yellow on stderr): "K of the N
-searches of this session failed and were not run again (scholar
-sessions retry ARG); the records below come from the rest.", K =
-current `failed_outright`, N = current records, ARG =
+refactoring of `search`. Not run, with a "not run again: reason" line,
+all decided BEFORE `search` is called (`search -n` saves the session
+whenever it is called with a registered provider, even when it ran
+nothing, and sets the session's query to the record's; tests check the
+file's bytes): merged records (`is_merged`), ranked providers, a
+provider not registered (`get_provider` None), a record without a limit
+(legacy or built outside Scholar: unknown, and `search` without
+`--limit` fetches everything; remedy: run its line by hand with a
+limit, retire the record), filters whose `filters_key` does not
+survive the round trip through the options, a provider whose limiter
+says no (`check_available`: reason and reset time; asked right before
+each run), a session without a name or not in its own file
+(`retry_session_problem`); after the call, a refusal of `search`
+(`typer.Exit` != 0, `ClickException`) and an empty JSON (kept as a
+guard). Outcome per record on stdout (`_record_line: 12` / `failed
+again (reason)` / the `skipped: ...` reason; "; the record stays ..."
+when the run did not replace it, told by `after != before`, since
+`searched_at` has second resolution), last line
+(`retry_summary_line`) "K of N searches now have a result; M failed
+again." plus " J could not be run again." when J > 0. A kept
+incomplete record counts under "failed again". A `SessionNotSaved` from
+`search` (lock held) stops the loop: `print_session_not_saved` on
+stderr, the record's line "the search ran but the session could not
+be saved; its result is only in <kept file>" (or "its result was not
+kept"), the summary line plus " Stopped at a refused save: R not
+run.", exit 1 (130 when the wait was interrupted). Exit codes (run):
+0 otherwise, also when searches fail again; 1 for a session not found,
+an unreadable file or a refused save; 2 for an ambiguous argument
+(`open_session_argument(strict=True)`). Each successful run prints
+`search -n`'s "Saved session" line on stderr (left as it is).
+`--dry-run`: per record `[id] <stored outcome>` and the `prov
+found-via` line (`_search_command`, no `-n`), "would not be run:
+reason", nothing requested or written; it works for a session retry
+cannot write. The warning (`unretried_failures_warning(session)` ->
+line or None; `warn_of_unretried_failures` prints it yellow on
+stderr) states only the count and the remedies: "K of the N current
+searches of this session failed and have no result: scholar sessions
+retry ARG runs them again, scholar sessions retire-search retires
+them." (singular "has", "it"; "1 of the 1 current search"); when
+`retry_session_problem(session)` is set the first remedy is "scholar
+sessions retry ARG --dry-run prints their search lines to run by
+hand". K = current `failed_outright`, N = current records, ARG =
 `shlex.quote(session_argument(session))`. Called on one line each from
 `sessions export -f screen-sheet`, `llm classify` (every mode, right
 after the session is opened) and `sessions decide` with a source other
 than human. A merged record counts as failed in the warning but is
 never retried: retire it.
+
 Together these let scripted/agent-driven systematic reviews produce the same
 session record and `sessions export` audit trail as TUI reviews.
