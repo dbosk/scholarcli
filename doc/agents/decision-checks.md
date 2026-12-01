@@ -256,8 +256,9 @@ and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
 unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`) and no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(cli.nw, = none-found, no-doi; the one place to sort new outcomes,
-e.g. #373's title lookup). Refused: no record, unknown outcome,
+(cli.nw, = none-found, no-doi, one or more names per line; the one
+place to sort new outcomes, e.g. #373's title-not-found and
+title-ambiguous; an outcome not listed counts as not settled). Refused: no record, unknown outcome,
 `found` on a record without an abstract, `failed`, `none-asked`.
 Own predicate `records_without_completed_lookup` (paper count, ids in
 order, one per paper id, any copy's completed lookup or abstract is
@@ -271,8 +272,9 @@ kind, without_abstract)`. Output on stdout like the other refusals:
 lookup: ids" (first `NO_COMPLETED_LOOKUP_SHOWN` = 10, then "…and k
 more"), a line naming `--without-abstract`, then the remedy alone on a
 line, with every id: `enrich_lookup_command(session_argument(session),
-ids)` → `scholar enrich S --fields abstract ID ...` (shlex-joined; the
-one place to change when `enrich`'s named-record form changes, #373),
+ids)` → `scholar enrich S --fields abstract --paper-id ID1 --paper-id
+ID2 ...` (one `--paper-id` per paper, shlex-joined; #373's form, the one
+place to change if it changes),
 "No changes saved.". A doubtful abstract is an abstract (accepted,
 warned by the line). `--without-abstract` (both commands,
 `WITHOUT_ABSTRACT_HELP`) accepts them; the warning line then counts
