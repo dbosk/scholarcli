@@ -497,7 +497,15 @@ file untouched. Else `chained_works` (each returned paper with the one
 "source", "provider", "at"}`; no merging there) ->
 `add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
 one path (TUI calls it without them). It first makes the returned
-forms one (`returned_works`: union of forms by `WorkMatcher`, paper =
+forms one (`returned_works`: pairs of forms by `WorkMatcher`, joined by
+`joined_forms` in two steps, so never two works through a copy: forms
+with a DOI among themselves and DOI-less copies among themselves, then
+each copy group joins the ONE work it fits (a returned version group,
+or a held record with a DOI, the session's matcher passed in; two held
+records one work unless `different_dois`, factored out of
+`plausibly_same_work` in scholar.nw); a copy group fitting two works ->
+`ReturnedWork.fits_two`, set apart before any held lookup; the result
+is independent of arrival order; paper =
 `merged_form`, DOI wins, else `metadata_score`; `merge_with` for equal
 ids, `merge_version_of` otherwise; entries unioned), so every count is
 of merged works. `WorkMatcher` = `session_match_index` entries
@@ -509,7 +517,9 @@ and `sessions add`. Per work: held (any form, DOI preferred) ->
 entries via `add_origin_once` (no second entry of same kind,
 direction, source under `current_paper_id`, provider; first `at`
 stays), status untouched (also below the rule); title alone with a
-held record or another returned work -> `title_only` (+ titles in
+held record or another returned work, or `fits_two` -> `title_only`
+(the name of the first reason, kept for saved rounds; it counts works
+that could not be told from another record with certainty) (+ titles in
 `title_only_titles`), neither annotated nor added; same id but another
 work -> `same_id`; new with fewer distinct sources than `min_sources`
 -> `left_out` (no record); else pending, provider `snowball`, put into
@@ -520,8 +530,10 @@ provider, direction, hits, error?, total?; `chain_outcome`,
 `.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
 `title_only_titles`, `min_sources`, `by_source_count` {"1","2","3+"}
 (`works_returned` = held + added + left_out + same_id + title_only);
-the command prints "N works share only a title with another record and
-were left as they are:" and the titles; saved only for a chained round
+the command prints "N works could not be told from another record with
+certainty (the same title without authors, or one copy without a DOI
+that fits two works) and were left as they are:" and the titles; saved
+only for a chained round
 (`round_chain_fields`/`chain_fields_from`), so old rounds stay
 byte-identical; direction may be `both`. `repoint_paper_ids` repoints
 outcome sources too. `prov found-via`: a chain entry is `link`
