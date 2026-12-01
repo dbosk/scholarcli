@@ -46,7 +46,9 @@ content gaps via `merge_version_of` (never version-specific fields like
 `sec:same-work-guard`/`sec:doi-less-copies`, `review.nw`
 `sec:session-copies`): `plausibly_same_work` (moved from the sessions
 check; DOIs differ and are not version-linked, or years > 1 apart →
-not the same work) guards every title-based match. `deduplicate_papers`
+not the same work) guards every title-based match. A namesake it keeps
+apart can still share the hash id; `sessions add` refuses one
+(`SameIdWorkError`, #380) rather than hold two decisions under one id. `deduplicate_papers`
 merges two hash-id copies only when it admits them (a DOI merges
 whatever the years), then `link_doi_less_copies` folds a DOI-less copy
 into the one published DOI copy whose `legacy_hash_paper_id` equals its
@@ -86,7 +88,8 @@ the record merge and `supersede_merged_records`, which repoints the
 links a dropped copy gave its target like all others; providers of
 folded copies are united with `united_providers` (comma-joined, as
 per-provider `found_by` records them). `repoint_paper_ids`
-repoints snowball `source_papers`, LLM sample `paper_id`s and tier
+repoints snowball `source_papers` (and a chained round's outcome
+`source`s, #377), LLM sample `paper_id`s and tier
 sample ids through `folded` and `renamed` (see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
 target, unless `plausibly_same_work` rules it out (a namesake goes to

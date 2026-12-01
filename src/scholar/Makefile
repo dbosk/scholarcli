@@ -18,6 +18,7 @@ MODULES+=	pdf.py
 MODULES+=	review.py
 MODULES+=	llm_review.py
 MODULES+=	agreement.py
+MODULES+=	query.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
@@ -38,6 +39,7 @@ DOC+=		pdf.tex
 DOC+=		review.tex
 DOC+=		llm_review.tex
 DOC+=		agreement.tex
+DOC+=		query.tex
 
 .PHONY: all clean distclean
 
@@ -53,6 +55,9 @@ __main__.py: cli.nw
 abstract_check.py: enrich.nw
 	${NOTANGLE.py}
 
+# Names left out of the book's index (#360).
+include ../../doc/noindex.mk
+${DOC}: ../../doc/noindex.mk
 INCLUDE_MAKEFILES=../../makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk
 

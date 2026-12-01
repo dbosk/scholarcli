@@ -16,6 +16,7 @@ SRC_TEX+=	../src/scholar/notes.tex
 SRC_TEX+=	../src/scholar/review.tex
 SRC_TEX+=	../src/scholar/llm_review.tex
 SRC_TEX+=	../src/scholar/agreement.tex
+SRC_TEX+=	../src/scholar/query.tex
 SRC_TEX+=	../src/scholar/cli.tex
 SRC_TEX+=	../src/scholar/tui.tex
 SRC_TEX+=	../src/scholar/tutorials/first-search.tex
@@ -64,6 +65,10 @@ scholar.pdf: noweb_lexer.py
 # Build .tex files in src/scholar if they don't exist or are outdated
 ../src/scholar/%.tex: ../src/scholar/%.nw
 	${MAKE} -C ../src/scholar $(notdir $@)
+
+# A change in the list of names left out of the index re-weaves every
+# chapter (the sub-makes have the same prerequisite).
+${SRC_TEX}: noindex.mk
 
 INCLUDE_MAKEFILES=../makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk
