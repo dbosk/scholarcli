@@ -177,6 +177,13 @@ once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
 the append copy, `decision_state` and the concurrent merge all use; old
 files load them as `None` (unknown) and nothing fills them in later.
 A human review leaves them untouched (they are the model's record).
+Its own abstract lookup before the prompt (`classify_papers_with_llm`,
+`enrich_missing`, i.e. not `--no-enrich`) leaves `abstract_lookup` on
+each decision it asked for, as `scholar enrich` does, through
+`enrich.keep_abstract_lookups` (#374: otherwise `sessions screen --as
+agent` refused a record the classifier had found nothing for); the
+record is set before the model answers and saved with the run, not on
+a dry run. Test: `TestVerdictsNeedALookup` in cli.nw.
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,
@@ -227,7 +234,8 @@ moved five places, `paper_id` stays last): empty when unset,
   `decision_state`/`human_record_of` and the saved JSON); with
   enrichment on (as in an ordinary run) a missing abstract may be filled
   and saved, and every copy under the paper's id gets the filled
-  `Paper`. Selection (`second_screen_candidates`): `all` every decided
+  `Paper` (the lookup record, `abstract_lookup`, only the copy
+  shown). Selection (`second_screen_candidates`): `all` every decided
   paper,
   `machine` = `is_unreviewed_machine`, `--sample` = a band's
   `sample_id` (that band) or a banded draw's group id (`sample_group`,
