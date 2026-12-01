@@ -458,13 +458,21 @@ plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 proximity names taken from the table, `NEAR/5` read as `NEAR`), a
 recursive-descent parser (nesting bounded by `QUERY_MAX_DEPTH` = 100,
 unreadable beyond, never RecursionError), then one wrapper (field +
-parens or plain parens) looked into and the top-level groups. A
-top-level operand that is one field-coded or parenthesised AND level
-(ANDs + optional final NOT; not when negated; one level only) is split
-into its parts: groups with `part_of` (the operand's span) and
-`inside` (`TITLE-ABS-KEY( ... )`). A comparison is a group of `kind`
-`restriction` (else `terms`). Decisions: adjacent words/phrases are ONE
-alternative (implicit AND is documented only for S2 bulk and DBLP);
+parens or plain parens) looked into and the top-level groups. An
+operand that is one field-coded or parenthesised AND level (ANDs +
+optional final NOT; not when negated; doubled parentheses looked
+through) is split into its parts, at EVERY depth (#378: one level only
+broke `without_group`, e.g. `a AND (b AND (c AND d))` without a): groups
+with `within` (spans of the operands split, outermost first),
+`part_of` (property: the innermost) and `inside` (`TITLE-ABS-KEY( ... )`).
+A comparison, or a YEAR field code (`YEAR_FIELD_CODES`: `PY` WoS,
+`year` DBLP, `PUBYEAR` Scopus, each with its source; the code nearest
+the number decides) on a number or range (`PY=2020`,
+`PY=(2018-2020)`, through one-item parentheses), is a group of `kind`
+`restriction` (else `terms`; `TI=(1984)` is terms). Decisions: adjacent words/phrases are ONE
+alternative (implicit AND is documented for S2 bulk, DBLP and OpenAlex:
+help.openalex.org/api/searching, read 2026-12-01, "Words not separated
+by boolean operators are treated as AND");
 lower-case operators are words; unreadable (reason, never guessed):
 unbalanced quotes/parens, unknown syntax (S2's `|`, leading `+`/`-`,
 trailing `~N`, brackets, `=<>` in a word), operators that meet at one
@@ -476,8 +484,11 @@ of #378) cuts the original text (operator before the group; for group
 1 the one after), wrapper kept; a part is cut among its operand's parts
 (field code kept); ValueError for one group, a first unit before a
 negated one, unreadable. `TestWithoutGroup` checks over
-`WITHOUT_GROUP_EXAMPLES` that re-reading gives the other groups
+`WITHOUT_GROUP_EXAMPLES` and 200 seeded random queries
+(`generated_queries`) that re-reading gives the other groups
 (alternatives, negation, kind): add every new reading's example there.
+`cut_units(within)` lists a split operand once per group (no merge:
+it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
@@ -487,7 +498,8 @@ wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
-(`IMPLICIT_AND`: dblp, s2 bulk), `provider-code` (`PROVIDER_CHECKS`:
+(`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
+providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
 S2's `s2_hyphen_wildcard` refuses), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
@@ -495,3 +507,27 @@ records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
 `get_default_providers()`; exit 0 with findings, 1 if a query is
 unreadable or the session is missing, 2 on usage. Not run in `search`.
+
+## Asking whether a search returns one work (`search_finds_doi`, #378)
+
+Optional protocol method `search_finds_doi(doi, query=None,
+filters=None) -> bool` (providers.nw `sec:search-finds-doi`; probed
+with `getattr`, one line in the `SearchProvider` body); `query=None`
+asks whether the provider's index has the work. A failed request
+raises `WorkQueryFailed(reason)`, never False. No search cache read or
+written. Implemented only for OpenAlex (`sec:openalex-search-finds-doi`):
+`_base_query` + `<<openalex apply filters>>` (what `search` sends) +
+`filter(doi=https://doi.org/D)`, `select(id, doi)`, `per_page=1`,
+through the limiter; alone: `_index_works()` (preprint-source
+subclasses pin their source); `OPENALEX_DOI_UNSAFE` DOIs refused
+without a request. Docs (read 2026-12-01): help.openalex.org/api/filtering
+(doi filter, comma = AND); /api/searching and /api/works do NOT show
+`search=` with `filter=` in one request; the recorded answers' `oql`
+("... in the title, abstract, or full text where DOI is ...") show they
+combine. Recorded 2026-12-01 (no key, no contact): `RECORDED_WORK_*` in
+`TestOpenAlexSearchFindsDoi`. Not implemented: S2 (graph/v1 swagger,
+read 2026-12-01: `/paper/search` and `/paper/search/bulk` take no DOI
+or id restriction), WoS (Starter swagger lists the `DO` tag; not
+implemented here, no live answer recorded), Scopus and IEEE (no
+requests to them), DBLP, arXiv, HAL; the semantic provider inherits
+the method but `RANKED_LIST` keeps it from being asked.
