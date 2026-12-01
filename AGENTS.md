@@ -299,6 +299,13 @@ changed source is re-woven (before, a stale woven chapter was used).
 the chunk letter (`1865a`): with noweb's default, a letter only when
 the page holds 2+ chunks, the references' width depended on the page
 breaks and the document flipped between two layouts on every pass.
+`doc/noindex.mk` (included by the two weaving Makefiles before
+`noweb.mk`) lists identifiers left out of noweb's index: `search`,
+defined in three chapters, had a list of about 264 chunks whose last
+line flipped the layout (#360). A name goes there only when
+`make check` names its list as the start of a cycle and the list is
+long by right; a local variable taken for a definition is renamed
+instead (`TestIndexLeavesOut`).
 
 ## Dependencies
 
