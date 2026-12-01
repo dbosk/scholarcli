@@ -624,4 +624,22 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   per screener pair, and the audit caption a few sentences (en/sv) before
   "Databases searched", all only when the session has screenings; see
   "Double screen in the documents".
+- Works added by hand (#380, `sessions add`, review.nw `sec:origins`):
+  counted beside the snowballed ones, never in a table. Report: one
+  sentence (`hand_added_sentence`, papers by id with a `hand` entry,
+  `hand_added_papers`; "(K of them also returned by a search)" via
+  `returned_by_a_search` = a link, or a provider other than `hand`/
+  `snowball`) after the hand-given abstracts AND in the report's
+  abstract after the snowballing sentence; nothing when none. Audit
+  caption: `audit_hand_sentence` after the retired sentence, rows whose
+  `work` has a hand-added decision, en/sv (`hand`, `hand_one`,
+  `hand_searched`, `hand_coded`: "; rows found only so are coded hand"
+  when a row carries the code). The code `hand` (`HAND_PROVIDER`, a
+  record's provider when only a hand entry put it in) shows in the
+  Database column but is left out of "Databases searched". The
+  snowball provider is still named there as a database (unchanged, on
+  purpose: no other caption sentence explains the code, and the audit
+  table is a fragment read without the report).
+  `returned_by_a_search` and `audit_hand_sentence` use
+  `NON_SEARCH_PROVIDERS`; `audit_databases_sentence` drops `hand` only.
 - The TUI's `prompt_for_report` keeps the standalone default.

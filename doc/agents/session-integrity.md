@@ -72,6 +72,9 @@ context (#107). `review.save_session` now:
   withdrawn notice kept, which `verify` replaces); only one side
   changed → the three-way rule (ours as loaded → file's list; ours
   changed, file as loaded → ours).
+  Decision histories (`found_by`, `relabelled`, `resets`,
+  `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380)
+  are united from the file whatever the decision rules decide.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by

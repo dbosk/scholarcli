@@ -46,7 +46,9 @@ content gaps via `merge_version_of` (never version-specific fields like
 `sec:same-work-guard`/`sec:doi-less-copies`, `review.nw`
 `sec:session-copies`): `plausibly_same_work` (moved from the sessions
 check; DOIs differ and are not version-linked, or years > 1 apart →
-not the same work) guards every title-based match. `deduplicate_papers`
+not the same work) guards every title-based match. A namesake it keeps
+apart can still share the hash id; `sessions add` refuses one
+(`SameIdWorkError`, #380) rather than hold two decisions under one id. `deduplicate_papers`
 merges two hash-id copies only when it admits them (a DOI merges
 whatever the years), then `link_doi_less_copies` folds a DOI-less copy
 into the one published DOI copy whose `legacy_hash_paper_id` equals its
