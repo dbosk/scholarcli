@@ -400,3 +400,60 @@ that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, fo
 earlier. A DOI-less paper's hash id derives from the cleaned title, so a
 record with markup ingested before this change gets a new id when it is
 searched again.
+
+## Query Structure and `scholar lint` (#379)
+
+`query.nw` (`scholar.query`, no network; imports `scholar.providers`
+for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
+`s2_hyphen_wildcard`) reads a query as stored. **The rows of
+`scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
+(`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
+text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
+format string filled from `proximity`/`spellings`). `syntax` renders
+them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
+`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+change, so a correction to a row is a deliberate change to both
+`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
+plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
+`:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
+proximity names taken from the table, `NEAR/5` read as `NEAR`), a
+recursive-descent parser (nesting bounded by `QUERY_MAX_DEPTH` = 100,
+unreadable beyond, never RecursionError), then one wrapper (field +
+parens or plain parens) looked into and the top-level groups. A
+top-level operand that is one field-coded or parenthesised AND level
+(ANDs + optional final NOT; not when negated; one level only) is split
+into its parts: groups with `part_of` (the operand's span) and
+`inside` (`TITLE-ABS-KEY( ... )`). A comparison is a group of `kind`
+`restriction` (else `terms`). Decisions: adjacent words/phrases are ONE
+alternative (implicit AND is documented only for S2 bulk and DBLP);
+lower-case operators are words; unreadable (reason, never guessed):
+unbalanced quotes/parens, unknown syntax (S2's `|`, leading `+`/`-`,
+trailing `~N`, brackets, `=<>` in a word), operators that meet at one
+level other than all-AND, all-OR, ANDs + one final NOT, or one
+proximity; a NOT (AND NOT, ANDNOT) followed by several items (S2's
+translation negates only the first); a parenthesis adjacent to a term;
+a leading or trailing operator. `without_group(n)` (1-based, the base
+of #378) cuts the original text (operator before the group; for group
+1 the one after), wrapper kept; a part is cut among its operand's parts
+(field code kept); ValueError for one group, a first unit before a
+negated one, unreadable. `TestWithoutGroup` checks over
+`WITHOUT_GROUP_EXAMPLES` that re-reading gives the other groups
+(alternatives, negation, kind): add every new reading's example there.
+A group's alternatives are an OR level's operands, else its content
+inside parens/field, so they match when the group is left alone as a
+wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
+`unreadable`, `groups`, `one-alternative` (not for restrictions),
+`adjacent-or` (terms next to each other beside OR), `hyphenated`,
+`typographic-quotes`; per provider `not-listed` (a wildcard character
+counts only where the row lists it, `$` before a digit never; a
+comparison is a Scopus field code; lower-case and/or/not between terms
+where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
+(`IMPLICIT_AND`: dblp, s2 bulk), `provider-code` (`PROVIDER_CHECKS`:
+the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
+S2's `s2_hyphen_wildcard` refuses), `not-in-syntax`). `scholar lint
+"Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
+records only, each query with its providers, merged records'
+`merged_providers` each); default providers =
+`get_default_providers()`; exit 0 with findings, 1 if a query is
+unreadable or the session is missing, 2 on usage. Not run in `search`.
