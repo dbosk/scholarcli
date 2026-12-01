@@ -195,9 +195,13 @@ and the `atexit` hook saves them after monkeypatch has restored the
 environment, which used to overwrite the real `~/.cache/scholar`
 (search and LLM caches) on every run (#132). `conftest.py` therefore
 sets `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR` to a per-process temp dir
-at import time; keep it free of module-level `scholar` imports.
+at import time; keep it free of module-level `scholar` imports. It sets
+`LLM_USER_PATH` there too and unsets `LLM_LOAD_PLUGINS` (#367: the
+llm-ollama plugin makes its cache directory when `llm` is imported), so
+a test sees no key, alias or default model of the developer's.
 `test_a_test_run_leaves_the_real_directories_alone` checks this in a
-subprocess with a fake `XDG_CACHE_HOME`.
+subprocess with fake `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
+`XDG_CONFIG_HOME`.
 
 Outside pytest nothing is isolated. When you run `scholar` (or import
 it) from a checkout to try something, set `SCHOLAR_CACHE_DIR` and
@@ -305,7 +309,7 @@ breaks and the document flipped between two layouts on every pass.
   called directly with `requests`)
 - `cachetools` - Caching with decorators
 - `pytorial` - Interactive tutorial runner behind `scholar tutorial`
-- `llm` and its plugins (`llm-openai-plugin`, `llm-anthropic`, `llm-gemini`, `llm-mistral`, `llm-azure`, `llm-github-copilot`, `llm-gpt4all`, `llm-openai-via-codex`) - model access for `scholar rq` and `scholar llm`
+- `llm` and its plugins (`llm-openai-plugin`, `llm-anthropic`, `llm-gemini`, `llm-mistral`, `llm-azure`, `llm-github-copilot`, `llm-gpt4all`, `llm-ollama`, `llm-openai-via-codex`) - model access for `scholar rq` and `scholar llm`
 - `platformdirs` - Platform-appropriate cache directory
 - `filelock` - Cross-platform file lock around session/notes saves
 

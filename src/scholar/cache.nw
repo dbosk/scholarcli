@@ -1590,6 +1590,7 @@ def isolate_cache(tmp_path, monkeypatch, request):
         for var in PROVIDER_CREDENTIAL_VARS:
             monkeypatch.delenv(var, raising=False)
         <<clear the keys that the registered providers hold>>
+        <<point the Ollama plugin at nothing>>
 @
 
 Unsetting the variables is not enough for [[pyalex]].
@@ -1698,6 +1699,188 @@ def test_keys_read_at_import_are_cleared_in_tests(tmp_path):
     assert "1 passed" in run.stdout
 @
 
+\subsubsection{No local Ollama in a test}
+
+The [[llm-ollama]] plugin
+(\url{https://github.com/dbosk/scholar/issues/367}) brings a server of
+its own into the picture.
+Whenever the [[llm]] package resolves a model, the plugin asks the
+Ollama server named by [[OLLAMA_HOST]] for its models and registers one
+for each; when the server cannot be asked it registers none, without a
+word (read in version~0.20.0, [[get_ollama_models]] in
+[[llm_ollama/registry.py]]).
+The network guard below lets loopback through, and an Ollama on the
+developer's machine listens on loopback, so a test that resolves a
+model would see that developer's models, and the same test could pass
+on one machine and fail on another.
+The plugin also writes the capabilities of each model it has not seen
+before into its cache under [[llm]]'s user directory.
+That directory is the test process's own, not the developer's
+(\cref{sec:conftest-import-time}), but a test should not depend on what
+an earlier test left there either.
+
+So the fixture points the plugin at an address where nothing answers.
+Unsetting [[OLLAMA_HOST]] would not do: the [[ollama]] client then uses
+its default, [[127.0.0.1:11434]], which is exactly where a local Ollama
+listens.
+Port~0 would not do either: the client reads a port of~0 as no port and
+puts the default one in its place (both read and tried in [[ollama]]
+0.6.3, [[_parse_host]]).
+An address outside the machine would meet the network guard, which
+fails the test, and without the guard the plugin would wait its connect
+timeout of a second for every resolution.
+Port~1 on loopback is refused at once, and by default only a privileged
+process can listen there (on Linux, below
+[[net.ipv4.ip_unprivileged_port_start]], normally 1024), so no tool a
+developer starts occupies it.
+Where that limit has been lowered and something does listen on port~1,
+the first test below fails and says so.
+Live tests keep the developer's setting, as they keep the keys.
+
+<<point the Ollama plugin at nothing>>=
+monkeypatch.setenv("OLLAMA_HOST", UNREACHABLE_OLLAMA_HOST)
+<<[[conftest.py]]>>=
+
+
+UNREACHABLE_OLLAMA_HOST = "127.0.0.1:1"
+@
+
+The tests need a server that answers, and the developer's own Ollama
+must play no part in them, so they start a stand-in on a free loopback
+port.
+It knows the two requests the plugin makes to list models: the list
+itself ([[/api/tags]]) and one model's capabilities ([[/api/show]]).
+Its bodies are written by hand, holding only the fields the plugin and
+the [[ollama]] client read (the client refuses a [[/api/show]] answer
+without [[model_info]]), for an invented model; recording the real
+server would mean using the developer's Ollama, and its list differs
+from machine to machine.
+The stand-in keeps the path of each request it gets.
+
+<<test functions>>=
+class OllamaStandIn:
+    """A loopback stand-in for an Ollama server with one invented model."""
+
+    MODEL = "invented-model:7b"
+
+    def __init__(self):
+        import http.server
+        import json
+
+        self.paths = []
+        stand_in = self
+        bodies = {
+            "/api/tags": {"models": [
+                {"model": self.MODEL, "digest": "0" * 64},
+            ]},
+            "/api/show": {"capabilities": ["completion"], "model_info": {}},
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                stand_in.paths.append(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                body = json.dumps(bodies.get(self.path, {})).encode()
+                self.send_response(200 if self.path in bodies else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), Handler
+        )
+        self.host = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def ollama_stand_in():
+    """Serve one invented Ollama model on a free loopback port."""
+    stand_in = OllamaStandIn()
+    yield stand_in
+    stand_in.close()
+@
+
+The model a test resolves is the one the plugin registers, so the tests
+ask the plugin itself, found in [[llm]]'s plugin registry, for the
+models it would register.
+Asking every plugin, as [[llm.get_model]] does, would also run the
+other plugins, and one of them fetches its list over the network.
+
+<<test functions>>=
+def ollama_model_ids():
+    """Return the ids of the models the llm-ollama plugin registers now."""
+    from llm.plugins import load_plugins, pm
+
+    load_plugins()
+    registered = []
+    pm.get_plugin("ollama").register_models(
+        lambda *models, aliases=(): registered.extend(
+            model.model_id for model in models
+        )
+    )
+    return registered
+@
+
+First, a test sees no Ollama model, whatever server there may be.
+On its own this proves little where no Ollama runs, so the second test
+runs it in a separate pytest process whose environment names the
+stand-in in [[OLLAMA_HOST]], as a developer's shell might, and checks
+that the stand-in was never asked.
+The inner process's conftest gives it a user directory of its own for
+[[llm]] (\cref{sec:conftest-import-time}), so if the fixture failed, the
+plugin's cache write would land there and not in the developer's
+configuration.
+The same test then shows that the stand-in is a server the plugin does
+use: with [[OLLAMA_HOST]] naming it inside a test, the invented model
+is registered (twice: a synchronous and an asynchronous model), so the
+first check could have failed.
+Here the plugin's cache is moved into [[tmp_path]] for the same reason.
+What the stand-in does not cover is the rest of Ollama's interface:
+nothing here generates text.
+
+<<test functions>>=
+def test_a_test_sees_no_ollama_model():
+    """The llm-ollama plugin registers no model during a test."""
+    assert ollama_model_ids() == []
+
+
+def test_a_developers_ollama_stays_out_of_tests(
+    tmp_path, monkeypatch, ollama_stand_in
+):
+    """An `OLLAMA_HOST` in the environment does not reach a test."""
+    env = dict(os.environ)
+    env["OLLAMA_HOST"] = ollama_stand_in.host
+    env["TMPDIR"] = str(tmp_path)
+    project = Path(__file__).resolve().parent.parent
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+          "tests/test_cache.py::test_a_test_sees_no_ollama_model"],
+        cwd=project, env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert run.returncode == 0, run.stdout[-2000:]
+    assert "1 passed" in run.stdout
+    assert ollama_stand_in.paths == []
+
+    from llm_ollama import registry
+
+    monkeypatch.setattr(registry.cache, "cache_dir", tmp_path)
+    monkeypatch.setenv("OLLAMA_HOST", ollama_stand_in.host)
+    assert ollama_model_ids() == [f"ollama/{OllamaStandIn.MODEL}"] * 2
+    assert ollama_stand_in.paths == ["/api/tags", "/api/show"]
+@
+
 \subsection{Isolating import time and exit time}
 \label{sec:conftest-import-time}
 
@@ -1736,6 +1919,28 @@ conftest registers its clean-up before [[scholar.cache]] registers the
 save, so the caches are written into the process directory first and
 then removed together with it.
 
+The [[llm]] package has a directory of the same kind: its user
+directory holds the developer's keys, aliases and default model, and
+plugins keep files there.
+Scholar's own tests never wrote to it, but the [[llm-ollama]] plugin
+does, and at import: it fixes the path of its cache and creates that
+directory when the plugin is loaded (read in version~0.20.0,
+[[llm_ollama/registry.py]] and [[cache.py]]), which the first
+[[import llm]] of the run does.
+So every test run made [[llm-ollama/cache]] in the developer's
+configuration, and no fixture is early enough to prevent it
+(\url{https://github.com/dbosk/scholar/issues/367}).
+[[LLM_USER_PATH]] names the user directory, and [[llm]] reads it each
+time it is asked for the directory, so setting it here covers the
+plugin's import as well as every later read of keys and aliases: a
+test that passes only because of the developer's configuration now
+fails on that developer's machine as it would anywhere else.
+No live test uses [[llm]], so none loses a key by this.
+[[LLM_LOAD_PLUGINS]] is unset for a related reason.
+A developer who has it set gets only the plugins it names, and [[llm]]
+reads it once, at import, so a test that expects scholar's own set of
+plugins would fail on that machine and no fixture could help.
+
 <<give the test process its own cache and data directories>>=
 import atexit
 import os
@@ -1750,21 +1955,31 @@ assert "scholar.cache" not in sys.modules, (
 TEST_PROCESS_DIR = tempfile.mkdtemp(prefix="scholar-tests-")
 os.environ["SCHOLAR_CACHE_DIR"] = os.path.join(TEST_PROCESS_DIR, "cache")
 os.environ["SCHOLAR_DATA_DIR"] = os.path.join(TEST_PROCESS_DIR, "data")
+os.environ["LLM_USER_PATH"] = os.path.join(TEST_PROCESS_DIR, "llm")
+os.environ.pop("LLM_LOAD_PLUGINS", None)
 atexit.register(shutil.rmtree, TEST_PROCESS_DIR, ignore_errors=True)
 @
 
-The regression test runs a test in a separate pytest process whose
-home directories ([[XDG_CACHE_HOME]], [[XDG_DATA_HOME]]) point into
-[[tmp_path]] and already hold a cache, and checks that the run neither
-changed nor added a file there.
-The comparison covers the two home directories only, not the inner
+The regression test runs two tests in a separate pytest process whose
+home directories ([[XDG_CACHE_HOME]], [[XDG_DATA_HOME]],
+[[XDG_CONFIG_HOME]]) point into [[tmp_path]] and already hold a cache
+and a file of keys, and checks that the run neither changed nor added
+anything there.
+Directories count too: what the [[llm-ollama]] plugin left behind was an
+empty one.
+The comparison covers the three home directories only, not the inner
 run's own temporary directories, where its tests may leave files such as
 the lock files of \cref{sec:cache-concurrency}.
 A separate process is needed because the leak happens at import and at
 exit, which a test inside the current process can observe neither of.
-The inner test is one of the CLI's cache tests, but any test that
+The first inner test is one of the CLI's cache tests, but any test that
 imports the CLI would do: the import loads the Crossref cache, and
 before the fix the exit hook wrote it back to the fake home.
+The second is there because it imports [[llm]] and with it the plugins,
+which the CLI does only when a command needs a model.
+The inner environment is the outer one without the variables this
+conftest sets, since the outer conftest has set them and the inner one
+must be seen to do so itself.
 It wrote the same bytes it had read, so the comparison includes
 modification times, and the test first dates the files back to 2001:
 then a rewrite shows even on a file system with coarse timestamps.
@@ -1783,8 +1998,13 @@ def test_a_test_run_leaves_the_real_directories_alone(tmp_path):
     """Running tests never writes to the developer's cache or data dir."""
     cache_home = tmp_path / "cache-home"
     data_home = tmp_path / "data-home"
+    config_home = tmp_path / "config-home"
     (cache_home / "scholar").mkdir(parents=True)
     (data_home / "scholar").mkdir(parents=True)
+    (config_home / "io.datasette.llm").mkdir(parents=True)
+    keys_file = config_home / "io.datasette.llm" / "keys.json"
+    keys_file.write_text("{}")
+    os.utime(keys_file, ns=(10**18, 10**18))
     for name in ("crossref", "openalex", "llm_synthesis_theme"):
         cache_file = cache_home / "scholar" / f"{name}.pkl"
         with open(cache_file, "wb") as f:
@@ -1796,31 +2016,33 @@ def test_a_test_run_leaves_the_real_directories_alone(tmp_path):
     def snapshot():
         return {
             path.relative_to(tmp_path): (
-                path.read_bytes(),
-                path.stat().st_mtime_ns,
+                (path.read_bytes(), path.stat().st_mtime_ns)
+                if path.is_file() else None
             )
-            for home in (cache_home, data_home)
+            for home in (cache_home, data_home, config_home)
             for path in home.rglob("*")
-            if path.is_file()
         }
 
     before = snapshot()
     env = {
         var: value
         for var, value in os.environ.items()
-        if var not in ("SCHOLAR_CACHE_DIR", "SCHOLAR_DATA_DIR")
+        if var not in ("SCHOLAR_CACHE_DIR", "SCHOLAR_DATA_DIR",
+                       "LLM_USER_PATH")
     }
     env["XDG_CACHE_HOME"] = str(cache_home)
     env["XDG_DATA_HOME"] = str(data_home)
+    env["XDG_CONFIG_HOME"] = str(config_home)
     env["TMPDIR"] = str(inner_tmp)
     project = Path(__file__).resolve().parent.parent
-    inner_test = (
+    inner_tests = [
         "tests/test_cli.py::TestCacheCommand"
-        "::test_cache_clear_keeps_llm_caches"
-    )
+        "::test_cache_clear_keeps_llm_caches",
+        "tests/test_cache.py::test_a_test_sees_no_ollama_model",
+    ]
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         inner_test],
+         *inner_tests],
         cwd=project,
         env=env,
         capture_output=True,
