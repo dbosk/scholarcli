@@ -427,10 +427,14 @@ through) is split into its parts, at EVERY depth (#378: one level only
 broke `without_group`, e.g. `a AND (b AND (c AND d))` without a): groups
 with `within` (spans of the operands split, outermost first),
 `part_of` (property: the innermost) and `inside` (`TITLE-ABS-KEY( ... )`).
-A comparison, or a field code on a number or range (`PY=2020`,
+A comparison, or a YEAR field code (`YEAR_FIELD_CODES`: `PY` WoS,
+`year` DBLP, `PUBYEAR` Scopus, each with its source; the code nearest
+the number decides) on a number or range (`PY=2020`,
 `PY=(2018-2020)`, through one-item parentheses), is a group of `kind`
-`restriction` (else `terms`). Decisions: adjacent words/phrases are ONE
-alternative (implicit AND is documented only for S2 bulk and DBLP);
+`restriction` (else `terms`; `TI=(1984)` is terms). Decisions: adjacent words/phrases are ONE
+alternative (implicit AND is documented for S2 bulk, DBLP and OpenAlex:
+help.openalex.org/api/searching, read 2026-12-01, "Words not separated
+by boolean operators are treated as AND");
 lower-case operators are words; unreadable (reason, never guessed):
 unbalanced quotes/parens, unknown syntax (S2's `|`, leading `+`/`-`,
 trailing `~N`, brackets, `=<>` in a word), operators that meet at one
@@ -456,7 +460,8 @@ wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
-(`IMPLICIT_AND`: dblp, s2 bulk), `provider-code` (`PROVIDER_CHECKS`:
+(`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
+providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
 S2's `s2_hyphen_wildcard` refuses), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
