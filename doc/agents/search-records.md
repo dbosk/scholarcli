@@ -531,8 +531,15 @@ no `--min-sources`), printed under `FOUND-VIA:` after the searches,
 each command once (`chain_commands_given`).
 Report and both synthesis tables: `snowball_direction_label` ("Both")
 and `snowball_shortfalls` (a sentence per round with failed or
-incomplete answers). The TUI keys a/A are unchanged: their `fetch_*`
-merge the providers' answers, so no work could name its provider.
+incomplete answers). The TUI keys a/A (one paper; on the list screen
+every kept paper with a DOI) still call `fetch_*` (limit 100, providers
+merged, no entries, no outcomes), but these now ask OpenAlex too, after
+S2: per paper and direction one DOI lookup (memo for the provider's
+life, shared by both directions) plus 1 page of citing works (a 2nd
+only if the 1st is short of limit and total) or up to 2 batches of 50
+reference ids; and their works go through `add_papers_from_snowball`'s
+narrow rule (forms made one, title-alone matches left out,
+`title_only` not stored on TUI rounds).
 
 ## Known studies (`sessions known`, #375)
 
