@@ -57,6 +57,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/network.nw` | Literate source for the network settings |
 | `src/scholar/agreement.py` | Agreement and conflicts between screeners (#253) |
 | `src/scholar/agreement.nw` | Literate source for agreement and conflicts |
+| `src/scholar/query.py` | Query structure reader and lint (#379) |
+| `src/scholar/query.nw` | Literate source for the query reader and lint |
 | `src/scholar/cli.py` | CLI commands and output formatters |
 | `src/scholar/cli.nw` | Literate programming source for CLI |
 | `src/scholar/tutorials/*.nw` | Literate sources of the interactive tutorials (tangle to `*.md`, weave to chapters) |

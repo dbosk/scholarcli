@@ -18,6 +18,7 @@ MODULES+=	pdf.py
 MODULES+=	review.py
 MODULES+=	llm_review.py
 MODULES+=	agreement.py
+MODULES+=	query.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
