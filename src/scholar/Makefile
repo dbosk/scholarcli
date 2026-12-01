@@ -39,6 +39,7 @@ DOC+=		pdf.tex
 DOC+=		review.tex
 DOC+=		llm_review.tex
 DOC+=		agreement.tex
+DOC+=		query.tex
 
 .PHONY: all clean distclean
 
