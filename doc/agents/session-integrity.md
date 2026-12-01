@@ -42,7 +42,10 @@ context (#107). `review.save_session` now:
   `session._baseline` (`SessionBaseline`, recorded by `read_session_file`
   and after each save). Decision fields and `research_context` this
   process did not change take the on-disk value. Papers, search records
-  and snowball rounds that only the file has are added. Paper metadata
+  and snowball rounds that only the file has are added; known studies
+  merge three ways per entry, so a removal is not undone (#375,
+  `SessionBaseline.known_studies`, see Known studies in
+  `search-records.md`). Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
   each paper's stored fields (`SessionBaseline.papers`: id →

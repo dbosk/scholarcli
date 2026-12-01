@@ -479,3 +479,69 @@ candidate commands) still comes first when the provider names a search
 (writes stored note blocks) carry no not-reproducible lines at all, so
 nothing changed there. `sessions show`: "Added by hand: N" (papers)
 only when N > 0; JSON per decision `origins` when non-empty.
+
+## Known studies (`sessions known`, #375)
+
+`ReviewSession.known_studies`: `KnownStudy(doi, title, why, added_at,
+added_by)` (review.nw `sec:known-studies`). Saved as `known_studies`
+only when non-empty (no key otherwise; old files load `[]`; an older
+Scholar drops the list on save). `key` = `doi:<normalised>`, else
+`title:<known_title_key>` (`audit_work_key`'s letters-and-digits title).
+Appends carry the list over (`<<carry the known studies over to the
+append>>` in `create_review_session`); without it the merge would read
+the gap as a removal. Concurrent saves merge three ways per key against
+`SessionBaseline.known_studies` (key -> `state()`), `merged_known_studies`
+(`sec:known-studies-merge`): one side as loaded yields to the other's
+change or removal, both changed -> ours; no baseline -> union, ours
+first. Kept files from before the field read with
+`BASELINE_FIELDS_ADDED_LATER` (no known studies); other missing fields
+are still refused.
+Matching: a stored DOI via `known_entries` (the semantic check's
+lookup, unchanged: `session_match_index`, identity + version links); a
+stored title only on the WHOLE title by `known_title_key` (case and
+punctuation ignored), never by substring (a stored "Password recovery"
+matched other works); a DOI entry with no DOI record falls back to its
+title the same way; both title paths guarded by `plausibly_same_work`
+(`known_study_decisions`). A title-only entry with no whole-title match
+gets a hint, `known_title_near` (records whose key contains its key;
+the report prints "Not matched; N records hold this text in their
+titles:" and at most three), and counts as not in the session.
+Substring matching is only for what the user types: `--add` by title
+matches `known_title_key(typed) in known_title_key(record title)`, takes
+the matched record's title, and its DOI when the matches name exactly
+one; matches of different titles -> `AmbiguousKnownStudy` (exit 2).
+`--add` is refused (exit 1, stored entry named, "To replace it: ...
+--remove REF, then --add") when `known_study_held` finds a stored entry
+with the same key or overlapping records (a study added by title while
+absent, then by DOI; the "same normalised title" case is covered by the
+overlap). `known_studies_named` for `--remove` (DOI key, title key,
+else title part; several -> exit 2, none -> 1).
+Report (`known_study_report`): cells = `current_records` (retired left
+out). `known_cell_state(record, linked, unlinked)`, in this order:
+returned (a record of the study links there, `linked_records`, links
+resolved by `search_record(*link)`, old `(q, p, None)` links included);
+skipped (failed outright, error starts "skipped:"); failed
+(`failed_outright`); "not recorded" (`KNOWN_UNLINKED`: a decision names
+the cell's provider via `decision_provider_evidence` but has no
+`found_by` link of that provider, `unlinked_providers`: records from
+the #128 window, outcomes stored but no links; counts as returned by a
+search, "Returned by: a search of P, not recorded which"); incomplete
+(error with hits: "Not in the part returned (incomplete)"); outcome
+not recorded (`outcome_unknown`); capped (`search_was_capped`: "Not
+among the N returned (capped at L)"); else not returned. Labels:
+`known_cell_label`. Never "not returned" for a cell that may have
+returned the study. Outcomes: returned / in the session (another route)
+/ absent; last line `known_summary_line`: "K of N known studies were
+returned by a search; M are in the session by another route; L are not
+in the session." (study/studies by N, was/were by K, is/are by M and
+L). `--strict` exits 1 when M + L > 0. Per query (`KnownQueryRow`, one
+row per stored query string, so an old merged `q1 | q2` record keeps
+its own row): study numbers, "none of the known studies", or "failed
+on every provider", plus the cells that cannot tell
+(`cell_counts`: "(1 search failed, 1 incomplete; not recorded for study
+2)"). JSON: per study `cells[].state` (the state constants) and
+`title_text_in`; per query `cannot_tell`, `not_recorded`; summary
+`not_in_session`. `sessions show` prints "Known studies: K of N
+returned (scholar sessions known S)" and its JSON gets `known_studies`
+(entries + `returned_by` record ids), both only when the session has
+any (pinned outputs unchanged).

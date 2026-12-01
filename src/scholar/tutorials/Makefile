@@ -37,6 +37,9 @@ tiered-search.tex: tiered-search.nw
 llm-synthesis.tex: llm-synthesis.nw
 scholar-with-an-agent.tex: scholar-with-an-agent.nw
 
+# Names left out of the book's index (#360).
+include ../../../doc/noindex.mk
+${DOC}: ../../../doc/noindex.mk
 INCLUDE_MAKEFILES=../../../makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk
 
