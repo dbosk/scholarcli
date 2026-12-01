@@ -492,27 +492,43 @@ named "Not chained"; one per DOI; none with a DOI: exit 1. Usage errors
 with names, `--min-sources` < 1, a `-p` that cannot follow citations
 or is unavailable. Each source x provider x direction: `chain_answer`,
 printed as it arrives (`hits_label` words). Every answer failed: exit 1,
-file untouched. Else `chained_works` (one work per paper id across
-answers, `merge_with`; one `origins` entry per (source, direction,
-provider): `{"kind": "chain", "direction", "source", "provider",
-"at"}`) -> `add_papers_from_snowball(..., origins=, min_sources=,
-outcomes=)`, the one path (TUI calls it without them). It now finds
-held works with `find_session_work` (index built once; `index=` param)
-then by id: held -> entries added, status untouched (also below the
-rule); same id but another work -> `same_id` count; new with fewer
-distinct sources than `min_sources` -> `left_out` (no record); else
-pending, provider `snowball`, tags from the origins' directions
+file untouched. Else `chained_works` (each returned paper with the one
+`origins` entry of its answer: `{"kind": "chain", "direction",
+"source", "provider", "at"}`; no merging there) ->
+`add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
+one path (TUI calls it without them). It first makes the returned
+forms one (`returned_works`: union of forms by `WorkMatcher`, paper =
+`merged_form`, DOI wins, else `metadata_score`; `merge_with` for equal
+ids, `merge_version_of` otherwise; entries unioned), so every count is
+of merged works. `WorkMatcher` = `session_match_index` entries
+(`add_to_match_index`) narrowed: same work only by DOI, version link,
+or title+first author with authors on BOTH sides; the index's `title`
+entries and, for an authorless work, any plausible same-title record
+are "title alone". `find_session_work` is unchanged for `add_found_work`
+and `sessions add`. Per work: held (any form, DOI preferred) ->
+entries via `add_origin_once` (no second entry of same kind,
+direction, source under `current_paper_id`, provider; first `at`
+stays), status untouched (also below the rule); title alone with a
+held record or another returned work -> `title_only` (+ titles in
+`title_only_titles`), neither annotated nor added; same id but another
+work -> `same_id`; new with fewer distinct sources than `min_sources`
+-> `left_out` (no record); else pending, provider `snowball`, put into
+the matcher at once, tags from the origins' directions
 (`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
 provider, direction, hits, error?, total?; `chain_outcome`,
 `chain_outcome_label`), `works_returned` (None = TUI round,
-`.chained`), `already_held`, `left_out`, `same_id`, `min_sources`,
-`by_source_count` {"1","2","3+"}; saved only for a chained round
+`.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
+`title_only_titles`, `min_sources`, `by_source_count` {"1","2","3+"}
+(`works_returned` = held + added + left_out + same_id + title_only);
+the command prints "N works share only a title with another record and
+were left as they are:" and the titles; saved only for a chained round
 (`round_chain_fields`/`chain_fields_from`), so old rounds stay
 byte-identical; direction may be `both`. `repoint_paper_ids` repoints
 outcome sources too. `prov found-via`: a chain entry is `link`
 "chain" with `command` `scholar sessions chain S --direction D
 --paper-id SRC -p P` (`_chain_command`, SRC through `current_paper_id`,
-no `--min-sources`), printed under `FOUND-VIA:` after the searches.
+no `--min-sources`), printed under `FOUND-VIA:` after the searches,
+each command once (`chain_commands_given`).
 Report and both synthesis tables: `snowball_direction_label` ("Both")
 and `snowball_shortfalls` (a sentence per round with failed or
 incomplete answers). The TUI keys a/A are unchanged: their `fetch_*`
