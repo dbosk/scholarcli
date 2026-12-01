@@ -139,6 +139,24 @@ against `enrich.ENRICHMENT_FIELD_NAMES` (unknown name: exit 2);
 leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 (`--fields abstract` is the cheap run). The Crossref check always runs.
 
+Selection (#373, cli.nw `sec:enrich-selection`): `--top K`,
+`--min-providers N` (the tier of the sheet and `llm classify`, via
+`review.screening_tier` over one decision per paper id of what the other
+selections left; every decision of a selected id is enriched; < 1 is
+exit 2 with classify's words, before the session is read; no
+`--provider`, as classify) and `--doi D` / `--paper-id ID`
+(repeatable, matched as `sessions decide` matches: DOI casefolded,
+id exact, every decision under it; `cli.decisions_named`; decide keeps
+its own loop; any unknown name: `Not in session: ...` lines, exit 1,
+no request, no save). All narrow `selected` by intersection with each
+other and `--pending-only`, so every step (metadata, Unpaywall,
+adoption, Crossref, `abstract_lookup`) covers only them. `scope` grows
+(`pending papers named by --doi/--paper-id of the tier (--top 10)`,
+spelt by `tier_rule_flags`) and is used by every later line; a narrowed
+run prints `tier_lines` and `Selected N <scope>; K to enrich.` instead
+of `Found ...`; an empty selection prints `No <scope>: nothing to
+enrich.` and exits 0 (classify exits 1 on an empty tier).
+
 Lookup tally (#259, enrich.nw `sec:enrich-lookup-outcomes`, cli.nw
 `sec:enrich-lookup-tally`): `enrich_paper(..., outcome=LookupOutcome())`
 / `enrich_papers(..., outcomes=[])` (optional; TUI and `search
