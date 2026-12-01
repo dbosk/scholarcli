@@ -261,6 +261,44 @@ OpenAlex and IEEE (`apikey` in the URL) error logs use it. The OpenAlex
 as pyalex does); `/rate-limit` keeps the `api_key` parameter (the only
 form documented for it).
 
+## Citation answers (`chain_answer`, #377)
+
+providers.nw `sec:chain-answers`, `sec:openalex-chain`.
+`fetch_citations`/`fetch_references` (TUI, enrich) keep their habits:
+limit 100, failures logged as [], providers merged; they now include
+OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
+wos only with the Expanded key). `chain_answer(provider, doi,
+direction)` asks one provider with `limit=None` and returns
+`ChainAnswer(papers, error, total)`; `.label()` = `hits_label`.
+Providers report via the tolerant `last_related_error` /
+`last_related_total` (cleared by `chain_answer` before the call;
+`NotImplementedError` and escaped exceptions = failed). `chain_answer`
+sets `provider.related_fresh` for the call: S2 and WoS then do not READ
+their cached related answers (they still write them; `fetch_*`, i.e.
+TUI and enrich, read as before). The command calls `start_chain_run`
+first (OpenAlex `forget_chain_sources`). Every paging loop stops as
+incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
+`CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
+`limit=None` pages to a short page; a 404 reads as
+`S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
+[] = 0). WoS: still one page (`WOS_RELATED_PAGE` 100, paging untried and
+no live request allowed): a full page is `WOS_PAGE_FILLED` (incomplete,
+also from the cache), no UID = `WOS_NO_RECORD_FOR_DOI`. OpenAlex: source
+by DOI (memo per provider instance, not persisted), citing works by
+`filter=cites:W...` (cursor with a key; page numbers without one: a
+keyless cursor's 2nd page answers 401 "API key required for cursor
+paging", recorded 2026-12-01, page= reaches 10,000), stops at
+`meta.count`; pages that end before it = incomplete "the provider's
+pages ended at k of n"; references = `referenced_works` resolved in
+batches of `OPENALEX_CHAIN_ID_BATCH` (50) via `Works()[ids]`, fewer
+works than ids = incomplete "k of n referenced works could not be
+resolved"; a refused page/batch (`OPENALEX_CHAIN_REFUSALS`, incl. pyalex
+`QueryError`) = incomplete; 404 = `OPENALEX_CHAIN_NOT_FOUND`. Answers
+are not cached. Tests replay the recording (`TestOpenAlexChain`, with
+`openalex_strict_replay`, which fails a request past its replies; the
+S2 paging tests use `strict_replies`); parts are assembled from it
+(numbered-page `meta`, other counts; page 2's work), said in the prose.
+
 ## Provider Health Checks
 
 Because search errors degrade silently, `scholar providers check` probes each
@@ -400,3 +438,96 @@ that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, fo
 earlier. A DOI-less paper's hash id derives from the cleaned title, so a
 record with markup ingested before this change gets a new id when it is
 searched again.
+
+## Query Structure and `scholar lint` (#379)
+
+`query.nw` (`scholar.query`, no network; imports `scholar.providers`
+for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
+`s2_hyphen_wildcard`) reads a query as stored. **The rows of
+`scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
+(`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
+text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
+format string filled from `proximity`/`spellings`). `syntax` renders
+them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
+`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+change, so a correction to a row is a deliberate change to both
+`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
+plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
+`:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
+proximity names taken from the table, `NEAR/5` read as `NEAR`), a
+recursive-descent parser (nesting bounded by `QUERY_MAX_DEPTH` = 100,
+unreadable beyond, never RecursionError), then one wrapper (field +
+parens or plain parens) looked into and the top-level groups. An
+operand that is one field-coded or parenthesised AND level (ANDs +
+optional final NOT; not when negated; doubled parentheses looked
+through) is split into its parts, at EVERY depth (#378: one level only
+broke `without_group`, e.g. `a AND (b AND (c AND d))` without a): groups
+with `within` (spans of the operands split, outermost first),
+`part_of` (property: the innermost) and `inside` (`TITLE-ABS-KEY( ... )`).
+A comparison, or a YEAR field code (`YEAR_FIELD_CODES`: `PY` WoS,
+`year` DBLP, `PUBYEAR` Scopus, each with its source; the code nearest
+the number decides) on a number or range (`PY=2020`,
+`PY=(2018-2020)`, through one-item parentheses), is a group of `kind`
+`restriction` (else `terms`; `TI=(1984)` is terms). Decisions: adjacent words/phrases are ONE
+alternative (implicit AND is documented for S2 bulk, DBLP and OpenAlex:
+help.openalex.org/api/searching, read 2026-12-01, "Words not separated
+by boolean operators are treated as AND");
+lower-case operators are words; unreadable (reason, never guessed):
+unbalanced quotes/parens, unknown syntax (S2's `|`, leading `+`/`-`,
+trailing `~N`, brackets, `=<>` in a word), operators that meet at one
+level other than all-AND, all-OR, ANDs + one final NOT, or one
+proximity; a NOT (AND NOT, ANDNOT) followed by several items (S2's
+translation negates only the first); a parenthesis adjacent to a term;
+a leading or trailing operator. `without_group(n)` (1-based, the base
+of #378) cuts the original text (operator before the group; for group
+1 the one after), wrapper kept; a part is cut among its operand's parts
+(field code kept); ValueError for one group, a first unit before a
+negated one, unreadable. `TestWithoutGroup` checks over
+`WITHOUT_GROUP_EXAMPLES` and 200 seeded random queries
+(`generated_queries`) that re-reading gives the other groups
+(alternatives, negation, kind): add every new reading's example there.
+`cut_units(within)` lists a split operand once per group (no merge:
+it never changed a result).
+A group's alternatives are an OR level's operands, else its content
+inside parens/field, so they match when the group is left alone as a
+wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
+`unreadable`, `groups`, `one-alternative` (not for restrictions),
+`adjacent-or` (terms next to each other beside OR), `hyphenated`,
+`typographic-quotes`; per provider `not-listed` (a wildcard character
+counts only where the row lists it, `$` before a digit never; a
+comparison is a Scopus field code; lower-case and/or/not between terms
+where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
+(`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
+providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
+the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
+S2's `s2_hyphen_wildcard` refuses), `not-in-syntax`). `scholar lint
+"Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
+records only, each query with its providers, merged records'
+`merged_providers` each); default providers =
+`get_default_providers()`; exit 0 with findings, 1 if a query is
+unreadable or the session is missing, 2 on usage. Not run in `search`.
+
+## Asking whether a search returns one work (`search_finds_doi`, #378)
+
+Optional protocol method `search_finds_doi(doi, query=None,
+filters=None) -> bool` (providers.nw `sec:search-finds-doi`; probed
+with `getattr`, one line in the `SearchProvider` body); `query=None`
+asks whether the provider's index has the work. A failed request
+raises `WorkQueryFailed(reason)`, never False. No search cache read or
+written. Implemented only for OpenAlex (`sec:openalex-search-finds-doi`):
+`_base_query` + `<<openalex apply filters>>` (what `search` sends) +
+`filter(doi=https://doi.org/D)`, `select(id, doi)`, `per_page=1`,
+through the limiter; alone: `_index_works()` (preprint-source
+subclasses pin their source); `OPENALEX_DOI_UNSAFE` DOIs refused
+without a request. Docs (read 2026-12-01): help.openalex.org/api/filtering
+(doi filter, comma = AND); /api/searching and /api/works do NOT show
+`search=` with `filter=` in one request; the recorded answers' `oql`
+("... in the title, abstract, or full text where DOI is ...") show they
+combine. Recorded 2026-12-01 (no key, no contact): `RECORDED_WORK_*` in
+`TestOpenAlexSearchFindsDoi`. Not implemented: S2 (graph/v1 swagger,
+read 2026-12-01: `/paper/search` and `/paper/search/bulk` take no DOI
+or id restriction), WoS (Starter swagger lists the `DO` tag; not
+implemented here, no live answer recorded), Scopus and IEEE (no
+requests to them), DBLP, arXiv, HAL; the semantic provider inherits
+the method but `RANKED_LIST` keeps it from being asked.

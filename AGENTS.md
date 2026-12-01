@@ -57,6 +57,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/network.nw` | Literate source for the network settings |
 | `src/scholar/agreement.py` | Agreement and conflicts between screeners (#253) |
 | `src/scholar/agreement.nw` | Literate source for agreement and conflicts |
+| `src/scholar/query.py` | Query structure reader and lint (#379) |
+| `src/scholar/query.nw` | Literate source for the query reader and lint |
 | `src/scholar/cli.py` | CLI commands and output formatters |
 | `src/scholar/cli.nw` | Literate programming source for CLI |
 | `src/scholar/tutorials/*.nw` | Literate sources of the interactive tutorials (tangle to `*.md`, weave to chapters) |
@@ -123,14 +125,14 @@ In `doc/agents/`.
 
 | File | Read before changing | Sections |
 |------|----------------------|----------|
-| `search-records.md` | `scholar.nw`'s data models, how a search is recorded in a session, `--limit`, `--in`, the order and places of answers, `prov found-via` | Data Models; Search Limit (#301); Order of answers (#303); Title-and-Abstract Search (`--in`); Search Provenance (`prov found-via`) |
-| `providers.md` | any provider in `providers.nw`: endpoints, errors and what a failed search records, health checks, DBLP, Scopus views, Semantic Scholar's two searches, the semantic check, the contact address | Semantic Scholar: relevance vs bulk search (#161); Preprint-Server Providers and Groups; Semantic Search Check (#136); Error Handling; Provider Health Checks; DBLP Query Sanitization; Scopus Empty Results; Scopus Views; Contact Email; Provider Text Cleaning |
+| `search-records.md` | `scholar.nw`'s data models, how a search is recorded in a session, `--limit`, `--in`, the order and places of answers, `prov found-via`, a session's known studies (`sessions known`) | Data Models; Search Limit (#301); Order of answers (#303); Title-and-Abstract Search (`--in`); Search Provenance (`prov found-via`); Known studies (`sessions known`, #375) |
+| `providers.md` | any provider in `providers.nw`: endpoints, errors and what a failed search records, health checks, DBLP, Scopus views, Semantic Scholar's two searches, the semantic check, the contact address; `query.nw`, the rows of `scholar syntax`, `scholar lint` | Semantic Scholar: relevance vs bulk search (#161); Preprint-Server Providers and Groups; Semantic Search Check (#136); Error Handling; Provider Health Checks; DBLP Query Sanitization; Scopus Empty Results; Scopus Views; Contact Email; Provider Text Cleaning; Query Structure and `scholar lint` (#379) |
 | `network-cache-ratelimits.md` | `network.nw`, `cache.nw`, `ratelimit.nw`: the proxy route and User-Agent, identifiers in URLs, what a cache may store and how it is saved, quotas and pacing (Crossref's two pools in detail: `enrichment.md`) | Network: proxy and User-Agent; Caching; Rate Limits and Quotas |
 | `enrichment.md` | `pdf.nw`, `enrich.nw`, `unpaywall.nw`, `crossref.nw`, `europepmc.nw`: the PDF cache and `pdf import`, `scholar enrich` and its tallies, abstract sources, doubtful abstracts, retraction checks | PDF Cache and `scholar pdf import` (#296); Open-Access Lookup (Unpaywall); Abstracts from Crossref and Europe PMC (#260); Abstracts stored as paragraphs (#290); Doubtful Abstracts (#287); Currency / Retraction Checks |
 | `versions-copies-renames.md` | `preprint.nw`, deduplication, `sessions reconcile`, tombstones (`folded`) and rename records (`renamed`), DOI-less ids | Preprint Fallback (adopt a preprint when no PDF is found), with Version-aware dedup, DOI-less copies and namesakes, Renames |
 | `review-sessions.md` | `search -n` appends, `sessions show`, `sessions decide` (sources, `--force`, tags, `--untag`, `--keep-trace`, agent reasons), who decided as shown in outputs | Headless Review Sessions (with Agent reasons, Unknown stored sources) |
 | `decision-checks.md` | batch ids and `--sheet`, the quote check, the batch check and `sessions check-batches`, `--dry-run`/`--strict`, the line on records decided without an abstract | Checks on a batch of decisions: Batch ids; Quote check; Batch check; Records decided without an abstract |
-| `session-corrections.md` | `sessions relabel`, `sessions reset`, the human review record, `sessions set-abstract`, `sessions retire-search` | Correcting a session's record: Correcting a source (relabel); `sessions reset`; Human review record; `sessions set-abstract`; `sessions retire-search` |
+| `session-corrections.md` | `sessions relabel`, `sessions reset`, the human review record, `sessions set-abstract`, `sessions retire-search`, `sessions retry` and the warning on failed searches | Correcting a session's record: Correcting a source (relabel); `sessions reset`; Human review record; `sessions set-abstract`; `sessions retire-search`; `sessions retry` |
 | `screenings-agreement.md` | `ReviewDecision.screenings`, `sessions screen`, TUI blind review, `agreement.nw` (`sessions agreement`, `sessions conflicts`), the double-screening text of the report, synthesis summary and audit caption | Screenings: a second screener's verdicts (#253, part A); Agreement and conflicts (#253, part B); Double screen in the documents (#253, part E) |
 | `screen-sheets-tiers.md` | `sessions export -f screen-sheet` (`--batch-size`, `--pending`, `--top`, `--min-providers`, `--rest-sample`), `sessions tier-sample`, `llm classify --top/--tier-sample` | Screen sheet; Screening tier; Sample of the rest |
 | `session-integrity.md` | how a session argument is resolved, `save_session` (merge, lock, refused saves, `sessions recover`), baselines, appends, notes locks, `sessions export`'s staged moves | Session Arguments; Session Integrity |
@@ -299,6 +301,13 @@ changed source is re-woven (before, a stale woven chapter was used).
 the chunk letter (`1865a`): with noweb's default, a letter only when
 the page holds 2+ chunks, the references' width depended on the page
 breaks and the document flipped between two layouts on every pass.
+`doc/noindex.mk` (included by the two weaving Makefiles before
+`noweb.mk`) lists identifiers left out of noweb's index: `search`,
+defined in three chapters, had a list of about 264 chunks whose last
+line flipped the layout (#360). A name goes there only when
+`make check` names its list as the start of a cycle and the list is
+long by right; a local variable taken for a definition is renamed
+instead (`TestIndexLeavesOut`).
 
 ## Dependencies
 

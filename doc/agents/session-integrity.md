@@ -42,7 +42,10 @@ context (#107). `review.save_session` now:
   `session._baseline` (`SessionBaseline`, recorded by `read_session_file`
   and after each save). Decision fields and `research_context` this
   process did not change take the on-disk value. Papers, search records
-  and snowball rounds that only the file has are added. Paper metadata
+  and snowball rounds that only the file has are added; known studies
+  merge three ways per entry, so a removal is not undone (#375,
+  `SessionBaseline.known_studies`, see Known studies in
+  `search-records.md`). Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
   each paper's stored fields (`SessionBaseline.papers`: id →
@@ -69,6 +72,9 @@ context (#107). `review.save_session` now:
   withdrawn notice kept, which `verify` replaces); only one side
   changed → the three-way rule (ours as loaded → file's list; ours
   changed, file as loaded → ours).
+  Decision histories (`found_by`, `relabelled`, `resets`,
+  `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380)
+  are united from the file whatever the decision rules decide.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by

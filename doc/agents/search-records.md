@@ -431,3 +431,239 @@ search just run, which is current, so it never carries the mark (#275).
 case-insensitive byte search for the id in each file (every decision
 stores `paper_id`; an arXiv DOI also matches its bare arXiv id) and
 decodes only those; non-ASCII/`"`/`\` fragments decode every file.
+
+**Works found outside the searches (#380, review.nw `sec:origins`,
+cli.nw `sec:sessions-add`).** `ReviewDecision.origins`: list of dicts,
+each `kind` + `at`; `kind: "hand"` adds `text` and `by` (only when
+given; `hand_origin`). Readers never ask the kind: load keeps every dict
+entry (non-dicts dropped), save writes `origins` only when non-empty,
+`add_origin` dedups whole entries and sorts by `at`, the concurrent
+merge unites, an append copies, both folds (`reconcile_copies`,
+`apply_tombstones`) carry; a rename carries them (tested on the DBLP
+homonym append). Not in
+`decision_state`. Only printing knows kinds: `origin_description`
+(`ORIGIN_DESCRIPTIONS[kind]`, else generic "found outside the searches,
+as KIND (DATE): field: value; ..."; the tests' unknown kind is
+`poster`). `chain` (`ORIGIN_CHAIN`, `chain_origin`, #377) stores its
+source id as of then: printing resolves it (`current_paper_id`).
+`add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
+work `find_session_work` finds (`matching_entries` over
+`session_match_index`, DOI match preferred; an authorless paper also by
+title alone, guarded by `plausibly_same_work`) only gets the entry;
+else, if a record has the same `Paper.id` (a DOI-less namesake that
+`plausibly_same_work` keeps apart, e.g. same title and first author,
+years apart), `SameIdWorkError(held)`: one decision per paper id, so
+nothing changes and `sessions add` exits 1 naming the held record (id,
+title, year) and asking for `--doi` or a distinguishing title; else a
+new pending decision with provider `hand` (a later search unites its
+provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
+`snowball`}, `names_a_search(provider)`. Snowball's representation (provider
+`snowball`, tags) is unchanged. `scholar sessions add S (--doi D |
+--title T [--author A]... [--year Y] [--venue V] [--url U])
+--found-via TEXT [--by NAME]`: usage errors exit 2 before loading
+(`--doi` must match `pdf.DOI_PATTERN` after `Paper._normalize_doi`;
+`--by` only as given, never a login, as in relabel/decide); with
+`--doi` the session is asked first (held: no lookup), else
+`_work_by_doi` = `enrich_paper` without `pdf_url` (no Unpaywall, no
+preprint adoption), given values fill gaps; no title found = failed:
+exit 1, or with `--title` the given values are stored and a yellow line
+says so. An answer under another DOI is refused by `merge_with` inside
+`enrich_paper`, so it counts as failed (stand-in provider test). No
+pre-run copy (adding is not destructive; `.bak` as usual).
+`prov found-via` appends one record per origin after the search
+records (`link` "origin", `origin` in JSON), printed under `Not
+reproducible:`; the "did not record which search" record (with its
+candidate commands) still comes first when the provider names a search
+(`names_a_search`), and is left out only for `hand`/`snowball` alone.
+`bibtex+prov` (writes only the search just run) and `prov export`
+(writes stored note blocks) carry no not-reproducible lines at all, so
+nothing changed there. `sessions show`: "Added by hand: N" (papers)
+only when N > 0; JSON per decision `origins` when non-empty.
+
+**Following citations (`sessions chain`, #377, cli.nw
+`sec:sessions-chain`, review.nw `sec:session-chain`, providers:
+`providers.md` "Citation answers").** `scholar sessions chain S
+--direction citations|references|both [--from kept | --paper-id ID...
+| --doi D...] [-p s2|openalex|wos]... [--min-sources N] [--dry-run]`.
+Sources: kept records (default) or named as `sessions decide` names
+them (missing name: exit 1, nothing asked); without a DOI counted and
+named "Not chained"; one per DOI; none with a DOI: exit 1. Usage errors
+(exit 2 before loading): bad direction, `--from` not `kept`, `--from`
+with names, `--min-sources` < 1, a `-p` that cannot follow citations
+or is unavailable. Each source x provider x direction: `chain_answer`,
+printed as it arrives (`hits_label` words). Every answer failed: exit 1,
+file untouched. Else `chained_works` (each returned paper with the one
+`origins` entry of its answer: `{"kind": "chain", "direction",
+"source", "provider", "at"}`; no merging there) ->
+`add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
+one path (TUI calls it without them). It first makes the returned
+forms one (`returned_works`: pairs of forms by `WorkMatcher`, joined by
+`joined_forms` in two steps, so never two works through a copy: forms
+with a DOI among themselves and DOI-less copies among themselves, then
+each copy group joins the ONE work it fits (a returned version group,
+or a held record with a DOI, the session's matcher passed in; two held
+records one work unless `different_dois`, factored out of
+`plausibly_same_work` in scholar.nw); a copy group fitting two works ->
+`ReturnedWork.fits_two`, set apart before any held lookup; the result
+is independent of arrival order; paper =
+`merged_form`, DOI wins, else `metadata_score`; `merge_with` for equal
+ids, `merge_version_of` otherwise; entries unioned), so every count is
+of merged works. `WorkMatcher` = `session_match_index` entries
+(`add_to_match_index`) narrowed: same work only by DOI, version link,
+or title+first author with authors on BOTH sides; the index's `title`
+entries and, for an authorless work, any plausible same-title record
+are "title alone". `find_session_work` is unchanged for `add_found_work`
+and `sessions add`. Per work: held (any form, DOI preferred) ->
+entries via `add_origin_once` (no second entry of same kind,
+direction, source under `current_paper_id`, provider; first `at`
+stays), status untouched (also below the rule); title alone with a
+held record or another returned work, or `fits_two` -> `title_only`
+(the name of the first reason, kept for saved rounds; it counts works
+that could not be told from another record with certainty) (+ titles in
+`title_only_titles`), neither annotated nor added; same id but another
+work -> `same_id`; new with fewer distinct sources than `min_sources`
+-> `left_out` (no record); else pending, provider `snowball`, put into
+the matcher at once, tags from the origins' directions
+(`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
+provider, direction, hits, error?, total?; `chain_outcome`,
+`chain_outcome_label`), `works_returned` (None = TUI round,
+`.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
+`title_only_titles`, `min_sources`, `by_source_count` {"1","2","3+"}
+(`works_returned` = held + added + left_out + same_id + title_only);
+the command prints "N works could not be told from another record with
+certainty (the same title without authors, or one copy without a DOI
+that fits two works) and were left as they are:" and the titles; saved
+only for a chained round
+(`round_chain_fields`/`chain_fields_from`), so old rounds stay
+byte-identical; direction may be `both`. `repoint_paper_ids` repoints
+outcome sources too. `prov found-via`: a chain entry is `link`
+"chain" with `command` `scholar sessions chain S --direction D
+--paper-id SRC -p P` (`_chain_command`, SRC through `current_paper_id`,
+no `--min-sources`), printed under `FOUND-VIA:` after the searches,
+each command once (`chain_commands_given`).
+Report and both synthesis tables: `snowball_direction_label` ("Both")
+and `snowball_shortfalls` (a sentence per round with failed or
+incomplete answers). The TUI keys a/A (one paper; on the list screen
+every kept paper with a DOI) still call `fetch_*` (limit 100, providers
+merged, no entries, no outcomes), but these now ask OpenAlex too, after
+S2: per paper and direction one DOI lookup (memo for the provider's
+life, shared by both directions) plus 1 page of citing works (a 2nd
+only if the 1st is short of limit and total) or up to 2 batches of 50
+reference ids; and their works go through `add_papers_from_snowball`'s
+narrow rule (forms made one, title-alone matches left out,
+`title_only` not stored on TUI rounds).
+
+## Known studies (`sessions known`, #375)
+
+`ReviewSession.known_studies`: `KnownStudy(doi, title, why, added_at,
+added_by)` (review.nw `sec:known-studies`). Saved as `known_studies`
+only when non-empty (no key otherwise; old files load `[]`; an older
+Scholar drops the list on save). `key` = `doi:<normalised>`, else
+`title:<known_title_key>` (`audit_work_key`'s letters-and-digits title).
+Appends carry the list over (`<<carry the known studies over to the
+append>>` in `create_review_session`); without it the merge would read
+the gap as a removal. Concurrent saves merge three ways per key against
+`SessionBaseline.known_studies` (key -> `state()`), `merged_known_studies`
+(`sec:known-studies-merge`): one side as loaded yields to the other's
+change or removal, both changed -> ours; no baseline -> union, ours
+first. Kept files from before the field read with
+`BASELINE_FIELDS_ADDED_LATER` (no known studies); other missing fields
+are still refused.
+Matching: a stored DOI via `known_entries` (the semantic check's
+lookup, unchanged: `session_match_index`, identity + version links); a
+stored title only on the WHOLE title by `known_title_key` (case and
+punctuation ignored), never by substring (a stored "Password recovery"
+matched other works); a DOI entry with no DOI record falls back to its
+title the same way; both title paths guarded by `plausibly_same_work`
+(`known_study_decisions`). A title-only entry with no whole-title match
+gets a hint, `known_title_near` (records whose key contains its key;
+the report prints "Not matched; N records hold this text in their
+titles:" and at most three), and counts as not in the session.
+Substring matching is only for what the user types: `--add` by title
+matches `known_title_key(typed) in known_title_key(record title)`, takes
+the matched record's title, and its DOI when the matches name exactly
+one; matches of different titles -> `AmbiguousKnownStudy` (exit 2).
+`--add` is refused (exit 1, stored entry named, "To replace it: ...
+--remove REF, then --add") when `known_study_held` finds a stored entry
+with the same key or overlapping records (a study added by title while
+absent, then by DOI; the "same normalised title" case is covered by the
+overlap). `known_studies_named` for `--remove` (DOI key, title key,
+else title part; several -> exit 2, none -> 1).
+Report (`known_study_report`): cells = `current_records` (retired left
+out). `known_cell_state(record, linked, unlinked)`, in this order:
+returned (a record of the study links there, `linked_records`, links
+resolved by `search_record(*link)`, old `(q, p, None)` links included);
+skipped (failed outright, error starts "skipped:"); failed
+(`failed_outright`); "not recorded" (`KNOWN_UNLINKED`: a decision names
+the cell's provider via `decision_provider_evidence` but has no
+`found_by` link of that provider, `unlinked_providers`: records from
+the #128 window, outcomes stored but no links; counts as returned by a
+search, "Returned by: a search of P, not recorded which"); incomplete
+(error with hits: "Not in the part returned (incomplete)"); outcome
+not recorded (`outcome_unknown`); capped (`search_was_capped`: "Not
+among the N returned (capped at L)"); else not returned. Labels:
+`known_cell_label`. Never "not returned" for a cell that may have
+returned the study. Outcomes: returned / in the session (another route)
+/ absent; last line `known_summary_line`: "K of N known studies were
+returned by a search; M are in the session by another route; L are not
+in the session." (study/studies by N, was/were by K, is/are by M and
+L). `--strict` exits 1 when M + L > 0. Per query (`KnownQueryRow`, one
+row per stored query string, so an old merged `q1 | q2` record keeps
+its own row): study numbers, "none of the known studies", or "failed
+on every provider", plus the cells that cannot tell
+(`cell_counts`: "(1 search failed, 1 incomplete; not recorded for study
+2)"). JSON: per study `cells[].state` (the state constants) and
+`title_text_in`; per query `cannot_tell`, `not_recorded`; summary
+`not_in_session`. `sessions show` prints "Known studies: K of N
+returned (scholar sessions known S)" and its JSON gets `known_studies`
+(entries + `returned_by` record ids), both only when the session has
+any (pinned outputs unchanged).
+
+## Explaining a miss (`sessions explain-miss`, #378)
+
+`scholar sessions explain-miss S (--doi D... | --known) [-p P]...
+[--max-requests N] [--dry-run] [-f table|json]` (cli.nw
+`sec:sessions-explain-miss`). Works: `--doi` (normalised; step 0 takes
+the cell states of `known_study_row` (review.nw, also used by
+`known_study_report`), so a `KNOWN_UNLINKED` cell is "not recorded:
+the session does not say which search of P returned it", never asked)
+or `--known` = rows of `known_study_report` with outcome !=
+`KNOWN_RETURNED` and a DOI (the report's own data; DOI-less ones
+counted on a notice line; no work at all -> one line saying why: no
+known studies / all returned / N without a DOI, exit 0). Records:
+`current_records`, `-p` via `expand_provider_names`; an unknown name
+exits 2 before loading ("Unknown provider: X"), a name/group with no
+current search exits 2 after ("--provider X: no current search of the
+session (it has ...)"). Plan first
+(`explain_miss_plan` -> `MissPlan`): returned (linked), merged /
+ranked -> "not explained", provider unregistered or without
+`search_finds_doi` (`work_question`; `RANKED_LIST` providers never) ->
+"cannot be asked: no restriction to one work is implemented for P",
+filters not rebuildable (`stored_search_filters`, shared with
+`sessions retry`) -> "cannot be explained". `search_in` (`--in`) is part
+of the query: kept in EVERY question (`MissPlan.query_filters`); only
+the restricting filters (year, OA, venue, citations, type:
+`MissPlan.restricting`, their flags) are left out by steps 3-4 and
+named. Most requests (`most_requests`) = 1 per provider + per record 1
++ (restricting) + `removable_groups` x (2 if restricting else 1);
+printed first (stderr with `-f json`); above
+`--max-requests` (100) exit 1 and nothing asked; `--dry-run` prints
+`plan_text` per record, never refused. Steps (`explain_record`,
+`WorkQuestions` keeps step 1 per provider and counts requests): 1 work
+alone (no / failed -> every record of the provider), 2 query + stored
+filters ("returned now; " + `record_then`: failed / broke off / capped
+/ unknown outcome / index changed), 3 query without the restricting
+filters (only if any), 4 `without_group(n)` without them
+(`explain_by_groups`: one group -> no request; then `filtered_too`
+asks each group found again WITH the stored filters: still missing ->
+"excluded by group n and by the filters (<flags>); group n: <label>"
+(`EXPLAIN_GROUP_AND_FILTERS`) or, for several, "; the filters (...)
+exclude it also without groups ..."; one back -> "excluded by group n:
+<label>", several -> `EXPLAIN_EACH_GROUP`, none ->
+`EXPLAIN_SEVERAL_GROUPS`, or "cannot be explained" when a group could
+not be left out alone, e.g. the first of `a NOT b`). A failed request is never "not in the index".
+Never saves the session (test: bytes equal). Exit 0 always with
+outcomes; 1 unknown session or refusal; 2 usage (both/neither of
+`--doi`/`--known`, `EXPLAIN_DOI` mismatch, format, negative limit).
+Tests: `WorkIndex` stand-in (words + year per DOI, `answers`,
+`failure`), OpenAlex on the recorded answers of providers.nw.

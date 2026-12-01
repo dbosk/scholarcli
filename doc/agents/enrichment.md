@@ -139,6 +139,83 @@ against `enrich.ENRICHMENT_FIELD_NAMES` (unknown name: exit 2);
 leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 (`--fields abstract` is the cheap run). The Crossref check always runs.
 
+Selection (#373, cli.nw `sec:enrich-selection`): `--top K`,
+`--min-providers N` (the tier of the sheet and `llm classify`, via
+`review.screening_tier` over one decision per paper id of what the other
+selections left, the first PENDING one if the id has one (as classify
+judges it), else the first; every decision of a selected id is enriched; < 1 is
+exit 2 with classify's words, before the session is read; no
+`--provider`, as classify) and `--doi D` / `--paper-id ID`
+(repeatable, matched as `sessions decide` matches: DOI casefolded,
+id exact, every decision under it; `cli.decisions_named`; decide keeps
+its own loop; any unknown name: `Not in session: ...` lines, exit 1,
+no request, no save). All narrow `selected` by intersection with each
+other and `--pending-only`, so every step (metadata, Unpaywall,
+adoption, Crossref, `abstract_lookup`) covers only them. `scope` grows
+(`pending papers named by --doi/--paper-id of the tier (--top 10)`,
+spelt by `tier_rule_flags`) and is used by every later line; a narrowed
+run prints `tier_lines` and `Selected N <scope>; K to enrich.` instead
+of `Found ...`; an empty selection prints `No <scope>: nothing to
+enrich.` and exits 0 (classify exits 1 on an empty tier).
+
+Title lookup (#373, enrich.nw `sec:enrich-title-lookup`, providers.nw
+`sec:openalex-title-search`, cli.nw `sec:enrich-title-doi`):
+`enrich_paper(..., title_lookup=True)` (only `scholar enrich` passes
+it; TUI and `search --enrich` never) looks a paper up in OpenAlex when
+`wants_title_lookup` (no DOI, none from an arXiv link, lacks the
+abstract judged as usual, title has a letter/digit) and `providers` is
+None or names `openalex`: `OpenAlexProvider.search_by_title(title,
+limit=25)` (`filter=title.search:`, title only, no type filter, cached
+as `(papers, cut)` incl. empty answers, failure in `last_lookup_error`,
+`last_title_search_cut` = meta `count` > works on the page, or a full
+page without a count; docs
+https://help.openalex.org/api-entities/works/search-works read
+2026-12-01). Price: a search, incl. any `.search` filter, $1 per 1,000
+vs $0.10 for list+filter; $1/day keyed, $0.10/day (100 searches)
+without a key (https://help.openalex.org/access/example-costs/, updated
+2026-11-15, read 2026-12-01). `match_by_title(paper, works, cut)`: no
+work of the same `audit_work_key` title -> `title-not-found`; cut and
+the last work has that title -> `title-ambiguous`; else a work passes
+(`title_candidate_passes`) only if BOTH have a first author with the
+same surname, `title_as_spelt` equal (casefold, NFC, without white
+space and `TITLE_SEPARATORS` `:;,.` dashes quotes brackets; `+ # * /`
+and digits count: C != C++), years within `TITLE_LOOKUP_YEARS` = 1 when
+both have one; exactly one passing (by DOI) -> "matched", else
+`title-ambiguous`. A record without authors is looked up but can only
+end ambiguous. Tests: recorded NumPy answer (providers.nw) and recorded
+"Introduction" answer (enrich.nw, 1,227,803 works, served to the real
+provider). A match is merged
+like a DOI answer but with the paper's own title/authors and no DOI
+(the hash id must not move outside the rename path); doubtful-abstract
+chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
+/ title_doi / title_candidates`; `abstract_lookup_outcome` returns the
+two misses after `failed`, before `none-found`
+(`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
+(not asked) know them; the record adds `by: "title"`, `doi`,
+`candidates`, and `doi_held` (cli). CLI (`--title-lookup/--no-title-lookup`, three
+states, decided once per run before the chunks over `wants_title_lookup`
+papers of `selected`, by id): `--no-title-lookup` none, silent;
+`--enrich-providers` without openalex: none, dim line `N papers without
+a DOI could be looked up by title with openalex among
+--enrich-providers.`; given: all; neither: all if <=
+`cli.TITLE_LOOKUP_UNASKED_MAX` = 50 (half the $0.10 no-key day, 1/20 of
+the keyed $1), else none and a yellow line naming the price relative to
+a list request and `--title-lookup`. `no-doi` thus means "no DOI and no
+title lookup made". The command gives the DOI after `enrich_papers`,
+before the Crossref check, unless a decision of ANOTHER paper holds
+that id (then `doi_held`, id kept, yellow line) or the id changed
+(preprint). Copies under the same old hash id are one paper: all get
+the DOI (`title_dois_by_old_id`, or `session.renamed[old] == new`), the
+session's other decisions of that id (later chunks, unselected) get it
+at once; the chunk's adoption step runs `migrate_paper_id` +
+`record_rename` once and prints `Found by its title: DOI ... (was
+hash:...)`. Unpaywall sees the new DOI on the next run. Tally: two
+indented misses lines and `Matched by title: N papers without a DOI
+matched one work in openalex, K with an abstract.` Every count line of
+the run counts papers (ids before the run, `cli.one_per_paper`), except
+the Crossref failure line (per decision checked). Stand-ins for
+`enrich_papers` must now also accept `title_lookup=` (or `**kwargs`).
+
 Lookup tally (#259, enrich.nw `sec:enrich-lookup-outcomes`, cli.nw
 `sec:enrich-lookup-tally`): `enrich_paper(..., outcome=LookupOutcome())`
 / `enrich_papers(..., outcomes=[])` (optional; TUI and `search
@@ -173,6 +250,17 @@ provider order, for the DOIs (or derived arXiv DOIs) of papers that
 `needs_enrichment`. S2 comes first in `ENRICHMENT_PROVIDERS` and is
 paced at 1 request / 3 s without a key, so
 `--enrich-providers openalex,s2,...` is the fast path.
+
+**DOI lookup outside enrich (#380).** `sessions add --doi` calls
+`enrich_paper(Paper(title="", authors=[], doi=D), fields=ENRICHABLE_FIELDS
+minus "pdf_url", outcome=...)` (cli.nw `_work_by_doi`): the same
+provider order, but no Unpaywall and no preprint fallback, which could
+replace the work by a preprint under another DOI. No title afterwards =
+failed (reason from `outcome.failed`, else the providers asked); an
+answer under another DOI never merges (`merge_with` raises, the loop
+skips it), so it fails too. Tested
+on a recorded OpenAlex work served by `request_targets`
+(`RECORDED_OPENALEX_WORK`, the other lookup hosts answer 404).
 
 ## Abstracts from Crossref and Europe PMC (#260)
 

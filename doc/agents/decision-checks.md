@@ -256,15 +256,18 @@ and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
 unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`) and no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(cli.nw, = none-found, no-doi, one or more names per line; the one
-place to sort new outcomes, e.g. #373's title-not-found and
-title-ambiguous; an outcome not listed counts as not settled). Refused: no record, unknown outcome,
-`found` on a record without an abstract, `failed`, `none-asked`.
+(cli.nw, = none-found, title-not-found, title-ambiguous, one or more
+names per line; the one place to sort new outcomes; an outcome not
+listed counts as not settled). Refused: no record, unknown outcome,
+`found` on a record without an abstract, `failed`, `none-asked`, and
+`no-doi` (since #373: no DOI and no lookup by title was made; the
+remedy command makes it for named papers).
 Own predicate `records_without_completed_lookup` (paper count, ids in
 order, one per paper id, any copy's completed lookup or abstract is
 enough), wider than the warning line's "no record of a lookup"
 (`abstract_gap`, first decision per paper, categories unchanged): it
-adds "a lookup failed" and the DOI part of "not asked". One call per
+adds "a lookup failed" and all of "not asked" but the papers a lookup
+by title settled. One call per
 command after the other refusals, before the quote check:
 `refuse_verdicts_without_completed_lookup(console, decisions, session,
 kind, without_abstract)`. Output on stdout like the other refusals:
