@@ -545,3 +545,52 @@ on every provider", plus the cells that cannot tell
 returned (scholar sessions known S)" and its JSON gets `known_studies`
 (entries + `returned_by` record ids), both only when the session has
 any (pinned outputs unchanged).
+
+## Explaining a miss (`sessions explain-miss`, #378)
+
+`scholar sessions explain-miss S (--doi D... | --known) [-p P]...
+[--max-requests N] [--dry-run] [-f table|json]` (cli.nw
+`sec:sessions-explain-miss`). Works: `--doi` (normalised; step 0 takes
+the cell states of `known_study_row` (review.nw, also used by
+`known_study_report`), so a `KNOWN_UNLINKED` cell is "not recorded:
+the session does not say which search of P returned it", never asked)
+or `--known` = rows of `known_study_report` with outcome !=
+`KNOWN_RETURNED` and a DOI (the report's own data; DOI-less ones
+counted on a notice line; no work at all -> one line saying why: no
+known studies / all returned / N without a DOI, exit 0). Records:
+`current_records`, `-p` via `expand_provider_names`; an unknown name
+exits 2 before loading ("Unknown provider: X"), a name/group with no
+current search exits 2 after ("--provider X: no current search of the
+session (it has ...)"). Plan first
+(`explain_miss_plan` -> `MissPlan`): returned (linked), merged /
+ranked -> "not explained", provider unregistered or without
+`search_finds_doi` (`work_question`; `RANKED_LIST` providers never) ->
+"cannot be asked: no restriction to one work is implemented for P",
+filters not rebuildable (`stored_search_filters`, shared with
+`sessions retry`) -> "cannot be explained". `search_in` (`--in`) is part
+of the query: kept in EVERY question (`MissPlan.query_filters`); only
+the restricting filters (year, OA, venue, citations, type:
+`MissPlan.restricting`, their flags) are left out by steps 3-4 and
+named. Most requests (`most_requests`) = 1 per provider + per record 1
++ (restricting) + `removable_groups` x (2 if restricting else 1);
+printed first (stderr with `-f json`); above
+`--max-requests` (100) exit 1 and nothing asked; `--dry-run` prints
+`plan_text` per record, never refused. Steps (`explain_record`,
+`WorkQuestions` keeps step 1 per provider and counts requests): 1 work
+alone (no / failed -> every record of the provider), 2 query + stored
+filters ("returned now; " + `record_then`: failed / broke off / capped
+/ unknown outcome / index changed), 3 query without the restricting
+filters (only if any), 4 `without_group(n)` without them
+(`explain_by_groups`: one group -> no request; then `filtered_too`
+asks each group found again WITH the stored filters: still missing ->
+"excluded by group n and by the filters (<flags>); group n: <label>"
+(`EXPLAIN_GROUP_AND_FILTERS`) or, for several, "; the filters (...)
+exclude it also without groups ..."; one back -> "excluded by group n:
+<label>", several -> `EXPLAIN_EACH_GROUP`, none ->
+`EXPLAIN_SEVERAL_GROUPS`, or "cannot be explained" when a group could
+not be left out alone, e.g. the first of `a NOT b`). A failed request is never "not in the index".
+Never saves the session (test: bytes equal). Exit 0 always with
+outcomes; 1 unknown session or refusal; 2 usage (both/neither of
+`--doi`/`--known`, `EXPLAIN_DOI` mismatch, format, negative limit).
+Tests: `WorkIndex` stand-in (words + year per DOI, `answers`,
+`failure`), OpenAlex on the recorded answers of providers.nw.
