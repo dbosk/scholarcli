@@ -88,7 +88,8 @@ the record merge and `supersede_merged_records`, which repoints the
 links a dropped copy gave its target like all others; providers of
 folded copies are united with `united_providers` (comma-joined, as
 per-provider `found_by` records them). `repoint_paper_ids`
-repoints snowball `source_papers`, LLM sample `paper_id`s and tier
+repoints snowball `source_papers` (and a chained round's outcome
+`source`s, #377), LLM sample `paper_id`s and tier
 sample ids through `folded` and `renamed` (see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
 target, unless `plausibly_same_work` rules it out (a namesake goes to
