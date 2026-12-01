@@ -157,6 +157,38 @@ run prints `tier_lines` and `Selected N <scope>; K to enrich.` instead
 of `Found ...`; an empty selection prints `No <scope>: nothing to
 enrich.` and exits 0 (classify exits 1 on an empty tier).
 
+Title lookup (#373, enrich.nw `sec:enrich-title-lookup`, providers.nw
+`sec:openalex-title-search`, cli.nw `sec:enrich-title-doi`):
+`enrich_paper(..., title_lookup=True)` (only `scholar enrich` passes
+it; `--no-title-lookup` turns it off; TUI and `search --enrich` never)
+looks a paper without a DOI that lacks the abstract (judged as usual)
+up in OpenAlex: `OpenAlexProvider.search_by_title(title, limit=25)`
+(`filter=title.search:`, no type filter, cached incl. empty answers,
+failure in `last_lookup_error`; docs
+https://help.openalex.org/api-entities/works/search-works read
+2026-12-01: stemmed, relevance-sorted, filter form "no longer
+recommended" but working). `match_by_title`: same
+`audit_work_key` title, surnames agree when both have one, years within
+`TITLE_LOOKUP_YEARS` = 1 when both have one, exactly one passing (by
+DOI) -> "matched"; no same title -> `title-not-found`; else
+`title-ambiguous` (namesakes, years apart, several). A match is merged
+like a DOI answer but with the paper's own title/authors and no DOI
+(the hash id must not move outside the rename path); doubtful-abstract
+chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
+/ title_doi / title_candidates`; `abstract_lookup_outcome` returns the
+two misses after `failed`, before `none-found`
+(`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
+(not asked) know them; the record adds `by: "title"`, `doi`,
+`candidates`, and `doi_held` (cli). The command gives the DOI after
+`enrich_papers`, before the Crossref check, unless a decision holds
+that id already (then `doi_held`, id kept, yellow line) or the id
+changed (preprint): the adoption step then runs `migrate_paper_id` +
+`record_rename` and prints `Found by its title: DOI ... (was hash:...)`.
+Unpaywall sees the new DOI on the next run. Tally: two indented misses
+lines and `Matched by title: N papers without a DOI matched one work in
+openalex, K with an abstract.` Stand-ins for `enrich_papers` must now
+also accept `title_lookup=` (or `**kwargs`).
+
 Lookup tally (#259, enrich.nw `sec:enrich-lookup-outcomes`, cli.nw
 `sec:enrich-lookup-tally`): `enrich_paper(..., outcome=LookupOutcome())`
 / `enrich_papers(..., outcomes=[])` (optional; TUI and `search
