@@ -219,7 +219,10 @@ loading): `--keep/--discard/--doi/--paper-id/--tag/--untag/--reason/
 bad line (discard without tag, two categories, bad verdict), an llm
 line whose category does not fit (`verdicts_without_a_fitting_category`,
 shared with `screen`), `--keep-trace` without `-c` and a line without
-confidence. After loading: unknown id exit 1, clash exit 2; in a
+confidence. After loading: unknown id exit 1, clash exit 2, an agent's
+or llm verdict on a record with no abstract and no lookup record exit
+1 unless `--without-abstract` (#374, as for every selection, see
+"Verdicts on records never looked up" in decision-checks.md); in a
 session that `uses_categories`, every line of every source, a human's
 included, is complete (`verdicts_without_a_fitting_category`, shared
 with `sessions screen`): a keep names exactly one fitting category ("no

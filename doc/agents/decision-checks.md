@@ -211,10 +211,13 @@ the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
 none-found, failed, no-doi, none-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
-Set only by `scholar enrich` per chunk, when `abstract` is in
+Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
-have an outcome (`abstract_lookup_record`); one time per chunk; latest
-attempt only. Saved only when set, loaded None from old files (non-dict
+have an outcome, and by `llm classify` (also `--second-screen`) for the
+papers it looked up before the prompt (not with `--no-enrich`; #374):
+both through `enrich.keep_abstract_lookups(decisions, outcomes,
+lacked=, judged=)` over `abstract_lookup_record`; one time per call;
+latest attempt only. Saved only when set, loaded None from old files (non-dict
 → None), copied on append, concurrent merge keeps the later `at`
 (`later_abstract_lookup`), a fold keeps the DOI copy's; NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(
@@ -246,3 +249,41 @@ shell-quoted). `sessions show`: `decided_without_abstract_sentence`
 line (also the report's sentence, after the hand-abstract count), JSON
 `abstract_lookup` per decision and top-level
 `decided_without_abstract` (both only when present).
+**Verdicts on records without a completed lookup (#374, cli.nw
+`sec:verdicts-need-a-lookup`).** `sessions decide --source agent|llm`
+(ids, `--reasons-file`, `--verdicts-file`, with or without `--sheet`)
+and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
+unsaved, also on `--dry-run`, when a selected paper has no abstract
+(`has_abstract`) and no completed lookup: no copy of it holds a
+lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
+(cli.nw, = none-found, title-not-found, title-ambiguous, one or more
+names per line; the one place to sort new outcomes; an outcome not
+listed counts as not settled). Refused: no record, unknown outcome,
+`found` on a record without an abstract, `failed`, `none-asked`, and
+`no-doi` (since #373: no DOI and no lookup by title was made; the
+remedy command makes it for named papers).
+Own predicate `records_without_completed_lookup` (paper count, ids in
+order, one per paper id, any copy's completed lookup or abstract is
+enough), wider than the warning line's "no record of a lookup"
+(`abstract_gap`, first decision per paper, categories unchanged): it
+adds "a lookup failed" and all of "not asked" but the papers a lookup
+by title settled. One call per
+command after the other refusals, before the quote check:
+`refuse_verdicts_without_completed_lookup(console, decisions, session,
+kind, without_abstract)`. Output on stdout like the other refusals:
+"K of the N records given a verdict have no abstract and no completed
+lookup: ids" (first `NO_COMPLETED_LOOKUP_SHOWN` = 10, then "…and k
+more"), a line naming `--without-abstract`, then the remedy alone on a
+line, with every id: `enrich_lookup_command(session_argument(session),
+ids)` → `scholar enrich S --fields abstract --paper-id ID1 --paper-id
+ID2 ...` (one `--paper-id` per paper, shlex-joined; #373's form, the one
+place to change if it changes),
+"No changes saved.". A doubtful abstract is an abstract (accepted,
+warned by the line). `--without-abstract` (both commands,
+`WITHOUT_ABSTRACT_HELP`) accepts them; the warning line then counts
+them in its categories. A human (decide `--source human`, screen `--as
+human`) is never checked; the option then prints a yellow note (as
+`--keep-trace`), exit 0. `llm classify` looks abstracts up itself and
+keeps the lookup record (above), so a second screener's `sessions
+screen --as agent` on a record it found nothing for is accepted. Tests:
+`TestVerdictsNeedALookup`.
