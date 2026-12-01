@@ -400,3 +400,39 @@ that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, fo
 earlier. A DOI-less paper's hash id derives from the cleaned title, so a
 record with markup ingested before this change gets a new id when it is
 searched again.
+
+## Query Structure and `scholar lint` (#379)
+
+`query.nw` (`scholar.query`, no network, imports `scholar.providers`
+only for `SCOPUS_FIELD_CODES`) reads a query as stored. **The rows of
+`scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
+(`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
+text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
+format string filled from `proximity`/`spellings`). `syntax` renders
+them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
+`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+change, so a correction to a row is a deliberate change to both
+`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`,
+Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
+proximity names taken from the table, `NEAR/5` read as `NEAR`), a
+recursive-descent parser, then one wrapper (field + parens or plain
+parens) looked into and the top-level groups. Decisions: adjacent
+words/phrases are ONE alternative (implicit AND is documented only for
+S2 bulk and DBLP); lower-case operators are words; unreadable (reason,
+never guessed): unbalanced quotes/parens, unknown syntax (S2's `|`,
+leading `+`/`-`, trailing `~N`, brackets, `=<>` in a word), operators
+that meet at one level other than all-AND, all-OR, ANDs + one final
+NOT, or one proximity; a parenthesis adjacent to a term; a leading or
+trailing operator. `without_group(n)` (1-based) cuts the original text
+(operator before the group; for group 1 the one after), wrapper kept;
+ValueError for one group, group 1 before a negated group 2, unreadable.
+A group's alternatives are an OR level's operands, else its content
+inside parens/field, so they match when the group is left alone as a
+wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
+`unreadable`, `groups`, `one-alternative`, `hyphenated`, `not-listed`,
+`phrase-and-proximity`, `not-in-syntax`). `scholar lint "Q" [-p P]...
+[-f table|json]` / `scholar lint -n SESSION` (current records only,
+each query with its providers); default providers =
+`get_default_providers()`; exit 0 with findings, 1 if a query is
+unreadable or the session is missing, 2 on usage. Not run in `search`.
