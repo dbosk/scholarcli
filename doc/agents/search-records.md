@@ -443,24 +443,38 @@ merge unites, an append copies, both folds (`reconcile_copies`,
 homonym append). Not in
 `decision_state`. Only printing knows kinds: `origin_description`
 (`ORIGIN_DESCRIPTIONS[kind]`, else generic "found outside the searches,
-as KIND (DATE): field: value; ..."); #377 adds `chain` there.
+as KIND (DATE): field: value; ..."); #377 adds `chain` there. An entry
+that stores a paper id (#377's source) stores it as of then: printing
+must resolve it through renames and folds.
 `add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
 work `find_session_work` finds (`matching_entries` over
 `session_match_index`, DOI match preferred; an authorless paper also by
 title alone, guarded by `plausibly_same_work`) only gets the entry;
-else a new pending decision with provider `hand` (a later search unites
-its provider: `hand, openalex`). Snowball's representation (provider
+else, if a record has the same `Paper.id` (a DOI-less namesake that
+`plausibly_same_work` keeps apart, e.g. same title and first author,
+years apart), `SameIdWorkError(held)`: one decision per paper id, so
+nothing changes and `sessions add` exits 1 naming the held record (id,
+title, year) and asking for `--doi` or a distinguishing title; else a
+new pending decision with provider `hand` (a later search unites its
+provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
+`snowball`}, `names_a_search(provider)`. Snowball's representation (provider
 `snowball`, tags) is unchanged. `scholar sessions add S (--doi D |
 --title T [--author A]... [--year Y] [--venue V] [--url U])
---found-via TEXT [--by NAME]`: usage errors exit 2 before loading; with
+--found-via TEXT [--by NAME]`: usage errors exit 2 before loading
+(`--doi` must match `pdf.DOI_PATTERN` after `Paper._normalize_doi`;
+`--by` only as given, never a login, as in relabel/decide); with
 `--doi` the session is asked first (held: no lookup), else
 `_work_by_doi` = `enrich_paper` without `pdf_url` (no Unpaywall, no
 preprint adoption), given values fill gaps; no title found = failed:
 exit 1, or with `--title` the given values are stored and a yellow line
-says so. No pre-run copy (adding is not destructive; `.bak` as usual).
+says so. An answer under another DOI is refused by `merge_with` inside
+`enrich_paper`, so it counts as failed (stand-in provider test). No
+pre-run copy (adding is not destructive; `.bak` as usual).
 `prov found-via` appends one record per origin after the search
 records (`link` "origin", `origin` in JSON), printed under `Not
-reproducible:`; it replaces the "did not record which search" record.
+reproducible:`; the "did not record which search" record (with its
+candidate commands) still comes first when the provider names a search
+(`names_a_search`), and is left out only for `hand`/`snowball` alone.
 `bibtex+prov` (writes only the search just run) and `prov export`
 (writes stored note blocks) carry no not-reproducible lines at all, so
 nothing changed there. `sessions show`: "Added by hand: N" (papers)

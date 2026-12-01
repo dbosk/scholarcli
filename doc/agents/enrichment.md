@@ -179,7 +179,9 @@ paced at 1 request / 3 s without a key, so
 minus "pdf_url", outcome=...)` (cli.nw `_work_by_doi`): the same
 provider order, but no Unpaywall and no preprint fallback, which could
 replace the work by a preprint under another DOI. No title afterwards =
-failed (reason from `outcome.failed`, else the providers asked). Tested
+failed (reason from `outcome.failed`, else the providers asked); an
+answer under another DOI never merges (`merge_with` raises, the loop
+skips it), so it fails too. Tested
 on a recorded OpenAlex work served by `request_targets`
 (`RECORDED_OPENALEX_WORK`, the other lookup hosts answer 404).
 

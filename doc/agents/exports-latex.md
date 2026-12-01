@@ -637,5 +637,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   when a row carries the code). The code `hand` (`HAND_PROVIDER`, a
   record's provider when only a hand entry put it in) shows in the
   Database column but is left out of "Databases searched". The
-  snowball provider is still named there as a database (unchanged).
+  snowball provider is still named there as a database (unchanged, on
+  purpose: no other caption sentence explains the code, and the audit
+  table is a fragment read without the report).
+  `returned_by_a_search` and `audit_hand_sentence` use
+  `NON_SEARCH_PROVIDERS`; `audit_databases_sentence` drops `hand` only.
 - The TUI's `prompt_for_report` keeps the standalone default.
