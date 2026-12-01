@@ -261,6 +261,44 @@ OpenAlex and IEEE (`apikey` in the URL) error logs use it. The OpenAlex
 as pyalex does); `/rate-limit` keeps the `api_key` parameter (the only
 form documented for it).
 
+## Citation answers (`chain_answer`, #377)
+
+providers.nw `sec:chain-answers`, `sec:openalex-chain`.
+`fetch_citations`/`fetch_references` (TUI, enrich) keep their habits:
+limit 100, failures logged as [], providers merged; they now include
+OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
+wos only with the Expanded key). `chain_answer(provider, doi,
+direction)` asks one provider with `limit=None` and returns
+`ChainAnswer(papers, error, total)`; `.label()` = `hits_label`.
+Providers report via the tolerant `last_related_error` /
+`last_related_total` (cleared by `chain_answer` before the call;
+`NotImplementedError` and escaped exceptions = failed). `chain_answer`
+sets `provider.related_fresh` for the call: S2 and WoS then do not READ
+their cached related answers (they still write them; `fetch_*`, i.e.
+TUI and enrich, read as before). The command calls `start_chain_run`
+first (OpenAlex `forget_chain_sources`). Every paging loop stops as
+incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
+`CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
+`limit=None` pages to a short page; a 404 reads as
+`S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
+[] = 0). WoS: still one page (`WOS_RELATED_PAGE` 100, paging untried and
+no live request allowed): a full page is `WOS_PAGE_FILLED` (incomplete,
+also from the cache), no UID = `WOS_NO_RECORD_FOR_DOI`. OpenAlex: source
+by DOI (memo per provider instance, not persisted), citing works by
+`filter=cites:W...` (cursor with a key; page numbers without one: a
+keyless cursor's 2nd page answers 401 "API key required for cursor
+paging", recorded 2026-12-01, page= reaches 10,000), stops at
+`meta.count`; pages that end before it = incomplete "the provider's
+pages ended at k of n"; references = `referenced_works` resolved in
+batches of `OPENALEX_CHAIN_ID_BATCH` (50) via `Works()[ids]`, fewer
+works than ids = incomplete "k of n referenced works could not be
+resolved"; a refused page/batch (`OPENALEX_CHAIN_REFUSALS`, incl. pyalex
+`QueryError`) = incomplete; 404 = `OPENALEX_CHAIN_NOT_FOUND`. Answers
+are not cached. Tests replay the recording (`TestOpenAlexChain`, with
+`openalex_strict_replay`, which fails a request past its replies; the
+S2 paging tests use `strict_replies`); parts are assembled from it
+(numbered-page `meta`, other counts; page 2's work), said in the prose.
+
 ## Provider Health Checks
 
 Because search errors degrade silently, `scholar providers check` probes each

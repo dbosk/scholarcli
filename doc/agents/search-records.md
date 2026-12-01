@@ -443,9 +443,9 @@ merge unites, an append copies, both folds (`reconcile_copies`,
 homonym append). Not in
 `decision_state`. Only printing knows kinds: `origin_description`
 (`ORIGIN_DESCRIPTIONS[kind]`, else generic "found outside the searches,
-as KIND (DATE): field: value; ..."); #377 adds `chain` there. An entry
-that stores a paper id (#377's source) stores it as of then: printing
-must resolve it through renames and folds.
+as KIND (DATE): field: value; ..."; the tests' unknown kind is
+`poster`). `chain` (`ORIGIN_CHAIN`, `chain_origin`, #377) stores its
+source id as of then: printing resolves it (`current_paper_id`).
 `add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
 work `find_session_work` finds (`matching_entries` over
 `session_match_index`, DOI match preferred; an authorless paper also by
@@ -479,6 +479,79 @@ candidate commands) still comes first when the provider names a search
 (writes stored note blocks) carry no not-reproducible lines at all, so
 nothing changed there. `sessions show`: "Added by hand: N" (papers)
 only when N > 0; JSON per decision `origins` when non-empty.
+
+**Following citations (`sessions chain`, #377, cli.nw
+`sec:sessions-chain`, review.nw `sec:session-chain`, providers:
+`providers.md` "Citation answers").** `scholar sessions chain S
+--direction citations|references|both [--from kept | --paper-id ID...
+| --doi D...] [-p s2|openalex|wos]... [--min-sources N] [--dry-run]`.
+Sources: kept records (default) or named as `sessions decide` names
+them (missing name: exit 1, nothing asked); without a DOI counted and
+named "Not chained"; one per DOI; none with a DOI: exit 1. Usage errors
+(exit 2 before loading): bad direction, `--from` not `kept`, `--from`
+with names, `--min-sources` < 1, a `-p` that cannot follow citations
+or is unavailable. Each source x provider x direction: `chain_answer`,
+printed as it arrives (`hits_label` words). Every answer failed: exit 1,
+file untouched. Else `chained_works` (each returned paper with the one
+`origins` entry of its answer: `{"kind": "chain", "direction",
+"source", "provider", "at"}`; no merging there) ->
+`add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
+one path (TUI calls it without them). It first makes the returned
+forms one (`returned_works`: pairs of forms by `WorkMatcher`, joined by
+`joined_forms` in two steps, so never two works through a copy: forms
+with a DOI among themselves and DOI-less copies among themselves, then
+each copy group joins the ONE work it fits (a returned version group,
+or a held record with a DOI, the session's matcher passed in; two held
+records one work unless `different_dois`, factored out of
+`plausibly_same_work` in scholar.nw); a copy group fitting two works ->
+`ReturnedWork.fits_two`, set apart before any held lookup; the result
+is independent of arrival order; paper =
+`merged_form`, DOI wins, else `metadata_score`; `merge_with` for equal
+ids, `merge_version_of` otherwise; entries unioned), so every count is
+of merged works. `WorkMatcher` = `session_match_index` entries
+(`add_to_match_index`) narrowed: same work only by DOI, version link,
+or title+first author with authors on BOTH sides; the index's `title`
+entries and, for an authorless work, any plausible same-title record
+are "title alone". `find_session_work` is unchanged for `add_found_work`
+and `sessions add`. Per work: held (any form, DOI preferred) ->
+entries via `add_origin_once` (no second entry of same kind,
+direction, source under `current_paper_id`, provider; first `at`
+stays), status untouched (also below the rule); title alone with a
+held record or another returned work, or `fits_two` -> `title_only`
+(the name of the first reason, kept for saved rounds; it counts works
+that could not be told from another record with certainty) (+ titles in
+`title_only_titles`), neither annotated nor added; same id but another
+work -> `same_id`; new with fewer distinct sources than `min_sources`
+-> `left_out` (no record); else pending, provider `snowball`, put into
+the matcher at once, tags from the origins' directions
+(`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
+provider, direction, hits, error?, total?; `chain_outcome`,
+`chain_outcome_label`), `works_returned` (None = TUI round,
+`.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
+`title_only_titles`, `min_sources`, `by_source_count` {"1","2","3+"}
+(`works_returned` = held + added + left_out + same_id + title_only);
+the command prints "N works could not be told from another record with
+certainty (the same title without authors, or one copy without a DOI
+that fits two works) and were left as they are:" and the titles; saved
+only for a chained round
+(`round_chain_fields`/`chain_fields_from`), so old rounds stay
+byte-identical; direction may be `both`. `repoint_paper_ids` repoints
+outcome sources too. `prov found-via`: a chain entry is `link`
+"chain" with `command` `scholar sessions chain S --direction D
+--paper-id SRC -p P` (`_chain_command`, SRC through `current_paper_id`,
+no `--min-sources`), printed under `FOUND-VIA:` after the searches,
+each command once (`chain_commands_given`).
+Report and both synthesis tables: `snowball_direction_label` ("Both")
+and `snowball_shortfalls` (a sentence per round with failed or
+incomplete answers). The TUI keys a/A (one paper; on the list screen
+every kept paper with a DOI) still call `fetch_*` (limit 100, providers
+merged, no entries, no outcomes), but these now ask OpenAlex too, after
+S2: per paper and direction one DOI lookup (memo for the provider's
+life, shared by both directions) plus 1 page of citing works (a 2nd
+only if the 1st is short of limit and total) or up to 2 batches of 50
+reference ids; and their works go through `add_papers_from_snowball`'s
+narrow rule (forms made one, title-alone matches left out,
+`title_only` not stored on TUI rounds).
 
 ## Known studies (`sessions known`, #375)
 

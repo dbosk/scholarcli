@@ -989,11 +989,9 @@ def get_snowball_providers() -> list[SearchProvider]:
     Returns:
         List of providers with citation support.
     """
-    # Priority order for DOI-based snowballing
-    priority = ["s2", "openalex", "wos"]
     result = []
 
-    for name in priority:
+    for name in SNOWBALL_PROVIDER_NAMES:
         provider = PROVIDERS.get(name)
         if provider is None:
             continue
@@ -1128,6 +1126,249 @@ def fetch_citations(doi: str, limit: int = 100) -> list[Paper]:
     result = list(all_papers.values()) + papers_without_doi
     logger.info(f"Total unique citations: {len(result)}")
     return result
+<<constants>>=
+SNOWBALL_PROVIDER_NAMES = ("s2", "openalex", "wos")  # in priority order
+@
+
+\subsection{Following citations to the end}
+\label{sec:chain-answers}
+
+[[fetch_citations]] and [[fetch_references]] serve the review TUI and
+enrichment, and three of their habits make them unfit for a record of
+how a session grew (\url{https://github.com/dbosk/scholarcli/issues/377}):
+they stop at 100 works per provider and paper without a mark, a
+provider's failure is logged and then reads as no works at all, and
+they merge the providers' answers, so that no work can say which
+provider returned it.
+They keep those habits, since their callers expect them; the command
+that follows citations into a session ([[sessions chain]],
+\cref{sec:sessions-chain} in the CLI chapter) asks through
+[[chain_answer]] instead: one provider, one paper, one direction, with
+no limit, and an answer that keeps the outcome the way a search keeps
+it.
+[[ChainAnswer]] holds the works that arrived, the reason when not all
+did, and the number the provider reported, so that [[hits_label]]
+(\cref{sec:search-result-error} in the core module) words it as a
+search's count is worded: \enquote{12}, \enquote{100 of 340,
+incomplete (...)} or \enquote{failed (...)}, never a failure as 0.
+
+[[fetch_citations]] and [[fetch_references]] do ask one provider more
+than they did: OpenAlex, which now has citation methods
+(\cref{sec:openalex-chain}), so
+the review TUI's keys [[a]] and [[A]] (references and citing works of
+one paper, or of every kept paper with a DOI in the list) and
+enrichment now ask it after Semantic Scholar.
+With their limit of 100 that costs, per paper and direction, one
+lookup of the paper by its DOI, made once per paper while the provider
+lives and shared by the two directions, and then, for the citing
+works, one page of up to 100, a second only when the first brings
+fewer than both the limit and the total, and, for the references, one
+request per 50 of the first 100 ids, at most two; each request waits
+for OpenAlex's limiter as a search does (\cref{sec:openalex-refusal}).
+The works the TUI gets are added to the session by the rule that
+[[sessions chain]] uses: the forms of one work made one, and a work
+that shares only its title with a record left out
+([[add_papers_from_snowball]], \cref{sec:snowballing} in the review
+module).
+
+The providers report through two attributes beside their lists, read
+as tolerantly as [[last_error]] and [[last_total]]
+(\cref{sec:provider-protocol}): [[last_related_error]], [[None]] after
+a complete answer and the reason otherwise, and [[last_related_total]],
+the number the provider reported.
+[[chain_answer]] clears both before the call, so a provider that does
+not know them reads as having answered completely, as every provider
+read before, and a stale reason from the previous paper cannot stick
+to the next.
+A provider that declines the direction ([[NotImplementedError]]) and
+an exception that escapes the method are failures too, with their
+reasons.
+An answer that has fewer works than the total the provider reported,
+without an error, is incomplete as well: the provider says so where it
+builds the answer, with the reason it knows (an id it could not
+resolve, pages that ended early), so that the command's line, the
+stored round and the report all say it (\cref{sec:openalex-chain}).
+
+What a round records is said to have been asked on the day of the
+round, so [[chain_answer]] does not read a provider's cached citation
+answers: it sets [[related_fresh]] on the provider for the call, read
+as tolerantly as the two above, and the providers that cache such
+answers (Semantic Scholar and Web of Science) then ask the service
+and still write what they get to the cache.
+[[fetch_citations]] and [[fetch_references]], and so the review TUI and
+enrichment, do not set it and read the cache as before; they may get
+an answer the command wrote, which is no older than any other.
+OpenAlex keeps the work it looked up a source paper's DOI for, so that
+the two directions of one paper cost one lookup, for as long as the
+provider lives; the command starts every run with
+[[start_chain_run]], which forgets those, so that a second run in the
+same process asks again.
+
+Every paging loop behind these answers stops, as incomplete with a
+reason, when a page brings no work it has not already brought
+([[CHAIN_REPEATED_PAGE]]): a provider that sends one page again would
+otherwise be followed for ever, since its total, if any, is never
+reached.  And it stops at [[CHAIN_PAGE_CAP]] pages
+([[chain_page_cap_reason]]), a bound on a provider whose pages neither
+repeat nor end.  OpenAlex without a key reaches 10\,000 works by
+page number, its recorded answer says (\cref{sec:openalex-chain}),
+which is 50 of its pages of 200; the cap is twenty times that, and at
+the pages of Semantic Scholar, 100 works each, it is 100\,000
+works.  An answer that reaches it says so, so the cap can cut an
+answer but never without a word.
+
+<<provider registry>>=
+CHAIN_DIRECTIONS = ("citations", "references")
+CHAIN_PAGE_CAP = 1000   # pages per answer; see the prose for its size
+CHAIN_REPEATED_PAGE = "the provider repeated a page"
+
+
+def chain_page_cap_reason() -> str:
+    """The reason of an answer cut at `CHAIN_PAGE_CAP` pages."""
+    return f"stopped after {CHAIN_PAGE_CAP} pages, the most asked for"
+
+
+def start_chain_run(providers: list) -> None:
+    """Make `providers` forget what an earlier chain run left them
+    (OpenAlex's looked-up source works), so that this run asks again."""
+    for provider in providers:
+        forget = getattr(provider, "forget_chain_sources", None)
+        if forget is not None:
+            forget()
+
+
+@dataclasses.dataclass
+class ChainAnswer:
+    """What one provider answered for one paper in one direction.
+
+    `papers` holds the works that arrived; `error` is None when the
+    answer is complete, else the reason (failed when no work arrived,
+    incomplete when some did); `total` is the number the provider
+    reported, if it reported one.
+    """
+
+    papers: list[Paper]
+    error: str | None = None
+    total: int | None = None
+
+    @property
+    def failed(self) -> bool:
+        """Whether no work arrived because the request failed."""
+        return self.error is not None and not self.papers
+
+    def label(self) -> str:
+        """The outcome in the words of a search's hit count."""
+        return hits_label(len(self.papers), self.error, total=self.total)
+
+
+def chain_answer(
+    provider: SearchProvider, doi: str, direction: str
+) -> ChainAnswer:
+    """Ask `provider` for every work citing (`direction` "citations")
+    or cited by ("references") the work with `doi`, with no limit."""
+    provider.last_related_error = None
+    provider.last_related_total = None
+    method = (
+        provider.get_paper_citations if direction == "citations"
+        else provider.get_paper_references
+    )
+    provider.related_fresh = True
+    try:
+        papers = method(doi, None)
+    except NotImplementedError as declined:
+        return ChainAnswer([], f"not supported: {declined}")
+    except Exception as failure:
+        logger.warning(
+            "%s: %s failed: %s", provider.name, direction,
+            network.redact_secrets(failure),
+        )
+        return ChainAnswer([], lookup_failure_reason(failure))
+    finally:
+        provider.related_fresh = False
+    return ChainAnswer(
+        list(papers),
+        getattr(provider, "last_related_error", None),
+        getattr(provider, "last_related_total", None),
+    )
+<<imports>>=
+from scholar.scholar import hits_label
+@
+
+The limit [[None]] is the provider's to honour: Semantic Scholar pages
+to the end, OpenAlex follows its cursor to the end and resolves every
+referenced work, and Web of Science, whose methods read one page of at
+most 100, says that its answer is incomplete when it fills that page
+(their sections below).
+Let's verify the outcomes on stand-in providers, since what is tested
+here is the wording and the clearing, not a service: a complete
+answer, a reason left by an earlier paper that must not stick, a
+declined direction, an exception, and a cut answer with its total.
+
+<<test functions>>=
+class StandInChainProvider:
+  """A provider whose citation methods return what the test gives."""
+
+  name = "stand-in"
+
+  def __init__(self, papers=(), error=None, total=None, raises=None):
+    self.papers, self.error, self.total = list(papers), error, total
+    self.raises = raises
+    self.asked = []
+
+  def _answer(self, doi, limit, direction):
+    self.asked.append((doi, limit, direction))
+    if self.raises is not None:
+      raise self.raises
+    if self.error is not None:
+      self.last_related_error = self.error
+    if self.total is not None:
+      self.last_related_total = self.total
+    return self.papers
+
+  def get_paper_citations(self, doi, limit=100):
+    return self._answer(doi, limit, "citations")
+
+  def get_paper_references(self, doi, limit=100):
+    return self._answer(doi, limit, "references")
+
+
+class TestChainAnswer:
+  """`chain_answer` keeps a failure apart from an empty answer."""
+
+  WORK = Paper(title="A citing work", authors=["A. Author"], year=2024)
+
+  def test_a_complete_answer_asks_without_a_limit(self):
+    provider = StandInChainProvider([self.WORK])
+    answer = chain_answer(provider, "10.5555/seed", "citations")
+    assert provider.asked == [("10.5555/seed", None, "citations")]
+    assert (answer.papers, answer.error, answer.label()) == (
+      [self.WORK], None, "1")
+    assert not answer.failed
+
+  def test_a_reason_left_by_an_earlier_paper_is_cleared(self):
+    provider = StandInChainProvider()
+    provider.last_related_error = "HTTP 503"
+    answer = chain_answer(provider, "10.5555/seed", "references")
+    assert answer.error is None and answer.label() == "0"
+    assert provider.asked[0][2] == "references"
+
+  def test_a_declined_direction_and_an_exception_fail(self):
+    declined = chain_answer(
+      StandInChainProvider(raises=NotImplementedError("no API")),
+      "10.5555/seed", "citations")
+    assert declined.failed
+    assert declined.label() == "failed (not supported: no API)"
+    broken = chain_answer(
+      StandInChainProvider(raises=ValueError("bad body")),
+      "10.5555/seed", "citations")
+    assert broken.failed and broken.label() == "failed (bad body)"
+
+  def test_a_cut_answer_is_incomplete_with_its_total(self):
+    provider = StandInChainProvider([self.WORK], error="HTTP 503",
+                                    total=340)
+    answer = chain_answer(provider, "10.5555/seed", "citations")
+    assert not answer.failed
+    assert answer.label() == "1 of 340, incomplete (HTTP 503)"
 @
 
 \subsection{Testing the registry}
@@ -4533,18 +4774,51 @@ which is a definite answer, like a search with zero hits.
 The partial list is still returned, as the search returns its partial
 results.
 
+A command that follows citations into a session (\cref{sec:chain-answers})
+needs more than the list: whether it is whole, and, when it is not,
+why.  So the fetch also says so in [[last_related_error]], [[None]]
+for a complete answer and the reason on every path that does not cache:
+the status of a 429 or a rejected key, the limiter's reason, or the
+reason of an HTTP or parse error ([[lookup_failure_reason]]).
+A [[limit]] of [[None]] asks for every work, page after page, until a
+page comes back short.  Should Semantic Scholar refuse a later page,
+for whatever limit of its own, the refusal reaches the loop as an HTTP
+error, so the answer then reads as incomplete with the works fetched so
+far, never as a silent cut.
+
+The loop also stops when a page brings no paper it has not brought
+before ([[CHAIN_REPEATED_PAGE]]) and after [[CHAIN_PAGE_CAP]] pages
+(\cref{sec:chain-answers}), each as an incomplete answer that is not
+cached; a paper is known by its [[paperId]], or by its title when
+Semantic Scholar has no id for it, as for a reference it could not
+match.
+
+The 404 is the one answer that is neither: it is definite, but
+\enquote{0 citations} would say that the paper is uncited, when
+Semantic Scholar only does not know it.
+So the fetch reads it as the reason [[S2_RELATED_NOT_FOUND]], which the
+command shows as a failure: the provider could not follow this paper.
+It is not cached: Semantic Scholar may add the paper later, and the
+cache has no expiry, so a cached \enquote{not known} would hide the
+paper's citations from every later run.
+A list cached by an earlier version for a 404 is empty and still reads
+as 0, but only where the cache is read: a command that follows
+citations does not read it (\cref{sec:chain-answers}).
+
+<<constants>>=
+S2_RELATED_NOT_FOUND = "paper not found in Semantic Scholar (HTTP 404)"
 <<semantic scholar get citations and references>>=
 def get_paper_citations(
     self,
     paper_id: str,
-    limit: int = 100,
+    limit: int | None = 100,
 ) -> list[Paper]:
     """
     Get papers that cite the given paper.
 
     Args:
         paper_id: DOI or Semantic Scholar paper ID.
-        limit: Maximum number of citing papers to return.
+        limit: Maximum number of citing papers to return; None for all.
 
     Returns:
         List of Paper objects that cite this paper.
@@ -4554,14 +4828,15 @@ def get_paper_citations(
 def get_paper_references(
     self,
     paper_id: str,
-    limit: int = 100,
+    limit: int | None = 100,
 ) -> list[Paper]:
     """
     Get papers referenced by the given paper.
 
     Args:
         paper_id: DOI or Semantic Scholar paper ID.
-        limit: Maximum number of referenced papers to return.
+        limit: Maximum number of referenced papers to return; None for
+            all.
 
     Returns:
         List of Paper objects referenced by this paper.
@@ -4572,7 +4847,7 @@ def _get_related_papers(
     self,
     paper_id: str,
     relation: str,
-    limit: int,
+    limit: int | None,
 ) -> list[Paper]:
     """
     Fetch related papers (citations or references) for a given paper.
@@ -4580,11 +4855,12 @@ def _get_related_papers(
     Args:
         paper_id: DOI or Semantic Scholar paper ID.
         relation: Either "citations" or "references".
-        limit: Maximum number of papers to return.
+        limit: Maximum number of papers to return; None for all.
 
     Returns:
         List of related Paper objects.
     """
+    self.last_related_error = None
     if not paper_id:
         return []
 
@@ -4594,36 +4870,51 @@ def _get_related_papers(
 
     # Check cache first
     cache_key = (relation, paper_id, limit)
-    if cache_key in self._cache:
+    fresh = getattr(self, "related_fresh", False)
+    if cache_key in self._cache and not fresh:
         logger.info(f"s2: Cache hit for {relation} of {paper_id}")
-        return self._cache[cache_key]
-
-    logger.info(f"s2: Cache miss for {relation} of {paper_id}, fetching from API")
-
-    papers, cacheable = self._fetch_related_pages(paper_id, relation, limit)
+        papers = self._cache[cache_key]
+    else:
+        logger.info(
+            f"s2: Cache miss for {relation} of {paper_id}, fetching from API"
+        )
+        papers, cacheable = self._fetch_related_pages(
+            paper_id, relation, limit
+        )
+        if cacheable and papers is not None:
+            self._cache[cache_key] = papers
+    if papers is None:
+        self.last_related_error = S2_RELATED_NOT_FOUND
+        return []
     logger.info("s2: Found %d %s for %s", len(papers), relation, paper_id)
-    if cacheable:
-        self._cache[cache_key] = papers
     return papers
 
 def _fetch_related_pages(
     self,
     paper_id: str,
     relation: str,
-    limit: int,
-) -> tuple[list[Paper], bool]:
+    limit: int | None,
+) -> tuple[list[Paper] | None, bool]:
     """Page through citations or references, returning
     ``(papers, cacheable)``.
 
-    ``cacheable`` is False when a rate limit, a rejected key, or an HTTP
-    or parse error cut the fetch short.
+    ``papers`` is None when Semantic Scholar does not know the paper (a
+    404 on the first page). ``cacheable`` is False when a rate limit, a
+    rejected key, or an HTTP or parse error cut the fetch short; the
+    reason is then in ``last_related_error``.
     """
     all_papers: list[Paper] = []
     offset = 0
-    page_size = min(limit, 100)
+    page_size = 100 if limit is None else min(limit, 100)
+    seen: set[str] = set()
+    pages = 0
 
     try:
-        while len(all_papers) < limit:
+        while limit is None or len(all_papers) < limit:
+            if pages == CHAIN_PAGE_CAP:
+                self.last_related_error = chain_page_cap_reason()
+                return all_papers, False
+            pages += 1
             url = s2_paper_url(paper_id, relation)
             response = self._request(
                 url,
@@ -4636,17 +4927,21 @@ def _fetch_related_pages(
 
             if response.status_code == 404:
                 logger.warning("s2: Paper not found: %s", paper_id)
+                if not all_papers:
+                    return None, True
                 break
 
             if response.status_code == 429:
                 logger.warning(
                     "s2: Rate limited (429) during %s fetch", relation
                 )
+                self.last_related_error = network.http_status_reason(429)
                 return all_papers, False
 
             if response.status_code == 403:
                 # Key rejected and anonymous access also forbidden (logged
                 # by the helper). Stop with what we have.
+                self.last_related_error = network.http_status_reason(403)
                 return all_papers, False
 
             response.raise_for_status()
@@ -4659,6 +4954,7 @@ def _fetch_related_pages(
             # Extract papers from the response
             # Citations have "citingPaper", references have "citedPaper"
             paper_key = "citingPaper" if relation == "citations" else "citedPaper"
+            <<stop when an S2 page brings no new paper>>
             for item in items:
                 paper_data = item.get(paper_key)
                 if not paper_data:
@@ -4675,21 +4971,35 @@ def _fetch_related_pages(
 
             offset += page_size
 
-    except RateLimited:
+    except RateLimited as e:
         # The limiter already logged the reason once
+        self.last_related_error = lookup_failure_reason(e)
         return all_papers, False
     except requests.exceptions.HTTPError as e:
         logger.warning("s2: %s fetch error: %s", relation, e)
+        self.last_related_error = lookup_failure_reason(e)
         return all_papers, False
     except Exception as e:
         logger.warning("s2: %s fetch failed: %s", relation, e)
+        self.last_related_error = lookup_failure_reason(e)
         return all_papers, False
 
     return all_papers, True
+<<stop when an S2 page brings no new paper>>=
+page_ids = {
+    str((item.get(paper_key) or {}).get("paperId")
+        or (item.get(paper_key) or {}).get("title") or "")
+    for item in items if isinstance(item, dict)
+} - {""}
+if page_ids and not page_ids - seen:
+    self.last_related_error = CHAIN_REPEATED_PAGE
+    return all_papers, False
+seen |= page_ids
 @
 
 Let's verify that a failed fetch leaves nothing in the cache, so the next
-call asks again, while a complete answer and a 404 are cached.
+call asks again, while a complete answer is cached; so is no 404, since
+Semantic Scholar may learn the paper later.
 Each case makes two calls with the same arguments and counts the
 requests that reach the session; a 429 or a 500 is retried
 (\cref{sec:s2-retrying}), so each such call makes [[MAX_RETRIES]]${}+1$
@@ -4717,7 +5027,7 @@ RELATED_PAGE = {"data": [{"citingPaper": {"title": "Citing paper"}}]}
     (related_response(429), False),
     (related_response(500), False),
     (related_response(200, {"data": "not a list"}), False),
-    (related_response(404), True),
+    (related_response(404), False),
     (related_response(200, RELATED_PAGE), True),
 ], ids=["429", "http-error", "malformed", "not-found", "complete"])
 def test_s2_related_papers_cache_only_complete_answers(first, cached):
@@ -4732,6 +5042,126 @@ def test_s2_related_papers_cache_only_complete_answers(first, cached):
                 if first.status_code in provider.RETRY_STATUSES else 1)
     assert get.call_count == attempts * (1 if cached else 2)
     assert (("citations", "DOI:10.1/related", 5) in provider._cache) == cached
+@
+
+Let's verify what a command following citations reads
+(\cref{sec:chain-answers}): without a limit the fetch pages until a
+short page, a failure leaves its reason beside the works that arrived,
+and an unknown paper reads as not found, never as 0, and is not cached.
+
+<<test functions>>=
+class TestS2ChainOutcome:
+  """Semantic Scholar's citation fetch says whether it is whole."""
+
+  def _page(self, count, start=0):
+    return related_response(200, {"data": [
+      {"citingPaper": {"title": f"Citing {start + i}"}}
+      for i in range(count)
+    ]})
+
+  def test_no_limit_pages_to_a_short_page(self):
+    provider = SemanticScholarProvider(api_key=None)
+    with patch.object(provider._session, "get", side_effect=[
+      self._page(100), self._page(1, 100),
+    ]) as get:
+      answer = chain_answer(provider, "10.1/many", "citations")
+    assert get.call_count == 2
+    assert (len(answer.papers), answer.error) == (101, None)
+
+  def test_a_failed_second_page_is_incomplete(self, monkeypatch):
+    monkeypatch.setattr(SemanticScholarProvider, "MAX_RETRIES", 0)
+    provider = SemanticScholarProvider(api_key=None)
+    with patch.object(provider._session, "get", side_effect=[
+      self._page(100), related_response(500),
+    ]):
+      answer = chain_answer(provider, "10.1/cut", "citations")
+    assert len(answer.papers) == 100 and answer.error
+    assert answer.label().startswith("100, incomplete (")
+
+  def test_an_unknown_paper_is_not_found_and_not_cached(self):
+    provider = SemanticScholarProvider(api_key=None)
+    with patch.object(provider._session, "get",
+                      return_value=related_response(404)) as get:
+      first = chain_answer(provider, "10.1/unknown", "references")
+      second = provider.get_paper_references("10.1/unknown", None)
+    assert get.call_count == 2 and second == []
+    assert first.failed and first.error == S2_RELATED_NOT_FOUND
+    assert provider.last_related_error == S2_RELATED_NOT_FOUND
+    assert not any("DOI:10.1/unknown" in key for key in provider._cache)
+@
+
+The command asks again what it records: an answer in the cache, here
+one an earlier run wrote, is not read by [[chain_answer]], which writes
+the new one; a call without it, as the TUI makes, reads what was
+written.  The pages are given once each, and a request past them fails.
+
+<<test functions>>=
+def s2_citing_page(count, start=0):
+  """A page of `count` citing works, numbered from `start`."""
+  return related_response(200, {"data": [
+    {"citingPaper": {"title": f"Citing {start + i}"}}
+    for i in range(count)
+  ]})
+
+
+def strict_replies(*responses):
+  """A `get` that answers with `responses` in turn and fails the test
+  on a request after the last."""
+  queue = list(responses)
+
+  def get(*args, **kwargs):
+    if not queue:
+      raise AssertionError("the replay has no reply left")
+    return queue.pop(0)
+
+  return get
+
+
+class TestS2ChainFresh:
+  """Semantic Scholar's answers to a command are asked, not cached."""
+
+  def test_the_command_reads_no_cached_answer(self):
+    provider = SemanticScholarProvider(api_key=None)
+    provider._cache[("citations", "DOI:10.1/cached", None)] = [
+      Paper(title="Cached long ago", authors=[])]
+    with patch.object(provider._session, "get", side_effect=strict_replies(
+      s2_citing_page(1), s2_citing_page(1, 1),
+    )):
+      first = chain_answer(provider, "10.1/cached", "citations")
+      second = chain_answer(provider, "10.1/cached", "citations")
+      read = provider.get_paper_citations("10.1/cached", None)
+    assert [p.title for p in first.papers] == ["Citing 0"]
+    assert [p.title for p in second.papers] == ["Citing 1"]
+    assert [p.title for p in read] == ["Citing 1"]
+@
+
+And the paging stops at a page that repeats the one before, and at the
+cap of pages, here lowered to two, each as incomplete with its reason.
+
+<<test functions>>=
+class TestS2ChainPaging:
+  """Semantic Scholar's paging without a limit is bounded."""
+
+  def test_a_repeated_page_stops(self):
+    provider = SemanticScholarProvider(api_key=None)
+    with patch.object(provider._session, "get", side_effect=strict_replies(
+      s2_citing_page(100), s2_citing_page(100),
+    )):
+      answer = chain_answer(provider, "10.1/loop", "citations")
+    assert (len(answer.papers), answer.error) == (100, CHAIN_REPEATED_PAGE)
+
+  def test_the_cap_of_pages_stops(self, monkeypatch):
+    import scholar.providers as providers_module
+
+    monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
+    provider = SemanticScholarProvider(api_key=None)
+    with patch.object(provider._session, "get", side_effect=strict_replies(
+      s2_citing_page(100), s2_citing_page(100, 100),
+    )):
+      answer = chain_answer(provider, "10.1/many", "citations")
+    assert len(answer.papers) == 200
+    assert answer.label() == ("200, incomplete (stopped after 2 pages, the "
+                              "most asked for)")
 @
 
 Let's verify that a DOI full of characters with a meaning in a URL
@@ -6060,6 +6490,7 @@ class OpenAlexProvider:
     <<openalex search finds a DOI>>
     <<openalex budget reporting>>
     <<openalex get paper by doi>>
+    <<openalex citations and references>>
     <<openalex preprint lookups>>
     <<convert openalex work>>
 @
@@ -8559,6 +8990,609 @@ def test_batch_matches_single_lookup(self):
       assert getattr(batched[doi], field) == getattr(single, field)
 @
 
+\subsubsection{Citing works and references}
+\label{sec:openalex-chain}
+
+OpenAlex had no citation methods, so following citations could ask only
+Semantic Scholar and, with its Expanded key, Web of Science
+(\url{https://github.com/dbosk/scholarcli/issues/377}).
+Its documentation of a work's attributes
+(\url{https://help.openalex.org/data/works/attributes/}, read
+2026-12-01) gives both directions.
+[[referenced_works]] holds the \enquote{OpenAlex IDs of the works this
+work cites}, and [[cited_by_api_url]] is \enquote{the API query for the
+works that cite this work}, [[https://api.openalex.org/works?filter=cites:]]
+followed by the work's id.
+Both start from the work's OpenAlex id, so the first request looks the
+source paper up by its DOI, as [[get_paper_by_doi]] does; the page on
+citations (\url{https://help.openalex.org/data/works/citations/}, read
+2026-12-01) warns that [[referenced_works]] holds only the references
+OpenAlex matched to its works and \enquote{can be \emph{shorter} than
+the reference list printed in its PDF}.
+That lookup is kept for the run ([[_chain_source_work]]), so following
+both directions from one paper costs one lookup, not two; it is not put
+in the persistent cache, since a work's references and its citing
+works change, and a later run should see the new ones.
+A command run starts by forgetting the lookups of earlier runs
+([[forget_chain_sources]], through [[start_chain_run]],
+\cref{sec:chain-answers}), since the provider lives as long as the
+process; the review TUI keeps them while it runs.
+For the same reason the answers themselves are not cached.
+
+The citing works are a filtered list, paged like a search, with the
+limiter asked before each page as in \cref{sec:openalex-refusal}, and
+with [[n_max=None]], since [[paginate]] otherwise stops at 10\,000
+works (its default, read in [[pyalex]] 0.21, [[pyalex/api.py]]).
+How to page depends on the key.
+Asked without one for the second page of a cursor on 2026-12-01,
+OpenAlex answered 401, \enquote{API key required for cursor paging},
+and added that \enquote{without a key, page=2, page=3 and so on reach
+the first 10,000 results} (the recorded answer is in the test below).
+So with a key we follow the cursor to the end, and without one we ask
+page after page, which reaches 10\,000 citing works; a work cited more
+often than that is answered as far as OpenAlex lets a keyless client
+go, and the refusal of the next page makes the answer incomplete, with
+OpenAlex's reason, rather than cut without a word.
+The first page's [[meta.count]] is the total OpenAlex reports, and the
+paging stops when that many works have arrived, which saves the request
+that would only find the end.
+A failed or refused page ends the paging with the works that arrived
+and the reason ([[_failure_reason]], \cref{sec:openalex-cut-short}), so
+the answer reads as incomplete, not as a smaller count.
+
+The references are a list of ids, which are turned into works the way
+[[prefetch_dois]] turns DOIs into works (\cref{sec:openalex-doi-batch}):
+many ids in one request, through [[pyalex]]'s own lookup of a list of
+ids, which builds the OR filter on [[openalex_id]] and asks for a page
+as long as the list (read in [[pyalex]] 0.21).
+The filter documentation
+(\url{https://help.openalex.org/api-entities/works/filter-works}, read
+2026-12-01) allows \enquote{up to 100 values with [[|]] in a single
+filter}; a batch of [[OPENALEX_CHAIN_ID_BATCH]] stays under it.
+The total is the length of [[referenced_works]], so an id OpenAlex does
+not resolve makes the answer incomplete, with a reason that counts such
+ids (below), and a failed batch ends the lookup as incomplete.
+
+A refused page or batch is one that raises what a refusal raises: the
+limiter's [[RateLimited]], a failed request, or [[pyalex]]'s
+[[QueryError]], which it raises in place of the HTTP error for a 400
+and for a 401 that names the API key (read in [[pyalex]] 0.21,
+[[_get_from_url]]), as the keyless cursor refusal above does.
+
+A DOI that OpenAlex does not hold is a failure,
+[[OPENALEX_CHAIN_NOT_FOUND]], not a work without citations: the
+provider could not follow the paper, and 0 would say it had.
+
+<<openalex citations and references>>=
+def get_paper_citations(
+    self, paper_id: str, limit: int | None = 100
+) -> list[Paper]:
+    """Get the works that cite the work with DOI `paper_id`.
+
+    With `limit` None every citing work is fetched. Whether the answer
+    is whole is in `last_related_error`, the total OpenAlex reports in
+    `last_related_total`.
+    """
+    self.last_related_error = None
+    self.last_related_total = None
+    work = self._chain_source_work(paper_id)
+    if work is None:
+        return []
+    return self._citing_works(openalex_short_id(work["id"]), limit)
+
+def get_paper_references(
+    self, paper_id: str, limit: int | None = 100
+) -> list[Paper]:
+    """Get the works that the work with DOI `paper_id` cites.
+
+    With `limit` None every referenced work is resolved. Whether the
+    answer is whole is in `last_related_error`; `last_related_total` is
+    the number of references OpenAlex lists.
+    """
+    self.last_related_error = None
+    self.last_related_total = None
+    work = self._chain_source_work(paper_id)
+    if work is None:
+        return []
+    ids = [
+        openalex_short_id(ref) for ref in work.get("referenced_works") or []
+    ]
+    self.last_related_total = len(ids)
+    return self._works_by_openalex_id(ids if limit is None else ids[:limit])
+<<openalex helpers>>=
+def openalex_short_id(openalex_id: str) -> str:
+    """`W123` of `https://openalex.org/W123` (or of `W123` itself)."""
+    return openalex_id.rstrip("/").rsplit("/", 1)[-1]
+<<constants>>=
+OPENALEX_CHAIN_ID_BATCH = 50   # ids per request; OpenAlex allows 100
+OPENALEX_CHAIN_REFUSALS = (
+    RateLimited, requests.RequestException, pyalex.api.QueryError,
+)
+OPENALEX_CHAIN_NOT_FOUND = "no work under this DOI in OpenAlex (HTTP 404)"
+@
+
+The source lookup keeps its works in a dictionary on the provider,
+made the first time it is needed, so the class's constructor stays as
+it is; forgetting them is dropping the dictionary.
+
+<<openalex citations and references>>=
+def forget_chain_sources(self) -> None:
+    """Forget the source works looked up for following citations."""
+    self.__dict__.pop("_chain_works", None)
+
+def _chain_source_work(self, doi: str) -> dict | None:
+    """The OpenAlex work under `doi`, or None with the reason set."""
+    key = Paper._normalize_doi(doi or "")
+    works = self.__dict__.setdefault("_chain_works", {})
+    if key in works:
+        return works[key]
+    try:
+        self._limiter.acquire()
+        work = pyalex.Works()[f"https://doi.org/{key}"]
+    except RateLimited as failure:
+        self.last_related_error = failure.reason
+        return None
+    except requests.exceptions.HTTPError as failure:
+        if getattr(failure.response, "status_code", None) == 404:
+            self.last_related_error = OPENALEX_CHAIN_NOT_FOUND
+        else:
+            self.last_related_error = self._failure_reason(failure)
+        return None
+    if not work or not work.get("id"):
+        self.last_related_error = OPENALEX_CHAIN_NOT_FOUND
+        return None
+    works[key] = work
+    return work
+
+def _citing_works(self, work_id: str, limit: int | None) -> list[Paper]:
+    """Page through the works citing `work_id`, to the end without a
+    `limit`, keeping what arrived before a failure."""
+    page_size = (
+        OPENALEX_PAGE_SIZE if limit is None
+        else min(limit, OPENALEX_PAGE_SIZE)
+    )
+    pages = iter(
+        pyalex.Works().filter(cites=work_id).paginate(
+            method="cursor" if self.api_key else "page",
+            per_page=page_size, n_max=None,
+        )
+    )
+    citing: list[Paper] = []
+    seen: set[str] = set()
+    for _ in range(CHAIN_PAGE_CAP):
+        if self._chain_has_all(citing, limit):
+            break
+        try:
+            self._limiter.acquire()
+            page = next(pages, None)
+        except OPENALEX_CHAIN_REFUSALS as failure:
+            self.last_related_error = self._failure_reason(failure)
+            break
+        <<take the total OpenAlex reports for the citing works>>
+        if not page:
+            <<say that the citing pages ended short>>
+            break
+        <<take the new works of a citing page>>
+    else:
+        if not self._chain_has_all(citing, limit):
+            self.last_related_error = chain_page_cap_reason()
+    return citing if limit is None else citing[:limit]
+@
+
+The total is the first page's [[meta.count]].
+Pages that end before it, without a refusal, end an answer that is
+not whole: the works OpenAlex counts did not all come, and the
+answer says how far the pages went, as incomplete, not as a smaller
+count.  With a [[limit]], the pages need to go only as far as it.
+
+<<take the total OpenAlex reports for the citing works>>=
+if page is not None and self.last_related_total is None:
+    count = (getattr(page, "meta", None) or {}).get("count")
+    self.last_related_total = count if isinstance(count, int) else None
+<<say that the citing pages ended short>>=
+total = self.last_related_total
+wanted = total if limit is None or total is None else min(limit, total)
+if wanted is not None and len(citing) < wanted:
+    self.last_related_error = (
+        f"the provider's pages ended at {len(citing)} of {wanted}"
+    )
+@
+
+A page whose works all came before ends the paging
+([[CHAIN_REPEATED_PAGE]], \cref{sec:chain-answers}); a work that comes
+again on a page with new ones is taken once.
+
+<<take the new works of a citing page>>=
+page_ids = {work.get("id") for work in page} - {None}
+if page_ids and not page_ids - seen:
+    self.last_related_error = CHAIN_REPEATED_PAGE
+    break
+citing.extend(
+    self._convert_work(work) for work in page
+    if work.get("id") is None or work.get("id") not in seen
+)
+seen |= page_ids
+<<openalex citations and references>>=
+def _chain_has_all(self, papers: list[Paper], limit: int | None) -> bool:
+    """Whether `papers` reached `limit` or the total OpenAlex reported."""
+    total = self.last_related_total
+    return (
+        (limit is not None and len(papers) >= limit)
+        or (total is not None and len(papers) >= total)
+    )
+
+def _works_by_openalex_id(self, ids: list[str]) -> list[Paper]:
+    """Resolve OpenAlex ids to works, many per request, keeping what
+    arrived before a failure."""
+    found: list[Paper] = []
+    for start in range(0, len(ids), OPENALEX_CHAIN_ID_BATCH):
+        batch = ids[start:start + OPENALEX_CHAIN_ID_BATCH]
+        try:
+            self._limiter.acquire()
+            works = pyalex.Works()[batch]
+        except OPENALEX_CHAIN_REFUSALS as failure:
+            self.last_related_error = self._failure_reason(failure)
+            break
+        found.extend(self._convert_work(work) for work in works)
+    else:
+        if len(found) < len(ids):
+            self.last_related_error = (
+                f"{len(ids) - len(found)} of {len(ids)} referenced works "
+                "could not be resolved"
+            )
+    return found
+@
+
+Batches that bring fewer works than the ids they asked for, without a
+refusal, leave ids that OpenAlex lists among the work's references but
+did not resolve; the answer is then incomplete, with the number of
+those in the reason, since the total, the length of
+[[referenced_works]], counts them.
+
+The tests replay answers recorded on 2026-12-01 through [[pyalex]]'s
+own request code, as [[openalex_replay]] does (\cref{sec:openalex-doi-batch}),
+so the URLs it builds and its parsing are the real ones; but
+[[openalex_strict_replay]] gives each reply once and fails the test on a
+request after the last, where [[openalex_replay]] repeats the last reply,
+so that a paging loop that does not stop fails instead of running on.
+The source is a work that OpenAlex counts two citing works and three
+references for, found with one listing request
+([[/works?filter=cited_by_count:2,referenced_works_count:3,]]
+[[has_doi:true,type:article&per-page=1]]).
+Five more requests were made, without a key or contact address: the
+source by its DOI, the first page of its citing works by cursor with
+one work per page, the second page (the 401 above), and the references
+in two batches of two and one.
+We kept only the fields [[_convert_work]] reads, cut each abstract
+index to its first eight words (four for the citing work) and replaced
+the author names by placeholders; the 401's body is kept whole.
+
+Two things could not be recorded and are built from the recordings.
+Without a key the code pages by number, and the keyless cursor request
+was the one the recording made, so the first page given to the
+page-numbered test is the recorded cursor page with its [[meta]] set as
+a numbered page's: [[page]] 1, no [[next_cursor]].
+Its second page, the other citing work, was refused, so the test that
+pages to the end gives as that page the recorded envelope holding a
+recorded work, the second reference; the test checks the paging, not
+which works cite the source.
+
+<<test functions>>=
+CHAIN_SOURCE_DOI = "10.37833/cord.v23i1.561"
+RECORDED_CHAIN_SOURCE = {
+  "id": "https://openalex.org/W1420491529",
+  "doi": "https://doi.org/10.37833/cord.v23i1.561",
+  "title": "Preliminary investigation of poor nut yield performance of "
+           "Sri Lanka Green Dwarf in the coconut belt of South - "
+           "Western Ghana",
+  "publication_year": 2026,
+  "authorships": [{"author": {"display_name": "Author A"}},
+                  {"author": {"display_name": "Author B"}}],
+  "primary_location": {"source": {"display_name": "CORD"}},
+  "cited_by_count": 2,
+  "referenced_works": ["https://openalex.org/W583245341",
+                       "https://openalex.org/W2231995536",
+                       "https://openalex.org/W3028146138"],
+}
+RECORDED_CITING_PAGE_1 = {
+  "meta": {"count": 2, "page": None, "per_page": 1,
+           "next_cursor": "Ils5NS4wLCA2NCwgJ2h0dHBzOi8vb3BlbmFsZXgub3Jn"
+                          "L1cyMTMzMjI0NTAxJ10i"},
+  "results": [{
+    "id": "https://openalex.org/W2133224501",
+    "doi": None,
+    "title": "Activités antioxydantes de dix plantes medicinales de la "
+             "pharmacopée ivoirienne.",
+    "publication_year": 2011,
+    "authorships": [{"author": {"display_name": "Author A"}},
+                    {"author": {"display_name": "Author B"}}],
+    "abstract_inverted_index": {"Le": [0], "stress": [1],
+                                "oxydant,": [2], "cause": [3]},
+  }],
+}
+RECORDED_CURSOR_REFUSED = {
+  "error": "API key required for cursor paging",
+  "message": "Paging past the first page with cursor= needs a free API "
+             "key. An AI agent can get one for its user in one call: "
+             "POST https://api.openalex.org/api-keys with {\"email\": "
+             "\"<your user's email>\"}; we email them a link, and the key "
+             "works once they click it. Or your user can copy their key "
+             "from https://openalex.org/settings/api-key. Without a key, "
+             "page=2, page=3 and so on reach the first 10,000 results.",
+}
+RECORDED_REFERENCES_1 = {
+  "meta": {"count": 2, "page": 1, "per_page": 2},
+  "results": [
+    {"id": "https://openalex.org/W583245341", "doi": None,
+     "title": "Coconut palm products. Their processing in developing "
+              "countries",
+     "publication_year": 1975,
+     "authorships": [{"author": {"display_name": "Author A"}}],
+     "primary_location": {"source": {"display_name": "FAO eBooks"}},
+     "abstract_inverted_index": {
+       "Coconut": [0], "palm": [1], "products:": [2], "their": [3],
+       "processing": [4], "in": [5], "developing": [6],
+       "countries": [7]}},
+    {"id": "https://openalex.org/W2231995536",
+     "doi": "https://doi.org/10.37833/cord.v19i02.372",
+     "title": "EFFECT OF MINERAL NUTRITION ON NUT YIELD AND FRUIT "
+              "COMPOSITION OF MATURE COCONUT PALMS IN THE COASTAL BELT "
+              "OF WESTERN REGION OF GHANA - PRELIMINARY STUDIES",
+     "publication_year": 2003,
+     "authorships": [{"author": {"display_name": "Author A"}},
+                     {"author": {"display_name": "Author B"}}],
+     "primary_location": {"source": {"display_name": "CORD"}},
+     "abstract_inverted_index": {
+       "The": [0], "nut": [1], "yield": [2], "and": [3], "fruit": [4],
+       "composition": [5], "of": [6], "mature": [7]}},
+  ],
+}
+RECORDED_REFERENCES_2 = {
+  "meta": {"count": 1, "page": 1, "per_page": 1},
+  "results": [
+    {"id": "https://openalex.org/W3028146138",
+     "doi": "https://doi.org/10.37833/cord.v19i02.371",
+     "title": "COCONUT LEAF NUTRIENT LEVELS OF BEARING DWARF VARIETIES "
+              "AND PHYSIOLOGICAL CRITICAL AND ADEQUACY LEVELS IN CROP "
+              "NUTRITION MANAGEMENT",
+     "publication_year": 2003,
+     "authorships": [{"author": {"display_name": "Author A"}}],
+     "primary_location": {"source": {"display_name": "CORD"}},
+     "abstract_inverted_index": {
+       "An": [0], "analysis": [1], "of": [2], "the": [3], "leaf": [4],
+       "nutrient": [5], "concentrations": [6], "data": [7]}},
+  ],
+}
+
+
+@pytest.fixture
+def openalex_strict_replay(monkeypatch):
+  """Answer pyalex's requests from `replies` in turn, recording each URL;
+  a request after the last reply fails the test."""
+  urls, replies = [], []
+
+  def fake_get(session, url, **kwargs):
+    urls.append(url)
+    if not replies:
+      raise AssertionError(f"the replay has no reply left for {url}")
+    return replies.pop(0)
+
+  monkeypatch.setattr(requests.Session, "get", fake_get)
+  return urls, replies
+
+
+class TestOpenAlexChain:
+  """OpenAlex's citing works and references, followed to the end."""
+
+  <<openalex chain test methods>>
+@
+
+Without a key the citing works are asked for page by page, one work
+per page here, and the paging stops when the reported two have
+arrived, without a request for a third page; the source lookup is
+shared with the references, which come in two batches.
+
+<<openalex chain test methods>>=
+def _numbered(self, page, number):
+  """A recorded page with the `meta` of a page-numbered request."""
+  meta = {**page["meta"], "page": number}
+  meta.pop("next_cursor", None)
+  return {**page, "meta": meta}
+
+def test_both_directions_to_the_end_without_a_key(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_PAGE_SIZE", 1)
+  monkeypatch.setattr(providers_module, "OPENALEX_CHAIN_ID_BATCH", 2)
+  urls, replies = openalex_strict_replay
+  second = {**RECORDED_REFERENCES_2,
+            "meta": {**RECORDED_CITING_PAGE_1["meta"]}}
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=self._numbered(RECORDED_CITING_PAGE_1, 1)),
+    openalex_reply(payload=self._numbered(second, 2)),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+    openalex_reply(payload=RECORDED_REFERENCES_2),
+  ])
+  provider = OpenAlexProvider(api_key=None)
+
+  citing = chain_answer(provider, CHAIN_SOURCE_DOI, "citations")
+  references = chain_answer(provider, CHAIN_SOURCE_DOI, "references")
+
+  assert len(urls) == 5
+  assert "10.37833%2Fcord.v23i1.561" in urls[0]
+  assert all("filter=cites:W1420491529" in url for url in urls[1:3])
+  assert ["page=1" in urls[1], "page=2" in urls[2]] == [True, True]
+  assert not any("cursor" in url for url in urls)
+  assert "openalex_id:W583245341|W2231995536" in urls[3]
+  assert "openalex_id:W3028146138" in urls[4]
+  assert (citing.label(), citing.total) == ("2", 2)
+  assert citing.papers[0].title.startswith("Activités antioxydantes")
+  assert references.label() == "3"
+  assert [p.doi for p in references.papers] == [
+    None, "10.37833/cord.v19i02.372", "10.37833/cord.v19i02.371"]
+@
+
+A page refused in the middle leaves the answer incomplete, with the
+work that arrived and OpenAlex's reason; the refusal is the recorded
+401, which a keyed run would not get but which is a real refusal of a
+later page.
+A failed second batch of references does the same.
+
+<<openalex chain test methods>>=
+def test_a_refused_page_is_incomplete_not_a_count(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_PAGE_SIZE", 1)
+  urls, replies = openalex_strict_replay
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=RECORDED_CITING_PAGE_1),
+    openalex_reply(401, RECORDED_CURSOR_REFUSED),
+  ])
+  provider = OpenAlexProvider(api_key="test-key")
+  answer = chain_answer(provider, CHAIN_SOURCE_DOI, "citations")
+  assert "cursor=%2A" in urls[1] and "cursor=Ils5NS4w" in urls[2]
+  assert len(answer.papers) == 1 and not answer.failed
+  assert answer.label().startswith(
+    "1 of 2, incomplete (API key required for cursor paging")
+
+def test_a_failed_batch_of_references_is_incomplete(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_CHAIN_ID_BATCH", 2)
+  urls, replies = openalex_strict_replay
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+    openalex_reply(503, {"error": "Service unavailable"}),
+  ])
+  answer = chain_answer(OpenAlexProvider(api_key=None), CHAIN_SOURCE_DOI,
+                        "references")
+  assert len(answer.papers) == 2
+  assert answer.label().startswith("2 of 3, incomplete (HTTP 503")
+
+def test_an_unknown_doi_fails(self, openalex_strict_replay):
+  urls, replies = openalex_strict_replay
+  replies.append(openalex_reply(404, {"error": "not found"}))
+  answer = chain_answer(OpenAlexProvider(api_key=None), "10.5555/none",
+                        "citations")
+  assert answer.failed and answer.error == OPENALEX_CHAIN_NOT_FOUND
+@
+
+A short answer without a refusal is incomplete too, with the reason:
+a batch that resolves two of the three listed references, and citing
+pages that end after one of the two works OpenAlex counts (the second
+page is the recorded envelope emptied, as OpenAlex ends a numbered
+listing).
+
+<<openalex chain test methods>>=
+def test_unresolved_references_are_incomplete(self, openalex_strict_replay):
+  urls, replies = openalex_strict_replay
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+  ])
+  answer = chain_answer(OpenAlexProvider(api_key=None), CHAIN_SOURCE_DOI,
+                        "references")
+  assert answer.label() == ("2 of 3, incomplete (1 of 3 referenced works "
+                            "could not be resolved)")
+
+def test_pages_that_end_short_are_incomplete(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_PAGE_SIZE", 1)
+  urls, replies = openalex_strict_replay
+  empty = {**self._numbered(RECORDED_CITING_PAGE_1, 2), "results": []}
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=self._numbered(RECORDED_CITING_PAGE_1, 1)),
+    openalex_reply(payload=empty),
+  ])
+  answer = chain_answer(OpenAlexProvider(api_key=None), CHAIN_SOURCE_DOI,
+                        "citations")
+  assert answer.label() == ("1 of 2, incomplete (the provider's pages "
+                            "ended at 1 of 2)")
+@
+
+The paging stops at a page that repeats one before it, and at the cap
+of pages, here lowered to two; the counts are raised to three so that
+the total does not stop it first.  Each test gives exactly the replies
+it should use, and the strict replay fails a request past them.
+
+<<openalex chain test methods>>=
+def _counted(self, page, number, count=3):
+  numbered = self._numbered(page, number)
+  return {**numbered, "meta": {**numbered["meta"], "count": count}}
+
+def test_a_repeated_page_stops_the_paging(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_PAGE_SIZE", 1)
+  urls, replies = openalex_strict_replay
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=self._counted(RECORDED_CITING_PAGE_1, 1)),
+    openalex_reply(payload=self._counted(RECORDED_CITING_PAGE_1, 2)),
+  ])
+  answer = chain_answer(OpenAlexProvider(api_key=None), CHAIN_SOURCE_DOI,
+                        "citations")
+  assert answer.label() == ("1 of 3, incomplete (the provider repeated a "
+                            "page)")
+
+def test_the_cap_of_pages_stops_the_paging(
+  self, openalex_strict_replay, monkeypatch
+):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "OPENALEX_PAGE_SIZE", 1)
+  monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
+  urls, replies = openalex_strict_replay
+  second = {**RECORDED_REFERENCES_2,
+            "meta": {**RECORDED_CITING_PAGE_1["meta"]}}
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=self._counted(RECORDED_CITING_PAGE_1, 1)),
+    openalex_reply(payload=self._counted(second, 2)),
+  ])
+  answer = chain_answer(OpenAlexProvider(api_key=None), CHAIN_SOURCE_DOI,
+                        "citations")
+  assert answer.label() == ("2 of 3, incomplete (stopped after 2 pages, "
+                            "the most asked for)")
+@
+
+The looked-up source serves both directions of one run, and a new run
+looks it up again ([[start_chain_run]]).
+
+<<openalex chain test methods>>=
+def test_a_new_run_looks_the_source_up_again(self, openalex_strict_replay):
+  urls, replies = openalex_strict_replay
+  replies.extend([
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+    openalex_reply(payload=RECORDED_CHAIN_SOURCE),
+    openalex_reply(payload=RECORDED_REFERENCES_1),
+  ])
+  provider = OpenAlexProvider(api_key=None)
+  for _ in range(2):
+    chain_answer(provider, CHAIN_SOURCE_DOI, "references")
+  start_chain_run([provider])
+  chain_answer(provider, CHAIN_SOURCE_DOI, "references")
+  lookups = [url for url in urls if "10.37833%2Fcord.v23i1.561" in url]
+  assert (len(urls), len(lookups)) == (5, 2)
+@
+
 \subsubsection{Whether a search returns one work}
 \label{sec:openalex-search-finds-doi}
 
@@ -11027,6 +12061,72 @@ def test_wos_extended_methods_respect_a_cooldown(monkeypatch):
     get.assert_not_called()
 @
 
+Let's verify what the citation methods now tell a command that follows
+citations to the end (\cref{sec:chain-answers}): a full page is
+incomplete, also when the TUI reads it from the cache, which the
+command does not read, a failed request is a failure with its reason,
+and a DOI without a record is a failure, not 0.
+The bodies are written by hand in the shape of the tests above, as
+nothing may be requested from Web of Science here.
+
+<<test functions>>=
+class TestWosChainOutcome:
+  """Web of Science's citation methods say when they are not whole."""
+
+  UID_FOUND = {"Data": {"Records": {"records": {"REC": [
+    {"UID": "WOS:1"}]}}}}
+
+  def _reply(self, body, status=200):
+    response = Mock(status_code=status, headers={})
+    response.json.return_value = body
+    if status >= 400:
+      response.raise_for_status.side_effect = requests.HTTPError(
+        f"{status} error", response=response)
+    return response
+
+  def _provider(self, monkeypatch):
+    monkeypatch.setenv("WOS_EXPANDED_API_KEY", "k")
+    return WebOfScienceProvider(starter_api_key=None)
+
+  def test_a_full_page_is_incomplete_also_from_the_cache(
+    self, monkeypatch
+  ):
+    provider = self._provider(monkeypatch)
+    full = {"Data": [{"citedTitle": f"Reference {i}"}
+                     for i in range(WOS_RELATED_PAGE)]}
+    with patch("requests.get", side_effect=[
+      self._reply(self.UID_FOUND), self._reply(full),
+    ]):
+      first = chain_answer(provider, "10.1/full", "references")
+    provider.last_related_error = None
+    cached = provider.get_cited_references("WOS:1", 100)
+    assert len(first.papers) == len(cached) == WOS_RELATED_PAGE
+    assert first.error == provider.last_related_error == WOS_PAGE_FILLED
+
+  def test_the_command_reads_no_cached_answer(self, monkeypatch):
+    provider = self._provider(monkeypatch)
+    provider._cache[("citing", "WOS:1", WOS_RELATED_PAGE)] = [
+      Paper(title="Asked by the TUI", authors=[])]
+    asked = {"Data": {"Records": {"records": {"REC": []}}}}
+    with patch("requests.get", side_effect=[
+      self._reply(self.UID_FOUND), self._reply(asked),
+    ]) as get:
+      answer = chain_answer(provider, "10.1/asked", "citations")
+    assert get.call_count == 2 and answer.papers == []
+
+  def test_a_failed_request_and_a_missing_record_fail(self, monkeypatch):
+    provider = self._provider(monkeypatch)
+    with patch("requests.get", side_effect=[
+      self._reply(self.UID_FOUND), self._reply({}, status=500),
+    ]):
+      failed = chain_answer(provider, "10.1/broken", "citations")
+    assert failed.failed and failed.error
+    with patch("requests.get",
+               return_value=self._reply({"Data": {}})):
+      missing = chain_answer(provider, "10.1/absent", "citations")
+    assert missing.failed and missing.error == WOS_NO_RECORD_FOR_DOI
+@
+
 \subsubsection{Health check}
 
 The probe targets whichever API tier initialisation selected, mirroring that
@@ -11749,6 +12849,28 @@ Their requests go through [[_get]] like the searches, so they are paced
 and counted; a refusal by the limiter makes them return their empty
 answer without a warning of their own.
 
+The citing articles and the cited references are read as one page of
+at most [[WOS_RELATED_PAGE]] records, the most these methods have ever
+asked for; paging them would need the paging parameters of each
+endpoint, which have not been tried against the service, and nothing
+here may be requested from it to try them.
+So a command that follows citations to the end
+(\cref{sec:chain-answers}) learns of the cut instead:
+[[last_related_error]] says that the answer filled the page and may
+hold only the first of more records, and a failed request or a refused
+one says why it failed, where the methods used to return their empty
+answer as if Web of Science had none.
+A full page from the cache is marked the same way, since the cache
+keeps the page and not whether more followed.
+A command that follows citations does not read the cache
+([[related_fresh]], \cref{sec:chain-answers}); the key is the page's
+count, the same for its answer and the TUI's capped one of 100, so
+without that the command would have taken the TUI's answer of any day
+for its own.
+A DOI for which no record is found is a failure too
+([[WOS_NO_RECORD_FOR_DOI]]): the lookup of the record's id cannot tell
+a DOI that Web of Science does not hold from a lookup that failed.
+
 <<wos extended methods>>=
 def _require_expanded_api(self, operation: str) -> None:
     """Raise an error if the Expanded API is not available."""
@@ -11758,6 +12880,26 @@ def _require_expanded_api(self, operation: str) -> None:
             f"Set WOS_EXPANDED_API_KEY environment variable."
         )
 
+@staticmethod
+def _wos_page_count(limit: int | None) -> int:
+    """The `count` to ask for: `limit`, at most one page."""
+    return WOS_RELATED_PAGE if limit is None else min(limit, WOS_RELATED_PAGE)
+
+def _note_wos_page(self, records: list, count: int) -> list:
+    """Mark a page that `count` filled as possibly cut; return it."""
+    if count == WOS_RELATED_PAGE and len(records) >= count:
+        self.last_related_error = WOS_PAGE_FILLED
+    return records
+<<wos constants>>=
+WOS_RELATED_PAGE = 100   # records per call of the citing/references methods
+WOS_PAGE_FILLED = (
+    f"Web of Science's method reads one page of {WOS_RELATED_PAGE} "
+    "records and this one is full; more may follow"
+)
+WOS_NO_RECORD_FOR_DOI = (
+    "no Web of Science record found for the DOI, or its lookup failed"
+)
+<<wos extended methods>>=
 def get_related_records(self, uid: str, limit: int = 10) -> list[Paper]:
     """
     Find records that share cited references with the given paper.
@@ -11802,7 +12944,9 @@ def get_related_records(self, uid: str, limit: int = 10) -> list[Paper]:
         logger.warning("wos: get_related_records failed: %s", e)
         return []
 
-def get_citing_articles(self, uid: str, limit: int = 10) -> list[Paper]:
+def get_citing_articles(
+    self, uid: str, limit: int | None = 10
+) -> list[Paper]:
     """
     Find articles that cite the given paper.
 
@@ -11817,12 +12961,13 @@ def get_citing_articles(self, uid: str, limit: int = 10) -> list[Paper]:
         NotImplementedError: If Expanded API is not configured
     """
     self._require_expanded_api("get_citing_articles")
+    count = self._wos_page_count(limit)
 
     # Check cache first
-    cache_key = ("citing", uid, limit)
-    if cache_key in self._cache:
+    cache_key = ("citing", uid, count)
+    if cache_key in self._cache and not getattr(self, "related_fresh", False):
         logger.info(f"wos: Cache hit for citing articles of {uid}")
-        return self._cache[cache_key]
+        return self._note_wos_page(self._cache[cache_key], count)
 
     logger.info(f"wos: Cache miss for citing articles of {uid}, fetching from API")
 
@@ -11832,7 +12977,7 @@ def get_citing_articles(self, uid: str, limit: int = 10) -> list[Paper]:
             params={
                 "databaseId": "WOS",
                 "uniqueId": uid,
-                "count": min(limit, 100),
+                "count": count,
                 "firstRecord": 1,
             },
         )
@@ -11847,16 +12992,21 @@ def get_citing_articles(self, uid: str, limit: int = 10) -> list[Paper]:
         )
         result = [self._convert_expanded_hit(rec) for rec in records if isinstance(rec, dict)]
         self._cache[cache_key] = result
-        return result
+        return self._note_wos_page(result, count)
     except NotImplementedError:
         raise
-    except RateLimited:
-        return []  # the limiter already logged the reason once
+    except RateLimited as e:
+        # the limiter already logged the reason once
+        self.last_related_error = lookup_failure_reason(e)
+        return []
     except Exception as e:
         logger.warning("wos: get_citing_articles failed: %s", e)
+        self.last_related_error = lookup_failure_reason(e)
         return []
 
-def get_cited_references(self, uid: str, limit: int = 10) -> list[dict]:
+def get_cited_references(
+    self, uid: str, limit: int | None = 10
+) -> list[dict]:
     """
     Get references (bibliography) from a given paper.
 
@@ -11878,12 +13028,13 @@ def get_cited_references(self, uid: str, limit: int = 10) -> list[dict]:
         NotImplementedError: If Expanded API is not configured
     """
     self._require_expanded_api("get_cited_references")
+    count = self._wos_page_count(limit)
 
     # Check cache first
-    cache_key = ("references", uid, limit)
-    if cache_key in self._cache:
+    cache_key = ("references", uid, count)
+    if cache_key in self._cache and not getattr(self, "related_fresh", False):
         logger.info(f"wos: Cache hit for references of {uid}")
-        return self._cache[cache_key]
+        return self._note_wos_page(self._cache[cache_key], count)
 
     logger.info(f"wos: Cache miss for references of {uid}, fetching from API")
 
@@ -11893,7 +13044,7 @@ def get_cited_references(self, uid: str, limit: int = 10) -> list[dict]:
             params={
                 "databaseId": "WOS",
                 "uniqueId": uid,
-                "count": min(limit, 100),
+                "count": count,
                 "firstRecord": 1,
             },
         )
@@ -11919,13 +13070,16 @@ def get_cited_references(self, uid: str, limit: int = 10) -> list[dict]:
             if isinstance(ref, dict)
         ]
         self._cache[cache_key] = result
-        return result
+        return self._note_wos_page(result, count)
     except NotImplementedError:
         raise
-    except RateLimited:
-        return []  # the limiter already logged the reason once
+    except RateLimited as e:
+        # the limiter already logged the reason once
+        self.last_related_error = lookup_failure_reason(e)
+        return []
     except Exception as e:
         logger.warning("wos: get_cited_references failed: %s", e)
+        self.last_related_error = lookup_failure_reason(e)
         return []
 
 def search_for_citation_report(
@@ -12137,7 +13291,7 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
 def get_paper_citations(
     self,
     paper_id: str,
-    limit: int = 100,
+    limit: int | None = 100,
 ) -> list[Paper]:
     """
     Get papers that cite the given paper.
@@ -12156,6 +13310,7 @@ def get_paper_citations(
         NotImplementedError: If Expanded API is not configured.
     """
     self._require_expanded_api("get_paper_citations")
+    self.last_related_error = None
 
     # Determine if this is a DOI or WOS UID
     if paper_id.startswith("WOS:"):
@@ -12165,6 +13320,7 @@ def get_paper_citations(
         uid = self._get_uid_for_doi(paper_id)
         if not uid:
             logger.warning("wos: Could not find WOS UID for DOI %s", paper_id)
+            self.last_related_error = WOS_NO_RECORD_FOR_DOI
             return []
 
     return self.get_citing_articles(uid, limit)
@@ -12172,7 +13328,7 @@ def get_paper_citations(
 def get_paper_references(
     self,
     paper_id: str,
-    limit: int = 100,
+    limit: int | None = 100,
 ) -> list[Paper]:
     """
     Get papers referenced by the given paper.
@@ -12194,6 +13350,7 @@ def get_paper_references(
         NotImplementedError: If Expanded API is not configured.
     """
     self._require_expanded_api("get_paper_references")
+    self.last_related_error = None
 
     # Determine if this is a DOI or WOS UID
     if paper_id.startswith("WOS:"):
@@ -12203,6 +13360,7 @@ def get_paper_references(
         uid = self._get_uid_for_doi(paper_id)
         if not uid:
             logger.warning("wos: Could not find WOS UID for DOI %s", paper_id)
+            self.last_related_error = WOS_NO_RECORD_FOR_DOI
             return []
 
     # Get references as dicts and convert to Papers

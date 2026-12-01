@@ -624,6 +624,14 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   per screener pair, and the audit caption a few sentences (en/sv) before
   "Databases searched", all only when the session has screenings; see
   "Double screen in the documents".
+- Snowball rounds (#377, review.nw `sec:report-snowballing`): the
+  report's table and both `llm synthesize` summary tables name the
+  direction with `snowball_direction_label` ("Both" for a
+  `sessions chain --direction both` round) and add, after the table, one
+  sentence per round with a failed or incomplete answer
+  (`snowball_shortfalls`); nothing for rounds without outcomes (TUI and
+  old rounds). Papers added are still counted from tags; a work found
+  both ways has both tags. No new table.
 - Works added by hand (#380, `sessions add`, review.nw `sec:origins`):
   counted beside the snowballed ones, never in a table. Report: one
   sentence (`hand_added_sentence`, papers by id with a `hand` entry,
