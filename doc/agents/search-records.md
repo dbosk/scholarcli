@@ -431,3 +431,37 @@ search just run, which is current, so it never carries the mark (#275).
 case-insensitive byte search for the id in each file (every decision
 stores `paper_id`; an arXiv DOI also matches its bare arXiv id) and
 decodes only those; non-ASCII/`"`/`\` fragments decode every file.
+
+**Works found outside the searches (#380, review.nw `sec:origins`,
+cli.nw `sec:sessions-add`).** `ReviewDecision.origins`: list of dicts,
+each `kind` + `at`; `kind: "hand"` adds `text` and `by` (only when
+given; `hand_origin`). Readers never ask the kind: load keeps every dict
+entry (non-dicts dropped), save writes `origins` only when non-empty,
+`add_origin` dedups whole entries and sorts by `at`, the concurrent
+merge unites, an append copies, both folds (`reconcile_copies`,
+`apply_tombstones`) carry; a rename carries them (tested on the DBLP
+homonym append). Not in
+`decision_state`. Only printing knows kinds: `origin_description`
+(`ORIGIN_DESCRIPTIONS[kind]`, else generic "found outside the searches,
+as KIND (DATE): field: value; ..."); #377 adds `chain` there.
+`add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
+work `find_session_work` finds (`matching_entries` over
+`session_match_index`, DOI match preferred; an authorless paper also by
+title alone, guarded by `plausibly_same_work`) only gets the entry;
+else a new pending decision with provider `hand` (a later search unites
+its provider: `hand, openalex`). Snowball's representation (provider
+`snowball`, tags) is unchanged. `scholar sessions add S (--doi D |
+--title T [--author A]... [--year Y] [--venue V] [--url U])
+--found-via TEXT [--by NAME]`: usage errors exit 2 before loading; with
+`--doi` the session is asked first (held: no lookup), else
+`_work_by_doi` = `enrich_paper` without `pdf_url` (no Unpaywall, no
+preprint adoption), given values fill gaps; no title found = failed:
+exit 1, or with `--title` the given values are stored and a yellow line
+says so. No pre-run copy (adding is not destructive; `.bak` as usual).
+`prov found-via` appends one record per origin after the search
+records (`link` "origin", `origin` in JSON), printed under `Not
+reproducible:`; it replaces the "did not record which search" record.
+`bibtex+prov` (writes only the search just run) and `prov export`
+(writes stored note blocks) carry no not-reproducible lines at all, so
+nothing changed there. `sessions show`: "Added by hand: N" (papers)
+only when N > 0; JSON per decision `origins` when non-empty.
