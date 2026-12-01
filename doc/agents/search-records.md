@@ -431,3 +431,43 @@ search just run, which is current, so it never carries the mark (#275).
 case-insensitive byte search for the id in each file (every decision
 stores `paper_id`; an arXiv DOI also matches its bare arXiv id) and
 decodes only those; non-ASCII/`"`/`\` fragments decode every file.
+
+## Known studies (`sessions known`, #375)
+
+`ReviewSession.known_studies`: `KnownStudy(doi, title, why, added_at,
+added_by)` (review.nw `sec:known-studies`). Saved as `known_studies`
+only when non-empty (no key otherwise; old files load `[]`; an older
+Scholar drops the list on save). `key` = `doi:<normalised>`, else
+`title:<known_title_key>` (`audit_work_key`'s letters-and-digits title).
+Appends carry the list over (`<<carry the known studies over to the
+append>>` in `create_review_session`); without it the merge would read
+the gap as a removal. Concurrent saves merge three ways per key against
+`SessionBaseline.known_studies` (key -> `state()`), `merged_known_studies`
+(`sec:known-studies-merge`): one side as loaded yields to the other's
+change or removal, both changed -> ours; no baseline -> union, ours
+first. Kept files from before the field read with
+`BASELINE_FIELDS_ADDED_LATER` (no known studies); other missing fields
+are still refused.
+Matching reuses the semantic check's lookup: `known_entries` (split out
+of `locate_known`, behaviour unchanged) = DOI via `session_match_index`
+(identity + version links), else title part (casefold substring);
+`known_study_decisions` falls back from a DOI to the stored title,
+guarded by `plausibly_same_work`. `--add` by title takes the matched
+record's title, and its DOI when the matches name exactly one;
+matches of different titles -> `AmbiguousKnownStudy` (exit 2); a
+duplicate key is refused (exit 1); `known_studies_named` for `--remove`
+(DOI key, title key, else title part; several -> exit 2, none -> 1).
+Report (`known_study_report`): cells = `current_records` (retired left
+out); a cell returned the study when a record of it links there
+(`linked_records`, links resolved by `search_record(*link)`, old
+`(q, p, None)` links included); otherwise `known_cell_state`: failed
+(`failed_outright`), incomplete (error with hits), outcome not
+recorded (`outcome_unknown`), else not returned. Outcomes: returned /
+in the session (another route) / absent; the last line "K of N known
+studies were returned by a search; M are in the session by another
+route; L are in no cell." `--strict` exits 1 when M + L > 0. Per query
+(`KnownQueryRow`): study numbers, "none of the known studies", or
+"failed on every provider". `sessions show` prints "Known studies: K
+of N returned (scholar sessions known S)" and its JSON gets
+`known_studies` (entries + `returned_by` record ids), both only when
+the session has any (pinned outputs unchanged).
