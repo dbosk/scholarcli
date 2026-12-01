@@ -106,9 +106,13 @@ would make a published version years younger than its adopted
 preprint a namesake. `record_rename(session, old, new)` (drops a
 reverse entry, then `repoint_paper_ids`) is called by the append's
 renamed branch (homonym number, surname first) and its adoption
-branch (`replaced`), by `scholar enrich`'s adoption and by the TUI's
-enrichment `finish()`. A DOI-less decision met by its DOI copy is no
-rename (the append keeps both; reconcile folds). `current_paper_id
+branch (`replaced`), by `scholar enrich`'s adoption (also a DOI found
+by title, #373: hash id -> doi id, see enrichment.md "Title lookup")
+and by the TUI's enrichment `finish()`. A DOI-less decision met by its
+DOI copy is no rename (the append keeps both; reconcile folds); so the
+title lookup does not give a DOI a decision of another paper already
+holds (`doi_held` in the lookup record); copies under the paper's own
+old hash id all get it. `current_paper_id
 (session, id, held)` follows `folded` (wins) then `renamed`, cycle
 guard; an id a decision still holds is its own (so a copy kept apart,
 or a stale process's write-back, keeps its sample entry).
