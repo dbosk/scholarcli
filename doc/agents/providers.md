@@ -420,11 +420,15 @@ plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 proximity names taken from the table, `NEAR/5` read as `NEAR`), a
 recursive-descent parser (nesting bounded by `QUERY_MAX_DEPTH` = 100,
 unreadable beyond, never RecursionError), then one wrapper (field +
-parens or plain parens) looked into and the top-level groups. A
-top-level operand that is one field-coded or parenthesised AND level
-(ANDs + optional final NOT; not when negated; one level only) is split
-into its parts: groups with `part_of` (the operand's span) and
-`inside` (`TITLE-ABS-KEY( ... )`). A comparison is a group of `kind`
+parens or plain parens) looked into and the top-level groups. An
+operand that is one field-coded or parenthesised AND level (ANDs +
+optional final NOT; not when negated; doubled parentheses looked
+through) is split into its parts, at EVERY depth (#378: one level only
+broke `without_group`, e.g. `a AND (b AND (c AND d))` without a): groups
+with `within` (spans of the operands split, outermost first),
+`part_of` (property: the innermost) and `inside` (`TITLE-ABS-KEY( ... )`).
+A comparison, or a field code on a number or range (`PY=2020`,
+`PY=(2018-2020)`, through one-item parentheses), is a group of `kind`
 `restriction` (else `terms`). Decisions: adjacent words/phrases are ONE
 alternative (implicit AND is documented only for S2 bulk and DBLP);
 lower-case operators are words; unreadable (reason, never guessed):
@@ -438,8 +442,11 @@ of #378) cuts the original text (operator before the group; for group
 1 the one after), wrapper kept; a part is cut among its operand's parts
 (field code kept); ValueError for one group, a first unit before a
 negated one, unreadable. `TestWithoutGroup` checks over
-`WITHOUT_GROUP_EXAMPLES` that re-reading gives the other groups
+`WITHOUT_GROUP_EXAMPLES` and 200 seeded random queries
+(`generated_queries`) that re-reading gives the other groups
 (alternatives, negation, kind): add every new reading's example there.
+`cut_units(within)` lists a split operand once per group (no merge:
+it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
