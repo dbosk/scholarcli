@@ -558,12 +558,17 @@ lint reads each by the page's rules (query.nw `sec:openalex-wildcards`,
 `openalex_rule`/`OPENALEX_RULES`, registered as
 `PROVIDER_CHECKS["openalex"]`): wildcard (refused), punctuation (a `*`
 at a word's start, after < 3 characters or doubled, in 2+ words without
-AND/OR/NOT), question mark / lone `*` (no finding), or unsettled ("may
-be read as a wildcard", never "refused": a `*` ending a word of 4+
-words, which the page calls punctuation but the four-word recording
-refused; a leading or doubled `*` where `*` stays a wildcard; a `*`
-inside a word of 4+ words; a leading `?`; counts that differ when
-hyphenated terms are split). Words are counted between spaces, without
+AND/OR/NOT; the finding says "OpenAlex's page calls ... punctuation",
+since no record shows it), question mark / lone `*` (no finding), or
+unsettled ("may be read as a wildcard", never "refused": a `*` ending
+a word of 4+ words, which the page calls punctuation but the
+four-word recording refused; a quoted phrase that is the whole search,
+for which the phrase recording's message suggests another answer; a
+`*` after < 3 characters of the last part of a hyphenated or slashed
+term in a plain search, where the page's punctuation rule meets
+"covid-19* is rejected"; a leading or doubled `*` where `*` stays a
+wildcard; a `*` inside a word of 4+ words; a leading `?`; counts that
+differ when hyphenated terms are split). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
 The Wildcards cell stays ✗. Not in the row: OpenAlex's `~N`
 (proximity/edits). `read_query(text) -> QueryStructure`: tokens
