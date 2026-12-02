@@ -98,7 +98,53 @@ unified, casefold, white space collapsed; `exam- ple` not repaired;
 accents (`naive`/`naïve`) and LaTeX math not folded, so reported; an
 ellipsis `…`, `...`, `. . .`, `[...]`, `(...)` splits into parts found
 in order in one text; edge punctuation ignored; parts at word bounds;
-nothing fuzzy),
+nothing fuzzy; a quote found joined is not returned, see below),
+**joined quotes (#348, review.nw `sec:joined-quotes`)**: a quote not
+found at word bounds is JOINED when its parts occur in order with the
+bound given up at the quote's first and last end only (inner words and
+ellipsis-part ends keep bounds) and, at each end where the bound fails,
+the record's word runs on >= `QUOTE_JOIN_MIN_RUN_ON` = 3 letters/digits
+AND the quote's edge word has >= `QUOTE_JOIN_MIN_EDGE_WORD` = 3 (so
+"irect access" for "direct access" and "es other" stay misses; a cut
+3+ letters into a word reads as joined, reported as a note) AND the
+run-on is not an affix cut (`is_cut_affix(run_on, side)`: the run-on
+splits WHOLLY into affixes, at least one long: first end
+`QUOTE_JOIN_PREFIXES` (not, non, dis, dys, mis, anti, under, with, ...)
+plus `QUOTE_JOIN_SHORT_PREFIXES` (re, un, en, ...) anywhere; last end
+`QUOTE_JOIN_SUFFIXES` (less, ness, ion, ary, ..., and "not": "can"
+from "cannot") plus `QUOTE_JOIN_SHORT_SUFFIXES` (ly, s, es, ed, en, er,
+al) only after a long one; so "help"/"helplessness",
+"franchised"/"disenfranchised" are misses); a refused join is a miss.
+Errs toward a miss: a real lost space next to with/over/under/out/
+down/off/were/much/model ("withthe") is a miss and refuses under
+`--strict` (#348's situation), kept because withdraw/downplay/
+overestimate cuts change meaning; decide/screen then append `; quote
+the record's text as stored: "withthe model daily"`
+(`affix_cut_texts(reason, paper)` → {quote: folded completed text},
+search rerun with `affixes=False`), which is found. Cannot catch a
+compound seam in neither list ("form"/"platform", "use"/"because" read
+as joined), hence every joined quote is shown and counted;
+`quote_outcomes(reason, paper, extra_texts)` → (unmatched, list of
+`JoinedQuote(quote, joins, where)`; `where` "title"/"abstract"/
+"passage"), `QuoteJoin(end, joined_to, record_word)` (record word
+folded, lower case), `quote_joins(parts, [(where, folded text)])` →
+(where, joins), `joined_quote_note` ('found, its first word joined to
+"provide" in the abstract: "providedirect"'; `QUOTE_TEXT_NAMES`);
+`ReasonQuoteCheck.joined`, `joined_quotes_of`; the tally gives a kind
+`joined` (reasons holding a joined quote) ONLY when non-zero, so pinned
+JSON `reason_quotes` of sessions without one is unchanged; never in
+`unmatched`. Not a miss anywhere: decide/screen list them after the
+misses under "Quotes found with a word joined to its neighbour in the
+record (N):" (first `QUOTE_PROBLEMS_SHOWN`, rest counted; also on
+`--dry-run`) and never refuse (`--strict`, `--strict-quotes`); `llm
+classify` prints a dimmed line of them; `sessions show`: the summary
+line adds ", N with a quote found joined to a word of the record" when
+N > 0, each paper a dimmed mark `joined_quotes_mark` ('(quote found,
+its first word joined to "provide" in the abstract: "providedirect")',
+more counted "; N more quote(s) found joined"), JSON `joined_quotes`
+(`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
+empty); the report's quote sentence adds ", N a quote found only with a
+word joined to its neighbour in the record" per kind when N > 0.
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched
@@ -109,7 +155,8 @@ since (enrich) no longer matches; the classifier saw only
 run checks them); a found quote is the record's words, not a right
 decision. `decide --reason/--reasons-file` checks each reason against
 its own record after the ids resolve, before saving: stderr
-`line N, ID: "quote"` (or `ID: "quote"` for `--reason`), first
+`line N, ID: "quote"` (or `ID: "quote"` for `--reason`;
+`reason_quote_problems` → misses, joined notes; `print_quote_problems`), first
 `QUOTE_PROBLEMS_SHOWN` = 20, rest counted, saved anyway;
 `--strict-quotes` refuses unsaved (exit 2), and without a reason
 option exits 2 before loading. Bad file lines (exit 2 before loading):
