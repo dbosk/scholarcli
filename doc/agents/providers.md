@@ -530,12 +530,26 @@ for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
 `scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
 (`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
-text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
-format string filled from `proximity`/`spellings`). `syntax` renders
+text, `field_codes`, `proximity`, `spellings`, `documented` (named
+facts of the provider's documentation: `fact(name)`); `boolean_notes`
+(→ `notes`) and `other_notes` (→ `feature_notes`) are format strings
+filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
-`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+`TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+`syntax` and the lint (changed once: OpenAlex's Notes, #393). OpenAlex's
+facts (help.openalex.org/api/searching, "Last updated December 1,
+2026", read 2026-12-02): precedence NOT > AND > OR (shown, not used by
+the reader: Scopus's tips page states OR > AND > AND NOT, change
+announced for 2026), words side by side one AND group also beside OR
+(`side_by_side`), a minus sign does not exclude (`minus`), stemmed +
+stop words (`search.exact` unstemmed, never sent by scholar),
+`wildcards`: `*`/`?` need `search.exact`, the stemmed search answers
+400 (recorded 2026-12-02 for `search` and `search.title_and_abstract`:
+the search is recorded FAILED with OpenAlex's message "Wildcards (* or
+?) require exact (no-stem) search...", providers.nw
+`TestOpenAlexWildcardRefusal`). The Wildcards cell stays ✗. Not in the
+row: OpenAlex's `~N` (proximity/edits). `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 `:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
@@ -576,8 +590,15 @@ it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
-`unreadable`, `groups`, `one-alternative` (not for restrictions),
-`adjacent-or` (terms next to each other beside OR), `hyphenated`,
+`unreadable` (followed only by the `minus` findings, read from the
+scanner's tokens: a leading `-` is what makes such a query unreadable;
+`lint` prints them under the reason, exit still 1), `groups`,
+`one-alternative` (not for restrictions),
+`adjacent-or` (terms next to each other beside OR; with providers it
+says which rows' `side_by_side` fact documents the lint's reading and
+for which the tables state none), `provider-documentation` (a
+`documented` fact: a wildcard the `wildcards` fact names, instead of
+`not-listed`; a word starting with `-` where `minus` is documented), `hyphenated`,
 `typographic-quotes`; per provider `not-listed` (a wildcard character
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
