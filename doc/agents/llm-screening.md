@@ -184,6 +184,36 @@ each decision it asked for, as `scholar enrich` does, through
 agent` refused a record the classifier had found nothing for); the
 record is set before the model answers and saved with the run, not on
 a dry run. Test: `TestVerdictsNeedALookup` in cli.nw.
+**Records nobody could read (#404, llm_review.nw
+`sec:classify-needs-a-lookup`, cli.nw `sec:llm-classify-unread`).**
+After the run's own lookups (none with `--no-enrich`) a record with no
+abstract and no completed lookup (`review.records_without_completed_lookup`
+and `COMPLETED_LOOKUP_OUTCOMES`, moved from cli.nw to review.nw
+`sec:completed-lookup` so llm_review can import them; any copy in the
+session counts, `unread_paper_ids`) is not sent to the model: it stays
+pending, a lookup that failed in this run included; none-found and the
+title outcomes are sent on the title as before. Without lookups the
+batch is filled past them (`fill_batch_past_unread`: first `count`
+readable in order, the unread passed over on the way are reported);
+with lookups the first `count` are looked up and the uncompleted ones
+set apart afterwards (no top-up). Ids go to the caller's out-list
+`unread=` (also on dry runs and on errors) and `LLMBatchResult.unread`;
+`run_cost_line` adds "not sent (no abstract, no completed lookup): N"
+only when N > 0. Nothing left to send: `NoPaperToSend` (a
+`ValueError`), no request; the command prints the line, saves the
+session's lookup records (not on a dry run, not with `--no-enrich`),
+"Error: None of the N papers this run reached ...", exit 1, which ends
+a loop of runs. The line (`cli.print_unread_papers`): "N paper(s)
+has/have no abstract and no completed lookup and was/were left
+pending:" (second screen: "not screened") then
+`enrich_lookup_command` alone on a line; after the withheld papers, and
+after the prompt on `--dry-run`. `--without-abstract` (llm classify,
+also with `--second-screen`) sends them all. Second screen: chosen past
+them by the same rule; `remaining` leaves out those passed over and
+counts those whose lookup failed in the run; `batch.unread` lists
+both. `rq` passes `without_abstract=True` (unchanged: its error would
+lose the unsaved session). Tests: `TestClassifyNeedsALookup`
+(llm_review.nw), `TestClassifyLeavesUnreadRecords` (cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,
