@@ -311,8 +311,17 @@ again (reason)` / the `skipped: ...` reason; "; the record stays ..."
 when the run did not replace it, told by `after != before`, since
 `searched_at` has second resolution), last line
 (`retry_summary_line`) "K of N searches now have a result; M failed
-again." plus " J could not be run again." when J > 0. A kept
-incomplete record counts under "failed again". A `SessionNotSaved` from
+again." plus " S kept the record it had/they had." when S > 0, plus
+" J could not be run again." when J > 0. A kept incomplete record
+after a failed re-run counts under "failed again". A re-run that
+answered but did not replace the record (#396: incomplete and fewer
+than the linked papers and the record's count, review.nw
+`sec:short-rerun`; or the same second, where the count decides) is
+`RETRY_KEPT`: "the re-run returned N, incomplete (r)[, fewer than the
+M papers linked to this search]; the record stays <label>", the clause
+only when true (M from `linked_paper_counts` of the session as loaded,
+once per retry). Labels of the record after the run pass the linked
+count after it (`search_outcome_label(after, linked)`). A `SessionNotSaved` from
 `search` (lock held) stops the loop: `print_session_not_saved` on
 stderr, the record's line "the search ran but the session could not
 be saved; its result is only in <kept file>" (or "its result was not
