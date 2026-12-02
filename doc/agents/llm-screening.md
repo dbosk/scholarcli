@@ -183,7 +183,19 @@ each decision it asked for, as `scholar enrich` does, through
 `enrich.keep_abstract_lookups` (#374: otherwise `sessions screen --as
 agent` refused a record the classifier had found nothing for); the
 record is set before the model answers and saved with the run, not on
-a dry run. Test: `TestVerdictsNeedALookup` in cli.nw. The lookup and
+a dry run. Since #395 `classify_papers_with_llm(after_lookups=)` and
+`generate_literature_synthesis(after_lookups=)` call back with the
+number looked up (`fill_missing_abstracts` returns it) after the last
+lookup, before the model is asked (and before `NoPaperToSend`), not on
+a dry run, only when > 0; `llm classify`/`llm synthesize` save the
+session there (cli.nw `sec:llm-lookups-saved-first`) and, if the run
+then fails (ValueError, ImportError, any other exception or Ctrl-C,
+re-raised), print "The abstract lookups of N paper(s) were saved to the
+session before the run failed."; the note is dropped after the run's
+own save. The second screen does not pass it (it saves only after a
+screening, after a pre-screen copy: left for a decision).
+Tests: `TestClassifyLooksFurther` (llm_review.nw),
+`TestLookupsSavedFirst` (cli.nw). Test: `TestVerdictsNeedALookup` in cli.nw. The lookup and
 the record are one function, `fill_missing_abstracts(decisions,
 purpose)` (llm_review.nw `sec:fill-missing-abstracts`), which `llm
 synthesize` (`generate_literature_synthesis`) calls too, for its kept
@@ -219,8 +231,17 @@ of the selection are looked up (and their passages gathered), then
 `fill_batch_past_unread(session, selected, count, readable=ids with
 passages)` takes the first `count` readable records in order, so the
 places of those set apart are filled with further records that need no
-lookup (no lookups for them); the unreadable records passed over before
-the batch is full are reported. Examples and vocabulary are gathered
+lookup. With lookups on, the run first looks up, once (no loop), as
+many of the records past the first `count` that have no lookup record
+at all (and are unread, one per paper id) as were set apart
+(`sec:look-further`, #395); their title lookups share the limit (second
+call's limit = `title_lookup_max` minus the first call's wanting, made +
+withheld). The unreadable records passed over before the batch is full
+are reported; the unread records past where the walk stopped
+(`not_reached`) go to the out-list `unread_further=` (ids, not those
+already in `unread`), and `print_unread_papers(..., more=N)` adds " (N
+more of the selection has/have neither)" before the colon (ordinary
+classify only). Examples and vocabulary are gathered
 after the batch, hiding only the papers sent (second screen). Ids go
 to the caller's out-list `unread=` (also on dry runs and on errors) and
 `LLMBatchResult.unread`; `run_cost_line` adds "not sent (no abstract,
