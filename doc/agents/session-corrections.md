@@ -338,8 +338,8 @@ an unreadable file or a refused save; 2 for an ambiguous argument
 (`open_session_argument(strict=True)`). `search -n`'s "Saved session"
 line is collected while `cli.SEARCH_SAVES_SAID_LATER` (a ContextVar,
 unset for a typed search) holds a list; retry sets it around its loop
-and prints the last line once on stderr at the end, also after a
-refused save (#395). The searches' logged warnings stay per run.
+and prints the last line once on stderr at the end, but none after a
+refused save (the collected lines are dropped there, #395). The searches' logged warnings stay per run.
 `--dry-run`: per record `[id] <stored outcome>` and the `prov
 found-via` line (`_search_command`, no `-n`), "would not be run:
 reason", nothing requested or written; it works for a session retry
