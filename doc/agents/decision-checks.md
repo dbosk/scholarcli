@@ -106,21 +106,35 @@ ellipsis-part ends keep bounds) and, at each end where the bound fails,
 the record's word runs on >= `QUOTE_JOIN_MIN_RUN_ON` = 3 letters/digits
 AND the quote's edge word has >= `QUOTE_JOIN_MIN_EDGE_WORD` = 3 (so
 "irect access" for "direct access" and "es other" stay misses; a cut
-3+ letters into a word reads as joined, reported as a note);
+3+ letters into a word reads as joined, reported as a note) AND the
+run-on is not an affix: at the first end not in `QUOTE_JOIN_PREFIXES`
+(not, non, dis, mis, anti, under, ...: "agree" from "disagree" is a
+miss), at the last end not in `QUOTE_JOIN_SUFFIXES` (less, ness, ing,
+ers, ...: "help" from "helpless" is a miss); a refused join is a miss.
+Errs toward a miss ("muchless" for "much less" is one); cannot catch a
+compound seam in neither list ("form"/"platform", "use"/"because" read
+as joined), hence every joined quote is shown and counted;
 `quote_outcomes(reason, paper, extra_texts)` → (unmatched, list of
-`JoinedQuote(quote, joins)`), `QuoteJoin(end, joined_to,
-record_word)` (record word folded, lower case), `quote_joins(parts,
-texts)`, `joined_quote_note` ('found, its first word joined to
-"provide" in the record ("providedirect")'); `ReasonQuoteCheck.joined`,
-`joined_quotes_of`; joined quotes count nowhere in the tally. Not a
-miss anywhere: decide/screen list them after the misses under "Quotes
-found with a word joined to its neighbour in the record (N):" (first
-`QUOTE_PROBLEMS_SHOWN`, rest counted; also on `--dry-run`) and never
-refuse (`--strict`, `--strict-quotes`); `llm classify` prints a dimmed
-line of them; `sessions show` a dimmed mark `(quote found, a word
-joined in the record)` (`QUOTE_JOINED_MARK`) and JSON `joined_quotes`
-(`[{quote, joins: [{end, joined_to, record_word}]}]`, absent when
-empty).
+`JoinedQuote(quote, joins, where)`; `where` "title"/"abstract"/
+"passage"), `QuoteJoin(end, joined_to, record_word)` (record word
+folded, lower case), `quote_joins(parts, [(where, folded text)])` →
+(where, joins), `joined_quote_note` ('found, its first word joined to
+"provide" in the abstract: "providedirect"'; `QUOTE_TEXT_NAMES`);
+`ReasonQuoteCheck.joined`, `joined_quotes_of`; the tally gives a kind
+`joined` (reasons holding a joined quote) ONLY when non-zero, so pinned
+JSON `reason_quotes` of sessions without one is unchanged; never in
+`unmatched`. Not a miss anywhere: decide/screen list them after the
+misses under "Quotes found with a word joined to its neighbour in the
+record (N):" (first `QUOTE_PROBLEMS_SHOWN`, rest counted; also on
+`--dry-run`) and never refuse (`--strict`, `--strict-quotes`); `llm
+classify` prints a dimmed line of them; `sessions show`: the summary
+line adds ", N with a quote found joined to a word of the record" when
+N > 0, each paper a dimmed mark `joined_quotes_mark` ('(quote found,
+its first word joined to "provide" in the abstract: "providedirect")',
+more counted "; N more quote(s) found joined"), JSON `joined_quotes`
+(`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
+empty); the report's quote sentence adds ", N a quote found only with a
+word joined to its neighbour in the record" per kind when N > 0.
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched
