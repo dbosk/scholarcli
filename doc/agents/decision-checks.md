@@ -304,13 +304,13 @@ and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
 unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`) and no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(cli.nw, = none-found, title-not-found, title-ambiguous, one or more
+(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
 names per line; the one place to sort new outcomes; an outcome not
 listed counts as not settled). Refused: no record, unknown outcome,
 `found` on a record without an abstract, `failed`, `none-asked`, and
 `no-doi` (since #373: no DOI and no lookup by title was made; the
 remedy command makes it for named papers).
-Own predicate `records_without_completed_lookup` (paper count, ids in
+Own predicate `records_without_completed_lookup` (review.nw; paper count, ids in
 order, one per paper id, any copy's completed lookup or abstract is
 enough), wider than the warning line's "no record of a lookup"
 (`abstract_gap`, first decision per paper, categories unchanged): it
@@ -333,5 +333,7 @@ them in its categories. A human (decide `--source human`, screen `--as
 human`) is never checked; the option then prints a yellow note (as
 `--keep-trace`), exit 0. `llm classify` looks abstracts up itself and
 keeps the lookup record (above), so a second screener's `sessions
-screen --as agent` on a record it found nothing for is accepted. Tests:
+screen --as agent` on a record it found nothing for is accepted. Since
+#404 `llm classify` leaves such records pending itself (llm-screening.md,
+"Records nobody could read"). Tests:
 `TestVerdictsNeedALookup`.
