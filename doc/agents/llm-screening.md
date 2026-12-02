@@ -207,7 +207,14 @@ is kept as is and sent on its title) and makes the title lookup under
 rule `scholar enrich` uses unasked; the limit is a parameter
 (`title_lookup_max`, default 0 = no title lookup), which `llm
 classify` passes as `cli.TITLE_LOOKUP_UNASKED_MAX` (also second
-screen); `rq` and `llm synthesize` pass none. Batch: the first `count`
+screen); `rq` and `llm synthesize` pass none. Unlike `scholar
+enrich`, a title match fills the abstract and the record's `doi` but
+does not give the paper the DOI (no rename in a classify run). The
+caller's `TitleLookupTally` (`made`, `withheld`) counts them;
+`LLMBatchResult.title_lookups` adds "; looked up by title in
+OpenAlex: N" to `run_cost_line` when N > 0, and `llm classify` prints
+`cli.print_title_lookups_withheld` (the line of `scholar enrich`,
+remedy `scholar enrich --title-lookup`) when it withheld them. Batch: the first `count`
 of the selection are looked up (and their passages gathered), then
 `fill_batch_past_unread(session, selected, count, readable=ids with
 passages)` takes the first `count` readable records in order, so the
@@ -221,7 +228,7 @@ no completed lookup): N" only when N > 0. `NoPaperToSend` (a
 `ValueError`, no request) only when no record of the whole selection
 can be sent; the command prints the line, saves the session's lookup
 records (not on a dry run, not with `--no-enrich`), "Error: None of
-the N papers to classify can be sent ...", exit 1, which ends a loop
+the N papers to classify (second screen: to screen) can be sent ...", exit 1, which ends a loop
 of runs. The line (`cli.print_unread_papers`): "N paper(s) has/have no
 abstract and no completed lookup and was/were left pending:" (second
 screen: "not screened") then `enrich_lookup_command` alone on a line;

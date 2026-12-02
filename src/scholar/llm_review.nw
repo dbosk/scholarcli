@@ -257,6 +257,8 @@ class LLMBatchResult:
         unread: Ids of the papers the run reached but did not send to
             the model, because they have no abstract and no completed
             lookup; they stay pending (see `classify_papers_with_llm`)
+        title_lookups: Papers the run looked up by title in OpenAlex
+            before it asked the model (see `fill_missing_abstracts`)
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -271,6 +273,7 @@ class LLMBatchResult:
     input_reported: int = 0
     output_reported: int = 0
     unread: list[str] = field(default_factory=list)
+    title_lookups: int = 0
 @
 
 
@@ -2081,6 +2084,35 @@ command-line module), which the command passes; the default of none
 makes no lookup by title, as before, for a caller that does not say,
 since each such lookup is a dearer search request.
 
+The lookup differs from one of [[scholar enrich]] in one thing.  A
+paper matched by its title gets the abstract, and the record names the
+DOI of the work matched ([[doi]], with [[by]] [[title]]), but the paper
+is not given that DOI: giving it one changes the paper's id, which
+[[scholar enrich]] does through the session's record of renames
+(\cref{sec:enrich-title-doi} in the command-line module), and the
+classifier renames nothing.  [[scholar enrich]] on the record does it
+later.
+
+Each lookup by title is one OpenAlex search request, which the run
+should not make without a word, as [[scholar enrich]] does not.  So the
+caller may pass a [[TitleLookupTally]], in which the function counts
+the papers it looked up by title and those it did not look up because
+they were more than the limit, the two numbers [[scholar enrich]]
+reports; the command says them
+(\cref{sec:llm-classify-unread} in the command-line module).
+
+<<llm review data structures>>=
+@dataclass
+class TitleLookupTally:
+    """The lookups by title of a run's abstract lookups.
+
+    `made` counts the papers looked up by title; `withheld` those not
+    looked up because they were more than the limit.
+    """
+    made: int = 0
+    withheld: int = 0
+@
+
 The import is inside the function, as before in both callers, so that
 the enrichment module, which brings the providers, is loaded only when
 some paper lacks an abstract.  A missing enrichment module is a
@@ -2092,14 +2124,16 @@ def fill_missing_abstracts(
     decisions: list[ReviewDecision],
     purpose: str,
     title_lookup_max: int = 0,
+    tally: TitleLookupTally | None = None,
 ) -> None:
     """Look up the missing abstracts of `decisions` and keep the record.
 
     The decisions without an abstract and without a completed lookup
     get the papers as the lookup left them and its record
     (`abstract_lookup`). Papers without a DOI are looked up by title
-    when they are at most `title_lookup_max`. `purpose` completes the
-    log line, as in "papers before classification".
+    when they are at most `title_lookup_max`; `tally`, if given,
+    counts those looked up by title and those withheld. `purpose`
+    completes the log line, as in "papers before classification".
     """
     unsettled = set(records_without_completed_lookup(decisions)[1])
     lacking = [d for d in decisions if get_paper_id(d.paper) in unsettled]
@@ -2116,14 +2150,18 @@ def fill_missing_abstracts(
             get_paper_id(d.paper) for d in lacking
             if wants_title_lookup(d.paper, ["abstract"], False)
         }
+        withheld = title_lookup_withheld(
+            len(by_title), None, None, title_lookup_max
+        )
+        if tally is not None:
+            tally.made += len(by_title) if withheld is None else 0
+            tally.withheld += len(by_title) if withheld == "too-many" else 0
         lookup_outcomes: list = []
         enriched = enrich_papers(
             [d.paper for d in lacking],
             fields=["abstract"],
             outcomes=lookup_outcomes,
-            title_lookup=title_lookup_withheld(
-                len(by_title), None, None, title_lookup_max
-            ) is None,
+            title_lookup=withheld is None,
         )
         for decision, enriched_paper in zip(lacking, enriched):
             decision.paper = enriched_paper
@@ -2200,6 +2238,7 @@ def classify_papers_with_llm(
     without_abstract: bool = False,
     unread: list[str] | None = None,
     title_lookup_max: int = 0,
+    title_lookups: TitleLookupTally | None = None,
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -2254,6 +2293,8 @@ def classify_papers_with_llm(
             appended, also on a dry run and when nothing is sent.
         title_lookup_max: Look the papers without a DOI up by title
             when they are at most this many (see `fill_missing_abstracts`).
+        title_lookups: A tally in which those lookups by title are
+            counted, also on a dry run and when nothing is sent.
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -2280,9 +2321,12 @@ def classify_papers_with_llm(
             raise ValueError("No pending papers to classify")
 
     to_classify = selected[:count]
+    title_tally = TitleLookupTally() if title_lookups is None else title_lookups
+    made_before = title_tally.made
     if enrich_missing:
         fill_missing_abstracts(to_classify, "papers before classification",
-                               title_lookup_max=title_lookup_max)
+                               title_lookup_max=title_lookup_max,
+                               tally=title_tally)
 
     # Optionally extract full-text supporting passages for each paper.
     paper_quotes = None
@@ -2390,6 +2434,7 @@ def classify_papers_with_llm(
         output_reported=requests.output_reported,
         withheld=withheld,
         unread=left_unread,
+        title_lookups=title_tally.made - made_before,
         passages={
             decision.paper.id: [quote.text for quote in quotes]
             for decision, quotes in zip(to_classify, paper_quotes or [])
@@ -2511,7 +2556,8 @@ if unread is not None:
     unread.extend(left_unread)
 if left_unread and not to_classify:
     raise NoPaperToSend(
-        f"None of the {len(left_unread)} papers to classify can be sent "
+        f"None of the {len(left_unread)} papers "
+        f"{'to classify' if papers is None else 'to screen'} can be sent "
         "to the model: none has an abstract, a completed lookup or "
         "full-text passages"
     )
@@ -2894,29 +2940,38 @@ the papers to look up by title are at most [[title_lookup_max]]
 (\cref{sec:enrich-title-doi} in the command-line module).  Here two
 papers without a DOI and without a record are looked up by title, the
 search finds no work, the outcome [[title-not-found]] completes the
-lookup, and both are sent; with a limit of one, neither is looked up
-by title, both keep [[no-doi]], and nothing is sent.
+lookup, and both are sent; the run's tally counts the two lookups by
+title.  With a limit of one, neither is looked up by title, both keep
+[[no-doi]], nothing is sent, and the two are counted as withheld in
+the [[TitleLookupTally]] the caller passes.
 
 <<classify needs a lookup test methods>>=
 def test_the_lookup_by_title_is_made_as_by_enrich(self, monkeypatch):
   search = self._title_search(monkeypatch)
   model = self._model(monkeypatch)
   session = self._without_doi((("one", None, None), ("two", None, None)))
-  classify_papers_with_llm(session, model_id="stub-model",
-                           require_examples=False, title_lookup_max=2)
+  tally = TitleLookupTally()
+  batch = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    title_lookup_max=2, title_lookups=tally)
   assert search.asked == ["Work one", "Work two"]
   assert [d.abstract_lookup["outcome"] for d in session.decisions] == [
     "title-not-found"] * 2
   assert self._titles(model.prompts[0]) == ["Work one", "Work two"]
+  assert (tally.made, tally.withheld, batch.title_lookups) == (2, 0, 2)
+  assert "; looked up by title in OpenAlex: 2" in run_cost_line(batch)
 
 def test_not_by_title_above_the_limit(self, monkeypatch):
   search = self._title_search(monkeypatch)
   model = self._model(monkeypatch)
   session = self._without_doi((("one", None, None), ("two", None, None)))
+  tally = TitleLookupTally()
   with pytest.raises(NoPaperToSend):
     classify_papers_with_llm(session, model_id="stub-model",
-                             require_examples=False, title_lookup_max=1)
+                             require_examples=False, title_lookup_max=1,
+                             title_lookups=tally)
   assert search.asked == [] and model.prompts == []
+  assert (tally.made, tally.withheld) == (0, 2)
   assert [d.abstract_lookup["outcome"] for d in session.decisions] == [
     "no-doi"] * 2
 @
@@ -2955,6 +3010,35 @@ def test_full_text_passages_make_a_paper_readable(self, monkeypatch):
   assert batch.passages == {
     "doi:10.5555/unread-quoted": ["Novices traced the calls."]}
   assert session.decisions[2].abstract_lookup["outcome"] == "failed"
+@
+
+A record the walk adds to the batch from past the first [[count]] gets
+its passages too, gathered after the walk: here the batch has one
+place, the first record is set apart, and the readable record behind
+it is sent with its passage.
+
+<<classify needs a lookup test methods>>=
+def test_a_record_added_by_the_walk_gets_its_passages(self, monkeypatch):
+  from scholar.pdf import QuoteCandidate
+
+  self._failing_lookup(monkeypatch)
+  model = self._model(monkeypatch)
+  monkeypatch.setattr(
+    "scholar.pdf.find_quote_candidates",
+    lambda paper, claim, **_: (
+      [QuoteCandidate(page=4, text="Base cases were misread.")]
+      if paper.title == "Work read" else []),
+  )
+  session = self._session((("bare", None, None), self.STATES[0]))
+  session.research_context = "Do novices misread recursion?"
+  batch = classify_papers_with_llm(
+    session, count=1, model_id="stub-model", require_examples=False,
+    use_fulltext=True,
+  )
+  assert self._titles(model.prompts[0]) == ["Work read"]
+  assert "Base cases were misread." in model.prompts[0]
+  assert batch.passages == {
+    "doi:10.5555/unread-read": ["Base cases were misread."]}
 @
 
 Let's verify that [[candidates]] chooses the papers to classify: only
@@ -4278,7 +4362,11 @@ leaves them pending, a second screen stores no screening for them.
 The papers the run did not send, because nobody could read them
 (\cref{sec:classify-needs-a-lookup}), are counted apart, and only when
 there are any: they were neither asked about nor withheld after an
-answer.
+answer.  The papers looked up by title before the batch
+([[title_lookups]], \cref{sec:fill-missing-abstracts}) are counted
+too, and only when there are any, since each was a request to
+OpenAlex of the dearer kind, which the run would otherwise make
+without a word.
 
 <<llm review llm interaction>>=
 def run_cost_line(
@@ -4294,6 +4382,8 @@ def run_cost_line(
     if batch.unread:
         parts.append("not sent (no abstract, no completed lookup): "
                      f"{len(batch.unread)}")
+    if batch.title_lookups:
+        parts.append(f"looked up by title in OpenAlex: {batch.title_lookups}")
     if batch.input_reported or batch.output_reported:
         parts.append("tokens: " + ", ".join([
             _token_sum(batch.prompt_tokens, batch.input_reported,
@@ -9215,6 +9305,7 @@ def second_screen_with_llm(
     without_abstract: bool = False,
     unread: list[str] | None = None,
     title_lookup_max: int = 0,
+    title_lookups: TitleLookupTally | None = None,
 ) -> SecondScreen | str:
     """Screen decided papers again with the classifier, as a second screener.
 
@@ -9225,7 +9316,8 @@ def second_screen_with_llm(
     (`kind` llm, `via` classify). The decisions are not changed.
     Papers with no abstract and no completed lookup are not screened
     unless `without_abstract`; the ids of those passed over are appended
-    to `unread`. `title_lookup_max` is passed to the classifier.
+    to `unread`. `title_lookup_max` and `title_lookups` are passed to
+    the classifier.
 
     Returns:
         A `SecondScreen`, or the prompt when `dry_run`.
@@ -9260,7 +9352,7 @@ def second_screen_with_llm(
         vocabulary=vocabulary, allow_new_tags=allow_new_tags,
         papers=[held[0] for held in copies.values()],
         without_abstract=without_abstract, unread=unread,
-        title_lookup_max=title_lookup_max,
+        title_lookup_max=title_lookup_max, title_lookups=title_lookups,
     )
     <<give every copy the paper enrichment filled>>
     if dry_run:
