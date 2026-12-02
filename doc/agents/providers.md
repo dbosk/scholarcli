@@ -291,7 +291,13 @@ later failure overwrites it and reads failed); so "0 of 1, incomplete
 and WoS (pages ended, distinct short, untitled). Stored outcome
 (review.nw `chain_outcome`) gets `"incomplete": true` only when hits 0;
 `chain_outcome_failed` is the one failure test (the command's "Every
-answer failed; nothing was saved"). `chain_answer`
+answer failed; nothing was saved"). A long answer is announced once after its
+first page: `warn_of_a_long_chain_answer` logs WARNING (stderr in the
+CLI) "wos: 56,691 citing works reported for <uid>: about 567 requests"
+when ceil(total / page size) > `CHAIN_LONG_ANSWER_REQUESTS` (10: five
+seconds at WoS's 2/s); called by WoS (`RecordsFound`) and OpenAlex
+(citing `meta.count` / page size, references ids / batch), only with
+`limit=None`; S2's related pages carry no total, so S2 says nothing. `chain_answer`
 sets `provider.related_fresh` for the call: S2 and WoS then do not READ
 their cached related answers (they still write them; `fetch_*`, i.e.
 TUI and enrich, read as before). The command calls `start_chain_run`
