@@ -261,8 +261,9 @@ none-found, failed, no-doi, none-asked, from
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
 have an outcome, and by `llm classify` (also `--second-screen`) for the
-papers it looked up before the prompt (not with `--no-enrich`; #374):
-both through `enrich.keep_abstract_lookups(decisions, outcomes,
+papers it looked up before the prompt (not with `--no-enrich`; #374),
+and by `llm synthesize` for the kept papers it looked up (#391): all
+through `enrich.keep_abstract_lookups(decisions, outcomes,
 lacked=, judged=)` over `abstract_lookup_record`; one time per call;
 latest attempt only. Saved only when set, loaded None from old files (non-dict
 → None), copied on append, concurrent merge keeps the later `at`
