@@ -622,9 +622,17 @@ the filters as `(<query as sent>) AND DO=<doi>` (`<<wos restrict the
 query>>`; the parentheses because an appended AND could bind to the
 last OR alternative); limit 1, no `sortField`; the Expanded fallback
 to Starter passes it on. Without a query: `DO=<doi>` + the embedded
-filters. Yes only for a record under the DOI (`work_under_doi`).
-`WOS_DOI_UNSAFE` (white space, parentheses, `"`) refused without a
-request; no key -> `WOS_NOT_CONFIGURED`. Docs (read 2026-12-02):
+filters. Yes only for a record under the DOI (`work_under_doi`); no
+only for records under other DOIs or an empty page; a record with no
+readable DOI raises `WorkQueryFailed` ("states no DOI to compare":
+"could not be asked", not "not in the index").
+`WOS_DOI_UNSAFE` (white space, parentheses, `"`, and the wildcards
+`*` `?` `$` of the WoS row of `SYNTAX_TABLE`) refused without a
+request; no key -> `WOS_NOT_CONFIGURED`. An Expanded->Starter
+fallback mid-run can split one search's questions across tiers, as
+for `search` (left as is). The tests' `wos_reply` is the one defined
+with `TestWosChainPaging` (a real `requests.Response`); define no
+second one. Docs (read 2026-12-02):
 Starter swagger (`q` = advanced search query; field tags table lists
 `DO` "DOI"; "Expanded offers all available field tags"); Expanded
 swagger (`usrQuery` "ex: TS=(cadmium)", examples on the advanced
