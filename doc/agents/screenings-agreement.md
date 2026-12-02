@@ -208,8 +208,11 @@ Vembye2025 p. 9, Reichenheim2004 (why no kappa interval). Not
 computed: AC1, PABAK, B, kappa interval, multi-category kappa, verbal
 labels. **Questions** (`QUESTIONS`, `verdict_value`): `status`,
 `bearing` (category `<= AUDIT_ORDER_BEARING` of `audit_category(tags)`;
-since #399 also a discard marked `bears-on-claim`, by
-`excluded_although_bearing`, one line in `verdict_value`),
+the mark `bears-on-claim` of #399 is deliberately not read: a
+criterion without it does not mean "does not bear", above all on
+records decided before the mark, so it cannot be compared between
+screeners; a discard without a category has no value, marked or not,
+`test_the_bearing_mark_is_not_compared`),
 `category` (4x4, observed only); a verdict without category →
 `without_category`. `screening_agreement(records, a, b, question)`
 takes `screener_verdicts` maps (computed once); a record = a decision

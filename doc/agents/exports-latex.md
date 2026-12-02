@@ -586,7 +586,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   on the claim" / "uteslutna trots att de bedömts som relevanta för
   påståendet"; before: "classified as bearing" / "klassats som
   relevanta") and never under "excluded by the criterion".
-  `audit_exclusion_criterion` skips the mark. The other rows (6) are
+  `audit_exclusion_criterion` skips the mark. A hand-written discard
+  holding the mark AND a bearing category is labelled by the category
+  ("supports the claim, excluded"). The mark is refused beside
+  no-abstract/insufficient-information/version notes, so it never
+  meets the record-only discards (review-sessions.md). The other rows (6) are
   counted by kind (#169): rows with a version note
   (`AUDIT_VERSION_NOTES`) as "duplicates or other versions of cited
   sources", discards under an exclusion criterion
