@@ -530,12 +530,48 @@ for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
 `scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
 (`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
-text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
-format string filled from `proximity`/`spellings`). `syntax` renders
+text, `field_codes`, `proximity`, `spellings`, `documented` (named
+facts of the provider's documentation: `fact(name)`); `boolean_notes`
+(→ `notes`) and `other_notes` (→ `feature_notes`) are format strings
+filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
-`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+`TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+`syntax` and the lint (changed once: OpenAlex's Notes, #393). OpenAlex's
+facts (help.openalex.org/api/searching, "Last updated December 1,
+2026", read 2026-12-02): precedence NOT > AND > OR (shown, not used by
+the reader: Scopus's tips page states OR > AND > AND NOT, change
+announced for 2026), words side by side one AND group also beside OR
+(`side_by_side`), a minus sign does not exclude a word (`minus`),
+stemmed + stop words, kept only in a short quoted phrase of a title or
+abstract search (the page's list names `title_and_abstract.search`, not
+the parameter scholar sends; `search.exact` unstemmed, never sent by
+scholar), `wildcards`: `*`/`?` as wildcards need `search.exact`, the
+stemmed search answers 400 (recorded 2026-12-02 for `search` and
+`search.title_and_abstract`: the search is recorded FAILED with
+OpenAlex's message "Wildcards (* or ?) require exact (no-stem)
+search...", providers.nw `TestOpenAlexWildcardRefusal`; also
+`"smart* phone" AND privacy` (400 "do not work inside this quoted
+phrase") and `educat* technolog* school* teacher*` (400, wildcard),
+`TestOpenAlexWildcardRecordings`). Not every `*`/`?` is a wildcard: the
+lint reads each by the page's rules (query.nw `sec:openalex-wildcards`,
+`openalex_rule`/`OPENALEX_RULES`, registered as
+`PROVIDER_CHECKS["openalex"]`): wildcard (refused), punctuation (a `*`
+at a word's start, after < 3 characters or doubled, in 2+ words without
+AND/OR/NOT; the finding says "OpenAlex's page calls ... punctuation",
+since no record shows it), question mark / lone `*` (no finding), or
+unsettled ("may be read as a wildcard", never "refused": a `*` ending
+a word of 4+ words, which the page calls punctuation but the
+four-word recording refused; a quoted phrase that is the whole search,
+for which the phrase recording's message suggests another answer; a
+`*` after < 3 characters of the last part of a hyphenated or slashed
+term in a plain search, where the page's punctuation rule meets
+"covid-19* is rejected"; a leading or doubled `*` where `*` stays a
+wildcard; a `*` inside a word of 4+ words; a leading `?`; counts that
+differ when hyphenated terms are split). Words are counted between spaces, without
+operators and pieces with no letter/digit, and also split at `-`/`/`.
+The Wildcards cell stays ✗. Not in the row: OpenAlex's `~N`
+(proximity/edits). `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 `:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
@@ -576,8 +612,18 @@ it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
-`unreadable`, `groups`, `one-alternative` (not for restrictions),
-`adjacent-or` (terms next to each other beside OR), `hyphenated`,
+`unreadable` (followed only by the `minus` findings, read from the
+scanner's tokens: a leading `-` is what makes such a query unreadable;
+`lint` prints them under the reason, exit still 1), `groups`,
+`one-alternative` (not for restrictions),
+`adjacent-or` (terms next to each other beside OR; with providers it
+says which rows' `side_by_side` fact states the lint's reading and for
+which "the tables of scholar syntax state no grouping": a statement
+about the tables, not the providers' documentation),
+`provider-documentation` (a `documented` fact: a character the
+`wildcards` fact names is skipped by `not-listed` and read by the
+provider's check, also inside phrases; a word or a quoted phrase
+(`-"mice rats"`) starting with `-` where `minus` is documented), `hyphenated`,
 `typographic-quotes`; per provider `not-listed` (a wildcard character
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
