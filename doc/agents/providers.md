@@ -28,6 +28,11 @@ a hyphenated word with `*` (`pre-print*`) is refused like foreign
 field syntax (`s2_hyphen_wildcard`; the docs define `*` for words
 only). A refused search has `last_via` None and `_routed` reset, so
 `applied_filters` reports no `--in` for it.
+A page refused with 429 after the retries (`_page_refused`) logs the
+sign-up hint ("Get a free API key ... set S2_API_KEY") only without a
+key; with `self.api_key` set it logs "s2: Rate limited (429) although
+S2_API_KEY is set: the key's quota was exceeded." (#396,
+`TestS2KeyHint`).
 `scholar.applied_filters(provider, query, filters, limit)` passes the
 limit to a provider method that names a `limit` parameter (S2's does,
 and recomputes the endpoint from query and limit), so a search skipped
