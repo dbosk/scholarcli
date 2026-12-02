@@ -230,6 +230,26 @@ not failing: off campus Scopus would otherwise make every paper
 `network.redact_secrets`. Enrichment reads both attributes Mock-safely
 (`enrich.lookup_error`/`lookup_declined`, only a non-empty str counts).
 
+**A lookup answers with the work under the DOI, or None (#386,
+providers.nw `sec:lookup-answers-doi`, table `tab:doi-lookups`).**
+Enrichment stamps the asked DOI on a DOI-less answer before
+`merge_with`, so it cannot catch a wrong DOI-less work (that is how
+IEEE stored a standard under the text `10.`; reproduced in
+`TestEnrichmentGetsNoOtherIEEEWork`; an answer under another DOI was
+already refused by the merge). The stamp stays (S2/OpenAlex answers by
+identifier may lack the field); the check is in the providers whose
+lookup is a search: `work_under_doi(paper, doi)` (`Paper._normalize_doi`
+on both; no DOI = not the work) in IEEE (free text), WoS (`DO=`) and
+Scopus (`DOI("...")`, a loose phrase: punctuation ignored). By
+identifier, no check: S2, OpenAlex (+ subclasses), arXiv (stamps),
+Crossref (builds with the DOI), Europe PMC (already compares the
+record's DOI). IEEE also declines (`IEEE_NOT_A_DOI`, no request, no
+cache) a text failing `looks_like_doi` (`pdf.DOI_PATTERN` after
+normalization, imported lazily), caches a wrong first hit as a miss,
+and turns a wrong work found in its cache into a miss without a
+request. IEEE's documented `doi` search parameter (Metadata_API_details,
+read 2026-12-02) is untried; the request stays the quoted `querytext`.
+
 OpenAlex (#150, #151): a limiter refusal sets `last_error` to its
 reason; a refusal or failed request after some pages keeps those pages
 (`PagesCutShort` from the paging loop → `N, incomplete (reason)`,
