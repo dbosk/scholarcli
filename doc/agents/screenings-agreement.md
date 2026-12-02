@@ -79,9 +79,13 @@ with `VERDICTS_LAYOUT`; `parse_reasons_file` is the same function with
 `REASONS_LAYOUT` (`TabFileLayout`/`TabFileColumn`: a column spec, same
 line rules, `read_reason_column` applies #256's placeholder and
 column-shift refusals). A discard needs a tag; at most one category.
-Session uses categories (any decision tag in `AUDIT_CATEGORIES`) →
-agent/llm verdicts need exactly one category fitting
-`STATUS_CATEGORIES` (exit 2, lines named); human verdicts free.
+A category that does not fit `STATUS_CATEGORIES` is refused in every
+session, human verdicts included (#403; exit 2, lines named, "A
+human's screening that names a category names one that fits ...").
+Session or batch uses categories (`batch_uses_categories`: a stored
+decision or a verdict of the batch holds one of `AUDIT_CATEGORIES`) →
+agent/llm verdicts also need one (or, a discard, a criterion); human
+verdicts are not asked for one.
 Unknown ids exit 1, two different verdicts for one paper exit 2,
 copies decided apart need `--all-copies`, `--sample` must be a
 `sample_id` or a banded sample's `criteria["stratum"]["group"]` (exit 2
