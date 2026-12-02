@@ -316,7 +316,11 @@ when the run did not replace it, told by `after != before`, since
 (`retry_summary_line`) "K of N searches now have a result; M failed
 again." plus " S kept the record it had/they had." when S > 0, plus
 " J could not be run again." when J > 0. A kept incomplete record
-after a failed re-run counts under "failed again". A smaller answer
+after a failed re-run is `RETRY_FAILED_PART`: under "failed again",
+which then reads "M failed again (P kept part of a result)" (#395). A
+`skipped:` answer (the quota spent by another process after the
+check) is `RETRY_SKIPPED`, counted under "could not be run again"
+(#395; before: "failed again"). A smaller answer
 replaces the record like any later run (#396, review.nw
 `sec:short-rerun`); its line is the new record's label with the linked
 count after the run (`search_outcome_label(after, linked)`: "1,
@@ -334,8 +338,11 @@ kept"), the summary line plus " Stopped at a refused save: R not
 run.", exit 1 (130 when the wait was interrupted). Exit codes (run):
 0 otherwise, also when searches fail again; 1 for a session not found,
 an unreadable file or a refused save; 2 for an ambiguous argument
-(`open_session_argument(strict=True)`). Each successful run prints
-`search -n`'s "Saved session" line on stderr (left as it is).
+(`open_session_argument(strict=True)`). `search -n`'s "Saved session"
+line is collected while `cli.SEARCH_SAVES_SAID_LATER` (a ContextVar,
+unset for a typed search) holds a list; retry sets it around its loop
+and prints the last line once on stderr at the end, but none after a
+refused save (the collected lines are dropped there, #395). The searches' logged warnings stay per run.
 `--dry-run`: per record `[id] <stored outcome>` and the `prov
 found-via` line (`_search_command`, no `-n`), "would not be run:
 reason", nothing requested or written; it works for a session retry
