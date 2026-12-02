@@ -85,7 +85,12 @@ human's screening that names a category names one that fits ...").
 Session or batch uses categories (`batch_uses_categories`: a stored
 decision or a verdict of the batch holds one of `AUDIT_CATEGORIES`) →
 agent/llm verdicts also need one (or, a discard, a criterion); human
-verdicts are not asked for one.
+verdicts are not asked for one. The rule line printed after the
+problems is `refused_category_rule` (cli.nw): named form ("An agent's
+screening that names a category names one ...") when every problem is
+a misfit, else "The session uses categories, so ..." when a decision
+stores one, else "This batch names a category, so ..." (#403 fix
+round).
 Unknown ids exit 1, two different verdicts for one paper exit 2,
 copies decided apart need `--all-copies`, `--sample` must be a
 `sample_id` or a banded sample's `criteria["stratum"]["group"]` (exit 2
@@ -146,13 +151,19 @@ via="tui", sample_id=sample_holding(session, d))` via
 `record_screening`, decision untouched, notification with
 `revealed_verdict(d)`), the detail screen stays and shows a "Blind
 review" block (both verdicts, the machine's reason); "own" → warning,
-nothing recorded. `blind_refuses_confirm`: C on a hidden paper refused, and so is the
+nothing recorded. `record_blind_verdict` first applies
+`decision_refusal(status, tags, named_by="the chosen tags name")` (one
+category, fit, the bears-on-claim mark; no completeness, as a human's
+`sessions screen`; #403 fix round): refused → error notice with the
+rule (`RULE_NOTICE_TIMEOUT`), nothing recorded, paper stays hidden,
+returns False so `done()` is not called; True when stored. `blind_refuses_confirm`: C on a hidden paper refused, and so is the
 reason key `r` (#349 part B: it would show the machine's reason). A
 revealed paper's K/T/d/C go through `decide_as_human` /
 `confirm_as_human` like any (category rule, changed category; the
 reason prompt opens after a change); a blind verdict
-(`record_blind_verdict`) is a screening, not a decision, and is not
-held to the category rule.
+(`record_blind_verdict`) is a screening, not a decision, but is held to
+the fit as a human's `sessions screen` is (above; before #403's fix
+round it was not checked at all).
 After the reveal K/T/d/C are the normal paths (`mark_as_reviewed` +
 `record_human_decision(..., by=reviewer)`): the adjudication. Leaving
 between keeps the screening; the decision stays unreviewed and listed,
