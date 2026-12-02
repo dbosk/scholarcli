@@ -194,33 +194,49 @@ no record). Doubtful abstracts are not judged by either caller. Tests:
 **Records nobody could read (#404, llm_review.nw
 `sec:classify-needs-a-lookup`, cli.nw `sec:llm-classify-unread`).**
 After the run's own lookups (none with `--no-enrich`) a record with no
-abstract and no completed lookup (`review.records_without_completed_lookup`
-and `COMPLETED_LOOKUP_OUTCOMES`, moved from cli.nw to review.nw
-`sec:completed-lookup` so llm_review can import them; any copy in the
-session counts, `unread_paper_ids`) is not sent to the model: it stays
-pending, a lookup that failed in this run included; none-found and the
-title outcomes are sent on the title as before. Without lookups the
-batch is filled past them (`fill_batch_past_unread`: first `count`
-readable in order, the unread passed over on the way are reported);
-with lookups the first `count` are looked up and the uncompleted ones
-set apart afterwards (no top-up). Ids go to the caller's out-list
-`unread=` (also on dry runs and on errors) and `LLMBatchResult.unread`;
-`run_cost_line` adds "not sent (no abstract, no completed lookup): N"
-only when N > 0. Nothing left to send: `NoPaperToSend` (a
-`ValueError`), no request; the command prints the line, saves the
-session's lookup records (not on a dry run, not with `--no-enrich`),
-"Error: None of the N papers this run reached ...", exit 1, which ends
-a loop of runs. The line (`cli.print_unread_papers`): "N paper(s)
-has/have no abstract and no completed lookup and was/were left
-pending:" (second screen: "not screened") then
-`enrich_lookup_command` alone on a line; after the withheld papers, and
-after the prompt on `--dry-run`. `--without-abstract` (llm classify,
-also with `--second-screen`) sends them all. Second screen: chosen past
-them by the same rule; `remaining` leaves out those passed over and
-counts those whose lookup failed in the run; `batch.unread` lists
-both. `rq` passes `without_abstract=True` (unchanged: its error would
-lose the unsaved session). Tests: `TestClassifyNeedsALookup`
-(llm_review.nw), `TestClassifyLeavesUnreadRecords` (cli.nw).
+abstract (`has_abstract`: blank counts as none) and no completed lookup
+(`review.records_without_completed_lookup` and
+`COMPLETED_LOOKUP_OUTCOMES` in review.nw `sec:completed-lookup`; any
+copy in the session counts, `unread_paper_ids`) is not sent unless
+`--full-text` gathered passages of it. Completed: `none-found`,
+`title-not-found`, `title-ambiguous`; not: `no-doi` (no title lookup
+made), `failed`, `none-asked`, no record. `fill_missing_abstracts`
+looks up only records WITHOUT a completed lookup (a completed record
+is kept as is and sent on its title) and makes the title lookup under
+`enrich.title_lookup_withheld(wanting, providers, asked, limit)`, the
+rule `scholar enrich` uses unasked; the limit is a parameter
+(`title_lookup_max`, default 0 = no title lookup), which `llm
+classify` passes as `cli.TITLE_LOOKUP_UNASKED_MAX` (also second
+screen); `rq` and `llm synthesize` pass none. Batch: the first `count`
+of the selection are looked up (and their passages gathered), then
+`fill_batch_past_unread(session, selected, count, readable=ids with
+passages)` takes the first `count` readable records in order, so the
+places of those set apart are filled with further records that need no
+lookup (no lookups for them); the unreadable records passed over before
+the batch is full are reported. Examples and vocabulary are gathered
+after the batch, hiding only the papers sent (second screen). Ids go
+to the caller's out-list `unread=` (also on dry runs and on errors) and
+`LLMBatchResult.unread`; `run_cost_line` adds "not sent (no abstract,
+no completed lookup): N" only when N > 0. `NoPaperToSend` (a
+`ValueError`, no request) only when no record of the whole selection
+can be sent; the command prints the line, saves the session's lookup
+records (not on a dry run, not with `--no-enrich`), "Error: None of
+the N papers to classify can be sent ...", exit 1, which ends a loop
+of runs. The line (`cli.print_unread_papers`): "N paper(s) has/have no
+abstract and no completed lookup and was/were left pending:" (second
+screen: "not screened") then `enrich_lookup_command` alone on a line;
+after the withheld papers, and after the prompt on `--dry-run`.
+`--without-abstract` (llm classify, also with `--second-screen`) sends
+them all. Second screen: passes ALL first copies of its selection as
+`papers=`, the classifier chooses; `SecondScreen.remaining` counts the
+readable unscreened papers only, `unreadable` the others of the whole
+selection: "Left to screen: N (M more without an abstract or a
+completed lookup)", suffix only when M > 0. `rq` passes
+`without_abstract=True` (its error would lose the unsaved session) and
+prints `print_abstract_gap(updated, session, "decided",
+pending=False)`. Tests: `TestClassifyNeedsALookup` (llm_review.nw),
+`TestClassifyLeavesUnreadRecords`, `TestRqCountsMissingAbstracts`
+(cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,

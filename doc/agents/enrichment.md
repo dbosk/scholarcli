@@ -200,7 +200,11 @@ a DOI could be looked up by title with openalex among
 --enrich-providers.`; given: all; neither: all if <=
 `cli.TITLE_LOOKUP_UNASKED_MAX` = 50 (half the $0.10 no-key day, 1/20 of
 the keyed $1), else none and a yellow line naming the price relative to
-a list request and `--title-lookup`. `no-doi` thus means "no DOI and no
+a list request and `--title-lookup`. The rule is
+`enrich.title_lookup_withheld(wanting, providers, asked, limit)` ->
+None (made) or "none"/"providers"/"too-many"; `llm classify`'s lookups
+(`llm_review.fill_missing_abstracts(title_lookup_max=)`) follow it with
+the same limit (#404). `no-doi` thus means "no DOI and no
 title lookup made". The command gives the DOI after `enrich_papers`,
 before the Crossref check, unless a decision of ANOTHER paper holds
 that id (then `doi_held`, id kept, yellow line) or the id changed
