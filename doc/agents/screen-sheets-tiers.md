@@ -165,10 +165,10 @@ Part of the documents of a double screen (screenings-agreement.md,
   given: <reason>.") while any drawn paper is unscreened, not found,
   undetermined, or its decided copies give different verdicts
   (`copies_apart`, ids named; whichever copy is first), or when every
-  screened one was excluded. A discard with a bearing category
-  (`audit_excluded`) counts as not bearing and is stated
-  (`discarded_bearing`: "k drawn record(s) was/were discarded although
-  categorised as bearing"). JSON adds `drawn`, `copies_apart`,
+  screened one was excluded. A discard with a bearing category or,
+  since #399, the mark `bears-on-claim` (`audit_excluded`) counts as
+  not bearing and is stated (`discarded_bearing`: "k drawn record(s)
+  was/were discarded although judged as bearing"). JSON adds `drawn`, `copies_apart`,
   `discarded_bearing`. `tier_rule_words` fills values in through
   `as_written` (a function replacement: `re.sub` would read `\d`, `\1`
   as escapes) and `one_line` (line breaks/tabs -> space), also in

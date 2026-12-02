@@ -207,7 +207,9 @@ VachGerke2023, Wongpakaran2013 (zero marginal; Table 7 scales differ),
 Vembye2025 p. 9, Reichenheim2004 (why no kappa interval). Not
 computed: AC1, PABAK, B, kappa interval, multi-category kappa, verbal
 labels. **Questions** (`QUESTIONS`, `verdict_value`): `status`,
-`bearing` (category `<= AUDIT_ORDER_BEARING` of `audit_category(tags)`),
+`bearing` (category `<= AUDIT_ORDER_BEARING` of `audit_category(tags)`;
+since #399 also a discard marked `bears-on-claim`, by
+`excluded_although_bearing`, one line in `verdict_value`),
 `category` (4x4, observed only); a verdict without category →
 `without_category`. `screening_agreement(records, a, b, question)`
 takes `screener_verdicts` maps (computed once); a record = a decision

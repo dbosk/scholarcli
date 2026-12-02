@@ -384,3 +384,28 @@ human verdicts are not held to the completeness rule (machines only).
 Audit table: a discard with a criterion and no category is labelled by
 its criterion (`audit_exclusion_criterion`), sorted with the other
 rows (`AUDIT_ORDER_OTHER`) and counted per criterion in the caption.
+**The mark `bears-on-claim` (#399, author 2026-12-02: a tag by
+convention, no new field).** `BEARS_ON_CLAIM_TAG` in review.nw
+(`sec:decision-rules`, "A discard that bears on the claim"): put
+beside the criterion of a discard without a category to say the work
+bears on the claim. `bears_tag_problem(status, tags)` refuses it on a
+keep, beside a category, or without a criterion (`reason_tags`, which
+leaves the mark out, so the mark alone or with note tags is refused);
+pending not checked. Checked: `decision_refusal` (last, every session,
+categories or not; so decide's after-decision check and the TUI);
+decide/screen `--keep/--discard --tag` before loading (exit 2,
+"--tag: <problem>."); every verdicts-file line by the layout check
+`verdict_line_problems` (cli.nw `sec:decide-bears-on-claim`, exit 2,
+"<file>: line N: <problem>", nothing saved). A status change or a new
+category drops it with the categories (`tags_after_status_change`);
+`--untag bears-on-claim` as any tag. Not a reason or criterion:
+`reason_tags`, `audit_exclusion_criterion` skip it; kept from the
+classifier through `NOTE_TAGS` (not offered, not on example lines,
+dropped from answers even with `--allow-new-tags`; prompt version
+unchanged). Counted by `excluded_although_bearing` with the earlier
+pairs: audit row/caption, `--bearing-only`, tier samples
+(`discarded_bearing`), agreement `bearing`, and `sessions show`
+("Excluded although bearing on the claim: N", JSON
+`excluded_although_bearing`, both only when N > 0, counting
+decisions). The report's lists of discarded papers by motivation
+(`all_motivations`) still list the mark as a heading.

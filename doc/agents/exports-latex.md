@@ -576,7 +576,17 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `supports-claim`/`qualifies-claim` (`audit_excluded`) is never in
   orders 0-2; it sorts as other (6) with reason "<category>, excluded"
   and the caption counts it apart (`extra_excluded`), so
-  `--bearing-only` never lists a rejected hit. The other rows (6) are
+  `--bearing-only` never lists a rejected hit. Since #399 a discard
+  without a category marked `bears-on-claim` (beside its criterion) is
+  the same kind: one predicate, `excluded_although_bearing(status,
+  tags)` (`audit_excluded(decision)` calls it), row "bears on the
+  claim, excluded: <criterion>" ("relevant för påståendet, utesluten:
+  ..."), order 6, `excluded=True`, so counted in `extra_excluded` (one
+  number for both kinds, worded "{n} excluded although judged to bear
+  on the claim" / "uteslutna trots att de bedömts som relevanta för
+  påståendet"; before: "classified as bearing" / "klassats som
+  relevanta") and never under "excluded by the criterion".
+  `audit_exclusion_criterion` skips the mark. The other rows (6) are
   counted by kind (#169): rows with a version note
   (`AUDIT_VERSION_NOTES`) as "duplicates or other versions of cited
   sources", discards under an exclusion criterion
