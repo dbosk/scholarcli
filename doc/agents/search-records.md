@@ -629,8 +629,8 @@ among the N returned (capped at L)"); else not returned. Labels:
 returned the study. Outcomes: returned / in the session (another route)
 / absent; last line `known_summary_line`: "K of N known studies were
 returned by a search; M are in the session by another route; L are not
-in the session." (study/studies by N, was/were by K, is/are by M and
-L). `--strict` exits 1 when M + L > 0. Per query (`KnownQueryRow`, one
+in the session." (study/studies by N; was when K or N is 1, else were,
+#395: "0 of 1 known study was"; is/are by M and L). `--strict` exits 1 when M + L > 0. Per query (`KnownQueryRow`, one
 row per stored query string, so an old merged `q1 | q2` record keeps
 its own row): study numbers, "none of the known studies", or "failed
 on every provider", plus the cells that cannot tell
