@@ -277,10 +277,21 @@ limit 100, failures logged as [], providers merged; they now include
 OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
 wos only with the Expanded key). `chain_answer(provider, doi,
 direction)` asks one provider with `limit=None` and returns
-`ChainAnswer(papers, error, total)`; `.label()` = `hits_label`.
-Providers report via the tolerant `last_related_error` /
-`last_related_total` (cleared by `chain_answer` before the call;
-`NotImplementedError` and escaped exceptions = failed). `chain_answer`
+`ChainAnswer(papers, error, total, incomplete)`; `.label()` =
+`hits_label(..., incomplete=)`. Providers report via the tolerant
+`last_related_error` / `last_related_total` / `last_related_shortfall`
+(all cleared by `chain_answer` before the call;
+`NotImplementedError` and escaped exceptions = failed). FAILED only
+when a request failed/was refused and no work came: a shortfall
+(records left out, pages ended early, every request answered) is set
+with `note_chain_shortfall(provider, reason)`, and `chain_answer` reads
+`incomplete` when the final error equals `last_related_shortfall` (a
+later failure overwrites it and reads failed); so "0 of 1, incomplete
+(...)", never "failed". Used by OpenAlex (pages ended, unresolved ids)
+and WoS (pages ended, distinct short, untitled). Stored outcome
+(review.nw `chain_outcome`) gets `"incomplete": true` only when hits 0;
+`chain_outcome_failed` is the one failure test (the command's "Every
+answer failed; nothing was saved"). `chain_answer`
 sets `provider.related_fresh` for the call: S2 and WoS then do not READ
 their cached related answers (they still write them; `fetch_*`, i.e.
 TUI and enrich, read as before). The command calls `start_chain_run`
@@ -295,12 +306,20 @@ incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 cursor): `limit=None` (`_all_wos_related`/`_wos_related_pages`) asks
 pages of `WOS_RELATED_PAGE` (100) by `firstRecord` until the records
 reach the first page's `RecordsFound` (no request past it), or a short
-page ("the provider's pages ended at k of n" if below the total); stops
-on repeat (key = `UID`, else `citedTitle`), cap (1000 pages = the API's
-firstRecord bound), a failed page (kept, incomplete); cached under
+page ("the provider's pages ended at k of n" if below the total). A
+first page without `QueryResult.RecordsFound` = FAILED
+(`WOS_NO_RECORD_COUNT`), records dropped, not cached. Pages reaching
+the total with fewer distinct records = incomplete "k distinct records
+of n: the service's list moved between pages", not cached. Stops on
+repeat (key = `UID` only; records without a UID are never duplicates,
+all kept), at `WOS_FIRST_RECORD_MAX` (100000, the documented firstRecord
+bound: "stopped at record N: Web of Science takes no firstRecord above
+100,000", checked before the cap, which it equals at 100 a page), the
+cap, a failed page (kept, incomplete); cached under
 `(endpoint, uid, None)` only when whole. References without a title are
-dropped as before and, with no limit, said ("k of n cited references
-have no title and were left out"). A limited call (TUI, enrich) is one
+dropped as before and, with no limit, said as a shortfall ("k of n
+cited references have no title and were left out"; a limited call says
+nothing). A limited call (TUI, enrich) is one
 page as before: a full page of 100 is `WOS_PAGE_FILLED` (also from the
 cache). No UID = `WOS_NO_RECORD_FOR_DOI`. Starter: NotImplementedError
 (failed). Tests `TestWosChainPaging` replay two recorded citing pages
