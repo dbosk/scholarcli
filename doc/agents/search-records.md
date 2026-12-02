@@ -645,7 +645,7 @@ any (pinned outputs unchanged).
 ## Explaining a miss (`sessions explain-miss`, #378)
 
 `scholar sessions explain-miss S (--doi D... | --known) [-p P]...
-[--max-requests N] [--dry-run] [-f table|json]` (cli.nw
+[--record ID]... [--max-requests N] [--dry-run] [-f table|json]` (cli.nw
 `sec:sessions-explain-miss`). Works: `--doi` (normalised; step 0 takes
 the cell states of `known_study_row` (review.nw, also used by
 `known_study_report`), so a `KNOWN_UNLINKED` cell is "not recorded:
@@ -657,7 +657,14 @@ known studies / all returned / N without a DOI, exit 0). Records:
 `current_records`, `-p` via `expand_provider_names`; an unknown name
 exits 2 before loading ("Unknown provider: X"), a name/group with no
 current search exits 2 after ("--provider X: no current search of the
-session (it has ...)"). Plan first
+session (it has ...)"). `--record` (#392): ids as `sessions show`
+prints them, resolved among ALL records by retire-search's functions
+(`exit_on_short_record_ids` < 4 chars exit 2 before loading,
+`records_by_ids`, `print_record_id_problems`: ambiguous exit 2 naming
+the records, unknown exit 1); a retired one exit 2; intersected with
+`-p` ("Left out by -p: <record line>" notice, stderr with json; none
+left exit 2 "--record: no search named is one of -p X"); the count is
+of the selection. Plan first
 (`explain_miss_plan` -> `MissPlan`): returned (linked), merged /
 ranked -> "not explained", provider unregistered or without
 `search_finds_doi` (`work_question`; `RANKED_LIST` providers never) ->
@@ -669,15 +676,24 @@ the restricting filters (year, OA, venue, citations, type:
 `MissPlan.restricting`, their flags) are left out by steps 3-4 and
 named. Most requests (`most_requests`) = 1 per provider + per record 1
 + (restricting) + `removable_groups` x (2 if restricting else 1);
-printed first (stderr with `-f json`); above
-`--max-requests` (100) exit 1 and nothing asked; `--dry-run` prints
-`plan_text` per record, never refused. Steps (`explain_record`,
++ 1 for a one-group query with restricting filters
+(`MissPlan.asks_alone_filtered`); printed first (stderr with `-f
+json`); above `--max-requests` (100) exit 1 and nothing asked;
+`--dry-run` prints `plan_text` per record, never refused, last line
+(stderr with json) "Dry run: nothing was requested; a run would be
+refused (more than --max-requests N) and passes with --max-requests
+M." when above. Steps (`explain_record`,
 `WorkQuestions` keeps step 1 per provider and counts requests): 1 work
 alone (no / failed -> every record of the provider), 2 query + stored
 filters ("returned now; " + `record_then`: failed / broke off / capped
 / unknown outcome / index changed), 3 query without the restricting
 filters (only if any), 4 `without_group(n)` without them
-(`explain_by_groups`: one group -> no request; then `filtered_too`
+(`explain_by_groups`: one group -> `explain_the_only_group`: with
+restricting filters asks the work alone (query None) with the filters
+minus `search_in`; not returned -> "excluded by group 1, the query's
+only group, and by the filters (<flags>); group 1: <label>"
+(`EXPLAIN_GROUP_AND_FILTERS`), else / no restricting filters "excluded
+by group 1, the query's only group: <label>"; then `filtered_too`
 asks each group found again WITH the stored filters: still missing ->
 "excluded by group n and by the filters (<flags>); group n: <label>"
 (`EXPLAIN_GROUP_AND_FILTERS`) or, for several, "; the filters (...)
@@ -688,5 +704,6 @@ not be left out alone, e.g. the first of `a NOT b`). A failed request is never "
 Never saves the session (test: bytes equal). Exit 0 always with
 outcomes; 1 unknown session or refusal; 2 usage (both/neither of
 `--doi`/`--known`, `EXPLAIN_DOI` mismatch, format, negative limit).
-Tests: `WorkIndex` stand-in (words + year per DOI, `answers`,
-`failure`), OpenAlex on the recorded answers of providers.nw.
+Tests: `WorkIndex` stand-in (words + year per DOI, the year applied
+with or without a query, `answers`, `failure`), OpenAlex and Web of
+Science on the recorded answers of providers.nw.

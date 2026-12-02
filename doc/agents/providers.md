@@ -530,12 +530,48 @@ for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
 `scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
 (`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
-text, `field_codes`, `proximity`, `spellings`; `boolean_notes` is a
-format string filled from `proximity`/`spellings`). `syntax` renders
+text, `field_codes`, `proximity`, `spellings`, `documented` (named
+facts of the provider's documentation: `fact(name)`); `boolean_notes`
+(→ `notes`) and `other_notes` (→ `feature_notes`) are format strings
+filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
-`TestSyntaxTablesPinned` holds the pre-move rows and fails on any cell
+`TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint. `read_query(text) -> QueryStructure`: tokens
+`syntax` and the lint (changed once: OpenAlex's Notes, #393). OpenAlex's
+facts (help.openalex.org/api/searching, "Last updated December 1,
+2026", read 2026-12-02): precedence NOT > AND > OR (shown, not used by
+the reader: Scopus's tips page states OR > AND > AND NOT, change
+announced for 2026), words side by side one AND group also beside OR
+(`side_by_side`), a minus sign does not exclude a word (`minus`),
+stemmed + stop words, kept only in a short quoted phrase of a title or
+abstract search (the page's list names `title_and_abstract.search`, not
+the parameter scholar sends; `search.exact` unstemmed, never sent by
+scholar), `wildcards`: `*`/`?` as wildcards need `search.exact`, the
+stemmed search answers 400 (recorded 2026-12-02 for `search` and
+`search.title_and_abstract`: the search is recorded FAILED with
+OpenAlex's message "Wildcards (* or ?) require exact (no-stem)
+search...", providers.nw `TestOpenAlexWildcardRefusal`; also
+`"smart* phone" AND privacy` (400 "do not work inside this quoted
+phrase") and `educat* technolog* school* teacher*` (400, wildcard),
+`TestOpenAlexWildcardRecordings`). Not every `*`/`?` is a wildcard: the
+lint reads each by the page's rules (query.nw `sec:openalex-wildcards`,
+`openalex_rule`/`OPENALEX_RULES`, registered as
+`PROVIDER_CHECKS["openalex"]`): wildcard (refused), punctuation (a `*`
+at a word's start, after < 3 characters or doubled, in 2+ words without
+AND/OR/NOT; the finding says "OpenAlex's page calls ... punctuation",
+since no record shows it), question mark / lone `*` (no finding), or
+unsettled ("may be read as a wildcard", never "refused": a `*` ending
+a word of 4+ words, which the page calls punctuation but the
+four-word recording refused; a quoted phrase that is the whole search,
+for which the phrase recording's message suggests another answer; a
+`*` after < 3 characters of the last part of a hyphenated or slashed
+term in a plain search, where the page's punctuation rule meets
+"covid-19* is rejected"; a leading or doubled `*` where `*` stays a
+wildcard; a `*` inside a word of 4+ words; a leading `?`; counts that
+differ when hyphenated terms are split). Words are counted between spaces, without
+operators and pieces with no letter/digit, and also split at `-`/`/`.
+The Wildcards cell stays ✗. Not in the row: OpenAlex's `~N`
+(proximity/edits). `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 `:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
@@ -576,8 +612,18 @@ it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
-`unreadable`, `groups`, `one-alternative` (not for restrictions),
-`adjacent-or` (terms next to each other beside OR), `hyphenated`,
+`unreadable` (followed only by the `minus` findings, read from the
+scanner's tokens: a leading `-` is what makes such a query unreadable;
+`lint` prints them under the reason, exit still 1), `groups`,
+`one-alternative` (not for restrictions),
+`adjacent-or` (terms next to each other beside OR; with providers it
+says which rows' `side_by_side` fact states the lint's reading and for
+which "the tables of scholar syntax state no grouping": a statement
+about the tables, not the providers' documentation),
+`provider-documentation` (a `documented` fact: a character the
+`wildcards` fact names is skipped by `not-listed` and read by the
+provider's check, also inside phrases; a word or a quoted phrase
+(`-"mice rats"`) starting with `-` where `minus` is documented), `hyphenated`,
 `typographic-quotes`; per provider `not-listed` (a wildcard character
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
@@ -597,21 +643,52 @@ unreadable or the session is missing, 2 on usage. Not run in `search`.
 Optional protocol method `search_finds_doi(doi, query=None,
 filters=None) -> bool` (providers.nw `sec:search-finds-doi`; probed
 with `getattr`, one line in the `SearchProvider` body); `query=None`
-asks whether the provider's index has the work. A failed request
-raises `WorkQueryFailed(reason)`, never False. No search cache read or
-written. Implemented only for OpenAlex (`sec:openalex-search-finds-doi`):
-`_base_query` + `<<openalex apply filters>>` (what `search` sends) +
+asks whether the provider's index has the work, with the restricting
+filters applied when given (#392; `search_in` is not, it needs a
+query). A failed request raises `WorkQueryFailed(reason)`, never
+False. No search cache read or written. Implemented for OpenAlex and
+Web of Science.
+
+OpenAlex (`sec:openalex-search-finds-doi`): `_base_query` (or
+`_index_works()` without a query; preprint-source subclasses pin their
+source) + `<<openalex apply filters>>` (also without a query, #392) +
 `filter(doi=https://doi.org/D)`, `select(id, doi)`, `per_page=1`,
-through the limiter; alone: `_index_works()` (preprint-source
-subclasses pin their source); `OPENALEX_DOI_UNSAFE` DOIs refused
-without a request. Docs (read 2026-12-01): help.openalex.org/api/filtering
+through the limiter; `OPENALEX_DOI_UNSAFE` DOIs refused without a
+request. Docs (read 2026-12-01): help.openalex.org/api/filtering
 (doi filter, comma = AND); /api/searching and /api/works do NOT show
 `search=` with `filter=` in one request; the recorded answers' `oql`
 ("... in the title, abstract, or full text where DOI is ...") show they
 combine. Recorded 2026-12-01 (no key, no contact): `RECORDED_WORK_*` in
-`TestOpenAlexSearchFindsDoi`. Not implemented: S2 (graph/v1 swagger,
-read 2026-12-01: `/paper/search` and `/paper/search/bulk` take no DOI
-or id restriction), WoS (Starter swagger lists the `DO` tag; not
-implemented here, no live answer recorded), Scopus and IEEE (no
-requests to them), DBLP, arXiv, HAL; the semantic provider inherits
-the method but `RANKED_LIST` keeps it from being asked.
+`TestOpenAlexSearchFindsDoi`; the work alone with a year has no
+recording (request checked only).
+
+Web of Science (`sec:wos-search-finds-doi`, #392): the tier functions
+`_search_starter`/`_search_expanded` take `restriction=`, joined after
+the filters as `(<query as sent>) AND DO=<doi>` (`<<wos restrict the
+query>>`; the parentheses because an appended AND could bind to the
+last OR alternative); limit 1, no `sortField`; the Expanded fallback
+to Starter passes it on. Without a query: `DO=<doi>` + the embedded
+filters. Yes only for a record under the DOI (`work_under_doi`); no
+only for records under other DOIs or an empty page; a record with no
+readable DOI raises `WorkQueryFailed` ("states no DOI to compare":
+"could not be asked", not "not in the index").
+`WOS_DOI_UNSAFE` (white space, parentheses, `"`, and the wildcards
+`*` `?` `$` of the WoS row of `SYNTAX_TABLE`) refused without a
+request; no key -> `WOS_NOT_CONFIGURED`. An Expanded->Starter
+fallback mid-run can split one search's questions across tiers, as
+for `search` (left as is). The tests' `wos_reply` is the one defined
+with `TestWosChainPaging` (a real `requests.Response`); define no
+second one. Docs (read 2026-12-02):
+Starter swagger (`q` = advanced search query; field tags table lists
+`DO` "DOI"; "Expanded offers all available field tags"); Expanded
+swagger (`usrQuery` "ex: TS=(cadmium)", examples on the advanced
+search help page, which redirects to webofscience.zendesk.com, 403 to
+programs). Recorded 2026-12-02 on Expanded:
+`RECORDED_WOS_WORK_MATCHED` / `_NOT_MATCHED` (`TestWosSearchFindsDoi`,
+authors invented); no Starter answer recorded (Starter tested on the
+request with a hand-written empty page).
+
+Not implemented: S2 (graph/v1 swagger, read 2026-12-01: `/paper/search`
+and `/paper/search/bulk` take no DOI or id restriction), Scopus and
+IEEE (no requests to them), DBLP, arXiv, HAL; the semantic provider
+inherits the method but `RANKED_LIST` keeps it from being asked.
