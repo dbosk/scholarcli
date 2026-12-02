@@ -597,21 +597,44 @@ unreadable or the session is missing, 2 on usage. Not run in `search`.
 Optional protocol method `search_finds_doi(doi, query=None,
 filters=None) -> bool` (providers.nw `sec:search-finds-doi`; probed
 with `getattr`, one line in the `SearchProvider` body); `query=None`
-asks whether the provider's index has the work. A failed request
-raises `WorkQueryFailed(reason)`, never False. No search cache read or
-written. Implemented only for OpenAlex (`sec:openalex-search-finds-doi`):
-`_base_query` + `<<openalex apply filters>>` (what `search` sends) +
+asks whether the provider's index has the work, with the restricting
+filters applied when given (#392; `search_in` is not, it needs a
+query). A failed request raises `WorkQueryFailed(reason)`, never
+False. No search cache read or written. Implemented for OpenAlex and
+Web of Science.
+
+OpenAlex (`sec:openalex-search-finds-doi`): `_base_query` (or
+`_index_works()` without a query; preprint-source subclasses pin their
+source) + `<<openalex apply filters>>` (also without a query, #392) +
 `filter(doi=https://doi.org/D)`, `select(id, doi)`, `per_page=1`,
-through the limiter; alone: `_index_works()` (preprint-source
-subclasses pin their source); `OPENALEX_DOI_UNSAFE` DOIs refused
-without a request. Docs (read 2026-12-01): help.openalex.org/api/filtering
+through the limiter; `OPENALEX_DOI_UNSAFE` DOIs refused without a
+request. Docs (read 2026-12-01): help.openalex.org/api/filtering
 (doi filter, comma = AND); /api/searching and /api/works do NOT show
 `search=` with `filter=` in one request; the recorded answers' `oql`
 ("... in the title, abstract, or full text where DOI is ...") show they
 combine. Recorded 2026-12-01 (no key, no contact): `RECORDED_WORK_*` in
-`TestOpenAlexSearchFindsDoi`. Not implemented: S2 (graph/v1 swagger,
-read 2026-12-01: `/paper/search` and `/paper/search/bulk` take no DOI
-or id restriction), WoS (Starter swagger lists the `DO` tag; not
-implemented here, no live answer recorded), Scopus and IEEE (no
-requests to them), DBLP, arXiv, HAL; the semantic provider inherits
-the method but `RANKED_LIST` keeps it from being asked.
+`TestOpenAlexSearchFindsDoi`; the work alone with a year has no
+recording (request checked only).
+
+Web of Science (`sec:wos-search-finds-doi`, #392): the tier functions
+`_search_starter`/`_search_expanded` take `restriction=`, joined after
+the filters as `(<query as sent>) AND DO=<doi>` (`<<wos restrict the
+query>>`; the parentheses because an appended AND could bind to the
+last OR alternative); limit 1, no `sortField`; the Expanded fallback
+to Starter passes it on. Without a query: `DO=<doi>` + the embedded
+filters. Yes only for a record under the DOI (`work_under_doi`).
+`WOS_DOI_UNSAFE` (white space, parentheses, `"`) refused without a
+request; no key -> `WOS_NOT_CONFIGURED`. Docs (read 2026-12-02):
+Starter swagger (`q` = advanced search query; field tags table lists
+`DO` "DOI"; "Expanded offers all available field tags"); Expanded
+swagger (`usrQuery` "ex: TS=(cadmium)", examples on the advanced
+search help page, which redirects to webofscience.zendesk.com, 403 to
+programs). Recorded 2026-12-02 on Expanded:
+`RECORDED_WOS_WORK_MATCHED` / `_NOT_MATCHED` (`TestWosSearchFindsDoi`,
+authors invented); no Starter answer recorded (Starter tested on the
+request with a hand-written empty page).
+
+Not implemented: S2 (graph/v1 swagger, read 2026-12-01: `/paper/search`
+and `/paper/search/bulk` take no DOI or id restriction), Scopus and
+IEEE (no requests to them), DBLP, arXiv, HAL; the semantic provider
+inherits the method but `RANKED_LIST` keeps it from being asked.
