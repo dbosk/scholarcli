@@ -258,7 +258,9 @@ provider order, but no Unpaywall and no preprint fallback, which could
 replace the work by a preprint under another DOI. No title afterwards =
 failed (reason from `outcome.failed`, else the providers asked); an
 answer under another DOI never merges (`merge_with` raises, the loop
-skips it), so it fails too. Tested
+skips it), so it fails too; a DOI-less answer is stamped with the DOI
+and merges, so a lookup must never return another work without a DOI
+(#386, providers.md "A lookup answers with the work"). Tested
 on a recorded OpenAlex work served by `request_targets`
 (`RECORDED_OPENALEX_WORK`, the other lookup hosts answer 404).
 
