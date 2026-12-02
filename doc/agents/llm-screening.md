@@ -183,7 +183,14 @@ each decision it asked for, as `scholar enrich` does, through
 `enrich.keep_abstract_lookups` (#374: otherwise `sessions screen --as
 agent` refused a record the classifier had found nothing for); the
 record is set before the model answers and saved with the run, not on
-a dry run. Test: `TestVerdictsNeedALookup` in cli.nw.
+a dry run. Test: `TestVerdictsNeedALookup` in cli.nw. The lookup and
+the record are one function, `fill_missing_abstracts(decisions,
+purpose)` (llm_review.nw `sec:fill-missing-abstracts`), which `llm
+synthesize` (`generate_literature_synthesis`) calls too, for its kept
+papers without an abstract after `--max-papers` (#391; before, it kept
+no record). Doubtful abstracts are not judged by either caller. Tests:
+`TestSynthesisKeepsItsLookups` (llm_review.nw),
+`test_llm_synthesize_keeps_its_lookups` (cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,
