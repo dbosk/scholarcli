@@ -232,9 +232,12 @@ of the selection are looked up (and their passages gathered), then
 passages)` takes the first `count` readable records in order, so the
 places of those set apart are filled with further records that need no
 lookup. With lookups on, the run first looks up, once (no loop), as
-many of the records past the first `count` that have no lookup record
-at all (and are unread, one per paper id) as were set apart
-(`sec:look-further`, #395); their title lookups share the limit (second
+many of the records past the first `count` on which nothing was asked
+(`nothing_asked`: no lookup record, or outcome `no-doi`/`none-asked`;
+so lookups withheld by the limit are taken again by later runs) and
+that are unread, one per paper id and none whose id is among the first
+`count` (a paper held twice is looked up once per run), as were set
+apart (`sec:look-further`, #395); their title lookups share the limit (second
 call's limit = `title_lookup_max` minus the first call's wanting, made +
 withheld). The unreadable records passed over before the batch is full
 are reported; the unread records past where the walk stopped
