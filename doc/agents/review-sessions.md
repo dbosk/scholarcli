@@ -441,7 +441,12 @@ which leaves the mark out, so the mark alone or with note tags is
 refused); pending not checked. Checked: `decision_refusal` (last, every session,
 categories or not; so decide's after-decision check and the TUI);
 decide/screen `--keep/--discard --tag` before loading (exit 2,
-"--tag: <problem>."); every verdicts-file line by the layout check
+"--tag: <problem>."), except that decide passes
+`criterion_may_be_stored=True` (#395): a lone mark (or mark with note
+tags) is left to the after-decision check, so `--discard -t
+bears-on-claim` adds the mark to a stored discard holding a criterion
+and is refused there ("<id>: ... not given as a tag") otherwise;
+screen still refuses it early; every verdicts-file line by the layout check
 `verdict_line_problems` (cli.nw `sec:decide-bears-on-claim`, exit 2,
 "<file>: line N: <problem>", nothing saved). decide's after-decision
 refusal ends "A stored category stays unless --untag removes it." only
