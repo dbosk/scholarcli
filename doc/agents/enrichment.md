@@ -140,7 +140,10 @@ leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 (`--fields abstract` is the cheap run). The Crossref check always runs.
 
 Selection (#373, cli.nw `sec:enrich-selection`): `--top K`,
-`--min-providers N` (the tier of the sheet and `llm classify`, via
+`--min-providers N` (without `--pending-only` the tier can hold
+decided papers, which classify's tier, drawn from pending ones, never
+takes: left so, said in both helps, #395; the tier of the sheet and
+`llm classify`, via
 `review.screening_tier` over one decision per paper id of what the other
 selections left, the first PENDING one if the id has one (as classify
 judges it), else the first; every decision of a selected id is enriched; < 1 is
@@ -191,7 +194,7 @@ chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
-(not asked) know them; the record adds `by: "title"`, `doi`,
+(`title_none_taken` since #395, before: not asked) know them; the record adds `by: "title"`, `doi`,
 `candidates`, and `doi_held` (cli). CLI (`--title-lookup/--no-title-lookup`, three
 states, decided once per run before the chunks over `wants_title_lookup`
 papers of `selected`, by id): `--no-title-lookup` none, silent;
@@ -213,7 +216,9 @@ the DOI (`title_dois_by_old_id`, or `session.renamed[old] == new`), the
 session's other decisions of that id (later chunks, unselected) get it
 at once; the chunk's adoption step runs `migrate_paper_id` +
 `record_rename` once and prints `Found by its title: DOI ... (was
-hash:...)`. Unpaywall sees the new DOI on the next run. Tally: two
+hash:...)` once per paper (`title_dois_said`, the first copy in the
+chunk, #395). A copy outside the run gets the DOI only, not the filled
+gaps (left so, #395). Unpaywall sees the new DOI on the next run. Tally: two
 indented misses lines and `Matched by title: N papers without a DOI
 matched one work in openalex, K with an abstract.` Every count line of
 the run counts papers (ids before the run, `cli.one_per_paper`), except

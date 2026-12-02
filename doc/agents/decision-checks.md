@@ -270,7 +270,11 @@ latest attempt only. Saved only when set, loaded None from old files (non-dict
 (`later_abstract_lookup`), a fold keeps the DOI copy's; NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(
 decisions)` → `AbstractGap(papers, without, none_found, failed,
-not_asked, no_record, doubtful)`, one per paper id; a `found` record on
+not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
+`title-not-found`/`title-ambiguous` → `title_none_taken` (#395; was
+`not_asked`), part "looked up by title, none taken: N" second, after
+"every source asked had none", only when non-zero; `sessions show`
+JSON key `title_lookup_none_taken` only when non-zero; a `found` record on
 a paper without an abstract, an unknown outcome, or no record →
 `no_record` ("no record of a lookup", never "never looked up").
 `doubtful` counts papers with an abstract that `abstract_doubt`
@@ -314,8 +318,8 @@ Own predicate `records_without_completed_lookup` (review.nw; paper count, ids in
 order, one per paper id, any copy's completed lookup or abstract is
 enough), wider than the warning line's "no record of a lookup"
 (`abstract_gap`, first decision per paper, categories unchanged): it
-adds "a lookup failed" and all of "not asked" but the papers a lookup
-by title settled. One call per
+adds "a lookup failed" and all of "not asked" (since #395 the title
+lookups are their own class, which is accepted). One call per
 command after the other refusals, before the quote check:
 `refuse_verdicts_without_completed_lookup(console, decisions, session,
 kind, without_abstract)`. Output on stdout like the other refusals:
