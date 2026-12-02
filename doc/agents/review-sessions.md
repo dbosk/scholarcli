@@ -384,3 +384,45 @@ human verdicts are not held to the completeness rule (machines only).
 Audit table: a discard with a criterion and no category is labelled by
 its criterion (`audit_exclusion_criterion`), sorted with the other
 rows (`AUDIT_ORDER_OTHER`) and counted per criterion in the caption.
+**The mark `bears-on-claim` (#399, author 2026-12-02: a tag by
+convention, no new field).** `BEARS_ON_CLAIM_TAG` in review.nw
+(`sec:decision-rules`, "A discard that bears on the claim"): put
+beside the criterion of a discard without a category to say the work
+bears on the claim. `bears_tag_problem(status, tags)` refuses a tag
+equal to the mark but for letter case (any status: "the mark is
+written bears-on-claim, not X"), and the mark on a keep, beside a
+category, beside a tag that says the work was not judged
+(`AUDIT_RECORD_CRITERIA` no-abstract/insufficient-information or an
+`AUDIT_VERSION_NOTES` note, anywhere among the tags: "...cannot go
+beside X: the work was not judged, so it cannot be marked as
+bearing"; otherwise the caption counted it as bearing while the tier
+sample called it unjudged), or without a criterion (`reason_tags`,
+which leaves the mark out, so the mark alone or with note tags is
+refused); pending not checked. Checked: `decision_refusal` (last, every session,
+categories or not; so decide's after-decision check and the TUI);
+decide/screen `--keep/--discard --tag` before loading (exit 2,
+"--tag: <problem>."); every verdicts-file line by the layout check
+`verdict_line_problems` (cli.nw `sec:decide-bears-on-claim`, exit 2,
+"<file>: line N: <problem>", nothing saved). decide's after-decision
+refusal ends "A stored category stays unless --untag removes it." only
+when a refused record would hold a category. `BEARING_EXCLUSION_ADVICE`
+(the category misfit's advice, also appended to cli's
+`fitting_category_rule`) names the mark; so do the help of `decide`,
+`screen` and both `--verdicts-file` options (pinned in
+`TestBearsOnClaimMark`). A status change or a new
+category drops it with the categories (`tags_after_status_change`);
+`--untag bears-on-claim` as any tag. Not a reason or criterion:
+`reason_tags`, `audit_exclusion_criterion` skip it; kept from the
+classifier through `NOTE_TAGS` (not offered, not on example lines,
+dropped from answers even with `--allow-new-tags`; prompt version
+unchanged). Counted by `excluded_although_bearing` with the earlier
+pairs: audit row/caption, `--bearing-only`, tier samples
+(`discarded_bearing`) and `sessions show`
+("Excluded although bearing on the claim: N", JSON
+`excluded_although_bearing`, both only when N > 0, counting
+decisions). The agreement's `bearing` question does NOT read the mark
+(agreement.nw `sec:agreement-questions`): a criterion without it does
+not say "does not bear" (older records, rules that settle the case),
+so comparing marks would count two marks as agreement and drop or
+miscount the mixed pairs, inflating the agreement. The report's lists of discarded papers by motivation
+(`all_motivations`) still list the mark as a heading.
