@@ -230,6 +230,40 @@ not failing: off campus Scopus would otherwise make every paper
 `network.redact_secrets`. Enrichment reads both attributes Mock-safely
 (`enrich.lookup_error`/`lookup_declined`, only a non-empty str counts).
 
+**A lookup answers with the work under the DOI, or None (#386,
+providers.nw `sec:lookup-answers-doi`, table `tab:doi-lookups`).**
+Enrichment stamps the asked DOI on a DOI-less answer before
+`merge_with`, so it cannot catch a wrong DOI-less work (that is how
+IEEE stored a standard under the text `10.`; reproduced in
+`TestEnrichmentGetsNoOtherIEEEWork`; an answer under another DOI was
+already refused by the merge). The stamp stays (S2/OpenAlex answers by
+identifier may lack the field); the check is in the providers whose
+lookup is a search: `work_under_doi(paper, doi)` (`Paper._normalize_doi`
+on both; no DOI = not the work) in IEEE (free text over "all
+configured metadata fields and abstract text"), WoS (`DO=`, one record)
+and Scopus (`DOI("...")`, a loose phrase: punctuation ignored). IEEE
+(`max_records=IEEE_DOI_LOOKUP_PAGE`, 25) and Scopus (`count=MAX_LIMIT`,
+25) ask for a page in their one request and take the first record that
+passes; a miss (cached by IEEE) only when none does. WoS's
+`_get_uid_for_doi` (the UID behind `sessions chain`/TUI citations)
+applies the same check through the tier's converter: a record under
+another DOI or none gives no UID, so the chain answer fails with
+`WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`). The Expanded
+converter reads only identifier type `doi`; which other types carry a
+DOI is undocumented (swagger lists none), so a record with only e.g.
+`xref_doi` is now refused: left until a recorded record shows one. By
+identifier, no check: S2, OpenAlex (+ subclasses), arXiv (stamps),
+Crossref (builds with the DOI), Europe PMC (already compares the
+record's DOI). IEEE also declines (`IEEE_NOT_A_DOI`, no request, no
+cache) a text failing `looks_like_doi` (`pdf.DOI_PATTERN` after
+normalization, imported lazily; `www.doi.org/...` and subdivided
+registrants like `10.1000.10/x` fail, shown as "not asked" in the
+enrich tally; `_normalize_doi` deliberately unchanged), and turns a
+wrong work found in its cache into a miss without a request. IEEE's documented `doi` search parameter (Metadata_API_details,
+read 2026-12-02) is untried; the request stays the quoted `querytext`.
+Scopus's exact phrase in braces (suggested in review, undocumented
+here) is likewise untried: the thing to try with a live check.
+
 OpenAlex (#150, #151): a limiter refusal sets `last_error` to its
 reason; a refusal or failed request after some pages keeps those pages
 (`PagesCutShort` from the paging loop → `N, incomplete (reason)`,
@@ -436,7 +470,8 @@ provider logs one WARNING per process naming the reason and the remedy
 direct) is deliberately not part of the key: what changes the data is
 the view the route entitles, and that is already keyed.
 
-`ScopusProvider.get_paper_by_doi()` (a one-result `DOI("...")` search)
+`ScopusProvider.get_paper_by_doi()` (a `DOI("...")` search for one
+page of 25, taking the first entry under the DOI, #386)
 makes Scopus the *last* entry of `ENRICHMENT_PROVIDERS` (after the
 abstract services `crossref`, `europepmc`, #260). It returns
 `None` unless the COMPLETE view is served (the default view has no

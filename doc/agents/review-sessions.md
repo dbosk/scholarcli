@@ -222,13 +222,16 @@ shared with `screen`), `--keep-trace` without `-c` and a line without
 confidence. After loading: unknown id exit 1, clash exit 2, an agent's
 or llm verdict on a record with no abstract and no lookup record exit
 1 unless `--without-abstract` (#374, as for every selection, see
-"Verdicts on records never looked up" in decision-checks.md); in a
-session that `uses_categories`, every line of every source, a human's
-included, is complete (`verdicts_without_a_fitting_category`, shared
-with `sessions screen`): a keep names exactly one fitting category ("no
-category" otherwise); a discard names one, or no category and an
-exclusion criterion (a `reason_tags` tag; "no category and no
-exclusion criterion" otherwise: note tags only). Since #349 (author,
+"Verdicts on records never looked up" in decision-checks.md); when
+`batch_uses_categories(session.decisions, given)` (a stored decision OR
+a line of the file holds a category, #403: before, stored only, so a
+fresh session's first file went unchecked), every line of every
+source, a human's included, is complete
+(`verdicts_without_a_fitting_category`, shared with `sessions screen`):
+a keep names exactly one fitting category ("no category" otherwise); a
+discard names one, or no category and an exclusion criterion (a
+`reason_tags` tag; "no category and no exclusion criterion" otherwise:
+note tags only). Since #349 (author,
 2026-11-27) a bearing record excluded under a rule is a discard with
 its criterion and no category, by every source; before, every row
 needed a category. Then the fit rule for every way (below, "One
@@ -306,15 +309,16 @@ status_changed, new_tags, removed_tags)` (= `tags_after_decision` +
 the new tags each once; decide computes it before recording and stores
 it, so checks see the stored tags); `unfitting_category(status, tags)`
 (the last category, `audit_category`, not in `STATUS_CATEGORIES`;
-None for pending or no category) and `category_misfit(decisions,
-status, tags)` (None when not `uses_categories(decisions)` before the
-decision); `category_misfit_message(category, status)` (one line: what
+None for pending or no category; `category_misfit`, which skipped a
+session without stored categories, is gone since #403);
+`category_misfit_message(category, status)` (one line: what
 fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`,
 `one_category_message(categories, named_by)` ("A paper holds one
 category, but <named_by> a, b."; decide's pre-load `--tag` check passes
 "--tag names", the TUI "the chosen tags name") and
-`decision_refusal(decisions, status, tags, named_by=...)` (the message
-or None: more than one category first, in ANY session, then the misfit;
+`decision_refusal(status, tags, named_by=...)` (the message
+or None: more than one category first, then the misfit, then the mark,
+each in ANY session, so no session argument since #403;
 used by decide's after-check and by the TUI's decide, confirm and `r`);
 `changes_the_verdict(decision, status, tags)` (status or deciding
 category differs). **Category rule:** a decision leaves at most one
@@ -322,10 +326,12 @@ category and that one fits; checked on the record AFTER the decision,
 every source, no category never a misfit. `decide`: chunk `<<refuse a
 decision whose category would not fit>>`, after the file's completeness check and
 after the ids are looked up (needs the session), every selected record
-(file rows and `--keep/--discard`), exit 2, "No changes saved. A stored
-category stays unless --untag removes it." (a same-status decision
-without a category keeps a stored misfit, or a stored pair of
-categories, and is refused). The llm
+(file rows and `--keep/--discard`), exit 2, "No changes saved.", plus
+" A stored category stays unless --untag removes it." only when a
+refused record holds a category stored before AND left by the decision
+(a same-status decision without a category keeps a stored misfit, or a
+stored pair of categories, and is refused; not in a fresh session, not
+when a named category replaces the stored one; #403 fix round). The llm
 pre-load check of a named `--tag`/row category stays. Before, a human's
 or agent's one-record decide could store a bearing category on a
 discard (pinned by `TestRelayedVerdictFitsItsDecision`, now refused).
@@ -380,7 +386,41 @@ it again (decide sets `human`); the TUI's tag dialogs replace the tags
 whole, so a set with two categories is refused, without guessing which
 was meant (decide drops the old one when a new one is given, #195); a
 confidence is the machine's only; `sessions screen`'s
-human verdicts are not held to the completeness rule (machines only).
+human verdicts are not held to the completeness rule (machines only),
+only to the fit.
+**Which way checks which half (#403, decided 2026-12-02).**
+MISFIT (a category against its status) is refused in every session,
+the first decision of a fresh one included, every source: decide by
+ids with `--tag`, `--reasons-file`, `--verdicts-file` (with or without
+`--sheet`) through `decision_refusal` (a file also through the
+completeness check below when it applies); `sessions screen` (file or
+ids, human included) through `verdicts_without_a_fitting_category(given,
+complete=...)`; the TUI through `decision_refusal`. MISSING (keep
+without a category; discard with neither a category nor a criterion)
+is checked only where it was: decide `--verdicts-file` (every source)
+and `sessions screen` (agent/llm), when `batch_uses_categories` (cli.nw:
+stored decisions OR the batch's verdicts; screen's command-line verdict
+is its own batch). NOT checked for decide by ids or `--reasons-file`
+(would be a new rule nobody decided). Holes pinned before and changed on
+purpose: `TestOneRecordCategoryRule.test_a_session_without_categories_is_bound`,
+`TestDecideVerdictsFile.test_categories_must_fit` (plain session),
+`TestSessionsScreen.test_machine_screenings_carry_a_fitting_category`
+(human part), `TestHumanDecisionInTheTUI.test_a_session_without_categories_is_bound`,
+`TestDecisionRules.test_a_fresh_session_is_bound`; new
+`TestFirstBatchCategories` (cli.nw). The TUI's BLIND verdict
+(`record_blind_verdict`) is checked too: `decision_refusal(status, tags,
+named_by="the chosen tags name")`, fit only (no completeness, as a
+human's screen); refused → error notice, nothing recorded, the paper
+stays hidden, `done()` not called (`TestBlindReview.test_a_blind_misfit_is_refused`).
+**Rule line after the problems** (`refused_category_rule(whose,
+decisions, given, unfit)`, cli.nw, used by decide `--verdicts-file` and
+`sessions screen`): every problem a misfit → `fitting_category_rule(whose,
+named=True)` ("An agent's verdict that names a category names one that
+fits its verdict: ..."), whatever the session stores; a missing category
+among them and stored categories → "The session uses categories, so
+...", none stored → `batch=True`, "This batch names a category, so
+<whose> carries one ...". Misfits told apart by rerunning
+`verdicts_without_a_fitting_category(given, complete=False)`, not by text.
 Audit table: a discard with a criterion and no category is labelled by
 its criterion (`audit_exclusion_criterion`), sorted with the other
 rows (`AUDIT_ORDER_OTHER`) and counted per criterion in the caption.
@@ -405,7 +445,8 @@ decide/screen `--keep/--discard --tag` before loading (exit 2,
 `verdict_line_problems` (cli.nw `sec:decide-bears-on-claim`, exit 2,
 "<file>: line N: <problem>", nothing saved). decide's after-decision
 refusal ends "A stored category stays unless --untag removes it." only
-when a refused record would hold a category. `BEARING_EXCLUSION_ADVICE`
+when a refused record keeps a category it held before the decision
+(a stored tag that is also among the tags after the decision). `BEARING_EXCLUSION_ADVICE`
 (the category misfit's advice, also appended to cli's
 `fitting_category_rule`) names the mark; so do the help of `decide`,
 `screen` and both `--verdicts-file` options (pinned in
