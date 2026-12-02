@@ -162,6 +162,29 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
   above; from the previous session's decisions, resp. the merged
   decisions plus the file's provider names), so `record_rank` stays a
   key of one record.
+  No exception for a smaller partial re-run (#396, review.nw
+  `sec:short-rerun`): a guard that kept the stored record over a
+  later, smaller, incomplete run was built and removed, since it dated
+  the search to the older run (audit caption, `sessions show`), let a
+  stale save roll the record back (A 10 incomplete day 1, B 3 complete
+  day 2, C 5 incomplete day 3; a process loaded at A saves a decision
+  change: the file read A again; `TestShortRerun::
+  test_a_stale_save_does_not_roll_the_record_back`) and left a short
+  re-run of a retired search retired. The linked count below answers
+  the issue instead.
+  `linked_paper_counts(session)` -> {record key: distinct papers
+  linked}, one pass over the decisions; an old link (filters key None)
+  counts for the one record of its query and provider, for none if
+  several (as `prov found-via`). `search_outcome_label(record, linked)`
+  appends "; N papers of this session are linked to this search" when
+  `papers_linked_beyond(record, linked)` (more than `hits`; never for
+  merged records or unknown counts), else is unchanged. Callers:
+  `sessions show` (text; JSON `linked_papers` only then), `sessions
+  retry` (its lines and its `--dry-run` list), the report's
+  provider-specific table (`search_outcomes`).
+  Not changed: `sessions known` (prints the record's label without
+  the number) and the audit table (counts searches per provider,
+  prints no search's hits).
 - Search dates (#167). `SearchResult`/`SearchRecord` have `searched_at`
   (UTC ISO, the run; `utils.utc_now_iso`), `fetched_at` (when the
   service answered; for a cache hit the original fetch, `None` =
