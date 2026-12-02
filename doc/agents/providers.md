@@ -289,9 +289,25 @@ incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 `CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
 `limit=None` pages to a short page; a 404 reads as
 `S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
-[] = 0). WoS: still one page (`WOS_RELATED_PAGE` 100, paging untried and
-no live request allowed): a full page is `WOS_PAGE_FILLED` (incomplete,
-also from the cache), no UID = `WOS_NO_RECORD_FOR_DOI`. OpenAlex: source
+[] = 0). WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
+2026-12-02: `/citing` and `/references` page by `count` 0-100 and
+`firstRecord` 1-100000, `QueryResult.RecordsFound` is the total, no
+cursor): `limit=None` (`_all_wos_related`/`_wos_related_pages`) asks
+pages of `WOS_RELATED_PAGE` (100) by `firstRecord` until the records
+reach the first page's `RecordsFound` (no request past it), or a short
+page ("the provider's pages ended at k of n" if below the total); stops
+on repeat (key = `UID`, else `citedTitle`), cap (1000 pages = the API's
+firstRecord bound), a failed page (kept, incomplete); cached under
+`(endpoint, uid, None)` only when whole. References without a title are
+dropped as before and, with no limit, said ("k of n cited references
+have no title and were left out"). A limited call (TUI, enrich) is one
+page as before: a full page of 100 is `WOS_PAGE_FILLED` (also from the
+cache). No UID = `WOS_NO_RECORD_FOR_DOI`. Starter: NotImplementedError
+(failed). Tests `TestWosChainPaging` replay two recorded citing pages
+(2026-12-02, source 10.1038/nature14539, RecordsFound 56691, trimmed to
+3 records, page size patched to 3) with `strict_replies` and real
+`requests.Response` objects; the references pages are hand-built.
+OpenAlex: source
 by DOI (memo per provider instance, not persisted), citing works by
 `filter=cites:W...` (cursor with a key; page numbers without one: a
 keyless cursor's 2nd page answers 401 "API key required for cursor
