@@ -261,7 +261,10 @@ marks search records retired (record and links stay). `--record`
 takes the ids `sessions show` prints ("  [3fa9c1e] s2: q", escaped
 for Rich; JSON `id`), each a unique prefix of at least 4 characters
 (`RECORD_ID_MIN_PREFIX`; shorter exit 2, ambiguous exit 2 naming the
-records, unknown exit 1, all checked before exiting); `--query` is
+records, unknown exit 1, all checked before exiting; the functions
+`exit_on_short_record_ids`, `records_by_ids`,
+`print_record_id_problems` are shared with `sessions explain-miss
+--record`, #392); `--query` is
 exact and never matches a merged record (`q | q`), a match with
 different filters keys exits 2 naming them unless `--filters-like`
 (substring of the flags as `show` prints them, limit included) or
