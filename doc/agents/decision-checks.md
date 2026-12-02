@@ -98,7 +98,29 @@ unified, casefold, white space collapsed; `exam- ple` not repaired;
 accents (`naive`/`naïve`) and LaTeX math not folded, so reported; an
 ellipsis `…`, `...`, `. . .`, `[...]`, `(...)` splits into parts found
 in order in one text; edge punctuation ignored; parts at word bounds;
-nothing fuzzy),
+nothing fuzzy; a quote found joined is not returned, see below),
+**joined quotes (#348, review.nw `sec:joined-quotes`)**: a quote not
+found at word bounds is JOINED when its parts occur in order with the
+bound given up at the quote's first and last end only (inner words and
+ellipsis-part ends keep bounds) and, at each end where the bound fails,
+the record's word runs on >= `QUOTE_JOIN_MIN_RUN_ON` = 3 letters/digits
+AND the quote's edge word has >= `QUOTE_JOIN_MIN_EDGE_WORD` = 3 (so
+"irect access" for "direct access" and "es other" stay misses; a cut
+3+ letters into a word reads as joined, reported as a note);
+`quote_outcomes(reason, paper, extra_texts)` → (unmatched, list of
+`JoinedQuote(quote, joins)`), `QuoteJoin(end, joined_to,
+record_word)` (record word folded, lower case), `quote_joins(parts,
+texts)`, `joined_quote_note` ('found, its first word joined to
+"provide" in the record ("providedirect")'); `ReasonQuoteCheck.joined`,
+`joined_quotes_of`; joined quotes count nowhere in the tally. Not a
+miss anywhere: decide/screen list them after the misses under "Quotes
+found with a word joined to its neighbour in the record (N):" (first
+`QUOTE_PROBLEMS_SHOWN`, rest counted; also on `--dry-run`) and never
+refuse (`--strict`, `--strict-quotes`); `llm classify` prints a dimmed
+line of them; `sessions show` a dimmed mark `(quote found, a word
+joined in the record)` (`QUOTE_JOINED_MARK`) and JSON `joined_quotes`
+(`[{quote, joins: [{end, joined_to, record_word}]}]`, absent when
+empty).
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched
@@ -109,7 +131,8 @@ since (enrich) no longer matches; the classifier saw only
 run checks them); a found quote is the record's words, not a right
 decision. `decide --reason/--reasons-file` checks each reason against
 its own record after the ids resolve, before saving: stderr
-`line N, ID: "quote"` (or `ID: "quote"` for `--reason`), first
+`line N, ID: "quote"` (or `ID: "quote"` for `--reason`;
+`reason_quote_problems` → misses, joined notes; `print_quote_problems`), first
 `QUOTE_PROBLEMS_SHOWN` = 20, rest counted, saved anyway;
 `--strict-quotes` refuses unsaved (exit 2), and without a reason
 option exits 2 before loading. Bad file lines (exit 2 before loading):
