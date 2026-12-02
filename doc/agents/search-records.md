@@ -162,6 +162,35 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
   above; from the previous session's decisions, resp. the merged
   decisions plus the file's provider names), so `record_rank` stays a
   key of one record.
+  Exception (#396, review.nw `sec:short-rerun`):
+  `stays_over_short_rerun(stored, new, linked)` keeps the stored record
+  when the newer `new` is incomplete (error and papers), with fewer
+  papers than `stored.hits` AND than `linked` (papers linked to the
+  search), both answered within one scope (`record_rank[:2]` equal,
+  stored hits known). The new run's papers are still added and linked;
+  the stored record keeps its date. A complete answer always replaces;
+  a larger partial one too (so pre-#396 records counting less than
+  their links get better). Checked after the rank chose, never in the
+  rank (circle). `create_review_session` checks with the previous
+  session's counts and logs one WARNING (stderr of `search -n`:
+  "search 'q' on P returned N, incomplete (...), fewer than the M
+  papers of this session linked to it; the session keeps its record:
+  ..."); `merge_concurrent_changes` checks too, with the OTHER side's
+  counts taken before the links are united (ours vs the file's links,
+  the file's vs ours), so two concurrent appends keep the larger record
+  in both save orders (`TestShortRerun`).
+  `linked_paper_counts(session)` -> {record key: distinct papers
+  linked}, one pass over the decisions; an old link (filters key None)
+  counts for the one record of its query and provider, for none if
+  several (as `prov found-via`). `search_outcome_label(record, linked)`
+  appends "; N papers of this session are linked to this search" when
+  `papers_linked_beyond(record, linked)` (more than `hits`; never for
+  merged records or unknown counts), else is unchanged. Callers:
+  `sessions show` (text; JSON `linked_papers` only then), `sessions
+  retry`, the report's provider-specific table (`search_outcomes`).
+  Not changed: `sessions known` (prints the record's label without
+  the number) and the audit table (counts searches per provider,
+  prints no search's hits).
 - Search dates (#167). `SearchResult`/`SearchRecord` have `searched_at`
   (UTC ISO, the run; `utils.utc_now_iso`), `fetched_at` (when the
   service answered; for a cache hit the original fetch, `None` =
