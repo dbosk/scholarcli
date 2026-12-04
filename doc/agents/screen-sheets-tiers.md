@@ -179,7 +179,11 @@ Part of the documents of a double screen (screenings-agreement.md,
   exactly one paper names: an adoption by a build without rename
   records); any other paper renamed before renames were recorded, or
   gone, is `not_found`. Screened = the first decided decision
-  under the id (anyone). `tier_sample_verdict(d, uses_categories)`
+  under the id (anyone). Counting goes by the paper's decision, not the
+  draw, so a paper in two draws (e.g. an all-years draw and a later
+  `--year` one) counts as screened, with one verdict, in both: right,
+  since each draw's rate is over its own population and the paper is
+  counted once within each; the two rates are never summed. `tier_sample_verdict(d, uses_categories)`
   (one function for counts, show, table, JSON, sentence): a discard
   with a version note (`AUDIT_VERSION_NOTES`) or a record criterion
   (`AUDIT_RECORD_CRITERIA`) is EXCLUDED (counted by reason, out of the
