@@ -124,10 +124,17 @@ Part of the documents of a double screen (screenings-agreement.md,
   **`--year RANGE`** (#419; only with `--rest-sample`, else exit 2
   before loading, as is a value `review.year_bounds` refuses: the
   parser of `search --year`, `SearchFilters.year_range`, plus a refusal
-  of a range with no bound, since that parser reads "" as no filter;
+  of a range with no bound, since that parser reads "" as no filter,
+  and of a reversed range like 2027-2026, which `search --year` still
+  takes, unchanged, and finds nothing with;
   `--year=-2025` and `--year -2025` both work): the population is the
-  rest (as before), then only ids whose FIRST copy's `paper.year` is in
-  the range (`SearchFilters.matches`); no year -> left out and counted;
+  rest (as before), then only ids whose FIRST copy's year is in the
+  range (bounds compared in `tier_sample_population`, both ends
+  included as in `SearchFilters.matches`); the year is read by
+  `llm_review.stored_publication_year`: an int, or text spelling one;
+  anything else (`"recent"`, 2026.0, True) counts as no year, so a
+  hand-edited session gives no TypeError; no year -> left out and
+  counted;
   the tier is not restricted. `llm_review.tier_sample_population(rest,
   years)` -> (sorted ids, ids before, without year) and
   `tier_sample_digest(ids)` are the step on its own, for anyone
@@ -138,16 +145,28 @@ Part of the documents of a double screen (screenings-agreement.md,
   filtered population. Without `--year` none of these keys is written
   (record byte-identical, `TestTierSampleYears.OLD_KEYS`); old files
   load with `years` None. Empty population -> ValueError naming the
-  years and the without-year count (export exit 1). Words, one place
+  years and what was left out (export exit 1). Words, one place
   (`review.tier_years_words`: "published 2026–2027" / "in 2026" /
   "2026 or later" / "2025 or earlier", en dash as `–`, `--` in
-  LaTeX via `escape_latex`; `tier_years_note(without_year)`: "by the
-  publication year stored with each record, not the year a study was
-  done[; K record(s) without a year left out]") in the export line
-  (`rest_draw_line`), `tier_sample_line` (show), the `tier-sample`
-  listing (`listed_years_words/_note`) and the sentence: "... outside
-  the first tier (RULE) and published 2026–2027 (NOTE), a random
-  sample ...". Unfiltered outputs unchanged. Merge by `sample_id`,
+  LaTeX via `escape_latex`; `tier_years_note(before, kept, without)`:
+  "by the publication year stored with each record, not the year a
+  study was done; of the 5 outside the tier, 1 published in another
+  year and 1 without a year were left out" (or "none was left out";
+  only the first part when `rest_before_years` is None) in the export
+  line (`rest_draw_line`), `tier_sample_line` (show), the `tier-sample`
+  listing (`listed_years_words/_note`) and the error. Other years are
+  not stored: `rest_before_years - rest - without_year`, so the three
+  add up. The sentence (`tier_sample_population_text`) takes the rest
+  before the filter as subject: "Of the 12 records pending on DATE
+  outside the first tier (RULE), 7 were published 2026–2027 (by the
+  publication year ...; 3 were published in other years and 2 have no
+  year recorded [`tier_years_breakdown`]); a random sample of 3 of them
+  (seed S) ...", a census "every one of them ... a census since the 2
+  records published 2025 or earlier numbered no more than the 4 asked
+  for", none bearing "... does not show that none of the 7 records
+  published 2026–2027 does". The helps of `sessions export` and
+  `sessions tier-sample` say the rate is then among the records of the
+  given years. Unfiltered outputs unchanged. Merge by `sample_id`,
   `repoint_paper_ids`, `llm classify --tier-sample`, `sessions decide`
   unchanged (tested: `TestTierSampleYears`, `TestDrawTierSampleYears`,
   `TestRestSampleYearsSheet`, `TestTierSampleYearsReport`). Exit 2 before loading:
