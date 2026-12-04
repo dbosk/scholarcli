@@ -1,13 +1,17 @@
-"""Print the figures of the section from the outputs of miss.py and blocks.py.
+"""Print the classes and the reasons of class D from miss.py and blocks.py.
 
 Usage: python tally.py ROWS.json DBLOCKS.json SAMPLE REST
 
 ROWS.json is miss.py's output, DBLOCKS.json blocks.py's; SAMPLE and REST
 are the size of the broad session's sample of the rest and the number of
 records it was drawn from (60 and 39786 in the case).  Reads only; prints
-the classes, the places of class B, the expected numbers in the sample
-and the reasons of class D.  Added on 2026-12-04 to check the section's
-figures against the files of the analysis.
+the classes and their kept records, the places of class B, the
+expected numbers in the sample, the reasons of class D and the narrowed
+queries that returned its records.  The count of the records naming a
+model and the who-gains samples are not among them: the section takes
+them from the report and from the who-gains chapter.  Added on
+2026-12-04 to check the section's figures against the files of the
+analysis.
 """
 import json
 import statistics

@@ -120,7 +120,10 @@ dbosk/introagents at 68034d8, cited by URL as `@online` entries
 `doc/methods/tier-miss/tally.py` on the analysis's derived files; no
 titles or ids (allowed by the user on 2026-12-04, not needed: the
 report holds them; the research question is named); the
-scripts `miss.py`, `blocks.py`, `tally.py` take paths as arguments;
+scripts `miss.py`, `blocks.py`, `tier.py` (class A against the
+`--top 100` screen sheet, by title), `tally.py` take paths as arguments;
+the count of 148 records naming a model is the report's (its script
+read the broad session and is not published);
 `procedure.tex`'s "Sample the rest" points to it),
 `search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim

@@ -12,13 +12,14 @@ The test is a plain case-insensitive match of each word or phrase of a
 group, at word boundaries, against the record's stored title and
 abstract.  The databases stem, split words and index more than the
 stored text, each in its own way, so this approximates what they match;
-`scholar sessions explain-miss` asks the database itself, one work at a
-time.  `nq` lists the narrowed queries whose answers held the record.
+`scholar sessions explain-miss` asks the database itself, for each work
+against each search.  `nq` lists the narrowed queries whose answers held the record.
 
 Written for the case of section "What a tier and its sample did not
 find" of the methods part: BROAD names its broad queries and LANGUAGE
-the Portuguese and Spanish words that marked an abstract in those
-languages there.  The sessions and the query file are not published
+three Portuguese and Spanish words for security and vulnerability,
+matched anywhere in the lower-cased title and abstract (so also as the
+start of a longer word), which `lang_pt` records.  The sessions and the query file are not published
 here.
 """
 import json
