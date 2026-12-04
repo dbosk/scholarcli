@@ -106,7 +106,8 @@ against Sonnet 5.5 as the classifier's model, measured 2026-12-04, with
 a model judge; its figures are copied from a private results draft of
 aggregates, none recomputed; the evaluation's scripts, without paths or
 session names, are in `doc/methods/local-model/`, outside the test
-paths and `METHODS_TEX`'s wildcard, and are run by hand only), `search.tex` (the literature search of 2026-11-23, sessions
+paths and `METHODS_TEX`'s wildcard, and are run by hand only),
+`search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim
 (`stopping.tex`, `abbreviated.tex`, `databases.tex`,
 `llm-screening.tex`, known items in `reporting.tex`). Wording rules

@@ -48,8 +48,10 @@ for var in ("EVAL_WORK_DIR", "SCHOLAR_CHECKOUT"):
 WT = os.environ["SCHOLAR_CHECKOUT"]
 
 cond = Path(a.dir)
-assert os.environ["SCHOLAR_DATA_DIR"] == str(cond / "data")
-assert os.environ["SCHOLAR_CACHE_DIR"] == str(cond / "cache")
+# Compared as normalised paths, so that a condition directory given with a
+# trailing slash (run-cond then sets ".../a-n10//data") still matches.
+assert os.path.normpath(os.environ["SCHOLAR_DATA_DIR"]) == os.path.normpath(cond / "data")
+assert os.path.normpath(os.environ["SCHOLAR_CACHE_DIR"]) == os.path.normpath(cond / "cache")
 assert cond.resolve().is_relative_to(Path(os.environ["EVAL_WORK_DIR"]).resolve())
 session_path = cond / "data" / "review_sessions" / f"{a.session}.json"
 logdir = cond / "runs"

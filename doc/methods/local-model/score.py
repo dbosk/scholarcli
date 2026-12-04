@@ -3,7 +3,11 @@
 Usage: python score.py EXPORT.jsonl [JUDGEMENTS.jsonl] [--weights kept=415,discarded=492]
 
 Reads build_export.py's EXPORT.jsonl and judge.py's JUDGEMENTS.jsonl and
-prints the report on standard output; writes nothing.
+prints the report on standard output; writes nothing.  Without
+JUDGEMENTS.jsonl only the figures that need no judge are reported.
+--weights takes STRATUM=COUNT pairs separated by commas, written either
+as --weights SPEC or as --weights=SPEC (the evaluation's Part A used
+kept=415,discarded=492, the strata's sizes in its session).
 
 Reports per condition (e.g. gemma4-n1, gemma4-n10, sonnet-n10), and per
 part within it (A: unreviewed Sonnet decisions, B: human decisions): verdict agreement and Cohen's kappa between the models; each
@@ -18,10 +22,10 @@ stratum's share of the population and the main rates are also reported
 weighted: rate = sum over strata of weight * rate in stratum.
 """
 
+import argparse
 import collections
 import json
 import pathlib
-import sys
 
 VERDICTS = ("kept", "discarded")
 
@@ -176,23 +180,37 @@ def cross_conditions(rows):
         print("\n".join(lines))
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
-        sys.exit(__doc__)
-    args = [a for a in sys.argv[1:] if not a.startswith("--weights")]
+def parse_weights(spec):
+    """Parse STRATUM=COUNT,STRATUM=COUNT into a dict, for --weights."""
     weights = {}
-    for a in sys.argv[1:]:
-        if a.startswith("--weights"):
-            spec = a.split("=", 1)[1] if "=" in a and not a.endswith("--weights") else ""
-            for part in spec.split(","):
-                if "=" in part:
-                    k, v = part.split("=")
-                    weights[k] = float(v)
-    sys.argv = [sys.argv[0]] + args
-    rows = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if l.strip()]
+    for part in spec.split(","):
+        stratum, sep, count = part.partition("=")
+        if not (sep and stratum.strip()):
+            raise argparse.ArgumentTypeError(f"not STRATUM=COUNT: {part!r}")
+        try:
+            weights[stratum.strip()] = float(count)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {count!r}")
+    return weights
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("export", type=pathlib.Path, help="build_export.py's EXPORT.jsonl")
+    ap.add_argument("judgements", type=pathlib.Path, nargs="?",
+                    help="judge.py's JUDGEMENTS.jsonl (optional)")
+    ap.add_argument("--weights", type=parse_weights, default={},
+                    metavar="STRATUM=COUNT,...",
+                    help="each stratum's size in the population, e.g. kept=415,discarded=492")
+    args = ap.parse_args()
+    weights = args.weights
+    rows = [json.loads(l) for l in args.export.read_text().splitlines() if l.strip()]
     judged = {}
-    if len(sys.argv) > 2 and pathlib.Path(sys.argv[2]).exists():
-        for l in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    if args.judgements is not None:
+        if not args.judgements.exists():
+            ap.error(f"no such file: {args.judgements}")
+        for l in args.judgements.read_text().splitlines():
             if l.strip():
                 j = json.loads(l)
                 judged[(j["id"], j.get("condition"))] = j
