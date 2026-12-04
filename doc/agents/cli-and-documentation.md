@@ -106,7 +106,21 @@ against Sonnet 5.5 as the classifier's model, measured 2026-12-04, with
 a model judge; its figures are copied from a private results draft of
 aggregates, none recomputed; the evaluation's scripts, without paths or
 session names, are in `doc/methods/local-model/`, outside the test
-paths and `METHODS_TEX`'s wildcard, and are run by hand only),
+paths and `METHODS_TEX`'s wildcard, and are run by hand only; it
+also inputs, last, `tier-miss.tex`, section `sec:measured-tier-miss`,
+#433: what the tier and the rest sample of the broad session
+`insecure-code-newer` did not find that the named-model session
+`insecure-code-recent` found, classes A-D, causes of D, the who-gains
+year sample, proposals for Scholar (subsection
+`sec:measured-tier-miss-proposals`, none implemented) and the
+backing-claims rules it led to; figures from the public report in
+dbosk/introagents at 68034d8, cited by URL as `@online` entries
+(`Introagents*2026`, `ClaudeSkills*2026` at 1eb1113,
+`Siegrist2026Hypergeometric` for E = nr/m), rechecked with
+`doc/methods/tier-miss/tally.py` on the analysis's derived files; no
+titles, ids or research-question wording, the report holds them; the
+scripts `miss.py`, `blocks.py`, `tally.py` take paths as arguments;
+`procedure.tex`'s "Sample the rest" points to it),
 `search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim
 (`stopping.tex`, `abbreviated.tex`, `databases.tex`,
