@@ -396,7 +396,18 @@ A provider that stops before the total on its own, Semantic Scholar's
 bulk search at its safety cap ([[S2_BULK_SAFETY_CAP]]), passes that
 [[cap]] too, so that the listener does not promise everything when the
 provider will fetch only the first [[cap]] records; [[None]] means no
-cap.  The listener sits in a
+cap.
+A cap that is the service's for clients without a key, OpenAlex's
+10\,000 works (\cref{sec:openalex-paging}), is no safety cap of ours,
+and the way past it is a key, not a smaller limit; the listener should
+say so.
+Such a cap is a [[KeylessCap]]: still the number, so a listener that
+only compares or prints it, and every test that pins the announcement,
+is unchanged, but it also names the service and the variable that
+holds the key.
+That keeps the announcement's four arguments rather than adding a
+fifth that every other provider would pass as [[None]].
+The listener sits in a
 [[contextvars.ContextVar]] rather than a module global, so that it is
 restored however the search ends and a listener can never outlive the
 search it was installed for.  Without a listener (the TUI, [[rq]] with
@@ -431,12 +442,27 @@ def first_total_known(
     """Tell the current listener, if any, the total of a search's first page.
 
     `cap` is the number of records the provider stops at by itself, if
-    it has such a cap; None means it fetches up to the total.
+    it has such a cap (a `KeylessCap` when it is the service's limit for
+    clients without a key); None means it fetches up to the total.
     """
     listener = _TOTAL_LISTENER.get()
     if (listener is not None and isinstance(total, int)
             and not isinstance(total, bool)):
         listener(name, total, estimated, cap)
+
+
+class KeylessCap(int):
+    """A cap that `service` sets for clients without a key.
+
+    It is the number of records; `key_variable` names the environment
+    variable whose key lifts it.
+    """
+
+    def __new__(cls, value: int, service: str, key_variable: str):
+        cap = super().__new__(cls, value)
+        cap.service = service
+        cap.key_variable = key_variable
+        return cap
 <<imports>>=
 import contextlib
 import contextvars
@@ -6650,12 +6676,16 @@ That used to take a module-level timestamp of its own, next to the
 limiter that was already shared for counting; now one mechanism does
 both.
 
-The [[pyalex]] library provides a convenient [[paginate()]] method that
-automatically handles pagination.
-When the user requests more results than a single API page can return (200
-results per page), we iterate through the paginated results until we reach
-the requested limit.
-This makes large result sets transparent to the caller.
+An answer longer than one page (200 works) is fetched page by page
+through [[pyalex]]'s [[paginate()]], until the limit or the total
+OpenAlex reports is reached.
+Two things about it are not what the method suggests, and an answer
+used to stop at 10\,000 works without a word because of them
+(\url{https://github.com/dbosk/scholar/issues/332}):
+[[paginate()]] stops by itself at 10\,000 works, and how far OpenAlex
+lets a client page depends on its key.
+\Cref{sec:openalex-paging} says how the paging reaches the end of an
+answer, or says why it did not.
 
 \subsection{Caching only successful searches}
 \label{sec:cache-successful-only}
@@ -6770,6 +6800,7 @@ class OpenAlexProvider:
         filters: SearchFilters | None,
     ) -> list[Paper]:
         """Fetch papers from OpenAlex without touching the cache."""
+        self.last_total = None
         all_papers: list[Paper] = []
         page_size = min(limit, OPENALEX_PAGE_SIZE)
 
@@ -6786,6 +6817,7 @@ class OpenAlexProvider:
         return all_papers
 
     <<openalex extension hooks>>
+    <<openalex paging>>
     <<openalex failure reasons>>
     <<openalex check method>>
     <<openalex search finds a DOI>>
@@ -6816,31 +6848,64 @@ request: the first page went out unpaced and uncounted, and every later
 check came one request late.
 Pulling the pages by hand puts [[acquire()]] where it belongs, before
 the request it gates.
-The price is one extra count when the results run out before the limit:
-the step that discovers the end may not make a request at all, but we
-cannot know that before asking.
+That is done by [[_openalex_pages]] (\cref{sec:openalex-paging}),
+which also decides how to page and when paging must stop; the search
+takes its pages one at a time, so it asks for no page after it has
+enough.
+The price is one extra count when the results run out before the limit
+and no total is known: the step that discovers the end may not make a
+request at all, but we cannot know that before asking.
 A count one too high errs on the safe side, and it only costs a pause
 of a tenth of a second.
 
 <<fetch openalex pages through the limiter>>=
-pages = iter(works.paginate(per_page=page_size))
-while True:
+pages = self._openalex_pages(works, page_size)
+timed_out: list[int] = []
+page_number = 0
+search_work_ids: set[str] = set()
+idless_works = 0
+total_to_reach: int | None = None
+while not self._search_has_all(
+    len(all_papers), len(search_work_ids) + idless_works,
+    limit, total_to_reach,
+):
     try:
-        self._limiter.acquire()
         page = next(pages, None)
-    except (RateLimited, requests.RequestException) as failure:
+    except OPENALEX_PAGE_REFUSALS as failure:
         <<keep the pages that arrived before [[failure]]>>
-    if page is None:
+    if self.last_total is None and page is not None:
+        <<take the total of the first search page>>
+    if not page:
         break
-    if self.last_total is None:
-        count = (getattr(page, "meta", None) or {}).get("count")
-        self.last_total = count if isinstance(count, int) else None
-        first_total_known(self.name, self.last_total)
-    for work in page:
-        all_papers.append(self._convert_work(work))
-        if len(all_papers) >= limit:
-            logger.debug(f"{self.name}: Retrieved {len(all_papers)} papers")
-            return all_papers
+    <<note a search page that timed out>>
+    taken_works = page[:limit - len(all_papers)]
+    <<count the distinct works of [[taken_works]]>>
+    all_papers.extend(self._convert_work(work) for work in taken_works)
+<<say why the search answer is not whole>>
+@
+
+The first page's [[meta.count]] is the total OpenAlex reports.
+[[_search_uncached]] forgets any earlier total before its first page,
+also when it is called without [[search()]], since the loop's end
+depends on it.
+It is announced to a listener (\cref{sec:first-total}) with the
+10\,000 works at which a client without a key must stop
+(\cref{sec:openalex-paging}), so that the command line does not promise
+the whole answer when it cannot come.
+The paging stops at the total ([[total_to_reach]]) only when the page
+it came from did not time out (\cref{sec:openalex-paging}).
+
+<<take the total of the first search page>>=
+count = (getattr(page, "meta", None) or {}).get("count")
+self.last_total = count if isinstance(count, int) else None
+first_total_known(
+    self.name, self.last_total,
+    cap=None if self.api_key else KeylessCap(
+        OPENALEX_KEYLESS_RESULTS, "OpenAlex", OPENALEX_API_KEY_VAR
+    ),
+)
+if not (getattr(page, "meta", None) or {}).get("timed_out"):
+    total_to_reach = self.last_total
 @
 
 Let's verify the order: when a page is fetched, the limiter has already
@@ -6854,7 +6919,7 @@ def test_openalex_pages_pass_the_limiter_first():
     provider = OpenAlexProvider(api_key=None)
     seen = []
 
-    def pages(per_page):
+    def pages(**kwargs):
         for page in ([{"id": "W1"}], [{"id": "W2"}]):
             seen.append(provider._limiter.status().day_count)
             yield page
@@ -6955,9 +7020,26 @@ nothing, so the session shows \enquote{$N$, incomplete (reason)}
 A failure before the first page is re-raised unchanged and recorded as
 failed, as before, but now with its reason.
 
-Only a refusal of the limiter and a failed request
-([[requests.RequestException]], which includes [[HTTPError]]) count as
-a cut: those are the failures that can strike between two pages.
+Only the failures that can strike between two pages count as a cut
+([[OPENALEX_PAGE_REFUSALS]]): a refusal of the limiter, a failed
+request ([[requests.RequestException]], which includes [[HTTPError]]),
+[[pyalex]]'s [[QueryError]], which it raises in place of the HTTP error
+for a 400 that names the query parameters and for a 401 that names the
+API key (read in [[pyalex]] 0.21, [[_get_from_url]]), and the end of
+paging that cannot go on ([[PagingIncomplete]],
+\cref{sec:openalex-paging}).
+The [[QueryError]] was missing until issue~\#332: OpenAlex's 401 to
+the second cursor page of a client without a key arrives as one, and
+such a search, which then paged by cursor, dropped its first page and
+was recorded as failed.
+A search without a key now pages by number (\cref{sec:openalex-paging}),
+so that 401 no longer comes.
+The catch stays as a guard for the case that remains: a walk with a key
+whose key is refused on a later page, which [[pyalex]] raises as the
+same [[QueryError]] if the [[error]] names the API key.
+A long walk gives that time to happen (the one measured in
+\cref{sec:openalex-paging} took about 68 requests and 135 seconds), and
+the pages that came before it are as good as any others.
 Any other exception is a fault in the request or in our own code, and
 keeping the pages would hide it.
 
@@ -6981,7 +7063,9 @@ class PagesCutShort(Exception):
 
 Both outcomes, a failure and a cut, take their reason from one place.
 A refusal of the limiter is recorded with the limiter's own reason and
-not logged, for the reason given in \cref{sec:openalex-refusal}.
+not logged, for the reason given in \cref{sec:openalex-refusal}; so is
+paging that could not go on ([[PagingIncomplete]]), whose reason is
+ours and is shown where the answer's count is.
 A refused request names OpenAlex's own explanation
 ([[_refusal_reason]], \cref{sec:openalex-refusal-reasons}), and
 anything else its message, shortened like OpenAlex's
@@ -6992,7 +7076,7 @@ characters.
 <<openalex failure reasons>>=
 def _failure_reason(self, failure: Exception) -> str:
     """Log `failure` (unless the limiter did) and return its reason."""
-    if isinstance(failure, RateLimited):
+    if isinstance(failure, (RateLimited, PagingIncomplete)):
         return failure.reason
     response = getattr(failure, "response", None)
     if isinstance(failure, requests.HTTPError) and response is not None:
@@ -7155,6 +7239,8 @@ def test_session_label_says_incomplete(self, openalex_loopback):
 A refusal before the first page is a failure with the limiter's
 reason, no longer a silent zero; a 503 on the second page keeps the
 first, with the status as the reason.
+Without a key the second page is asked for by its number
+(\cref{sec:openalex-paging}).
 
 <<openalex cut short test methods>>=
 def test_refusal_before_any_page_is_a_failure(self, openalex_loopback):
@@ -7173,8 +7259,549 @@ def test_server_error_after_a_page_keeps_it(self, openalex_loopback):
   assert len(papers) == 2
   assert provider.last_error.startswith("HTTP 503")
   assert len(openalex_loopback.paths) == 2
-  assert "cursor=page-two" in openalex_loopback.paths[1]
+  assert "page=2" in openalex_loopback.paths[1]
 @
+
+\subsubsection{Paging to the end of an answer}
+\label{sec:openalex-paging}
+
+A search without a limit is meant to bring every work OpenAlex counts
+for it, and the session's record of it is the evidence of what was
+searched.
+Issue~\#332 reports records of such searches that held 9\,913 to
+9\,978 papers against totals of 24\,259 to 39\,288 and read as whole
+answers.
+The paging could not have gone further: [[pyalex]] (read in version
+0.21, [[pyalex/api.py]]) gives [[paginate()]] [[n_max=10000]] by
+default, and its paginator ends the iteration once that many works have
+come, exactly as it ends it at the last page.
+The loop could not tell the two apart, and it compared nothing with the
+total.
+So the paging now asks for [[n_max=None]], and it says why an answer
+is not whole wherever it can know it; the rest of this section is about
+the second part.
+
+How far a client may page depends on its key.
+OpenAlex's page on paging (\url{https://help.openalex.org/api/paging/},
+read 2026-12-04) says of numbered pages that \enquote{you can only
+access the first 10,000 results ([[page * per_page]] must not exceed
+10,000)}, that \enquote{cursor paging lets you access any number of
+results}, and that past the first page \enquote{without a key,
+[[cursor=*]] works, but following [[next_cursor]] returns a 401}.
+Both answers are recorded in the tests: the 401 to a keyless cursor
+(\cref{sec:openalex-chain}), and the 400 to the keyless [[page=51]]
+with 200 works a page, which names the 10\,000 records.
+So with a key the paging follows the cursor to the end, and without one
+it asks page after page, which reaches 10\,000 works
+([[OPENALEX_KEYLESS_RESULTS]]) instead of the 200 of one cursor page;
+the refusal of the page after that cuts the answer, with OpenAlex's
+reason (\cref{sec:openalex-cut-short}) and the hint that a key,
+[[OPENALEX_API_KEY]], lets the search page by cursor past 10\,000
+works (\cref{sec:openalex-refusal-reasons}).
+The first page's total is announced with that cap, as a [[KeylessCap]]
+(\cref{sec:first-total}), so that a keyless search of more than
+10\,000 works is not promised in full, and the command line can say
+that the cap is OpenAlex's and that a key lifts it.
+
+<<openalex constants>>=
+OPENALEX_KEYLESS_RESULTS = 10_000   # numbered pages reach no further
+@
+
+Paging that has no end must still stop.
+A server that sends one page again would otherwise be followed for
+ever with a cursor, since the total is never reached, and pages that
+neither repeat nor end would spend the day's budget.
+The citation answers already had both bounds
+(\cref{sec:chain-answers}): a page that brings no work that has not
+come before ends the answer ([[CHAIN_REPEATED_PAGE]]), and so does the
+page after [[CHAIN_PAGE_CAP]] pages ([[chain_page_cap_reason]]).
+At 200 works a page the cap is 200\,000 works, far more than the
+searches we know of; a search that reaches it is incomplete and says
+so.
+Either way the paging ends with [[PagingIncomplete]], which carries the
+reason and counts as a cut, so the works that came are kept.
+
+<<openalex helpers>>=
+class PagingIncomplete(Exception):
+    """Paging that ended before the whole answer, although no request
+    failed; `reason` says why."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+OPENALEX_PAGE_REFUSALS = OPENALEX_CHAIN_REFUSALS + (PagingIncomplete,)
+@
+
+The search and the citing works of a paper (\cref{sec:openalex-chain})
+page the same way, so they share one generator of pages,
+[[_openalex_pages]].
+It owns what is the same for both: the limiter before every request,
+the choice of cursor or page numbers, [[n_max=None]] and the two
+bounds.
+What differs stays with the callers: when they have enough (the
+generator is lazy, so a caller that stops taking pages makes no more
+requests), and where a reason goes (a search raises it to
+[[search()]], a citation answer keeps it on the provider).
+An empty page is still handed on before the paging ends, since its
+[[meta]] holds the total even when no work matched.
+
+<<openalex paging>>=
+def _openalex_pages(self, works, page_size: int):
+    """Yield the pages of the query `works` to the end of its answer,
+    asking the limiter before each request.
+
+    Raises `PagingIncomplete` on a page that brings no new work and
+    after `CHAIN_PAGE_CAP` pages.
+    """
+    pages = iter(works.paginate(
+        method="cursor" if self.api_key else "page",
+        per_page=page_size, n_max=None,
+    ))
+    seen: set = set()
+    for _ in range(CHAIN_PAGE_CAP):
+        self._limiter.acquire()
+        page = next(pages, None)
+        if page is None:
+            return
+        page_ids = {work.get("id") for work in page} - {None}
+        if page_ids and not page_ids - seen:
+            raise PagingIncomplete(CHAIN_REPEATED_PAGE)
+        seen |= page_ids
+        yield page
+        if not page:
+            return
+    raise PagingIncomplete(chain_page_cap_reason())
+@
+
+A search has all it asked for when it reached its limit or the total
+OpenAlex reports.
+Stopping at the total saves the request that would only find the end.
+
+The limit and the total count different things.
+The limit is the number of papers the caller gets, so it counts every
+work the search returns.
+The total is OpenAlex's count of works, and a work can come on two
+pages: [[_openalex_pages]] stops at a page that brings nothing new, but
+it lets through a page that repeats only some of the works before it.
+Counted as papers, a work on two pages would stand in for one that has
+not come, and the paging would stop before it, as an answer with no
+mark on it.
+So the total is compared with the number of distinct works, told apart
+by their OpenAlex id ([[id]], \enquote{https://openalex.org/W...}),
+and the search still returns every work as it came, as it did before;
+removing copies is left to the session.
+A work without an id cannot be recognised when it comes again, so it
+counts as a work of its own.
+
+<<count the distinct works of [[taken_works]]>>=
+for work in taken_works:
+    if work.get("id") is None:
+        idless_works += 1
+    else:
+        search_work_ids.add(work["id"])
+<<openalex paging>>=
+@staticmethod
+def _search_has_all(
+    papers: int, works: int, limit: int, total: int | None
+) -> bool:
+    """Whether `papers` reached `limit`, or `works` (distinct) `total`."""
+    return papers >= limit or (total is not None and works >= total)
+@
+
+The distinct works are counted by OpenAlex's id and not by
+[[Paper.id]], the DOI or a hash of the title and first author.
+Two works of OpenAlex can be one paper to [[scholar]], when they share
+a DOI or a title and an author, and then a whole answer has fewer
+distinct papers than OpenAlex counts.
+That was measured: on 2026-12-04 an unlimited search with a key for the
+phrase query [["pair programming"]] followed the cursor through
+13\,538 works, exactly the [[meta.count]] of its first page, with no
+error, in 135 seconds (about 68 requests of 200 works); those works
+were 13\,533 distinct [[Paper.id]]s.
+Counted by [[Paper.id]], that whole answer would have been marked
+short by five.
+That one walk is also the evidence for comparing with the count
+exactly: a complete cursor walk delivered the reported count, no more
+and no fewer works.
+It is one query on one day; nothing here rests on its holding for
+every query, except that a walk which falls short is marked, which is
+the safe side.
+
+When the pages end without a failure, the answer can still be short of
+what was asked for, and two things say so.
+
+The first is OpenAlex itself.
+Its page on searching (\url{https://help.openalex.org/api/searching/},
+read 2026-12-04) says that \enquote{a search that needs longer is
+stopped at 5 seconds and answers with what it found by then}, that its
+[[meta]] \enquote{then carries [[timed_out]]: true}, and that then
+\enquote{the count, the results and any groups are incomplete}.
+A page that says so makes the answer incomplete.
+The paging goes on after it, since the later pages bring works of
+their own and the answer is marked in any case; the reason names the
+first such page.
+When the page that timed out is the first, its count is the total, and
+that count is incomplete too, so the paging does not stop at it
+([[total_to_reach]] stays [[None]]): it goes on to the end of the pages,
+to the limit, or to a refusal, whose reason then replaces the
+timeout's (either says that the answer is incomplete).
+
+A limited search whose limit is met on a page that timed out is
+incomplete too, and it is not cached, although it has as many papers
+as it asked for.
+By OpenAlex's page above, the results of such a page are incomplete,
+so works that a search given the time would have answered within the
+limit can be missing, and the same search can answer otherwise when it
+is asked again.
+Marking such an answer whole would cache it, and the session would
+show a partial answer as the evidence of what was searched; marking it
+incomplete costs at most that the search is made again.
+The second mistake is the cheaper one.
+
+<<note a search page that timed out>>=
+page_number += 1
+if (getattr(page, "meta", None) or {}).get("timed_out"):
+    timed_out.append(page_number)
+@
+
+The second is the count.
+Fewer papers than the limit and fewer distinct works than the total
+([[_search_has_all]] above) mean that the pages ended early, and the
+reason says how far they went:
+\enquote{the pages ended at 9,914 of 39,288 works}.
+The count is of the distinct works the pages brought; it is not the
+number of papers a session holds after removing copies, which can be
+smaller for a whole answer.
+Without a total (no [[meta.count]]) there is nothing to compare with.
+A timeout takes the place of the count's reason, since it explains the
+shortfall and also makes the total itself incomplete.
+Such an answer is cut like a refused one, so it is not cached; if no
+work came at all, the reason is recorded as a failure, as a search
+record has no way to say \enquote{incomplete} with no hits.
+
+<<say why the search answer is not whole>>=
+wanted = limit if self.last_total is None else min(limit, self.last_total)
+distinct_works = len(search_work_ids) + idless_works
+if timed_out:
+    reason = openalex_timeout_reason(timed_out)
+elif self.last_total is not None and not self._search_has_all(
+    len(all_papers), distinct_works, limit, self.last_total
+):
+    reason = f"the pages ended at {distinct_works:,} of {wanted:,} works"
+else:
+    reason = None
+if reason is not None:
+    if all_papers:
+        raise PagesCutShort(all_papers, PagingIncomplete(reason))
+    raise PagingIncomplete(reason)
+<<openalex helpers>>=
+def openalex_timeout_reason(pages: list[int]) -> str:
+    """The reason of an answer whose `pages` (numbers) timed out."""
+    more = f" and {len(pages) - 1} more" if len(pages) > 1 else ""
+    return (
+        f"OpenAlex's search timed out on page {pages[0]}{more}, "
+        "so its results are incomplete"
+    )
+@
+
+
+The tests serve whole answers from the stand-in of
+\cref{sec:openalex-cut-short}, with invented works: only [[id]] and
+[[title]], which is all [[_convert_work]] needs to make a paper, so
+that an answer of more than 10\,000 works stays quick to serve.
+The refusal of the page after 10\,000 is the answer OpenAlex gave on
+2026-12-04 to [[page=51]] with [[per-page=200]] and no key; the first
+page's [[meta]], [[count]] and [[page]], are those it gave that day to
+the first page of the same query with a key (\texttt{novice
+programmers}, 34\,019 works).
+
+<<test functions>>=
+RECORDED_PAGINATION_REFUSED = {
+  "error": "Pagination error.",
+  "message": "Maximum results size of 10,000 records is exceeded. "
+             "Cursor pagination is required for records beyond 10,000. "
+             "See: https://developers.openalex.org/guides/"
+             "page-through-results",
+}
+RECORDED_SEARCH_TOTAL = 34019
+
+
+def invented_works(start, stop):
+  """Works numbered `start` to `stop - 1`, with an id and a title."""
+  return [
+    {"id": f"https://openalex.org/W{n}", "title": f"Invented work {n}"}
+    for n in range(start, stop)
+  ]
+
+
+def search_page(works, count, **meta):
+  """A page of a search answer whose total is `count`."""
+  return 200, {"meta": {"count": count, **meta}, "results": works}
+
+
+def has_parameter(path, name):
+  """Whether the query of `path` has the parameter `name`."""
+  import urllib.parse
+
+  query = urllib.parse.urlsplit(path).query
+  return name in urllib.parse.parse_qs(query)
+
+
+class TestOpenAlexPagingToTheEnd:
+  """An unlimited search is whole, or it says why it is not."""
+
+  <<openalex paging test methods>>
+@
+
+With a key the answer is followed by its cursor past 10\,000 works to
+the total, and the paging stops there, without a request that would
+only find the end.
+
+<<openalex paging test methods>>=
+def test_a_key_follows_the_cursor_past_ten_thousand(
+  self, openalex_loopback
+):
+  total = 10_300
+  for start in range(0, total, OPENALEX_PAGE_SIZE):
+    stop = min(start + OPENALEX_PAGE_SIZE, total)
+    openalex_loopback.plan.append(search_page(
+      invented_works(start, stop), total, next_cursor=f"after-{stop}"
+    ))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("whole answer", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert (len(papers), provider.last_error) == (total, None)
+  paths = openalex_loopback.paths
+  assert len(paths) == -(-total // OPENALEX_PAGE_SIZE)
+  assert "cursor=after-200" in paths[1]
+  assert not any(has_parameter(path, "page") for path in paths)
+  assert provider._cache
+@
+
+Without a key the pages are numbered, and the page after 10\,000 is
+refused: the 10\,000 works stay, and the record says how far it got
+and why it stopped.
+
+<<openalex paging test methods>>=
+def test_without_a_key_the_numbered_pages_end_at_ten_thousand(
+  self, openalex_loopback
+):
+  total = RECORDED_SEARCH_TOTAL
+  for number in range(1, 51):
+    start = (number - 1) * OPENALEX_PAGE_SIZE
+    openalex_loopback.plan.append(search_page(
+      invented_works(start, start + OPENALEX_PAGE_SIZE), total,
+      page=number,
+    ))
+  openalex_loopback.plan.append((400, RECORDED_PAGINATION_REFUSED))
+  provider = get_provider("openalex")
+  cached_before = dict(provider._cache)
+  [result] = Search("keyless whole answer").execute(
+    providers=["openalex"], limit=UNLIMITED_PROVIDER_LIMIT
+  )
+  paths = openalex_loopback.paths
+  assert ["page=2" in paths[1], "page=51" in paths[50]] == [True, True]
+  assert not any("cursor" in path for path in paths)
+  assert len(result.papers) == 10_000
+  assert hits_label(len(result.papers), result.error,
+                    total=result.total).startswith(
+    "10,000 of 34,019, incomplete (HTTP 400: Maximum results size")
+  assert result.error.endswith(
+    "; no API key: set OPENALEX_API_KEY to page by cursor past 10,000 "
+    "works")
+  assert dict(provider._cache) == cached_before
+@
+
+A later page that [[pyalex]] refuses with its [[QueryError]] cuts the
+answer like any refused page; it used to drop the pages that had
+arrived and record a failure.
+The case is the guard's of \cref{sec:openalex-cut-short}: a walk with
+a key, by cursor, whose second page is refused with a 401 that names
+the API key.
+No such answer of OpenAlex's has been recorded (it would take a key
+refused in the middle of a walk), so the body is invented and says so;
+[[pyalex]] reads only its [[error]], and raises the [[QueryError]] when
+that names the API key.
+The test sees the [[QueryError]] in the reason, which ends in the
+question [[pyalex]] adds.
+
+<<openalex paging test methods>>=
+def test_a_query_error_on_a_later_page_keeps_the_first(
+  self, openalex_loopback
+):
+  openalex_loopback.plan += [
+    search_page(invented_works(0, 2), 4, next_cursor="page-two"),
+    (401, {"error": "Invented refusal of the API key"}),
+  ]
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("key refused", limit=UNLIMITED_PROVIDER_LIMIT)
+  paths = openalex_loopback.paths
+  assert ["cursor=%2A" in paths[0], "cursor=page-two" in paths[1]] == [
+    True, True]
+  assert len(papers) == 2
+  assert provider.last_error == (
+    "Invented refusal of the API key. Did you configure a valid API key?")
+  assert not provider._cache
+@
+
+Pages that end before the total, without an error, make the answer
+incomplete with the count of works that came; an answer that reaches
+its total is whole and cached, as before.
+
+<<openalex paging test methods>>=
+def test_pages_that_end_early_are_incomplete(self, openalex_loopback):
+  openalex_loopback.plan += [
+    search_page(invented_works(0, 2), 5, next_cursor="page-two"),
+    search_page([], 5, next_cursor=None),
+  ]
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("short answer", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert len(papers) == 2
+  assert provider.last_error == "the pages ended at 2 of 5 works"
+  assert not provider._cache
+
+def test_an_answer_that_reaches_its_total_is_cached(
+  self, openalex_loopback
+):
+  openalex_loopback.plan.append(
+    search_page(invented_works(0, 2), 2, next_cursor="page-two"))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("whole", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert (len(papers), provider.last_error) == (2, None)
+  assert len(openalex_loopback.paths) == 1
+  assert provider._cache
+
+def test_a_limit_below_the_total_is_whole(self, openalex_loopback):
+  openalex_loopback.plan.append(
+    search_page(invented_works(0, 3), 9, next_cursor="page-two"))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("limited", limit=3)
+  assert (len(papers), provider.last_error) == (3, None)
+  assert provider._cache
+@
+
+A work that comes on two pages is one work towards the total, though
+the search returns it twice.
+With pages $[W_0, W_1]$, $[W_1, W_2]$ and $[W_3]$ and a total of four,
+four papers have come after the second page, but only three works, so
+the third page is still asked for; then the four works are all there,
+and the answer is whole without a fourth request.
+Two works that are different in OpenAlex but are the same paper to
+[[scholar]] (here they share a DOI) are two works, so a total of two
+is reached by them: counting papers by their [[Paper.id]] would call
+that answer short.
+Works without an id count one each.
+
+<<openalex paging test methods>>=
+def test_a_work_on_two_pages_is_counted_once(self, openalex_loopback):
+  openalex_loopback.plan += [
+    search_page(invented_works(0, 2), 4, next_cursor="page-two"),
+    search_page(invented_works(1, 3), 4, next_cursor="page-three"),
+    search_page(invented_works(3, 4), 4, next_cursor="page-four"),
+  ]
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("overlap", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert [paper.title for paper in papers] == [
+    f"Invented work {n}" for n in (0, 1, 1, 2, 3)]
+  assert provider.last_error is None
+  assert len(openalex_loopback.paths) == 3
+  assert provider._cache
+
+def test_two_works_of_one_paper_reach_a_total_of_two(
+  self, openalex_loopback
+):
+  works = invented_works(0, 2)
+  for work in works:
+    work["doi"] = "https://doi.org/10.1234/one-paper"
+  openalex_loopback.plan.append(
+    search_page(works, 2, next_cursor="page-two"))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("one paper", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert len({paper.id for paper in papers}) == 1
+  assert (len(papers), provider.last_error) == (2, None)
+  assert len(openalex_loopback.paths) == 1
+
+def test_works_without_an_id_count_one_each(self, openalex_loopback):
+  works = invented_works(0, 2)
+  for work in works:
+    del work["id"]
+  openalex_loopback.plan.append(
+    search_page(works, 2, next_cursor="page-two"))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("no ids", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert (len(papers), provider.last_error) == (2, None)
+  assert len(openalex_loopback.paths) == 1
+@
+
+A page whose search ran out of time makes the answer incomplete, and
+the paging goes on to the end of the pages.
+When the first page timed out, its total is one of the things OpenAlex
+calls incomplete, so the paging does not stop at it: here the first
+page counts two works, the pages bring four, and the paging ends at the
+empty page after them.
+A limited search whose limit is met on a page that timed out is
+incomplete as well, and not cached.
+OpenAlex has not been seen to time out on a request of ours, so these
+pages are built from its documentation: [[timed_out]] in the [[meta]].
+
+<<openalex paging test methods>>=
+def test_a_page_that_timed_out_is_incomplete(self, openalex_loopback):
+  openalex_loopback.plan += [
+    search_page(invented_works(0, 2), 2, next_cursor="page-two",
+                timed_out=True),
+    search_page(invented_works(2, 4), 4, next_cursor="page-three"),
+  ]
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("slow", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert len(papers) == 4
+  assert len(openalex_loopback.paths) == 3
+  assert provider.last_error == (
+    "OpenAlex's search timed out on page 1, so its results are "
+    "incomplete")
+  assert not provider._cache
+
+def test_a_limit_met_on_a_timed_out_page_is_incomplete(
+  self, openalex_loopback
+):
+  openalex_loopback.plan.append(search_page(
+    invented_works(0, 3), 9, next_cursor="page-two", timed_out=True))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("slow and limited", limit=3)
+  assert len(papers) == 3
+  assert len(openalex_loopback.paths) == 1
+  assert provider.last_error.startswith("OpenAlex's search timed out")
+  assert not provider._cache
+@
+
+A server that sends a page again, or pages that never end, cannot keep
+the search going for ever: the answer ends as incomplete, with the
+reasons of the citation answers.
+
+<<openalex paging test methods>>=
+def test_a_repeated_page_ends_the_answer(self, openalex_loopback):
+  page = search_page(invented_works(0, 2), 9, next_cursor="again")
+  openalex_loopback.plan += [page, page, page]
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("repeated", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert (len(papers), provider.last_error) == (2, CHAIN_REPEATED_PAGE)
+  assert len(openalex_loopback.paths) == 2
+
+def test_the_page_cap_ends_the_answer(self, openalex_loopback,
+                                      monkeypatch):
+  import scholar.providers as providers_module
+
+  monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
+  for start in (0, 2, 4):
+    openalex_loopback.plan.append(search_page(
+      invented_works(start, start + 2), 9, next_cursor=f"after-{start}"))
+  provider = OpenAlexProvider(api_key="test-key")
+  papers = provider.search("endless", limit=UNLIMITED_PROVIDER_LIMIT)
+  assert (len(papers), provider.last_error) == (
+    4, chain_page_cap_reason())
+  assert len(openalex_loopback.paths) == 2
+@
+
 
 \subsubsection{Health check}
 
@@ -8123,10 +8750,20 @@ A bare 503, or one whose body is not OpenAlex's JSON, is more likely an
 outage, or a proxy or load balancer in front of OpenAlex answering for
 it; a key would not help, and the hint would send the user to set one
 when the right move is to wait.
-A 400 is about the request, and a key would not change it; a 429 that
-is only about pace passes after its [[Retry-After]] with or without a
-key, and blaming the missing key there would send the user after the
-wrong cause.
+A 400 is about the request, and a key would not change it, with one
+exception: the 400 that ends the numbered pages of a client without a
+key at 10\,000 works (\cref{sec:openalex-paging}).
+Its body's [[error]] is \enquote{Pagination error.}
+([[OPENALEX_PAGING_ERROR]], recorded 2026-12-04), and its [[message]]
+says that \enquote{cursor pagination is required for records beyond
+10,000} without saying that a cursor needs a key; so this hint says it,
+and that the key lets the search page by cursor past 10\,000 works.
+It is the only pagination error a keyless search has been seen to
+meet; one of another cause would get the hint as well, and there it
+would only point to a key that lifts the 10\,000 too.
+A 429 that is only about pace passes after its [[Retry-After]] with or
+without a key, and blaming the missing key there would send the user
+after the wrong cause.
 
 <<openalex failure reasons>>=
 def _refusal_reason(self, response) -> str:
@@ -8142,16 +8779,32 @@ def _key_hint(self, response) -> str:
     if self.api_key:
         return ""
     status = response.status_code
+    hint = f"; no API key: set {OPENALEX_API_KEY_VAR}"
     if status == 429:
         helps = self._budget_spent(response, _rejection_reason(response))
+    elif status == 400:
+        helps = openalex_error_kind(response) == OPENALEX_PAGING_ERROR
+        hint += (
+            f" to page by cursor past {OPENALEX_KEYLESS_RESULTS:,} works"
+        )
     else:
         helps = (
             status in OPENALEX_KEYLESS_REFUSALS
             and openalex_error_message(response) is not None
         )
-    return f"; no API key: set {OPENALEX_API_KEY_VAR}" if helps else ""
+    return hint if helps else ""
 <<openalex constants>>=
 OPENALEX_KEYLESS_REFUSALS = frozenset({503})
+OPENALEX_PAGING_ERROR = "Pagination error."
+<<openalex helpers>>=
+def openalex_error_kind(response) -> str | None:
+    """The `error` field of an OpenAlex error body, if it has one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    kind = body.get("error") if isinstance(body, dict) else None
+    return kind if isinstance(kind, str) else None
 @
 
 The health probe ([[_probe]], \cref{sec:openalex}) talks to OpenAlex
@@ -9452,26 +10105,26 @@ A command run starts by forgetting the lookups of earlier runs
 process; the review TUI keeps them while it runs.
 For the same reason the answers themselves are not cached.
 
-The citing works are a filtered list, paged like a search, with the
-limiter asked before each page as in \cref{sec:openalex-refusal}, and
-with [[n_max=None]], since [[paginate]] otherwise stops at 10\,000
-works (its default, read in [[pyalex]] 0.21, [[pyalex/api.py]]).
-How to page depends on the key.
-Asked without one for the second page of a cursor on 2026-12-01,
+The citing works are a filtered list, paged as a search is, by
+[[_openalex_pages]] (\cref{sec:openalex-paging}): the limiter before
+each page, [[n_max=None]], the cursor with a key and page numbers
+without one, and the two bounds.
+These answers paged so first, and the search took it from them.
+Asked without a key for the second page of a cursor on 2026-12-01,
 OpenAlex answered 401, \enquote{API key required for cursor paging},
 and added that \enquote{without a key, page=2, page=3 and so on reach
 the first 10,000 results} (the recorded answer is in the test below).
-So with a key we follow the cursor to the end, and without one we ask
-page after page, which reaches 10\,000 citing works; a work cited more
-often than that is answered as far as OpenAlex lets a keyless client
-go, and the refusal of the next page makes the answer incomplete, with
-OpenAlex's reason, rather than cut without a word.
+So a work cited more than 10\,000 times is answered without a key as
+far as OpenAlex lets a keyless client go, and the refusal of the next
+page makes the answer incomplete, with OpenAlex's reason, rather than
+cut without a word.
 The first page's [[meta.count]] is the total OpenAlex reports, and the
 paging stops when that many works have arrived, which saves the request
 that would only find the end.
-A failed or refused page ends the paging with the works that arrived
-and the reason ([[_failure_reason]], \cref{sec:openalex-cut-short}), so
-the answer reads as incomplete, not as a smaller count.
+A failed or refused page, or paging that cannot go on, ends the paging
+with the works that arrived and the reason ([[_failure_reason]],
+\cref{sec:openalex-cut-short}), so the answer reads as incomplete, not
+as a smaller count.
 
 The references are a list of ids, which are turned into works the way
 [[prefetch_dois]] turns DOIs into works (\cref{sec:openalex-doi-batch}):
@@ -9589,21 +10242,15 @@ def _citing_works(self, work_id: str, limit: int | None) -> list[Paper]:
         OPENALEX_PAGE_SIZE if limit is None
         else min(limit, OPENALEX_PAGE_SIZE)
     )
-    pages = iter(
-        pyalex.Works().filter(cites=work_id).paginate(
-            method="cursor" if self.api_key else "page",
-            per_page=page_size, n_max=None,
-        )
+    pages = self._openalex_pages(
+        pyalex.Works().filter(cites=work_id), page_size
     )
     citing: list[Paper] = []
     seen: set[str] = set()
-    for _ in range(CHAIN_PAGE_CAP):
-        if self._chain_has_all(citing, limit):
-            break
+    while not self._chain_has_all(citing, limit):
         try:
-            self._limiter.acquire()
             page = next(pages, None)
-        except OPENALEX_CHAIN_REFUSALS as failure:
+        except OPENALEX_PAGE_REFUSALS as failure:
             self.last_related_error = self._failure_reason(failure)
             break
         <<take the total OpenAlex reports for the citing works>>
@@ -9611,9 +10258,6 @@ def _citing_works(self, work_id: str, limit: int | None) -> list[Paper]:
             <<say that the citing pages ended short>>
             break
         <<take the new works of a citing page>>
-    else:
-        if not self._chain_has_all(citing, limit):
-            self.last_related_error = chain_page_cap_reason()
     return citing if limit is None else citing[:limit]
 @
 
@@ -9642,15 +10286,12 @@ if wanted is not None and len(citing) < wanted:
     )
 @
 
-A page whose works all came before ends the paging
-([[CHAIN_REPEATED_PAGE]], \cref{sec:chain-answers}); a work that comes
+A page whose works all came before ends the paging in
+[[_openalex_pages]] ([[CHAIN_REPEATED_PAGE]]); a work that comes
 again on a page with new ones is taken once.
 
 <<take the new works of a citing page>>=
 page_ids = {work.get("id") for work in page} - {None}
-if page_ids and not page_ids - seen:
-    self.last_related_error = CHAIN_REPEATED_PAGE
-    break
 citing.extend(
     self._convert_work(work) for work in page
     if work.get("id") is None or work.get("id") not in seen
@@ -22749,7 +23390,7 @@ class TestReportedTotals:
     class Page(list):
       meta = {"count": 2130}
 
-    def pages(per_page):
+    def pages(**kwargs):
       yield Page([{"id": "W1"}])
 
     with patch("pyalex.Works") as works:
@@ -22835,7 +23476,10 @@ page is asked for: that is what lets the command line warn while a
 search without a limit is still running.  The tests search without a
 limit through two pages and note, at the announcement, how many
 requests had been sent.  The responses are those of the tests above,
-as two pages; Semantic Scholar's are the recorded bulk pages.  Web of
+as two pages; Semantic Scholar's are the recorded bulk pages.
+OpenAlex without a key announces the 10\,000 works its numbered pages
+reach as its cap (\cref{sec:openalex-paging}), a [[KeylessCap]] that
+names the variable of the key that lifts it.  Web of
 Science's Expanded tier reads its total like the Starter tier and is
 not repeated here.
 
@@ -22870,7 +23514,7 @@ def test_openalex(self):
   class Page(list):
     meta = {"count": 2}
 
-  def pages(per_page):
+  def pages(**kwargs):
     for work in ("W1", "W2"):
       served.append(work)
       yield Page([{"id": work}])
@@ -22880,7 +23524,9 @@ def test_openalex(self):
     works.return_value.search.return_value.paginate = pages
     with listening_for_totals(lambda *a: heard.append((*a, len(served)))):
       provider.search("total query", limit=UNLIMITED_PROVIDER_LIMIT)
-  assert heard == [("openalex", 2, False, None, 1)]
+  assert heard == [("openalex", 2, False, OPENALEX_KEYLESS_RESULTS, 1)]
+  cap = heard[0][3]
+  assert (cap.service, cap.key_variable) == ("OpenAlex", "OPENALEX_API_KEY")
 
 def test_dblp(self):
   def page(title):
