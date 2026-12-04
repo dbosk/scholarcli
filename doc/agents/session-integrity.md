@@ -75,6 +75,12 @@ context (#107). `review.save_session` now:
   Decision histories (`found_by`, `relabelled`, `resets`,
   `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380)
   are united from the file whatever the decision rules decide.
+  A file copy under an id this process renamed that changed since
+  the load is merged into the renamed decision by these rules, against
+  the old id's baseline state (#428, `pair_renamed_file_copies`; see
+  "A changed copy of a paper renamed here" in
+  `versions-copies-renames.md`); a changed copy under an id this
+  process folded or removed is still dropped, with a warning.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
