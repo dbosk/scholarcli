@@ -152,7 +152,7 @@ delete-vs-change as a delete; the "reduces the decided papers" warning
 comes only if the paper was pending as loaded; a decided paper decided
 anew, e.g. human over LLM, is replaced by the old verdict with NO
 warning, as the decided count is unchanged; seen 2026-12-04, a known
-loss with its own issue, not fixed), and a stale copy may then be the
+loss, #428, not fixed), and a stale copy may then be the
 only holder. Two targets of one old id (adoption vs append rename):
 `unite_renames` follows both targets through the united map to their
 ends (`resolve_folded_id`), keeps old -> winning target and adds losing
