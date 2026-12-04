@@ -30,12 +30,40 @@ only). A refused search has `last_via` None and `_routed` reset, so
 `applied_filters` reports no `--in` for it.
 A page refused with 429 after the retries (`_page_refused`) logs the
 sign-up hint ("Get a free API key ... set S2_API_KEY") only without a
-key; with a key that was sent (`self.api_key` and not
-`self._key_rejected`, as `_build_headers`) it logs "s2: Rate limited
+key; with a key that was sent (`_sends_key(S2_SEARCH)`, the test
+`_send` uses) it logs "s2: Rate limited
 (429) although S2_API_KEY is set: the key's quota was exceeded."; after
 a 403 marked the key rejected (requests go without it) it logs "s2:
 Rate limited (429) without a key: S2_API_KEY was rejected (403)
-earlier in this run; check or replace it." (#396, `TestS2KeyHint`).
+earlier in this run; check or replace it."; after the key was found
+throttled for searches, "... S2_API_KEY was throttled for searches
+earlier in this run, so they go without it." (#396, #441,
+`TestS2KeyHint`).
+
+**A key throttled for one kind of request (#441,** providers.nw
+`sec:s2-throttled-key`): S2 answered a valid key 429 on DOI lookups and
+citations (anonymous-pool body, `x-amzn-ErrorType:
+TooManyRequestsException`, no `Retry-After`) while search with the key
+and the same citations without it got 200 (2026-12-04, recorded in the
+tests as `S2_THROTTLED_429`). `_send` retries a keyed 429 once without
+the key when it names no `Retry-After`, follows a quiet spell (no
+request from any thread/process in `QUIET_INTERVALS` = 2 keyed
+intervals, 2.2 s; `RateLimiter.acquire()` returns the previous stamp)
+and answers the first or the last attempt; once per call, not counted
+in `MAX_RETRIES` but in `last_retries`. If the anonymous answer is
+taken (`s2_answered`: not 429/401/403/5xx), `_mark_key_throttled(kind)`
+logs one WARNING per kind and process and that kind goes without the
+key at `LIMITS` for the rest of the run (`_key_throttled`, per
+provider object, not persisted); else back-off/retries/pause as
+before (one request more). Kinds (`s2_request_kind`): `S2_SEARCH`
+(relevance, bulk, snippet search URLs) and `S2_LOOKUP` (everything
+naming a paper, the batch included). `_sends_key(kind)` drives the
+headers, the rate (`_current_limits(kind)`, `_acquire(keyed)`), the
+403 fallback (a 403 to a request sent without the key never marks it
+rejected) and the hint. Tests: `TestS2ThrottledKey` (loopback, a
+simulated clock `s2_clock` for the quiet spell);
+`test_spent_retries_pause_every_path` now expects `MAX_RETRIES + 2`
+arrivals (its first 429 hits a fresh provider).
 `scholar.applied_filters(provider, query, filters, limit)` passes the
 limit to a provider method that names a `limit` parameter (S2's does,
 and recomputes the endpoint from query and limit), so a search skipped
@@ -449,6 +477,14 @@ Atom probe does not. Since Sep 2026
 dblp.org and both mirrors (uni-trier, dagstuhl) serve an Anubis anti-bot
 HTML page with HTTP 200 to API clients; no header or mirror helps (#94),
 so `providers check` fails for dblp and DBLP searches record `failed`.
+S2's probe (#441): with a key and a search answer of ok it also looks up
+`S2_CHECK_DOI` (10.18653/v1/N18-3011, S2's own paper, `fields=title`)
+with the key (`_check_lookup`); a 429 there is `rate limited` "search
+answers with S2_API_KEY, but a paper lookup with it got HTTP 429: the
+key may be throttled for lookups ..." (not a failure, exit 0) and is
+NOT passed to `record_response` (it would pause all of S2, persistently,
+for a minute); other refusals read "paper lookup: <classifier message>".
+Without a key, one request as before (`TestS2CheckProbesALookup`).
 
 ## DBLP Query Sanitization
 
