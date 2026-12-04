@@ -638,6 +638,39 @@ records only, each query with its providers, merged records'
 `get_default_providers()`; exit 0 with findings, 1 if a query is
 unreadable or the session is missing, 2 on usage. Not run in `search`.
 
+## Web of Science: filters after a query of its own (#414)
+
+providers.nw `sec:wos-filters-after-group`. The filter chunks append
+clauses to `filter_clauses` (`PY=`, `SO="..."`, `(DT=... OR ...)`,
+Expanded only `OA=(gold OR green OR bronze)`); both tier functions
+call `_query_with_filters(query, clauses)`: no clause -> the query as
+`_format_query` gives it; else that query in parentheses, unless
+`_format_query` changed it (its own `TS=(...)` wrapper, byte-identical
+to before), then ` AND `-joined clauses. Measured 2026-12-04, Expanded,
+limit 1 (no operator-precedence page readable: Starter swagger names
+none, the help page on operators 301s to the zendesk help centre):
+`TI=(graphene) OR TI=(perovskite) AND PY=2020-2021` 219,110 found,
+`(TI=(graphene) OR TI=(perovskite)) AND PY=2020-2021` 44,457,
+`TI=(graphene) OR (TI=(perovskite) AND PY=2020-2021)` 219,110: AND
+binds before OR, the bare filter restricted the last alternative only.
+Recorded (trimmed, authors invented): `RECORDED_WOS_OR_*`
+(`TestWosFiltersAfterAGroup`).
+Cache: `_grouping_key(query, filters)` adds `WOS_GROUPED_KEY` to the
+key when the query has a field tag (`_format_query` left it as is) and
+a year, venue, type or open-access filter is given (conservative: made
+before the tier is known); old answers for such searches are not
+served, plain-query keys unchanged. Stored session records were not
+changed: a WoS record with a field-tagged query, OR outside
+parentheses and such a filter (`sessions show` lists query and
+filters) may hold works outside the filters. `sessions retry` runs only
+failed searches (`--incomplete`: with an error), never a completed
+one; rerun with `scholar search QUERY -p wos -n S` plus the record's
+filters and limit (the `prov found-via` line); the later record is
+kept (#396). Other providers that put filters in query text: Scopus
+`(query) AND clauses` and arXiv `cat:X AND (query)` already group the
+query; DBLP appends ` year:`/` venue:`/` type:` after
+`_sanitize_query` dropped uppercase OR and parentheses.
+
 ## Asking whether a search returns one work (`search_finds_doi`, #378)
 
 Optional protocol method `search_finds_doi(doi, query=None,
@@ -667,8 +700,9 @@ Web of Science (`sec:wos-search-finds-doi`, #392): the tier functions
 the filters as `(<query as sent>) AND DO=<doi>` (`<<wos restrict the
 query>>`; the parentheses because an appended AND could bind to the
 last OR alternative); limit 1, no `sortField`; the Expanded fallback
-to Starter passes it on. Without a query: `DO=<doi>` + the embedded
-filters. Yes only for a record under the DOI (`work_under_doi`); no
+to Starter passes it on. Without a query: `(DO=<doi>) AND <filters>`
+(the field-tagged query rule of #414, below); with one:
+`((TI=a OR TI=b) AND PY=...) AND DO=<doi>`. Yes only for a record under the DOI (`work_under_doi`); no
 only for records under other DOIs or an empty page; a record with no
 readable DOI raises `WorkQueryFailed` ("states no DOI to compare":
 "could not be asked", not "not in the index").

@@ -13006,7 +13006,7 @@ def search(
     start_answer(self)
     cache_key = (
         query, limit, filters.cache_key() if filters else "", WOS_ORDER_KEY
-    )
+    ) + self._grouping_key(query, filters)
     if cache_key in self._cache:
         return answer_from_cache(self, cache_key)
     fetching_now(self)
@@ -13044,6 +13044,7 @@ def _search_uncached(
         )
 
 <<wos format query>>
+<<wos query with filters>>
 <<wos search starter>>
 <<wos search expanded>>
 @
@@ -13104,8 +13105,9 @@ def _search_starter(
     self._tier_failure = None
 
     try:
-        effective_query = self._format_query(query)
+        filter_clauses: list[str] = []
         <<wos apply filters starter>>
+        effective_query = self._query_with_filters(query, filter_clauses)
         <<wos restrict the query>>
 
         while len(all_papers) < limit:
@@ -13187,8 +13189,9 @@ def _search_expanded(
     self._tier_failure = None
 
     try:
-        effective_query = self._format_query(query)
+        filter_clauses: list[str] = []
         <<wos apply filters expanded>>
+        effective_query = self._query_with_filters(query, filter_clauses)
         <<wos restrict the query>>
 
         while len(all_papers) < limit:
@@ -13439,6 +13442,11 @@ class TestWosRelevanceOrder:
 Web of Science uses advanced query syntax for filtering.
 Both APIs support the same query syntax, but the Expanded API also supports
 some filters as separate parameters.
+Each filter becomes a field-tagged condition, a clause in the list
+[[filter_clauses]]; the tier function then joins the clauses to the
+query with [[AND]] in one place, [[_query_with_filters]]
+(\cref{sec:wos-filters-after-group}), which decides whether the query
+needs parentheses of its own first.
 
 For the Starter API, we embed all filters in the query:
 
@@ -13466,7 +13474,7 @@ if filters:
 
     # Open access is supported in Expanded API via OA field
     if filters.open_access:
-        effective_query += " AND OA=(gold OR green OR bronze)"
+        filter_clauses.append("OA=(gold OR green OR bronze)")
 
     # Citation count filtering requires local filtering after results
     if filters.min_citations is not None:
@@ -13480,20 +13488,20 @@ if filters.year:
     start, end = filters.year_range()
     if start and end:
         if start == end:
-            effective_query += f" AND PY={start}"
+            filter_clauses.append(f"PY={start}")
         else:
-            effective_query += f" AND PY={start}-{end}"
+            filter_clauses.append(f"PY={start}-{end}")
     elif start:
         import datetime
         current_year = datetime.datetime.now().year
-        effective_query += f" AND PY={start}-{current_year}"
+        filter_clauses.append(f"PY={start}-{current_year}")
     elif end:
-        effective_query += f" AND PY=1900-{end}"
+        filter_clauses.append(f"PY=1900-{end}")
 @
 
 <<wos embed venue filter>>=
 if filters.venue:
-    effective_query += f' AND SO="{filters.venue}"'
+    filter_clauses.append(f'SO="{filters.venue}"')
 @
 
 <<wos embed pub types filter>>=
@@ -13514,7 +13522,324 @@ if filters.pub_types:
             )
     if wos_types:
         types_query = " OR ".join(f'DT="{t}"' for t in wos_types)
-        effective_query += f" AND ({types_query})"
+        filter_clauses.append(f"({types_query})")
+@
+
+\subsubsection{Filters after a query of its own}
+\label{sec:wos-filters-after-group}
+
+Every filter above is a condition joined with [[AND]] after the query.
+A plain query is wrapped by [[_format_query]] as [[TS=(...)]], so a
+condition appended to it restricts all of it.  A query with field tags
+is sent as the user wrote it, and until
+\url{https://github.com/dbosk/scholarcli/issues/414} the conditions
+were appended to it bare: [[TI=(graphene) OR TI=(perovskite)]] with
+[[--year 2020-2021]] went out as
+[[TI=(graphene) OR TI=(perovskite) AND PY=2020-2021]].
+
+Neither API description says in which order Web of Science applies
+its operators.  The Starter API's
+(\url{https://developer.clarivate.com/apis/wos-starter/swagger}, read
+2026-12-04) describes [[q]] only as an advanced search query with its
+field tags, and points to the help page on advanced search; the help
+page on search operators
+(\url{https://webofscience.help.clarivate.com/en-us/Content/search-operators.html},
+tried the same day) answered with a permanent redirect to the help
+centre that refused programs two days before
+(\cref{sec:wos-search-finds-doi}).  So the order was measured, with
+three searches through this provider on 2026-12-04, on the Expanded
+tier, one record each.  The bare form above reported 219\,110 records
+found, the query in parentheses with the same year 44\,457, and
+[[TI=(graphene) OR (TI=(perovskite) AND PY=2020-2021)]] 219\,110
+again.  The bare form found as many records as the third, and the
+counts agree with [[AND]] binding before [[OR]]: the year restricted
+the second alternative alone, and the search brought the works on
+graphene of every year.  The answers are recorded below.
+
+So when at least one filter is joined to a query, the query as
+[[_format_query]] gives it goes in parentheses first, and every
+condition restricts all of it, whatever the order of the operators.
+The one exception is the provider's own wrapper: [[TS=(...)]] already
+is one group, and parentheses around it would change nothing but the
+request, and with it the cache key of every plain search.  The wrapper is recognised by [[_format_query]] having
+changed the query, which it does only to wrap it; a [[TS=(...)]] that
+the user wrote is put in parentheses again, which is harmless.  A
+query without any clause, because no filter was given or the tier
+ignores the ones that were (open access on the Starter tier, a
+citation count, publication types it has no name for), is sent as
+before.
+
+The decision is taken once the clauses are known, in one function for
+both tiers.  Deciding it before the first [[+=]], as the chunks above
+appended their conditions before, would have needed each of them to
+know whether it came first; a list joined at the end needs no such
+knowledge and keeps the clauses in the order they had.
+
+<<wos query with filters>>=
+def _query_with_filters(self, query: str, clauses: list[str]) -> str:
+    """The query as sent: formatted, then `clauses` joined with AND.
+
+    A query the user wrote with field tags goes in parentheses before
+    the first clause, so that every clause restricts all of it.
+    """
+    formatted = self._format_query(query)
+    if not clauses:
+        return formatted
+    if formatted == query:
+        formatted = f"({formatted})"
+    return " AND ".join([formatted, *clauses])
+@
+
+[[search_finds_doi]] (\cref{sec:wos-search-finds-doi}) still puts the
+query as sent in parentheses before its [[DO=]]; it now asks
+[[((TI=a OR TI=b) AND PY=2020-2024) AND DO=...]], what [[search]]
+sends with the restriction joined to it.  Without a query its own
+[[DO=...]] counts as a field-tagged query, and with a filter it goes
+as [[(DO=...) AND PY=...]], the same records.
+
+An answer stored in the cache for the bare form may hold works outside
+the filters, and served again for the same search it would bring them
+back.  So the cache key of a search whose query now goes in
+parentheses gets one more element, [[WOS_GROUPED_KEY]], and the answer
+stored under the old key is not found; it stays in the file, unused,
+until [[scholar cache clear --provider wos]] deletes it, as the
+newest-first answers do (\cref{sec:wos-order}).  The keys of all other
+searches are as they were, so their stored answers, the plain queries
+among them, are still served.  The key is made before the tier is
+known (a failed Expanded request falls back to the Starter tier), so
+it errs on the safe side: any field-tagged query with a year, venue,
+type or open-access filter gets the element, also when the tier then
+joins no clause.  Such a search spends one live request where its old
+answer, still valid, would have served; the reverse, an altered request
+found under an old key, cannot happen.
+
+<<wos query with filters>>=
+def _grouping_key(
+    self, query: str, filters: SearchFilters | None
+) -> tuple[str, ...]:
+    """The cache-key element of a search whose query goes in parentheses.
+
+    Empty for a query the provider wraps itself, or one without a
+    filter that can join a clause to it.
+    """
+    if self._format_query(query) != query or not filters:
+        return ()
+    if (filters.year or filters.venue or filters.pub_types
+            or filters.open_access):
+        return (WOS_GROUPED_KEY,)
+    return ()
+<<wos constants>>=
+WOS_GROUPED_KEY = "query in parentheses before its filters"
+@
+
+Searches already stored in a session were not changed.  A session's
+record keeps the query and the filters of its search
+(\cref{sec:search-record-key}; [[sessions show]] lists both):
+a Web of Science record whose query has a field tag and an [[OR]]
+outside any parentheses, with a year, venue or type filter (or open
+access, on the Expanded tier) was searched in the bare form and may
+hold works outside its filters.  [[sessions retry]] does not run such
+a search again: it runs only searches that failed without a result,
+with [[--incomplete]] also those with part of one, never a completed
+search.  The command that does is the search itself,
+[[scholar search QUERY -p wos -n SESSION]] with the record's filters
+and limit, the line [[prov found-via]] prints for a paper the record
+returned; under the new key it is sent live, in parentheses, and the
+session keeps the later record, as it does for any later run of the
+same search (\cref{sec:short-rerun}).
+
+Let's verify the requests on both tiers and through the fallback, the
+requests that must stay byte for byte as they were, the cache rule,
+[[search_finds_doi]]'s request, and the recorded answers: the
+provider sends for the query of the first two the request in
+parentheses, reads the count of its answer, and the bare form's count
+equals that of the request with [[AND]] grouped explicitly.  The
+three answers are trimmed to the count and the first record (the same
+record in all three, so one function builds them), whose two authors'
+names are invented.
+
+<<test functions>>=
+RECORDED_WOS_OR_REQUESTS = {
+  "bare": "TI=(graphene) OR TI=(perovskite) AND PY=2020-2021",
+  "grouped": "(TI=(graphene) OR TI=(perovskite)) AND PY=2020-2021",
+  "and grouped": "TI=(graphene) OR (TI=(perovskite) AND PY=2020-2021)",
+}
+
+
+def recorded_wos_or_answer(query_id: int, found: int) -> dict:
+  """An Expanded answer of 2026-12-04 to a query of #414, trimmed."""
+  return {
+    "QueryResult": {"QueryID": query_id, "RecordsSearched": 103898537,
+                    "RecordsFound": found},
+    "Data": {"Records": {"records": {"REC": [{
+      "UID": "WOS:000600356800006",
+      "static_data": {"summary": {
+        "pub_info": {"pubyear": 2021, "pubtype": "Journal"},
+        "names": {"count": 2, "name": [
+          {"role": "author", "seq_no": 1, "display_name": "Lindqvist, Saga",
+           "full_name": "Lindqvist, Saga"},
+          {"role": "author", "seq_no": 2, "display_name": "Arvidsson, Nils",
+           "full_name": "Arvidsson, Nils"},
+        ]},
+        "titles": {"title": [
+          {"type": "source", "content": "CARBON"},
+          {"type": "item", "content": "Layer dependency of graphene layers "
+           "in perovskite/graphene solar cells"},
+        ]},
+      }},
+      "dynamic_data": {"cluster_related": {"identifiers": {"identifier": [
+        {"type": "doi", "value": "10.1016/j.carbon.2020.10.065"},
+        {"type": "issn", "value": "0008-6223"},
+      ]}}},
+    }]}}},
+  }
+
+
+RECORDED_WOS_OR_BARE = recorded_wos_or_answer(1, 219110)
+RECORDED_WOS_OR_GROUPED = recorded_wos_or_answer(2, 44457)
+RECORDED_WOS_OR_AND_GROUPED = recorded_wos_or_answer(3, 219110)
+
+
+class TestWosFiltersAfterAGroup:
+  """A filter restricts the whole of a field-tagged query (#414)."""
+
+  <<wos filters after a group test methods>>
+@
+
+<<wos filters after a group test methods>>=
+OR_QUERY = "TI=a OR TI=b"
+YEARS = SearchFilters(year="2020-2024")
+
+@staticmethod
+def _expanded():
+  return WebOfScienceProvider(starter_api_key=None, expanded_api_key="k")
+
+@staticmethod
+def _starter():
+  return WebOfScienceProvider(starter_api_key="k", expanded_api_key=None)
+
+@staticmethod
+def _empty(provider):
+  if provider._api_tier == "expanded":
+    return RECORDED_WOS_WORK_NOT_MATCHED
+  return {"metadata": {"total": 0}, "hits": []}
+
+def _sent(self, provider, query, filters):
+  """The query text the provider sends for one search."""
+  with patch("requests.get",
+             return_value=wos_reply(self._empty(provider))) as get:
+    provider.search(query, 5, filters)
+  params = get.call_args.kwargs["params"]
+  return params.get("usrQuery", params.get("q"))
+@
+
+<<wos filters after a group test methods>>=
+def test_the_recorded_answers(self):
+  provider = self._expanded()
+  filters = SearchFilters(year="2020-2021")
+  with patch("requests.get",
+             return_value=wos_reply(RECORDED_WOS_OR_GROUPED)) as get:
+    papers = provider.search("TI=(graphene) OR TI=(perovskite)", 1,
+                             filters)
+  sent = get.call_args.kwargs["params"]["usrQuery"]
+  assert sent == RECORDED_WOS_OR_REQUESTS["grouped"]
+  assert provider.last_total == 44457
+  assert [(p.year, p.doi) for p in papers] == [
+    (2021, "10.1016/j.carbon.2020.10.065")]
+  bare = self._expanded()
+  with patch("requests.get",
+             return_value=wos_reply(RECORDED_WOS_OR_AND_GROUPED)):
+    bare.search(RECORDED_WOS_OR_REQUESTS["and grouped"], 1)
+  assert bare.last_total == (
+    RECORDED_WOS_OR_BARE["QueryResult"]["RecordsFound"])
+  assert bare.last_total > provider.last_total
+
+def test_each_filter_follows_the_group(self):
+  cases = [
+    (self.YEARS, "PY=2020-2024"),
+    (SearchFilters(venue="J"), 'SO="J"'),
+    (SearchFilters(pub_types=["article", "review"]),
+     '(DT="Article" OR DT="Review")'),
+  ]
+  for make in (self._expanded, self._starter):
+    for filters, clause in cases:
+      assert self._sent(make(), self.OR_QUERY, filters) == (
+        f"({self.OR_QUERY}) AND {clause}")
+  assert self._sent(self._expanded(), self.OR_QUERY,
+                    SearchFilters(open_access=True)) == (
+    f"({self.OR_QUERY}) AND OA=(gold OR green OR bronze)")
+  everything = SearchFilters(year="2020-2024", venue="J",
+                             pub_types=["article"], open_access=True)
+  assert self._sent(self._expanded(), self.OR_QUERY, everything) == (
+    f'({self.OR_QUERY}) AND PY=2020-2024 AND SO="J" AND '
+    f'(DT="Article") AND OA=(gold OR green OR bronze)')
+
+def test_the_fallback_to_starter_keeps_the_group(self):
+  provider = WebOfScienceProvider(starter_api_key="s",
+                                  expanded_api_key="e")
+  empty = wos_reply({"metadata": {"total": 0}, "hits": []})
+  with patch("requests.get",
+             side_effect=[wos_reply({}, 500), empty]) as get:
+    provider.search(self.OR_QUERY, 5, self.YEARS)
+  sent = [call.kwargs["params"] for call in get.call_args_list]
+  assert sent[0]["usrQuery"] == f"({self.OR_QUERY}) AND PY=2020-2024"
+  assert sent[1]["q"] == f"({self.OR_QUERY}) AND PY=2020-2024"
+@
+
+<<wos filters after a group test methods>>=
+def test_requests_that_stay_as_they_were(self):
+  everything = SearchFilters(year="2020-2024", venue="J",
+                             pub_types=["article"], open_access=True)
+  assert self._sent(self._expanded(), "machine learning", everything) == (
+    'TS=(machine learning) AND PY=2020-2024 AND SO="J" AND '
+    '(DT="Article") AND OA=(gold OR green OR bronze)')
+  assert self._sent(self._starter(), "machine learning", self.YEARS) == (
+    "TS=(machine learning) AND PY=2020-2024")
+  for make in (self._expanded, self._starter):
+    assert self._sent(make(), self.OR_QUERY, None) == self.OR_QUERY
+    assert self._sent(make(), self.OR_QUERY,
+                      SearchFilters(min_citations=3)) == self.OR_QUERY
+  ignored = SearchFilters(open_access=True, pub_types=["patent"])
+  assert self._sent(self._starter(), self.OR_QUERY, ignored) == (
+    self.OR_QUERY)
+@
+
+<<wos filters after a group test methods>>=
+def test_an_answer_stored_before_the_group_is_not_served(self):
+  provider = self._starter()
+  old_key = (self.OR_QUERY, 5, self.YEARS.cache_key(), WOS_ORDER_KEY)
+  provider._cache[old_key] = [Paper(title="Outside the years",
+                                    authors=["A"])]
+  with patch("requests.get",
+             return_value=wos_reply(self._empty(provider))) as get:
+    papers = provider.search(self.OR_QUERY, 5, self.YEARS)
+  assert papers == [] and get.call_count == 1
+  assert old_key + (WOS_GROUPED_KEY,) in provider._cache
+
+def test_an_answer_stored_for_a_plain_query_is_served(self):
+  provider = self._starter()
+  key = ("machine learning", 5, self.YEARS.cache_key(), WOS_ORDER_KEY)
+  stored = [Paper(title="Kept", authors=["A"])]
+  provider._cache[key] = stored
+  with patch("requests.get") as get:
+    papers = provider.search("machine learning", 5, self.YEARS)
+  assert [p.title for p in papers] == ["Kept"]
+  assert get.call_count == 0
+@
+
+<<wos filters after a group test methods>>=
+def test_search_finds_doi_wraps_what_search_sends(self):
+  for make in (self._expanded, self._starter):
+    provider = make()
+    searched = self._sent(provider, self.OR_QUERY, self.YEARS)
+    with patch("requests.get",
+               return_value=wos_reply(self._empty(provider))) as get:
+      provider.search_finds_doi(RECORDED_DOI_A, self.OR_QUERY, self.YEARS)
+    params = get.call_args.kwargs["params"]
+    asked = params.get("usrQuery", params.get("q"))
+    assert asked == (f"(({self.OR_QUERY}) AND PY=2020-2024) AND "
+                     f"DO={RECORDED_DOI_A}")
+    assert asked == f"({searched}) AND DO={RECORDED_DOI_A}"
 @
 
 \subsubsection{Whether a search returns one work}
@@ -13553,8 +13878,9 @@ differ from a search: one record is asked for, with no [[sortField]],
 and neither changes which records match.
 
 Without a query the request is [[DO=]] alone, with the filters
-embedded after it as a search embeds them: the work alone with the
-year and the others, the question for a query of one group.  Web of
+embedded after it as a search embeds them after a field-tagged query,
+in parentheses (\cref{sec:wos-filters-after-group}): the work alone
+with the year and the others, the question for a query of one group.  Web of
 Science ignores [[--in]] (its [[TS]] already is title, abstract and
 keywords), so there is nothing to leave out.
 
@@ -13738,7 +14064,9 @@ def test_a_query_the_work_does_not_match(self):
 @
 
 The work alone is [[DO=]] with the filters embedded after it, as a
-search embeds them; [[--in]] changes nothing on Web of Science.
+search embeds them after a field-tagged query, in parentheses
+(\cref{sec:wos-filters-after-group}); [[--in]] changes nothing on Web
+of Science.
 
 <<wos search finds a DOI test methods>>=
 def test_the_work_alone_with_the_filters(self):
@@ -13747,7 +14075,8 @@ def test_the_work_alone_with_the_filters(self):
     self._expanded(), RECORDED_WOS_WORK_MATCHED,
     lambda p: p.search_finds_doi(RECORDED_DOI_A, None, filters))
   assert answer is True
-  assert asked["usrQuery"].startswith(f"DO={RECORDED_DOI_A} AND PY=2020-")
+  assert asked["usrQuery"].startswith(
+    f"(DO={RECORDED_DOI_A}) AND PY=2020-")
   answer, asked = self._sent(
     self._expanded(), RECORDED_WOS_WORK_MATCHED,
     lambda p: p.search_finds_doi(RECORDED_DOI_A))
