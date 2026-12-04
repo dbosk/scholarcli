@@ -98,7 +98,7 @@ under a tombstoned id that the session no longer holds.
 **Renames** (#319, review.nw `sec:session-renames`):
 `ReviewSession.renamed` (old id -> id the session now holds the paper
 under; saved as `"renamed"` only when non-empty, old files `{}`,
-united `{**on_disk.renamed, **session.renamed}` in
+united by `unite_renames(on_disk.renamed, session.renamed)` in
 `merge_concurrent_changes`, carried by `create_review_session` like
 `folded`). A separate map, not tombstones: the append routes a
 result under a folded-away id only if `plausibly_same_work`, which
@@ -119,11 +119,51 @@ or a stale process's write-back, keeps its sample entry).
 `repoint_paper_ids` runs at each rename, in `read_session_file` and at
 the end of every merge, so old files' samples are repointed once a
 rename record names the id; renames before #319 left no record and
-stay "not found". A stale process still writes a renamed paper back
-under its old id (no tombstone drop for renames; pre-existing, #327);
-two processes renaming one paper two ways (adoption vs append) leave
-both decisions, the map entry of the last saver, and the sample on
-the adopted id in both orders (pinned by real-subprocess tests).
+stay "not found". **Stale copies of a renamed paper** (#327,
+`sec:stale-renamed-copies`): `renamed_copy_pairs` pairs each decision
+under an id `renamed` leads to another held id (not a `folded` id)
+with that target (`current_paper_id` with the old id not counted as
+held). `apply_tombstones` drops such a copy when unchanged since
+loaded, no note, unpaired (not in the file) as for folds, and also
+answering for its own baseline key (`baseline_key == base_key_of`, so
+loaded or saved by this process; an append's built decisions and file
+additions are not) and unscreened OR `decision_state` equal to the
+target's (a rename moves the decision, so equal loses nothing). It
+unites links etc. as a fold drop plus `unite_screenings` and
+`later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
+`foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
+(rename pairs that are not also DOI pairs), so `sessions show` lists
+them and `sessions reconcile` folds them (no `foldable_copy` guard:
+a year guard would split true adoption copies, as the adopted paper
+carries the preprint's year; survivor takes the target's paper;
+tombstone old -> target; `move_stranded_notes` then moves a stale
+note; a sample naming the old id is repointed by that save). A paper a
+later search brings back under an adoption's old hash id (the append
+does not follow `renamed`; homonym ids cannot come back, numbers are
+stripped on input) is kept by the save, pending, and folded by
+reconcile too; known limit: a namesake of a distant year under that id,
+which `is_same_id_namesake` caught before the rename, is folded into
+the adopted decision (not fixed; test
+`test_a_paper_brought_back_is_kept_then_folded`). Why equal-or-unscreened
+and not any untouched copy: a renaming process that saves last loses a
+decision another process saved under the old id meanwhile (its merge
+counts the old id as loaded and gone, `pair_with_file` resolves the
+delete-vs-change as a delete; the "reduces the decided papers" warning
+comes only if the paper was pending as loaded; a decided paper decided
+anew, e.g. human over LLM, is replaced by the old verdict with NO
+warning, as the decided count is unchanged; seen 2026-12-04, a known
+loss, #428, not fixed), and a stale copy may then be the
+only holder. Two targets of one old id (adoption vs append rename):
+`unite_renames` follows both targets through the united map to their
+ends (`resolve_folded_id`), keeps old -> winning target and adds losing
+end -> winning end (none if the ends are one id, or the losing end has
+an entry: a cycle; no other entry is changed), so a target renamed
+again by a third process is still linked; a `doi:` end beats a hash
+id, else ours. Both decisions stay (neither is a loaded copy), are
+foldable, and reconcile leaves one under the adopted DOI; samples stay
+on the adopted id. Real-subprocess tests in both orders; the
+three-session case (a target renamed again by a third loader) in
+`test_a_target_renamed_again_still_leads_to_one`.
 `settle_rename_cycles` (after the merge's union) drops the entry of a
 pair `a -> b`, `b -> a` that leads away from the held id, so a rename
 back leaves no cycle on disk.
