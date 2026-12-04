@@ -264,9 +264,14 @@ appears while such a search runs.
   proxy fails fast instead of 14 s of back-off per call. Every retry
   adds to `last_retries`, which `search()` resets with `last_error`,
   so a page answered after a 500 shows "N after 1 retry". The
-  offline tests in `TestS2OneRequestPerSecond` time arrivals at a
+  offline tests in `TestS2OneRequestPerSecond` send to a
   loopback server (`s2_loopback` rewrites the host in
-  `HTTPAdapter.send`), threads and two subprocesses included.
+  `HTTPAdapter.send`), threads and two subprocesses included. They
+  compare the limiter's stamps (recorded by wrapping
+  `ratelimit.save_state`; a subprocess prints them) and require one
+  stamp per arrival, not arrival gaps: gaps shrink under load (#313).
+  A subprocess deadline guards a hang only (300 s), and a test waits
+  for a line the subprocess prints, never a fixed time.
 - Remaining (not done): urllib3 `Retry` back-off inside the
   Crossref/Unpaywall sessions is not counted by the limiter (only the
   request that reaches it is).
