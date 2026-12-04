@@ -2913,9 +2913,10 @@ The tests vary one thing at a time.
   them.
   Before the fix [[urllib3]] sent the retries within milliseconds
   (the audit measured 2 to 5~ms).
-  Each request must carry a stamp of the limiter, and the stamps must
-  lie a full interval (1.11~s) apart; see below for why stamps and not
-  arrivals are compared.
+  Each request must carry a stamp of the limiter, no request may
+  arrive before its stamp, and the stamps must lie a full interval
+  (1.11~s) apart; see below for why stamps and not arrival gaps are
+  compared.
 \item[The [[Retry-After]] header] At a fast test rate, a
   [[Retry-After: 1]] alone
   must keep the retry a second away.
@@ -2936,7 +2937,10 @@ The tests vary one thing at a time.
   processes, and each process gets its own cache directory so that
   neither overwrites the other's cache at exit.
   Each process prints the stamps it was given, since the processes
-  share no memory with the test.
+  share no memory with the test; the test collects them in a set,
+  because a save that grants nothing (the recording of a response's
+  rate-limit headers, say) repeats the stamp of whichever process made
+  the last grant, and the loopback sends none of those.
   Before the fix, three of this test's five gaps were under 2~ms.
 \item[Reporting] A search whose page answers after one 500 must be
   recorded with one retry, and labelled so, even when earlier lookups
@@ -2964,9 +2968,18 @@ The tests therefore record the stamps themselves, by wrapping
 [[ratelimit.save_state]], which [[acquire]] calls with the stamped
 state; a stamp cannot come early whatever the load, since the limiter
 computes the wait from the previous stamp and sleeps at least that long.
-They also require as many stamps as arrivals: a request that bypassed
-the limiter, as [[urllib3]]'s retries did, has an arrival and no stamp,
-and the count fails.
+Stamp gaps alone would not tie a stamp to its request, though: a
+limiter that stamps a time it never waited for, or a request sent
+before the limiter was asked, would pass them.
+The loopback therefore also records the wall-clock time of each
+arrival, and the k-th arrival must not be earlier than the k-th stamp
+(within [[CLOCK_SLACK]]).
+Load can only delay an arrival, so this lower bound holds however busy
+the machine is, and it fails for a request sent before its stamp was
+taken or for a stamp taken ahead of time.
+The tests also require as many stamps as arrivals: a request that
+bypassed the limiter, as [[urllib3]]'s retries did, has an arrival and
+no stamp, and the count fails.
 The tolerance, [[CLOCK_SLACK]], is the 1~ms of
 [[CLOCK_TOLERANCE]] in the limiter's own tests: the sleep is
 monotonic and the stamps are wall-clock time, which the operating
@@ -2981,7 +2994,9 @@ class S2Loopback:
   `plan` holds the answers to give, in order: a status code, a
   `(status, headers)` pair, or "drop" to close the connection without
   answering.  Once it is empty every request gets a 200.  `arrivals`
-  holds the `time.monotonic()` of each request's arrival.  `stamps`
+  holds the `time.monotonic()` of each request's arrival and
+  `wall_arrivals` the `time.time()` of the same moments, the clock
+  the limiter's stamps are written in.  `stamps`
   holds the time the limiter stamped on each request it granted (the
   fixture fills it, see below).
   """
@@ -2997,11 +3012,13 @@ class S2Loopback:
 
     self.plan = []
     self.arrivals = []
+    self.wall_arrivals = []
     self.stamps = []
     loopback = self
 
     class Handler(http.server.BaseHTTPRequestHandler):
       def do_GET(self):
+        loopback.wall_arrivals.append(time.time())
         loopback.arrivals.append(time.monotonic())
         answer = loopback.plan.pop(0) if loopback.plan else 200
         if answer == "drop":
@@ -3128,6 +3145,16 @@ CLOCK_SLACK = 0.001  # seconds; wall-clock stamps, see the prose
 PROCESS_HANG_GUARD = 300  # seconds; only a hang may reach it
 
 
+def assert_stamped_before_arrival(loopback, stamps):
+  """Require that each request arrived no earlier than its stamp."""
+  arrived = sorted(loopback.wall_arrivals)
+  assert len(arrived) == len(stamps)
+  for k, (arrival, stamp) in enumerate(zip(arrived, sorted(stamps))):
+    assert arrival >= stamp - CLOCK_SLACK, (
+      f"request {k} arrived {stamp - arrival:.3f} s before its stamp"
+    )
+
+
 class TestS2OneRequestPerSecond:
   """Semantic Scholar never gets two requests within 1/rate seconds."""
 
@@ -3153,6 +3180,7 @@ class TestS2OneRequestPerSecond:
     assert provider.get_paper_by_doi("10.1/retried") is not None
     assert len(s2_loopback.arrivals) == 4
     assert len(s2_loopback.stamps) == 4
+    assert_stamped_before_arrival(s2_loopback, s2_loopback.stamps)
     gaps = s2_loopback.stamp_gaps()
     assert min(gaps) >= STAMP_INTERVAL_KEYED - CLOCK_SLACK
     assert provider._limiter.status().day_count == 4
@@ -3216,6 +3244,7 @@ class TestS2OneRequestPerSecond:
 
     assert len(s2_loopback.arrivals) == 5
     assert len(s2_loopback.stamps) == 5
+    assert_stamped_before_arrival(s2_loopback, s2_loopback.stamps)
     assert min(s2_loopback.stamp_gaps()) >= 1 / 5.0 - CLOCK_SLACK
     assert provider._limiter.status().day_count == 5
 
@@ -3226,7 +3255,7 @@ class TestS2OneRequestPerSecond:
     import sys
 
     processes = []
-    stamps = []
+    stamps = set()
     try:
       for n in range(2):
         env = dict(
@@ -3248,7 +3277,7 @@ class TestS2OneRequestPerSecond:
       for process in processes:
         output, errors = process.communicate(timeout=PROCESS_HANG_GUARD)
         assert process.returncode == 0, errors
-        stamps.extend(
+        stamps.update(
           float(line.split()[1]) for line in output.splitlines()
           if line.startswith("stamp ")
         )
@@ -3260,6 +3289,7 @@ class TestS2OneRequestPerSecond:
 
     assert len(s2_loopback.arrivals) == 6
     assert len(stamps) == 6
+    assert_stamped_before_arrival(s2_loopback, stamps)
     times = sorted(stamps)
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert min(gaps) >= STAMP_INTERVAL_KEYED - CLOCK_SLACK
