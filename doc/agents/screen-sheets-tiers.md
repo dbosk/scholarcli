@@ -120,7 +120,37 @@ Part of the documents of a double screen (screenings-agreement.md,
   lists its papers). Tested with a real lock holder started after the
   pre-run copy.
   `--dry-run` draws in memory, prints no id, writes nothing. `BASE-tier.json`
-  adds `rest_sample` (the record minus `rule`). Exit 2 before loading:
+  adds `rest_sample` (the record minus `rule`).
+  **`--year RANGE`** (#419; only with `--rest-sample`, else exit 2
+  before loading, as is a value `review.year_bounds` refuses: the
+  parser of `search --year`, `SearchFilters.year_range`, plus a refusal
+  of a range with no bound, since that parser reads "" as no filter;
+  `--year=-2025` and `--year -2025` both work): the population is the
+  rest (as before), then only ids whose FIRST copy's `paper.year` is in
+  the range (`SearchFilters.matches`); no year -> left out and counted;
+  the tier is not restricted. `llm_review.tier_sample_population(rest,
+  years)` -> (sorted ids, ids before, without year) and
+  `tier_sample_digest(ids)` are the step on its own, for anyone
+  recomputing a digest (no code compares `rest_digest` today; a
+  comparison must recompute with the stored years). The record then
+  adds `years` {`range` as given, `start`, `end`; None = open},
+  `rest_before_years`, `without_year`; `rest`/`rest_digest` are of the
+  filtered population. Without `--year` none of these keys is written
+  (record byte-identical, `TestTierSampleYears.OLD_KEYS`); old files
+  load with `years` None. Empty population -> ValueError naming the
+  years and the without-year count (export exit 1). Words, one place
+  (`review.tier_years_words`: "published 2026–2027" / "in 2026" /
+  "2026 or later" / "2025 or earlier", en dash as `–`, `--` in
+  LaTeX via `escape_latex`; `tier_years_note(without_year)`: "by the
+  publication year stored with each record, not the year a study was
+  done[; K record(s) without a year left out]") in the export line
+  (`rest_draw_line`), `tier_sample_line` (show), the `tier-sample`
+  listing (`listed_years_words/_note`) and the sentence: "... outside
+  the first tier (RULE) and published 2026–2027 (NOTE), a random
+  sample ...". Unfiltered outputs unchanged. Merge by `sample_id`,
+  `repoint_paper_ids`, `llm classify --tier-sample`, `sessions decide`
+  unchanged (tested: `TestTierSampleYears`, `TestDrawTierSampleYears`,
+  `TestRestSampleYearsSheet`, `TestTierSampleYearsReport`). Exit 2 before loading:
   `--rest-sample` without `--pending`, without a tier option, without
   `--seed`, N < 1, another format; `--seed`/`--dry-run` alone.
   Counting (`tier_sample_counts`, review.nw, no llm_review import so
