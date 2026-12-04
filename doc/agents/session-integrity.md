@@ -284,20 +284,23 @@ a run `.bak` holds only the state before the last chunk, so before the
 first chunk (only when there is something to enrich and the file
 exists) `review.keep_copy_before_run` copies the saved file to
 `<name>.json.pre-enrich-<UTC YYYYMMDDTHHMMSSZ>.bak.gz` (gzip of the
-file's bytes, `mtime=0`; written atomically with `atomic_write_bytes`,
-under the session lock; #432: the copies were plain `.bak`, 674 MB each
-for a large session). Each run adds a copy and the newest
+file's bytes, `mtime=0`; written atomically with `atomic_write_bytes`;
+#432: the copies were plain `.bak`, 674 MB each for a large session).
+The bytes are read under the session lock, compressed with no lock
+held (it is slow), and written and pruned under the lock again. Each run adds a copy and the newest
 `RUN_COPIES_KEPT` (3) of the session **and label** are kept (per label
 on purpose: a later `relabel` must not push out the only way back from
-an `enrich`; at most 6 labels x 3 compressed copies). `review.run_copies`
+an `enrich`; seven labels x 3 = at most 21 compressed copies). `review.run_copies`
 lists a label's copies, `.bak.gz` and the old `.bak` counted together,
 so old uncompressed copies are pruned too; only the exact shape
-`<name>.<label>-<time>.bak[.gz]` counts (`pre-rest` does not count
+`<name>.json.<label>-<time>.bak[.gz]` counts (`pre-rest` does not count
 `pre-rest-sample`; a hand-made `<name>.json.bak.gz`, `save_session`'s
 `.json.bak` and other sessions' copies are never touched). No command
-reads a run copy: to restore by hand run `gunzip -k <copy>` and move the
-resulting `.bak` over `<name>.json` with no scholar command running on
-it. So continuing an interrupted run does
+reads a run copy: to restore by hand, with no scholar command running on
+the session, run `gunzip -c <copy> > <name>.json.restoring && mv
+<name>.json.restoring <name>.json` (optionally after `cp <name>.json
+<name>.json.before-restore`); not `gunzip -k`, whose output has a copy's
+shape and takes a slot. So continuing an interrupted run does
 not overwrite the original; `review._utcnow` is the test seam for the
 time. The end-of-run and interrupt messages print the new path. The copy
 covers the session file only: preprint adoption also rewrites the notes
