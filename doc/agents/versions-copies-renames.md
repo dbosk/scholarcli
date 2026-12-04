@@ -133,19 +133,37 @@ unites links etc. as a fold drop plus `unite_screenings` and
 `later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
 (rename pairs that are not also DOI pairs), so `sessions show` lists
-them and `sessions reconcile` folds them (no `foldable_copy` guard;
-survivor takes the target's paper; tombstone old -> target;
-`move_stranded_notes` then moves a stale note). Why equal-or-unscreened
+them and `sessions reconcile` folds them (no `foldable_copy` guard:
+a year guard would split true adoption copies, as the adopted paper
+carries the preprint's year; survivor takes the target's paper;
+tombstone old -> target; `move_stranded_notes` then moves a stale
+note; a sample naming the old id is repointed by that save). A paper a
+later search brings back under an adoption's old hash id (the append
+does not follow `renamed`; homonym ids cannot come back, numbers are
+stripped on input) is kept by the save, pending, and folded by
+reconcile too; known limit: a namesake of a distant year under that id,
+which `is_same_id_namesake` caught before the rename, is folded into
+the adopted decision (not fixed; test
+`test_a_paper_brought_back_is_kept_then_folded`). Why equal-or-unscreened
 and not any untouched copy: a renaming process that saves last loses a
 decision another process saved under the old id meanwhile (its merge
-counts the old id as loaded and gone; only the "reduces the decided
-papers" warning; seen 2026-12-04, not fixed), and a stale copy may then
-be the only holder. Two targets of one old id (adoption vs append
-rename): `unite_renames` keeps old -> winner and adds loser -> winner
-(unless a map already renames the loser); a `doi:` target beats a hash
+counts the old id as loaded and gone, `pair_with_file` resolves the
+delete-vs-change as a delete; the "reduces the decided papers" warning
+comes only if the paper was pending as loaded; a decided paper decided
+anew, e.g. human over LLM, is replaced by the old verdict with NO
+warning, as the decided count is unchanged; seen 2026-12-04, a known
+loss with its own issue, not fixed), and a stale copy may then be the
+only holder. Two targets of one old id (adoption vs append rename):
+`unite_renames` follows both targets through the united map to their
+ends (`resolve_folded_id`), keeps old -> winning target and adds losing
+end -> winning end (none if the ends are one id, or the losing end has
+an entry: a cycle; no other entry is changed), so a target renamed
+again by a third process is still linked; a `doi:` end beats a hash
 id, else ours. Both decisions stay (neither is a loaded copy), are
 foldable, and reconcile leaves one under the adopted DOI; samples stay
-on the adopted id. Real-subprocess tests in both orders.
+on the adopted id. Real-subprocess tests in both orders; the
+three-session case (a target renamed again by a third loader) in
+`test_a_target_renamed_again_still_leads_to_one`.
 `settle_rename_cycles` (after the merge's union) drops the entry of a
 pair `a -> b`, `b -> a` that leads away from the held id, so a rename
 back leaves no cycle on disk.
