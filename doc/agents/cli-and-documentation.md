@@ -118,7 +118,8 @@ dbosk/introagents at 68034d8, cited by URL as `@online` entries
 (`Introagents*2026`, `ClaudeSkills*2026` at 1eb1113,
 `Siegrist2026Hypergeometric` for E = nr/m), rechecked with
 `doc/methods/tier-miss/tally.py` on the analysis's derived files; no
-titles, ids or research-question wording, the report holds them; the
+titles or ids (allowed by the user on 2026-12-04, not needed: the
+report holds them; the research question is named); the
 scripts `miss.py`, `blocks.py`, `tally.py` take paths as arguments;
 `procedure.tex`'s "Sample the rest" points to it),
 `search.tex` (the literature search of 2026-11-23, sessions
