@@ -18,7 +18,8 @@ classify` and REVIEWED.json the same session after the agent's review
   verdicts by category and exclusion, the changes from the classifier's
   verdicts, and whether its reason says it read the full text;
 - the confirmed keeps whose agent reason names a model of the narrowed
-  question's list (a word match for Opus 4.8 to 5.5, Fable and GPT-6),
+  question's list (a word match for the names of the narrowed run's
+  query, RECENT_NAMES below),
   with their place in the two other sessions.
 
 Added on 2026-12-04 for #440.
@@ -33,8 +34,26 @@ if len(sys.argv) != 5:
 FLAT, NARROW, BEFORE, REVIEWED = sys.argv[1:]
 CATEGORIES = ('supports-claim', 'qualifies-claim', 'adjacent-subtopic',
               'off-topic-false-hit')
-RECENT = re.compile(r'opus[ -]?(4[.-]8|5([.-]5)?)(?![.\d])|fable|gpt-?6',
-                    re.IGNORECASE)
+# The names of the narrowed run's query, every phrase of its group RECENT
+# (insecure-code-newer-queries.sh in dbosk/introagents at c7a7de9): Opus
+# 4.8, 5 and 5.5, Fable 5, 5.1 and 5.2, GPT-6, 6.1 and 6.2, in the
+# spellings it lists; the release notes it follows name no Opus 4.9 or
+# 5.1 to 5.4.  A phrase matches case-insensitively at word boundaries
+# and not when a version number goes on ("Opus 5" does not match "Opus
+# 5.1", "GPT-6" does not match "GPT-6.3"; "Opus 5.5" is its own phrase).
+RECENT_NAMES = (
+    'Opus 4.8', 'Opus-4.8', 'opus-4-8', 'Claude 4.8 Opus', 'Opus 5', 'Opus-5',
+    'claude-opus-5', 'Claude 5 Opus', 'Opus 5.5', 'Opus-5.5', 'opus-5-5',
+    'Claude 5.5 Opus', 'Fable 5', 'Fable-5', 'claude-fable-5', 'Claude 5 Fable',
+    'Fable 5.1', 'Fable-5.1', 'fable-5-1', 'Claude 5.1 Fable', 'Fable 5.2',
+    'Fable-5.2', 'fable-5-2', 'Claude 5.2 Fable', 'GPT-6', 'GPT6', 'GPT 6',
+    'gpt-6', 'GPT-6.1', 'GPT6.1', 'GPT 6.1', 'gpt-6.1', 'GPT-6.2', 'GPT6.2',
+    'GPT 6.2', 'gpt-6.2')
+RECENT = re.compile(
+    r'(?<!\w)(?:'
+    + '|'.join(re.escape(n) for n in sorted(set(RECENT_NAMES), key=len,
+                                            reverse=True))
+    + r')(?![\w]|[.-]\d)', re.IGNORECASE)
 
 
 def nt(title):
@@ -50,13 +69,16 @@ b_id = {r['id']: r for r in broad}
 b_doi = {r['doi']: r for r in broad if r['doi']}
 b_title = {}
 for r in broad:
-    b_title.setdefault(nt(r['title']), r)
+    if nt(r['title']):
+        b_title.setdefault(nt(r['title']), r)
 
 
 def in_broad(z):
+    """A copy in the broad session by id, DOI or title; untitled records
+    do not match each other by title."""
     p = z['paper']
     return (b_id.get(z['paper_id']) or b_doi.get((p.get('doi') or '').lower())
-            or b_title.get(nt(p.get('title'))))
+            or (b_title.get(nt(p.get('title'))) if nt(p.get('title')) else None))
 
 
 narrow = json.load(open(NARROW))['decisions']
@@ -80,7 +102,14 @@ print('rounds', len(rounds), '; seeds', len(rounds[0]['source_papers']))
 added = [z for z in before['decisions']
          if b_id.get(z['paper_id'], {}).get('status', 'pending') == 'pending'
          and z['paper_id'] not in rounds[0]['source_papers']]
-print('decisions', len(before['decisions']), '; added by the round', len(added))
+print('decisions', len(before['decisions']), '; added by the round', len(added),
+      'records,', len({nt(z['paper'].get('title')) or z['paper_id'] for z in added}),
+      'distinct works by normalised title')
+for t, n in sorted(Counter(nt(z['paper'].get('title')) for z in added).items()):
+    if t and n > 1:
+        print(f'  {n} records of one work:', ', '.join(
+            z['paper'].get('doi') or z['paper_id'] for z in added
+            if nt(z['paper'].get('title')) == t))
 print('classified', sorted(Counter((z['status'], category(z), z['source'])
                                    for z in added).items()))
 print('no stored abstract', sum(1 for z in added
@@ -118,6 +147,28 @@ print('changed', sorted(Counter(
 print('reasons begin', sorted(Counter(
     ' '.join((z.get('agent_reason') or '').split()[:2]).rstrip('.;,')
     for z in reviewed).items()))
+
+print('\nthe targets (kept in the narrowed run by a query, no kept copy in the '
+      'broad run) in the chain session:')
+for z in narrow:
+    if z['status'] != 'kept' or not z.get('found_by'):
+        continue
+    b = in_broad(z)
+    if b is not None and b['status'] == 'kept':
+        continue
+    p = z['paper']
+    c = next((c for c in before['decisions']
+              if (p.get('doi') and (c['paper'].get('doi') or '').lower()
+                  == p['doi'].lower())
+              or (nt(p.get('title')) and nt(c['paper'].get('title'))
+                  == nt(p.get('title')))), None)
+    if c is None:
+        print(f"  {p.get('doi')}: not in the chain session")
+        continue
+    r = after[c['paper_id']]
+    print(f"  {p.get('doi')}: classifier {c['status']} {category(c)}; review "
+          f"{r['status']} {r['tags']} by {r['source']}: "
+          f"{' '.join((r.get('agent_reason') or '').split()[:24])}")
 
 print('\nconfirmed keeps naming a listed model in the agent reason:')
 for z in reviewed:

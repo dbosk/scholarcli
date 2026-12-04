@@ -13,7 +13,10 @@ Reads only; prints:
 - the targets: the narrowed session's kept records that one of its
   queries returned (records added by hand have no query) and that have
   no kept copy in the broad session, looked up by DOI and by normalised
-  title; their class is B when a copy is in the broad session, else D;
+  title; their class is B when a copy is in the broad session, else D
+  (in the case six records of five studies: the class-D study and its
+  data record, which the narrowed run kept as the study's data
+  artifact; no answer returned the data record);
 - per seed set (every seed; the seeds published in 2026; the seeds
   tagged supports-claim; the seeds tagged cited-newest), the works its
   answers return that the broad run did not screen (absent there, or
@@ -23,7 +26,9 @@ Reads only; prints:
 Works are counted once: by normalised title, else by DOI.  A work
 counts as screened when the broad run screened one of its copies, and
 as published in 2026 or later when one of its copies says so; a work
-none of whose copies has a year is counted apart, not as recent.  Added on 2026-12-04 for #440, from the
+none of whose copies has a year is counted apart, not as recent.  An
+untitled work or record is matched by DOI only.  Added on 2026-12-04
+for #440, from the
 measurement's analysis script, with the seed sets and the year fixed
 (the analysis compared the year as text, so a missing year counted as
 recent).
@@ -48,11 +53,15 @@ broad = json.load(open(FLAT))
 by_doi = {r['doi']: r for r in broad if r['doi']}
 by_title = {}
 for r in broad:
-    by_title.setdefault(nt(r['title']), r)
+    if nt(r['title']):
+        by_title.setdefault(nt(r['title']), r)
 
 
 def in_broad(doi, title):
-    return by_doi.get((doi or '').lower()) or by_title.get(nt(title))
+    """A copy in the broad session by DOI, else by title; an untitled work
+    matches by DOI only."""
+    return (by_doi.get((doi or '').lower())
+            or (by_title.get(nt(title)) if nt(title) else None))
 
 
 answers = defaultdict(list)
@@ -80,7 +89,7 @@ for z in json.load(open(NARROW))['decisions']:
         continue
     targets.append(dict(doi=(p.get('doi') or '').lower(), t=nt(p.get('title')),
                         title=p.get('title') or '', cls='B' if copy else 'D'))
-print(f'\ntargets: {len(targets)}')
+print(f'\ntargets: {len(targets)} records')
 for t in targets:
     print(f"  {t['cls']} {t['doi'] or '-'} {t['title'][:70]}")
 

@@ -7,12 +7,15 @@ without `--in title-abstract` (so that it matches the full text),
 NARROW.json the narrowed session (title and abstract), both Scholar
 session files, read only (work on copies); FLAT.json is flat.py's list
 of the broad session's records and QLABELS.tsv the labels of the
-queries (as for miss.py).  Reads only; prints:
+queries (as for miss.py, whose header says how it was written).  Reads
+only; prints:
 
-- each full-text search, its records and the total OpenAlex reported;
+- each full-text search, its records and the total OpenAlex reported,
+  and the places below its last one that did not arrive;
   the records of all of N2 and of the first 100 places of N1 and N3;
   the records of the session, the distinct works (copies joined by DOI
   or normalised title), the records screened and those only counted;
+  the records tagged with the exclusion no-recent-model, by source;
   and the records of the narrowed session that one of its queries
   returned, for comparison;
 - the works the narrowed session holds only because they were added by
@@ -20,7 +23,8 @@ queries (as for miss.py).  Reads only; prints:
   citation chaining found): whether a title-and-abstract answer of the
   narrowed session returned another copy, their places in each
   full-text answer, whether their stored abstract or title names a
-  model of the list (a word match for Opus 4.8 to 5.5, Fable and GPT-6),
+  model of the list (a word match for the names of the narrowed run's
+  query, RECENT_NAMES below),
   and the classifier's and the agent's reasons in the full-text session
   (Scholar keeps the classifier's reason beside the agent's decision,
   not its verdict);
@@ -42,8 +46,26 @@ from collections import Counter
 if len(sys.argv) != 5:
     sys.exit(__doc__)
 FULLTEXT, NARROW, FLAT, QLABELS = sys.argv[1:]
-RECENT = re.compile(r'opus[ -]?(4[.-]8|5([.-]5)?)(?![.\d])|fable|gpt-?6',
-                    re.IGNORECASE)
+# The names of the narrowed run's query, every phrase of its group RECENT
+# (insecure-code-newer-queries.sh in dbosk/introagents at c7a7de9): Opus
+# 4.8, 5 and 5.5, Fable 5, 5.1 and 5.2, GPT-6, 6.1 and 6.2, in the
+# spellings it lists; the release notes it follows name no Opus 4.9 or
+# 5.1 to 5.4.  A phrase matches case-insensitively at word boundaries
+# and not when a version number goes on ("Opus 5" does not match "Opus
+# 5.1", "GPT-6" does not match "GPT-6.3"; "Opus 5.5" is its own phrase).
+RECENT_NAMES = (
+    'Opus 4.8', 'Opus-4.8', 'opus-4-8', 'Claude 4.8 Opus', 'Opus 5', 'Opus-5',
+    'claude-opus-5', 'Claude 5 Opus', 'Opus 5.5', 'Opus-5.5', 'opus-5-5',
+    'Claude 5.5 Opus', 'Fable 5', 'Fable-5', 'claude-fable-5', 'Claude 5 Fable',
+    'Fable 5.1', 'Fable-5.1', 'fable-5-1', 'Claude 5.1 Fable', 'Fable 5.2',
+    'Fable-5.2', 'fable-5-2', 'Claude 5.2 Fable', 'GPT-6', 'GPT6', 'GPT 6',
+    'gpt-6', 'GPT-6.1', 'GPT6.1', 'GPT 6.1', 'gpt-6.1', 'GPT-6.2', 'GPT6.2',
+    'GPT 6.2', 'gpt-6.2')
+RECENT = re.compile(
+    r'(?<!\w)(?:'
+    + '|'.join(re.escape(n) for n in sorted(set(RECENT_NAMES), key=len,
+                                            reverse=True))
+    + r')(?![\w]|[.-]\d)', re.IGNORECASE)
 
 lab = {}
 for line in open(QLABELS):
@@ -83,6 +105,15 @@ for r in ft['search_records']:
           f"{json.dumps(r['filters'])}: {r['hits']:,} of {r['total']:,}"
           f"{', ' + r['error'] if r['error'] else ''}")
 dec = ft['decisions']
+ranks = {}
+for z in dec:
+    for f in z.get('found_by') or []:
+        ranks.setdefault(lab.get(f['query'], '?'), set()).add(f['rank'])
+for label, got in sorted(ranks.items()):
+    gaps = sorted(set(range(1, max(got) + 1)) - got)
+    print(f'  {label}: last place {max(got):,}, {len(got):,} records; '
+          f'places that did not arrive: {gaps[:20]}'
+          f'{" ..." if len(gaps) > 20 else ""}')
 parent = {}
 
 
@@ -105,6 +136,10 @@ tier = [z for z in dec if 'N2' in places(z) or places(z).get('N1', 10**9) <= 100
         or places(z).get('N3', 10**9) <= 100]
 print(f'  all of N2 and the first 100 places of N1 and N3: {len(tier)} records, '
       f'{sum(1 for z in tier if z["status"] != "pending")} of them screened')
+nrm = [z for z in dec if 'no-recent-model' in z['tags']]
+print(f'  tagged no-recent-model: {len(nrm)}, by status and source '
+      f'{sorted(Counter((z["status"], z["source"]) for z in nrm).items())}: '
+      f'{", ".join(z["paper"].get("doi") or z["paper_id"] for z in nrm)}')
 queried = [z for z in na['decisions'] if z.get('found_by')]
 print(f'  narrowed session: {len(queried)} records returned by its queries')
 

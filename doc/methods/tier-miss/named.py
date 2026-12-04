@@ -5,8 +5,10 @@ Usage: python named.py SESSION.json
 Reads a Scholar session file (read only; work on a copy) and prints its
 searches (records and reported total per query and provider, failed or
 not), its records, the distinct works (copies joined by DOI or
-normalised title), the records by verdict and source, and the kept
-records with their tags.  Writes nothing.
+normalised title), the distinct works by normalised title alone, which
+joins every record whose title normalises to nothing (in the case two
+titles in Chinese script), the records by verdict and source, and the
+kept records with their tags.  Writes nothing.
 
 Added on 2026-12-04 for #440, to check the figures of the second case
 (the named search of the who-gains review) that can be checked without
@@ -50,6 +52,10 @@ for z in dec:
     z['_work'] = ks[0]
 print(f"{len(d['search_records'])} searches; {len(dec)} records, "
       f"{len({find(z['_work']) for z in dec})} distinct works")
+blank = [z['paper_id'] for z in dec if not nt(z['paper'].get('title'))]
+print(f"by normalised title alone {len({nt(z['paper'].get('title')) for z in dec})} "
+      f"works; records whose title normalises to nothing (joined there as "
+      f"one, here by DOI): {blank}")
 print('verdicts', sorted(Counter((z['status'], z['source']) for z in dec).items()))
 for z in dec:
     if z['status'] == 'kept':
