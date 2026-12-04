@@ -224,8 +224,8 @@ Every save of a session merges with what another process saved
 meanwhile, under a lock, and keeps the previous file as
 `<name>.json.bak`. Commands that change many decisions at once
 (`enrich`, `sessions reset`, `sessions relabel`, `sessions screen`, the
-rest sample, ...) first keep a copy, `<name>.json.pre-<command>-<time>.bak`,
-the newest three per command. When a save cannot take the lock, the
+rest sample, ...) first keep a copy, `<name>.json.pre-<command>-<time>.bak.gz`
+(gzip-compressed), the newest three per command. When a save cannot take the lock, the
 session is kept beside it as `<name>.json.unsaved-<time>-...`, and
 
 ```bash
