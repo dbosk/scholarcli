@@ -2709,10 +2709,17 @@ answers no for the rest of the session, so [[_build_headers]] omits the key
 and [[_current_limits]] shifts us to the slower anonymous rate; the anonymous
 retry is a request of its own, so it passes [[_acquire]] again, at that
 slower rate.
-Only a 403 to a request that carried the key says anything about the key:
-once the key is throttled for a kind of request
-(\cref{sec:s2-throttled-key}), those requests go without it, and a 403 to
-one of them is handled as the anonymous 403 below.
+Only a 403 to a request that carried the key says anything about the key,
+so [[_send]] returns, with the response, whether that response answered
+a request with the key.
+Two kinds of request go without it although a key is set: those of a kind
+for which the key is throttled, and the anonymous retry of a keyed 429
+(both in \cref{sec:s2-throttled-key}); a 403 to either is handled as the
+anonymous 403 below.
+Asking [[_sends_key]] afterwards instead would miss the second: a 429
+followed by an anonymous 403 does not mark the key throttled, so
+[[_sends_key]] still says yes, and a key the server had only throttled
+would be marked rejected and taken from the searches too.
 
 If the anonymous retry \emph{also} returns 403 something more unusual is wrong
 (an IP block, an outage).  We cannot recover, but we must not crash the user's
@@ -2745,22 +2752,22 @@ def _request(
     """GET ``url`` (POST ``json_body`` if given) with rate limiting and
     stale-key fallback.
 
-    On a 403 while authenticated, warn once, stop sending the key for the
-    rest of the session, and retry the same request anonymously. A 403 that
+    On a 403 to a request sent with the key, warn once, stop sending the
+    key for the rest of the session, and retry the same request
+    anonymously. A 403 that
     persists without a key is logged at error level; the response is returned
     so the caller degrades to an empty result rather than raising.
     Raises `RateLimited` while a persistent cooldown is active.
     """
-    response = self._send(url, params, json_body)
+    response, keyed = self._send(url, params, json_body)
 
-    if (response.status_code == 403
-            and self._sends_key(s2_request_kind(url))):
+    if response.status_code == 403 and keyed:
         logger.warning(
             "s2: API key rejected (403) -- check or replace S2_API_KEY; "
             "falling back to anonymous access"
         )
         self._key_rejected = True
-        response = self._send(url, params, json_body)
+        response, keyed = self._send(url, params, json_body)
 
     if response.status_code == 403:
         logger.error(
@@ -2839,16 +2846,17 @@ reads it there, and the next search starts it from zero again.
 <<semantic scholar request helper>>=
 def _send(
     self, url: str, params: dict, json_body: dict | None = None
-) -> requests.Response:
+) -> tuple[requests.Response, bool]:
     """GET `url` (POST `json_body` if given), retrying failed attempts.
 
     Every attempt passes the limiter first.  A keyed 429 that our pace
     cannot explain is retried once without the key, and if that is
     answered the key is not sent for this kind of request again.
     Returns the first response not worth retrying, or the last one once
-    the retries are spent (and then pauses Semantic Scholar).  Re-raises
-    the last connection error.  Raises `RateLimited` while a cooldown is
-    active.
+    the retries are spent (and then pauses Semantic Scholar), together
+    with whether that response answered a request with the key.
+    Re-raises the last connection error.  Raises `RateLimited` while a
+    cooldown is active.
     """
     request_kind = s2_request_kind(url)
     attempt = 0
@@ -2882,7 +2890,7 @@ def _send(
             <<settle whether the key is throttled for [[request_kind]]>>
             if response.status_code not in self.RETRY_STATUSES:
                 self._limiter.record_response(response)
-                return response
+                return response, keyed
             retry_after = ratelimit.parse_retry_after(
                 response.headers.get("Retry-After")
             )
@@ -2895,7 +2903,7 @@ def _send(
                     f" after {attempt} retries",
                     retry_after,
                 )
-                return response
+                return response, keyed
             self._back_off(
                 attempt, retry_after, f"HTTP {response.status_code}"
             )
@@ -3595,6 +3603,8 @@ and so does the test, by the time it stands for.
 \item[A 403 without the key] Once lookups go without the key, a 403
   to one of them must not mark the key rejected, which would take it
   from the searches as well.
+  Nor must a 403 to the anonymous retry of a keyed 429: the key got the
+  429, and the search after it must still carry the key.
 \end{description}
 
 <<test functions>>=
@@ -3700,6 +3710,19 @@ class TestS2ThrottledKey:
     assert provider.get_paper_by_doi("10.1/forbidden") is None
     provider.search("a keyed search", limit=1)
     assert s2_loopback.keys == ["test-key", None, None, "test-key"]
+
+  def test_a_403_to_the_anonymous_retry_does_not_reject_it(
+      self, s2_loopback, caplog):
+    """The key got the 429; the 403 answered the request without it."""
+    s2_loopback.plan.extend([S2_THROTTLED_429, 403])
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    with caplog.at_level(logging.WARNING):
+      assert provider.get_paper_by_doi("10.1/forbidden") is None
+      provider.search("a keyed search", limit=1)
+    assert s2_loopback.keys == ["test-key", None, "test-key"]
+    assert not any("API key rejected" in r.getMessage()
+                   for r in caplog.records)
 @
 
 \subsubsection{Health check}

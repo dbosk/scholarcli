@@ -58,9 +58,12 @@ provider object, not persisted); else back-off/retries/pause as
 before (one request more). Kinds (`s2_request_kind`): `S2_SEARCH`
 (relevance, bulk, snippet search URLs) and `S2_LOOKUP` (everything
 naming a paper, the batch included). `_sends_key(kind)` drives the
-headers, the rate (`_current_limits(kind)`, `_acquire(keyed)`), the
-403 fallback (a 403 to a request sent without the key never marks it
-rejected) and the hint. Tests: `TestS2ThrottledKey` (loopback, a
+headers, the rate (`_current_limits(kind)`, `_acquire(keyed)`) and
+the hint. The 403 fallback in `_request` tests instead what `_send`
+returns with the response, whether that response answered a request
+with the key: a 403 to a request sent without it (a throttled kind, or
+the anonymous retry of a keyed 429) never marks the key rejected
+(`_sends_key` would still say yes after a 429 and an anonymous 403). Tests: `TestS2ThrottledKey` (loopback, a
 simulated clock `s2_clock` for the quiet spell);
 `test_spent_retries_pause_every_path` now expects `MAX_RETRIES + 2`
 arrivals (its first 429 hits a fresh provider).
