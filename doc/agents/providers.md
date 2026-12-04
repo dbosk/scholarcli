@@ -267,7 +267,57 @@ here) is likewise untried: the thing to try with a live check.
 OpenAlex (#150, #151): a limiter refusal sets `last_error` to its
 reason; a refusal or failed request after some pages keeps those pages
 (`PagesCutShort` from the paging loop → `N, incomplete (reason)`,
-uncached). A refused request that reaches scholar as an `HTTPError`
+uncached). What counts as a cut: `OPENALEX_PAGE_REFUSALS` =
+`OPENALEX_CHAIN_REFUSALS` (limiter, `RequestException`, pyalex
+`QueryError`; the last was missing before #332, so a keyless cursor's
+401 on page 2 dropped page 1 and failed the search; keyless now pages by
+number, so the catch guards a key refused mid-walk) + `PagingIncomplete`.
+
+**Paging to the end (#332, providers.nw `sec:openalex-paging`).**
+pyalex 0.21's `paginate()` defaults to `n_max=10000` and ends the
+iteration there exactly as at the last page: unlimited searches stopped
+at ~9,9xx of 24k-39k with no mark. Now one generator,
+`_openalex_pages(works, page_size)`, serves the search and the citing
+works: limiter before every request, `n_max=None`, cursor with a key,
+page numbers without (help.openalex.org/api/paging, read 2026-12-04:
+`page*per_page` <= 10,000; keyless cursor past page 1 = 401), raises
+`PagingIncomplete(CHAIN_REPEATED_PAGE)` on a page of no new ids and
+`PagingIncomplete(chain_page_cap_reason())` after `CHAIN_PAGE_CAP`
+(1000) pages; it hands on an empty page (its `meta.count`) then ends.
+Callers stop taking pages at limit/total (`_search_has_all`,
+`_chain_has_all`), so no request finds the end. The search's limit
+counts returned papers, its total counts DISTINCT OpenAlex work ids
+(`W...`; id-less works one each), not `Paper.id`: a work repeated on
+two pages must not stop the paging early, and works sharing a DOI or
+title hash are distinct works (live walk 2026-12-04, keyed, `"pair
+programming"`: 13,538 works = `meta.count`, 13,533 distinct
+`Paper.id`s, 135 s, ~68 requests). Every work is still returned. A
+total from a first page with `meta.timed_out` is not stopped at
+(`total_to_reach` stays None). Keyless: page 51 at 200
+answers 400 "Pagination error." / "Maximum results size of 10,000
+records is exceeded..." (recorded 2026-12-04, `RECORDED_PAGINATION_REFUSED`)
+→ "10,000 of N, incomplete (HTTP 400: Maximum results size ...; no API
+key: set OPENALEX_API_KEY to page by cursor past 10,000 works)" (the
+hint: `_key_hint`, 400 with `error` == `OPENALEX_PAGING_ERROR`); the
+first total is announced with `cap=KeylessCap(10_000, "OpenAlex",
+"OPENALEX_API_KEY")` when keyless, an `int` subclass, so listeners and
+pinned tuples are unchanged, and `cli.large_total_notice` says
+"OpenAlex's cap for clients without an API key; set OPENALEX_API_KEY to
+fetch all of them, or give --limit N to take fewer". Pages that end
+without an error short of the limit (papers) and the total (distinct
+works) → incomplete "the pages ended at k of n works"; a page with
+`meta.timed_out` (help.openalex.org/api/searching,
+read 2026-12-04: 5 s, then count and results incomplete) → incomplete
+"OpenAlex's search timed out on page p[ and m more], ..." (paging
+continues; this reason wins over the count's; also when a limit was
+met on that page: not cached, since the results within the limit can
+differ when asked again). Zero works with such a
+reason = recorded as failed (search records have no shortfall flag).
+Tests: `TestOpenAlexPagingToTheEnd` (loopback, invented works, 10,300
+by cursor, 10,000 + the recorded 400 by page number). Other providers
+that report a total and end on an empty page without comparing it
+(WoS Starter/Expanded, IEEE, Scopus, HAL; S2 bulk checks only its
+safety cap) were left as they are. A refused request that reaches scholar as an `HTTPError`
 records `HTTP <code>: <message>` from the JSON body (`message`, else
 `error`; `openalex_error_message`, shortened to
 `OPENALEX_REASON_MAX_CHARS` = 120), or `HTTP <code>` without one, plus
@@ -368,15 +418,15 @@ cache). No UID = `WOS_NO_RECORD_FOR_DOI`. Starter: NotImplementedError
 `requests.Response` objects; the references pages are hand-built.
 OpenAlex: source
 by DOI (memo per provider instance, not persisted), citing works by
-`filter=cites:W...` (cursor with a key; page numbers without one: a
-keyless cursor's 2nd page answers 401 "API key required for cursor
-paging", recorded 2026-12-01, page= reaches 10,000), stops at
+`filter=cites:W...` through `_openalex_pages` (above; a keyless
+cursor's 2nd page answers 401 "API key required for cursor paging",
+recorded 2026-12-01), stops at
 `meta.count`; pages that end before it = incomplete "the provider's
 pages ended at k of n"; references = `referenced_works` resolved in
 batches of `OPENALEX_CHAIN_ID_BATCH` (50) via `Works()[ids]`, fewer
 works than ids = incomplete "k of n referenced works could not be
-resolved"; a refused page/batch (`OPENALEX_CHAIN_REFUSALS`, incl. pyalex
-`QueryError`) = incomplete; 404 = `OPENALEX_CHAIN_NOT_FOUND`. Answers
+resolved"; a refused page (`OPENALEX_PAGE_REFUSALS`) or batch
+(`OPENALEX_CHAIN_REFUSALS`, incl. pyalex `QueryError`) = incomplete; 404 = `OPENALEX_CHAIN_NOT_FOUND`. Answers
 are not cached. Tests replay the recording (`TestOpenAlexChain`, with
 `openalex_strict_replay`, which fails a request past its replies; the
 S2 paging tests use `strict_replies`); parts are assembled from it
