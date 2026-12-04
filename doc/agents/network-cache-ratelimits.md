@@ -89,6 +89,11 @@ back (any cache whose module the process has imported is in memory;
 since #130 the CLI no longer imports `scholar.crossref` at startup,
 only in the commands that use it).
 
+The cache directory also holds `withheld-answers/` (#422, the raw
+answers of classifier batches that withheld papers, mode 0700, 20 files
+at most: `doc/agents/llm-screening.md`); `clear_cache` globs only the
+top level's `*.pkl`, so `scholar cache clear` leaves it.
+
 `scholar cache clear --provider NAME` (repeatable) deletes only
 `NAME.pkl` (`clear_cache(providers=[...])`), also emptying its in-memory
 cache. Valid names are the registered providers plus `crossref` and

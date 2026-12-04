@@ -465,15 +465,21 @@ writes the raw text of the batch's answer and of the retry's (or why
 the retry has none) to one file under `get_cache_dir() /
 "withheld-answers"`, named `<session>-<UTC time>-<counter>.txt`; the
 path is `LLMBatchResult.answers_file` (`None` when nothing was
-withheld or the write failed, which only warns). `llm classify`, its
+withheld or the write failed: nothing the keeping does raises into the
+run, it only warns; the text is written with `backslashreplace`, so a
+lone surrogate cannot fail it). A first answer that cannot be parsed is
+kept too, before the `ValueError` ends the run; the message then ends
+with `(raw answer kept in PATH)`. `llm classify`, its
 `--second-screen` and `rq` print it on a line after the tally
 (`kept_answers_line`, via `print_run_cost`); `run_cost_line` itself is
 unchanged. One run is one batch (`count` papers), so the run's time is
 the batch's name. **Local only**: the answers may echo abstracts, so
 only the path is ever printed or stored (never in the session JSON);
-the directory is mode 0700, each file is created `O_EXCL` with mode
+the directory is mode 0700 (also when it existed with another mode),
+each file is created `O_EXCL` with mode
 0600 (`atomic_write_text` gives the umask default, so it is not used).
 **Bounded**: `KEPT_ANSWER_FILES` = 20, the oldest by mtime then name
-are pruned on each write (`prune_kept_answers`). Tests:
+are pruned on each write (`prune_kept_answers`, its own guard; the file
+just written is spared by path and counts as one of the 20). Tests:
 `TestKeptWithheldAnswers` (llm_review.nw), `TestKeptAnswersInTheTally`
 (cli.nw).
