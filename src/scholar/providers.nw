@@ -2632,8 +2632,11 @@ creates the shared [[s2]] limiter, and the safe default---and
 [[KEYED_LIMITS]] the rate a key buys.
 [[_sends_key]] says whether a request of a given kind (a search or a
 paper lookup) carries the key, [[_current_limits]] turns that into a
-rate, and [[_acquire]] hands the rate to the limiter immediately before
-each request (\cref{sec:ratelimit-redeclare}).
+rate, and [[_acquire]] hands the rate to the limiter's [[acquire]] with
+each request, which declares it under its lock: lookups without the key
+and searches with it may run in two threads at once, and declared
+outside the lock, one thread's rate could govern the other's request
+(\cref{sec:ratelimit-redeclare}).
 Re-declaring per request rather than once at construction matters
 because the answer changes mid-session, when the server rejects the key
 (next section) or throttles it for one kind of request
@@ -2682,8 +2685,9 @@ def _acquire(self, keyed: bool) -> float | None:
     Returns the stamp of the request before it, as the limiter's
     `acquire` does.  Raises `RateLimited` while a cooldown is active.
     """
-    self._limiter.limits = self.KEYED_LIMITS if keyed else self.LIMITS
-    return self._limiter.acquire()
+    return self._limiter.acquire(
+        limits=self.KEYED_LIMITS if keyed else self.LIMITS
+    )
 
 def _create_session(self) -> requests.Session:
     """Create a session that never resends a request by itself."""
@@ -3723,6 +3727,57 @@ class TestS2ThrottledKey:
     assert s2_loopback.keys == ["test-key", None, "test-key"]
     assert not any("API key rejected" in r.getMessage()
                    for r in caplog.records)
+
+  def test_anonymous_lookups_keep_their_pace_beside_keyed_searches(
+      self, s2_loopback, monkeypatch):
+    """Every lookup is stamped an anonymous interval after the request
+    before it, whichever thread sent that one; real time, fast rates."""
+    import threading
+
+    monkeypatch.setattr(ratelimit, "_sleep", time.sleep)
+    monkeypatch.setattr(SemanticScholarProvider, "LIMITS",
+                        ratelimit.Limits(per_second=4.0))
+    monkeypatch.setattr(SemanticScholarProvider, "KEYED_LIMITS",
+                        ratelimit.Limits(per_second=20.0))
+    stamped = {}
+    real_save = ratelimit.save_state
+
+    def save_and_note_the_thread(name, state):
+      if name == "s2":
+        stamped.setdefault(state["last_request"],
+                           threading.current_thread().name)
+      real_save(name, state)
+
+    monkeypatch.setattr(ratelimit, "save_state", save_and_note_the_thread)
+    s2_loopback.plan.append(S2_THROTTLED_429)
+    provider = SemanticScholarProvider(api_key="test-key")
+    provider.get_paper_by_doi("10.1/first")
+
+    def look_up():
+      for n in range(3):
+        provider.get_paper_by_doi(f"10.1/lookup-{n}")
+
+    def search():
+      for n in range(8):
+        provider.search(f"keyed search {n}", limit=1)
+
+    threads = [threading.Thread(target=look_up, name="lookups"),
+               threading.Thread(target=search, name="searches")]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)
+
+    assert s2_loopback.keys.count(None) == 1 + 3
+    assert s2_loopback.keys.count("test-key") == 1 + 8
+    order = sorted(stamped.items())
+    assert [name for _, name in order].count("lookups") == 3
+    for (before, _), (stamp, name) in zip(order, order[1:]):
+      if name == "lookups":
+        assert stamp - before >= 1 / 4.0 - CLOCK_SLACK
+      else:
+        assert stamp - before >= 1 / 20.0 - CLOCK_SLACK
 @
 
 \subsubsection{Health check}

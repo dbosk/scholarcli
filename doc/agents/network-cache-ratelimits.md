@@ -172,7 +172,11 @@ appears while such a search runs.
   (`_now`), shared across processes. `acquire()` returns the stamp it
   paced against (the previous request's, any thread or process; None
   if none), read under the lock; only S2's throttled-key test uses it
-  (#441). Daily quotas
+  (#441). `acquire(limits=...)` assigns `self.limits` under the lock,
+  on every turn of its loop: S2 lookups (anonymous, key throttled) and
+  searches (keyed) may run in two threads, and an assignment before
+  the call let one thread's rate pace the other's request (an
+  anonymous lookup at 1.11 s). Daily quotas
   bucket on the UTC calendar day and self-correct via the provider's
   own rejection if the guess is wrong.
 - `search_provider()` (`scholar.py`, behind `Search.execute` and
@@ -231,8 +235,8 @@ appears while such a search runs.
 - Pacing is the limiter's job: S2 (`LIMITS` anonymous 1/3 per second,
   our own conservative choice: S2 documents only a shared 1000 RPS
   anonymous pool; `KEYED_LIMITS` 0.9, a margin under the documented
-  1 RPS on all endpoints; `_acquire(keyed)` re-declares per request
-  because a rejected key, or one throttled for a kind of request
+  1 RPS on all endpoints; `_acquire(keyed)` re-declares per request,
+  through `acquire(limits=...)`, because a rejected key, or one throttled for a kind of request
   (#441), changes the rate), OpenAlex and arXiv (a
   `PacedArxivClient` subclass overrides the package's `_parse_feed`, with
   `delay_seconds=0`) and DBLP (`per_second=0.5`: its FAQ says 1-2 s
