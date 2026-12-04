@@ -134,6 +134,8 @@ answers and the chain session); DOIs of records named only where the
 record is the point (allowed by the user on 2026-12-04); the
 scripts `miss.py`, `blocks.py`, `tier.py` (class A against the
 `--top 100` screen sheet, by title), `tally.py` take paths as arguments;
+the query-label file is written by `insecure-code-newer-queries.sh
+--print` at c7a7de9 (the command is in `miss.py`'s header);
 the count of 148 records naming a model is the report's (its script
 read the broad session and is not published);
 `procedure.tex`'s "Sample the rest" points to it),
