@@ -111,17 +111,31 @@ also inputs, last, `tier-miss.tex`, section `sec:measured-tier-miss`,
 #433: what the tier and the rest sample of the broad session
 `insecure-code-newer` did not find that the named-model session
 `insecure-code-recent` found, classes A-D, causes of D, the who-gains
-year sample, proposals for Scholar (subsection
-`sec:measured-tier-miss-proposals`, none implemented) and the
-backing-claims rules it led to; figures from the public report in
-dbosk/introagents at 68034d8, cited by URL as `@online` entries
-(`Introagents*2026`, `ClaudeSkills*2026` at 1eb1113,
-`Siegrist2026Hypergeometric` for E = nr/m), rechecked with
-`doc/methods/tier-miss/tally.py` on the analysis's derived files; no
-titles or ids (allowed by the user on 2026-12-04, not needed: the
-report holds them; the research question is named); the
+year sample; #440 added the second trace (`who-gains-recent`,
+subsection `sec:measured-tier-miss-second`, figures needing the 674 MB
+`who-gains` are the chapter's), a cited-by step from the broad keeps
+(`sec:measured-tier-miss-chain`, session
+`insecure-code-newer-chain`, classified and agent-reviewed), the named
+queries on OpenAlex full text (`sec:measured-tier-miss-fulltext`,
+session `insecure-code-recent-fulltext`, with the hazards of
+abstract-only screening) and "What the cases show"; proposals for
+Scholar (subsection `sec:measured-tier-miss-proposals`, none
+implemented; the header comment maps them to #436-#439, #444, #445; the
+text names no issue) and the backing-claims rules it led to; figures
+from the public report in dbosk/introagents at 68034d8 and its
+correction c33811d, the chapters at b668813 and c7a7de9, cited by URL as
+`@online` entries (`Introagents*2026`, `ClaudeSkills*2026` at 1eb1113
+and 6e6592f, `Siegrist2026Hypergeometric` for E = nr/m), rechecked with
+`doc/methods/tier-miss/tally.py` on the analysis's derived files; the
+#440 figures recomputed from the sessions by `cells.py`, `named.py`,
+`flat.py`, `chain.py`, `refs.py` (2 live OpenAlex requests),
+`chained.py`, `fulltext.py` (`fetch.py` and `build.py` made the
+answers and the chain session); DOIs of records named only where the
+record is the point (allowed by the user on 2026-12-04); the
 scripts `miss.py`, `blocks.py`, `tier.py` (class A against the
 `--top 100` screen sheet, by title), `tally.py` take paths as arguments;
+the query-label file is written by `insecure-code-newer-queries.sh
+--print` at c7a7de9 (the command is in `miss.py`'s header);
 the count of 148 records naming a model is the report's (its script
 read the broad session and is not published);
 `procedure.tex`'s "Sample the rest" points to it),
