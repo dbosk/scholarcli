@@ -456,3 +456,24 @@ moved five places, `paper_id` stays last): empty when unset,
   N ..." without seed or interval)
   (other pooled sessions are loaded read-only). Nothing when the
   session has no LLM decisions and no samples.
+
+### Raw answers of a withheld batch (#422)
+
+When `classify_papers_with_llm` withholds any paper (after the retry),
+`keep_withheld_answers` (llm_review.nw `sec:keep-withheld-answers`)
+writes the raw text of the batch's answer and of the retry's (or why
+the retry has none) to one file under `get_cache_dir() /
+"withheld-answers"`, named `<session>-<UTC time>-<counter>.txt`; the
+path is `LLMBatchResult.answers_file` (`None` when nothing was
+withheld or the write failed, which only warns). `llm classify`, its
+`--second-screen` and `rq` print it on a line after the tally
+(`kept_answers_line`, via `print_run_cost`); `run_cost_line` itself is
+unchanged. One run is one batch (`count` papers), so the run's time is
+the batch's name. **Local only**: the answers may echo abstracts, so
+only the path is ever printed or stored (never in the session JSON);
+the directory is mode 0700, each file is created `O_EXCL` with mode
+0600 (`atomic_write_text` gives the umask default, so it is not used).
+**Bounded**: `KEPT_ANSWER_FILES` = 20, the oldest by mtime then name
+are pruned on each write (`prune_kept_answers`). Tests:
+`TestKeptWithheldAnswers` (llm_review.nw), `TestKeptAnswersInTheTally`
+(cli.nw).
