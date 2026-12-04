@@ -101,30 +101,50 @@ help.openalex.org/api/searching, "Last updated December 1, 2026", read
 2026-12-04: `search.exact`, and each scoped parameter has an `.exact`
 form). `OpenAlexProvider._exact_search(query)` decides once, from
 query.nw's `openalex_needs_exact` (lazy import: query imports
-providers); `EXACT_FOR_WILDCARDS = True` (the semantic provider sets
-False). `_base_query` appends `OPENALEX_EXACT_SUFFIX` (`.exact`) to
+providers): True for ANY `*` or `?` in the text (the user's rule
+"switch to exact when * or ? are present", applied literally since
+the fix round: the recordings of 2026-12-05 showed the exact search
+answering `A* search heuristics`, `covid-19* vaccine uptake`, `why?
+privacy`, which an earlier narrowing had kept stemmed);
+`EXACT_FOR_WILDCARDS = True` (the semantic provider sets False). `_base_query` appends `OPENALEX_EXACT_SUFFIX` (`.exact`) to
 `search` / `search.title_and_abstract` (dict-built builder; plain
 `search` keeps `Works().search()`, which mocked tests expect); the
 pinned preprint servers and `search_finds_doi` inherit it. `search()`
 sets `last_via = OPENALEX_VIA_EXACT` ("exact search, unstemmed", None
 otherwise), so records print `openalex (via exact search, unstemmed)`
-and JSON has `via`; logs `OPENALEX_EXACT_NOTICE` once per search (also
-from the cache): "openalex: the query has a * or ? that OpenAlex reads
-as a wildcard, so it goes to OpenAlex's exact search, which stems none
-of its words: Q"; the cache key gets `OPENALEX_VIA_EXACT` appended (an
+and JSON has `via`; logs `OPENALEX_EXACT_NOTICE` through scholar.nw's
+`notice_once(logger, key, msg, *args)`: once per query inside
+`Search.execute` (which runs its loop in `notices_once_per_run()`, a
+ContextVar; `-p preprints` gives one line, not seven), every time
+outside it (also from the cache): "the query has a * or ?, so it goes
+to OpenAlex's exact search, which stems none of its words: Q"; the
+cache key gets `OPENALEX_VIA_EXACT` appended (an
 old stemmed answer of the same query is not served). Cost: the exact
 search stems none of the words (recorded oql `("phishing" AND
 privac*)`, each term `fulltext.search.exact`). Recorded 2026-12-04,
 keyless, one work, `RECORDED_OPENALEX_EXACT` (trimmed; meta `page: 1`
 replaces the cursor because keyless paging is by page number): all
 five answered (`privac* AND phishing` both parameters, `"smart* phone"
-AND privacy`, the four words, `"smart* phone"`). An exact-search
-refusal (page: < 3 characters before a wildcard) is a failed search
-with OpenAlex's message like any 400. The report's search table shows
-no `via` (as for S2). Tests: `TestOpenAlexExactSearch` (loopback
-replay, parameter, pinned server, semantic, cache key, notice, record
-and found-via line, integration drift test), query.nw
-`TestOpenAlexNeedsExact`.
+AND privacy`, the four words, `"smart* phone"`). Recorded 2026-12-05,
+keyless, page 1 of one work by page number: stemmed and exact both
+answered `A* search heuristics` (344789/333074, star dropped),
+`covid-19* vaccine uptake` (89063/78805, star dropped although the
+page says covid-19* is rejected), `why? privacy` (975807/974388, ?
+dropped); exact `A* search privac*` (872630, `"A" AND privac* AND
+"search"`). The four exact answers are in `RECORDED_OPENALEX_EXACT`,
+the stemmed `why? privacy` is `RECORDED_OPENALEX_STEMMED_WHY` (an old
+record). No exact-search refusal has been recorded; the page's (< 3
+characters before a wildcard) would be a failed search with OpenAlex's
+message like any 400 (tested with the hand-made `OPENALEX_EXACT_400`).
+A record made before #412 by the stemmed search for a query that now
+switches has no `via`, but `prov found-via` prints the same command,
+which now runs the exact search (another count); same record key, so
+the new record replaces it. The report's search table shows no `via`
+(as for S2; #450). Tests: `TestOpenAlexExactSearch` (loopback replay,
+parameter, pinned server, semantic, cache key, notice per search and
+once per query across servers, exact-search refusal, record and
+found-via line, old stemmed record, integration drift test), query.nw
+`TestOpenAlexNeedsExact`, scholar.nw `TestNoticeOnce`.
 
 ## Semantic Search Check (#136)
 
@@ -645,20 +665,20 @@ none of its words: <rule>"; since the exact-search recordings of
 ending a word of 4+ words; fewer than 3 characters adds "so the exact
 search may refuse it too"), punctuation (a `*`
 at a word's start, after < 3 characters or doubled, in 2+ words without
-AND/OR/NOT; the finding says "OpenAlex's page calls ... punctuation",
-since no record shows it; no switch), question mark / lone `*` (no
-finding, no switch), or unsettled ("may be read as a wildcard, so
-scholar sends ... exact search": a
-`*` after < 3 characters of the last part of a hyphenated or slashed
-term in a plain search, where the page's punctuation rule meets
-"covid-19* is rejected"; a leading or doubled `*` where `*` stays a
-wildcard; a `*` inside a word of 4+ words; a leading `?`; counts that
-differ when hyphenated terms are split). `openalex_needs_exact(text)`:
-True when a reading is wildcard or unsettled; an unreadable query
-switches on any `*`/`?`. Words are counted between spaces, without
+AND/OR/NOT, and since 2026-12-05 a `*` after < 3 characters of the last
+part of a hyphenated or slashed term there, `covid-19*`; "OpenAlex's
+page calls ... punctuation there, not truncation, but scholar still
+sends the search to OpenAlex's exact search, ..."), question mark /
+lone `*` ("is not a wildcard, but scholar still sends ..."; every
+reading has a finding now, since every one switches), or unsettled
+("may be read as a wildcard, so scholar sends ... exact search": a
+leading or doubled `*` where `*` stays a wildcard; a `*` inside a word
+of 4+ words; a leading `?`; counts that differ when hyphenated terms
+are split). `openalex_needs_exact(text)`: any `*`/`?` in the text
+(readable or not). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
 The pinned-preprint providers switch too but get no lint rows
-(`PROVIDER_CHECKS` has only `openalex`). Not in the row: OpenAlex's `~N`
+(`PROVIDER_CHECKS` has only `openalex`; #449). Not in the row: OpenAlex's `~N`
 (proximity/edits). `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape

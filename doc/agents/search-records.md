@@ -415,7 +415,11 @@ the merge joins). JSON `link` is `recorded`, `inferred` (no links, but
 the provider ran exactly one search in the session) or `missing` (no
 command; printed under `Not reproducible:` with `candidate_queries`,
 never with the `FOUND-VIA:` token; an ambiguous old link is `missing`
-with the records of its query and provider as candidates). Old sessions get links when their
+with the records of its query and provider as candidates). The
+command carries no `via`: an OpenAlex record made before #412 by the
+stemmed search for a query with a `*`/`?` re-runs as the exact search
+(another count; providers.md "OpenAlex: a wildcard goes to the exact
+search"). Old sessions get links when their
 searches are re-run with `-n` (cache hits cost nothing). Never fall back
 to `search_record_for(provider)`: with several queries on a provider it
 returns the latest search, which is how #128 named wrong queries.
