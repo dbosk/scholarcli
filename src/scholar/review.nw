@@ -80,8 +80,9 @@ implementation section they verify.
 <<test [[review.py]]>>=
 """Tests for the review module."""
 import contextlib
+import gzip
 import pytest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -103,6 +104,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from collections.abc import Callable
 import glob
+import gzip
 import json
 import logging
 import re
@@ -129,7 +131,7 @@ from scholar.notes import (
 from scholar.utils import (
     clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     given_name_first, legacy_hash_paper_id, strip_dblp_homonym_number,
-    atomic_write_text, backup_path, file_lock,
+    atomic_write_text, atomic_write_bytes, backup_path, file_lock,
     LOCK_TIMEOUT, LockNotTaken,
 )
 
@@ -18275,17 +18277,50 @@ A command that is about to change many papers over a long time can keep
 the file as it is now, so that the whole run can be undone.
 [[.bak]] cannot do that: it is overwritten by every save, so after a run
 that saves repeatedly it holds the state before the last save.
-We copy the file's text under [[label]]: the copy is
-[[<name>.json.<label>-<UTC time>.bak]], with the time as
+We copy the file's bytes under [[label]], gzip-compressed: the copy is
+[[<name>.json.<label>-<UTC time>.bak.gz]], with the time as
 [[YYYYMMDDTHHMMSSZ]], written atomically.
+The compression is the point of the suffix.  A session of a systematic
+review is hundreds of megabytes of JSON (674\,MB for the one that
+prompted the change), a run command makes a copy each time and there are
+six labels, so uncompressed copies filled a disk that had room for
+three.  The hand-compressed copies of one such session were smaller by
+a factor of 6.8, and JSON of this kind is repetitive in just the way
+gzip exploits.  We use the standard library's [[gzip]] and pin the
+header's time to zero ([[mtime=0]]), so the same file always gives the
+same copy.  The whole file is held in memory twice (the bytes and their
+compressed form), which the earlier text copy also did.
 Each run makes a new copy and does not replace the last one, because
 the usual reason for a second run is that the first was interrupted:
 the second run would otherwise overwrite the only copy of the original
 with a half-enriched session.
-We keep the newest [[RUN_COPIES_KEPT]] copies of a session and delete
-the older ones after the new copy is written, so that the files do not
-pile up (a session is megabytes) while an interrupted run that is
-continued once or twice still leaves the original.
+We keep the newest [[RUN_COPIES_KEPT]] copies of a session \emph{and
+label} and delete the older ones after the new copy is written, so that
+the files do not pile up while an interrupted run that is continued once
+or twice still leaves the original.
+We kept the cap per label rather than per session: the labels are
+different ways back.  A [[pre-enrich]] copy is the only way back from a
+run of [[enrich]], and a later [[relabel]] or [[set-abstract]] would
+push it out under a per-session cap of three, although the user may
+well undo the enrich weeks later.  The price is bounded: six labels
+and three copies each, compressed, are at most eighteen files of about
+a seventh of the session's size.
+Copies from before this change are plain [[.bak]] files of the same
+name.  The pruning counts both forms of one label together, newest
+first, so the old uncompressed ones are pruned too (a label's copies
+are counted alone: [[pre-rest]] does not count the copies of
+[[pre-rest-sample]]).
+Only a file whose name is exactly the session file's name, a dot, the
+label, a dash, a time in that shape and one of the two suffixes is a
+copy: a hand-made [[<name>.json.bak.gz]], the [[.bak]] that
+[[save_session]] keeps and the copies of other sessions are never
+touched.
+To restore a copy by hand, decompress it next to the session file
+with [[gunzip -k <name>.json.<label>-<time>.bak.gz]] (this keeps the
+copy) and move the resulting [[.bak]] over [[<name>.json]], with the
+session's lock free, that is, no scholar command running on it.
+No command reads a run copy, so there is no restore command that has to
+accept the compressed form.
 The time in the name sorts like the time itself, so the oldest copy is
 the first in name order.
 We copy the bytes on disk, not a serialisation of [[session]]: the file
@@ -18313,19 +18348,40 @@ first save of a new session makes no copy of nothing.
 
 <<review constants>>=
 RUN_COPIES_KEPT = 3  # copies from before a run, per session and label
+RUN_COPY_SUFFIXES = (".bak.gz", ".bak")  # the new form, the old one
 <<review session functions>>=
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def run_copies(path: Path, label: str) -> list[Path]:
+    """Return the run copies of `path` made under `label`, oldest first.
+
+    Both forms count: `.bak.gz` and the older uncompressed `.bak`.
+    """
+    shape = re.compile(
+        re.escape(f"{path.name}.{label}-")
+        + r"(\d{8}T\d{6}Z)("
+        + "|".join(re.escape(s) for s in RUN_COPY_SUFFIXES)
+        + ")"
+    )
+    found = []
+    for candidate in path.parent.glob(f"{glob.escape(path.name)}.*"):
+        match = shape.fullmatch(candidate.name)
+        if match:
+            found.append((match.group(1), candidate.name, candidate))
+    return [candidate for _, _, candidate in sorted(found)]
+
+
 def keep_copy_before_run(
     session: ReviewSession, label: str, keep: int | None = None
 ) -> Path | None:
-    """Copy the saved session file to `<name>.json.<label>-<time>.bak`.
+    """Copy the saved session file to `<name>.json.<label>-<time>.bak.gz`.
 
-    Returns the path of the copy, or `None` when the session has not
-    been saved yet. Only the newest `keep` (default `RUN_COPIES_KEPT`)
-    copies with this label are kept.
+    The copy is gzip-compressed. Returns the path of the copy, or `None`
+    when the session has not been saved yet. Only the newest `keep`
+    (default `RUN_COPIES_KEPT`) copies with this label are kept, counting
+    `.bak.gz` and older `.bak` copies together.
     """
     keep = RUN_COPIES_KEPT if keep is None else keep
     path = session_file_path(session)
@@ -18334,11 +18390,11 @@ def keep_copy_before_run(
             if not path.exists():
                 return None
             stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-            copy = path.with_name(f"{path.name}.{label}-{stamp}.bak")
-            atomic_write_text(copy, path.read_text(encoding="utf-8"))
-            older = sorted(
-                path.parent.glob(f"{glob.escape(path.name)}.{label}-*.bak")
+            copy = path.with_name(f"{path.name}.{label}-{stamp}.bak.gz")
+            atomic_write_bytes(
+                copy, gzip.compress(path.read_bytes(), mtime=0)
             )
+            older = run_copies(path, label)
             for stale in older[:-keep] if keep > 0 else older:
                 stale.unlink(missing_ok=True)
     except LockNotTaken as error:
@@ -21494,6 +21550,136 @@ class TestSaveWhenTheLockIsHeld:
       recover_unsaved_session(path)
 @
 
+The copy is the file's bytes, compressed, and nothing else changes
+hands.  The tests fix the properties the prose claims: the copy
+decompresses to exactly the file's bytes (also bytes that are not valid
+text), it is written under the [[.bak.gz]] name that the function
+returns, and no temporary file stays behind.
+
+<<test functions>>=
+class TestRunCopyIsCompressed:
+  """The copy before a run is gzip of the file's bytes (#432)."""
+
+  @staticmethod
+  def _session(tmp_path, monkeypatch, content=None):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(
+      query="q", providers=["openalex"],
+      timestamp=datetime(2026, 11, 20), name="gz",
+    )
+    save_session(session)
+    path = session_file_path(session)
+    if content is not None:
+      path.write_bytes(content)
+    return session, path
+
+  def test_the_copy_decompresses_to_the_files_bytes(
+    self, tmp_path, monkeypatch
+  ):
+    content = b'{"a": "' + b"\xff\xfe not utf-8 " * 50 + b'"}\n'
+    session, path = self._session(tmp_path, monkeypatch, content)
+    copy = keep_copy_before_run(session, "pre-enrich")
+    assert copy.name.startswith("gz.json.pre-enrich-")
+    assert copy.name.endswith("Z.bak.gz")
+    assert gzip.decompress(copy.read_bytes()) == content
+    assert len(copy.read_bytes()) < len(content)
+    assert sorted(p.name for p in path.parent.iterdir()
+                  if p.name.endswith(".tmp")) == []
+
+  def test_a_large_repetitive_file_shrinks_a_lot(
+    self, tmp_path, monkeypatch
+  ):
+    content = (b'{"title": "A study of things", "year": 2026}\n') * 20000
+    session, path = self._session(tmp_path, monkeypatch, content)
+    copy = keep_copy_before_run(session, "pre-enrich")
+    assert copy.stat().st_size * 20 < len(content)
+
+  def test_no_file_no_copy(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(
+      query="q", providers=["openalex"],
+      timestamp=datetime(2026, 11, 20), name="gz",
+    )
+    assert keep_copy_before_run(session, "pre-enrich") is None
+@
+
+Pruning counts the two forms of one label together.  The test makes
+a mixed directory: old [[.bak]] and new [[.bak.gz]] copies of one label,
+copies of another label, of a label that is a prefix of this one, of
+another session, and files that only look like copies.  After one more
+copy, exactly the newest [[RUN_COPIES_KEPT]] of the label are left and
+every other file is as it was.
+
+<<test functions>>=
+class TestRunCopiesArePrunedTogether:
+  """Pruning counts .bak and .bak.gz of one label (#432)."""
+
+  @staticmethod
+  def _touch(directory, names):
+    for name in names:
+      (directory / name).write_bytes(name.encode())
+
+  def test_mixed_forms_keep_the_newest_and_leave_the_rest(
+    self, tmp_path, monkeypatch
+  ):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(
+      query="q", providers=["openalex"],
+      timestamp=datetime(2026, 11, 20), name="gz",
+    )
+    save_session(session)
+    path = session_file_path(session)
+    d = path.parent
+    ours = [
+      "gz.json.pre-enrich-20261101T000000Z.bak",
+      "gz.json.pre-enrich-20261102T000000Z.bak.gz",
+      "gz.json.pre-enrich-20261103T000000Z.bak",
+      "gz.json.pre-enrich-20261104T000000Z.bak.gz",
+    ]
+    others = [
+      "gz.json.pre-reset-20261101T000000Z.bak",
+      "gz.json.pre-enrich-extra-20261101T000000Z.bak.gz",
+      "gz.json.pre-enrich-20261101T000000Z.bak.gz.tmp",
+      "gz.json.pre-enrich-notes.bak.gz",
+      "gz.json.bak.gz",
+      "other.json.pre-enrich-20261101T000000Z.bak",
+      "gzz.json.pre-enrich-20261101T000000Z.bak",
+      "xgz.json.pre-enrich-20261101T000000Z.bak",
+    ]
+    self._touch(d, ours + others)
+    monkeypatch.setattr(
+      "scholar.review._utcnow",
+      lambda: datetime(2026, 11, 5, tzinfo=timezone.utc),
+    )
+    copy = keep_copy_before_run(session, "pre-enrich")
+    assert copy.name == "gz.json.pre-enrich-20261105T000000Z.bak.gz"
+    left = [p.name for p in run_copies(path, "pre-enrich")]
+    assert left == [
+      "gz.json.pre-enrich-20261103T000000Z.bak",
+      "gz.json.pre-enrich-20261104T000000Z.bak.gz",
+      "gz.json.pre-enrich-20261105T000000Z.bak.gz",
+    ]
+    for name in others:
+      assert (d / name).read_bytes() == name.encode()
+    assert (d / "gz.json.pre-reset-20261101T000000Z.bak").exists()
+
+  def test_a_label_that_is_a_prefix_is_counted_alone(
+    self, tmp_path, monkeypatch
+  ):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(
+      query="q", providers=["openalex"],
+      timestamp=datetime(2026, 11, 20), name="gz",
+    )
+    save_session(session)
+    d = session_file_path(session).parent
+    longer = [f"gz.json.pre-rest-sample-2026110{n}T000000Z.bak.gz"
+              for n in range(1, 6)]
+    self._touch(d, longer)
+    keep_copy_before_run(session, "pre-rest")
+    assert all((d / name).exists() for name in longer)
+@
+
 The copy before a run waits as a save does: with the lock held, it
 gives up after the session's timeout with the error of a command that
 changed nothing, and never says that it went ahead without the lock.
@@ -21519,7 +21705,7 @@ class TestCopyBeforeARunTakesTheSessionLock:
     assert "Nothing was changed; run the command again" in str(raised.value)
     assert "without the lock" not in caplog.text
     assert NOTHING_CHANGED_HINT in caplog.text
-    assert list(path.parent.glob("*.pre-test-*.bak")) == []
+    assert list(path.parent.glob("*.pre-test-*")) == []
 @
 
 A kept file is data, never code.  The tests write kept files by hand:
@@ -23286,7 +23472,7 @@ class TestSaveToLoadedFile:
         copy = keep_copy_before_run(load_session("a"), "pre-enrich")
         assert copy.parent == a_path.parent
         assert copy.name.startswith("a.json.pre-enrich-")
-        assert copy.read_bytes() == a_path.read_bytes()
+        assert gzip.decompress(copy.read_bytes()) == a_path.read_bytes()
 
     def test_load_warns_once_naming_file_and_name(
         self, tmp_path, monkeypatch, caplog
