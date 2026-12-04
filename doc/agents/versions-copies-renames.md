@@ -98,7 +98,7 @@ under a tombstoned id that the session no longer holds.
 **Renames** (#319, review.nw `sec:session-renames`):
 `ReviewSession.renamed` (old id -> id the session now holds the paper
 under; saved as `"renamed"` only when non-empty, old files `{}`,
-united `{**on_disk.renamed, **session.renamed}` in
+united by `unite_renames(on_disk.renamed, session.renamed)` in
 `merge_concurrent_changes`, carried by `create_review_session` like
 `folded`). A separate map, not tombstones: the append routes a
 result under a folded-away id only if `plausibly_same_work`, which
@@ -119,11 +119,33 @@ or a stale process's write-back, keeps its sample entry).
 `repoint_paper_ids` runs at each rename, in `read_session_file` and at
 the end of every merge, so old files' samples are repointed once a
 rename record names the id; renames before #319 left no record and
-stay "not found". A stale process still writes a renamed paper back
-under its old id (no tombstone drop for renames; pre-existing, #327);
-two processes renaming one paper two ways (adoption vs append) leave
-both decisions, the map entry of the last saver, and the sample on
-the adopted id in both orders (pinned by real-subprocess tests).
+stay "not found". **Stale copies of a renamed paper** (#327,
+`sec:stale-renamed-copies`): `renamed_copy_pairs` pairs each decision
+under an id `renamed` leads to another held id (not a `folded` id)
+with that target (`current_paper_id` with the old id not counted as
+held). `apply_tombstones` drops such a copy when unchanged since
+loaded, no note, unpaired (not in the file) as for folds, and also
+answering for its own baseline key (`baseline_key == base_key_of`, so
+loaded or saved by this process; an append's built decisions and file
+additions are not) and unscreened OR `decision_state` equal to the
+target's (a rename moves the decision, so equal loses nothing). It
+unites links etc. as a fold drop plus `unite_screenings` and
+`later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
+`foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
+(rename pairs that are not also DOI pairs), so `sessions show` lists
+them and `sessions reconcile` folds them (no `foldable_copy` guard;
+survivor takes the target's paper; tombstone old -> target;
+`move_stranded_notes` then moves a stale note). Why equal-or-unscreened
+and not any untouched copy: a renaming process that saves last loses a
+decision another process saved under the old id meanwhile (its merge
+counts the old id as loaded and gone; only the "reduces the decided
+papers" warning; seen 2026-12-04, not fixed), and a stale copy may then
+be the only holder. Two targets of one old id (adoption vs append
+rename): `unite_renames` keeps old -> winner and adds loser -> winner
+(unless a map already renames the loser); a `doi:` target beats a hash
+id, else ours. Both decisions stay (neither is a loaded copy), are
+foldable, and reconcile leaves one under the adopted DOI; samples stay
+on the adopted id. Real-subprocess tests in both orders.
 `settle_rename_cycles` (after the merge's union) drops the entry of a
 pair `a -> b`, `b -> a` that leads away from the held id, so a rename
 back leaves no cycle on disk.
