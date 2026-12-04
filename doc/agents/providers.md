@@ -655,7 +655,8 @@ none, the help page on operators 301s to the zendesk help centre):
 binds before OR, the bare filter restricted the last alternative only.
 Recorded (trimmed, authors invented): `RECORDED_WOS_OR_*`
 (`TestWosFiltersAfterAGroup`).
-Cache: `_grouping_key(query, filters)` adds `WOS_GROUPED_KEY` to the
+Cache: `_grouping_key(query, filters)` (chunk `<<wos cache key of a
+grouped query>>`) adds `WOS_GROUPED_KEY` to the
 key when the query has a field tag (`_format_query` left it as is) and
 a year, venue, type or open-access filter is given (conservative: made
 before the tier is known); old answers for such searches are not
@@ -666,9 +667,23 @@ filters) may hold works outside the filters. `sessions retry` runs only
 failed searches (`--incomplete`: with an error), never a completed
 one; rerun with `scholar search QUERY -p wos -n S` plus the record's
 filters and limit (the `prov found-via` line); the later record is
-kept (#396). Other providers that put filters in query text: Scopus
-`(query) AND clauses` and arXiv `cat:X AND (query)` already group the
-query; DBLP appends ` year:`/` venue:`/` type:` after
+kept (#396). That corrects the RECORD only: the bare run's papers
+keep their `found_by` link and their place (pending or decided), and
+`sessions show` then reads "hits: N; M papers of this session are
+linked to this search" (M > N). Find them with `sessions export S -f
+screen-sheet --provider wos --query-like QUERY` (decided; `--pending`
+for pending): id, title, year, venue, so a year or venue outside the
+filters shows; `--query-like` matches every wos search holding the
+text (`prov found-via ID` names a paper's searches); no type or
+open-access column, so those need a look at the source; then
+`sessions decide`. Tested by hand (offline replay, 2026-12-04), not
+pinned. Tests: cache rule per filter (year, venue, types, open access
+on Expanded) and old key kept without a clause (no filter,
+`min_citations` only); `test_the_recorded_answers` replays all three
+answers through the provider (bare and explicit grouping sent as the
+query itself, no filter). Other providers that put filters in query
+text: Scopus `(query) AND clauses` and arXiv `cat:X AND (query)`
+already group the query; DBLP appends ` year:`/` venue:`/` type:` after
 `_sanitize_query` dropped uppercase OR and parentheses.
 
 ## Asking whether a search returns one work (`search_finds_doi`, #378)
@@ -701,9 +716,10 @@ the filters as `(<query as sent>) AND DO=<doi>` (`<<wos restrict the
 query>>`; the parentheses because an appended AND could bind to the
 last OR alternative); limit 1, no `sortField`; the Expanded fallback
 to Starter passes it on. Without a query: `(DO=<doi>) AND <filters>`
-(the field-tagged query rule of #414, below); with one:
-`((TI=a OR TI=b) AND PY=...) AND DO=<doi>`. Yes only for a record under the DOI (`work_under_doi`); no
-only for records under other DOIs or an empty page; a record with no
+(the field-tagged query rule of #414, above); with one:
+`((TI=a OR TI=b) AND PY=...) AND DO=<doi>`. Yes only for a record
+under the DOI (`work_under_doi`); no only for records under other
+DOIs or an empty page; a record with no
 readable DOI raises `WorkQueryFailed` ("states no DOI to compare":
 "could not be asked", not "not in the index").
 `WOS_DOI_UNSAFE` (white space, parentheses, `"`, and the wildcards
