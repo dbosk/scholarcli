@@ -52,6 +52,16 @@ an entry uses that macro, `search -f bibtex`/`bibtex+prov` print one
 `@preamble{ "..." }` line with `review.nonlatin_definition()` before the
 first entry (`review.nonlatin_bib_preamble`; biber copies it to
 the .bbl; checked with pdflatex/xelatex/lualatex); no stderr hint.
+Line breaks (#323): a provenance value is written on one comment line.
+`prov_one_line` turns each line break of Python's `str.splitlines` set
+(`\n`, `\r`, `\r\n` as one, VT, FF, U+001C-U+001E, U+0085, U+2028,
+U+2029) into one space, for every value and header key of `bibtex+prov`
+and `prov export` (`_render_prov_blocks`). Not a `%` continuation line:
+the reader joins one with a single space (#176), so the break would come
+back as a space anyway, and an indented or empty continuation would be
+read differently. Before, text after a break stood outside the comment
+and `@misc{x,` there was parsed as an entry. Tests:
+`TestProvValuesStayOnCommentLines`.
 All round-trip code lives in `cli.nw`'s
 `<<formatter classes>>` and `<<prov command>>` chunks.
 Entry places (#355, `sec:prov-bib-layouts`): `_parse_bib_entries(text,
