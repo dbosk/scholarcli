@@ -234,8 +234,9 @@ that id (then `doi_held`, id kept, yellow line) or the id changed
 (preprint). Copies under the same old hash id are one paper: all get
 the DOI (`title_dois_by_old_id`, or `session.renamed[old] == new`), the
 session's other decisions of that id (later chunks, unselected) get it
-at once; the chunk's adoption step runs `migrate_paper_id` +
-`record_rename` once and prints `Found by its title: DOI ... (was
+at once; the chunk's adoption step runs `record_rename` once (no
+note/store move since #495 phase 1; the note is found under the hash
+id through the rename) and prints `Found by its title: DOI ... (was
 hash:...)` once per paper (`title_dois_said`, the first copy in the
 chunk, #395). A copy outside the run gets the DOI only, not the filled
 gaps (left so, #395). Unpaywall sees the new DOI on the next run. Tally: two

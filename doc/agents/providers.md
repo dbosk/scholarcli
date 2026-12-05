@@ -627,7 +627,8 @@ surname in cite keys, `audit_work_key` and the legacy hash id (#120).
 At session append `review.py` strips it from incoming papers too
 (cached DBLP results still carry it) and reconciles entries stored with
 it like Scopus's surname-first ones (`homonym_free_id()` +
-`migrate_paper_id`, keeping decisions and notes).
+`record_rename`, keeping decisions; notes stay under the old id and are
+found through the rename, #495 phase 1).
 Papers stored with the number and not re-run keep it (in their id,
 authors and cite key, e.g. `00012014`); `audit_work_key` strips it
 (#233), so their audit rows and possible copies meet the plain-name
@@ -690,7 +691,7 @@ Scopus writes names surname first (`Fares E.`), which made
 COMPLETE's `given-name`/`surname`, else `utils.given_name_first()`
 (moves trailing initials to the front, nothing else). Sessions that
 stored the old form are reconciled at append in `review.py`
-(`given_name_first_id()` + `migrate_paper_id`), keeping decisions.
+(`given_name_first_id()` + `record_rename`), keeping decisions.
 
 ## Contact Email
 

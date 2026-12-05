@@ -192,8 +192,9 @@ context (#107). `review.save_session` now:
   (...; check its permissions), so no note or decision record was
   written."), nothing written. Locked writers: `save_note`,
   `delete_note`, `delete_all_notes` (`notes clear`), `import_notes`,
-  `save_search_decisions`, `get_previous_decision`,
-  `clear_all_decisions` and `migrate_paper_id` (`_move_records`).
+  `save_search_decisions`, `clear_all_decisions` and
+  `migrate_paper_id` (`_move_records`; since #495 phase 1 called only
+  by `move_stranded_notes`; `get_previous_decision` was deleted).
   Readers take no lock (atomic replace); `get_note` never writes (#473:
   it used to move a legacy note under `_if_notes_lock_free`, removed),
   so the TUI's detail screen never waits. `main()` prints `NotesNotLocked` as its one line without
@@ -205,14 +206,17 @@ context (#107). `review.save_session` now:
   returns True at once when the old id has nothing to move; otherwise
   it catches `NotesNotLocked`, moves nothing and returns False. Within
   a `moving_records()` batch (a `ContextVar`; nested uses join the
-  outer; the append's conversion, the whole `enrich` run,
-  `move_stranded_notes`) the first refusal is remembered, later moves
+  outer; since #495 phase 1 only `move_stranded_notes`: the append's
+  conversion and the `enrich` run move nothing) the first refusal is
+  remembered, later moves
   are left without a wait, and ONE warning at the batch's end names
   every `old -> new` pair and `scholar sessions reconcile`; outside a
-  batch the warning comes at once (TUI: plus a notification,
-  `notes_left_message`, naming the reconcile command). Measured with
-  the real 30 s timeout and a lock holder: an append with three
-  noted homonym renames took one wait (was 90 s), none noted no wait.
+  batch the warning comes at once. (Before #495 phase 1 the append
+  and enrich moved notes in such batches, measured: three noted
+  homonym renames took one wait instead of 90 s; the TUI's
+  `notes_left_message` is gone with its move. Now an append with the
+  lock held elsewhere takes no wait at all,
+  `test_an_append_rename_moves_no_note`.)
   `move_stranded_notes` reads `renamed` as well as `folded`. Caches deliberately keep writing unlocked after
   `CACHE_LOCK_TIMEOUT` (60 s): atomic and merged, entries refetchable,
   and a refusal at exit would lose this process's entries for certain
@@ -331,7 +335,8 @@ context (#107). `review.save_session` now:
 
 `scholar enrich` saves after every `ENRICH_SAVE_EVERY` (50) papers
 (`cli.nw`, `sec:enrich-chunks`): enrich → Crossref check → assign →
-`migrate_paper_id` for adoptions → `save_session`, per chunk. After such
+`record_rename` for adoptions (no note moves, #495) → `save_session`,
+per chunk. After such
 a run `.bak` holds only the state before the last chunk, so before the
 first chunk (only when there is something to enrich and the file
 exists) `review.keep_copy_before_run` copies the saved file to
@@ -355,9 +360,9 @@ the session, run `gunzip -c <copy> > <name>.json.restoring && mv
 shape and takes a slot. So continuing an interrupted run does
 not overwrite the original; `review._utcnow` is the test seam for the
 time. The end-of-run and interrupt messages print the new path. The copy
-covers the session file only: preprint adoption also rewrites the notes
-and decision stores (`migrate_paper_id`), which a restore does not undo
-(the report says so when a run adopted one). The name does not end in
+covers the session file only, which is all a run changes since #495
+phase 1 (an adoption moves no note or store record; the old "Restoring
+it does not undo ..." line is gone). The name does not end in
 `.json`, so the `*.json` globs of `list_sessions` and
 `sessions_mentioning` skip it (tested). Ctrl-C (and
 SIGTERM, turned into `KeyboardInterrupt` while the loop runs, so the
