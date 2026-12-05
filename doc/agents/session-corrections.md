@@ -280,11 +280,12 @@ nothing, `keep_copy_before_run(session, "pre-retire-search")`, one
 current, M retired" (only when any is retired), line suffix
 "(retired <date>: note)", JSON `retired` when set.
 
-**`scholar sessions retry S [-p P]... [--incomplete] [--dry-run]`**
+**`scholar sessions retry S [-p P]... [--incomplete] [--zeros] [--dry-run]`**
 (#376, cli.nw `sec:sessions-retry`) runs again the current searches
 that `failed_outright` (failed without a paper, or skipped for a spent
 quota; retired ones never), with `--incomplete` also those with papers
-and an error; `-p` takes providers or groups (`expand_provider_names`,
+and an error, with `--zeros` (#453) also those that answered with no
+paper (`answered_zero`: `hits == 0` and no error); `-p` takes providers or groups (`expand_provider_names`,
 which logs a WARNING for an unknown name, as `search -p` does). An
 empty selection prints `nothing_to_retry_line`: with `-p` and failures
 of other providers "K current searches of the session failed, none on
@@ -360,6 +361,21 @@ hand". K = current `failed_outright`, N = current records, ARG =
 after the session is opened) and `sessions decide` with a source other
 than human. A merged record counts as failed in the warning but is
 never retried: retire it.
+
+`--zeros` runs each selected zero inside `providers.refreshing_cache()`
+(`run_search_again(..., refresh=True)`), so the service is asked past
+the cache and the record gets `from_cache` false and a new
+`searched_at`; failures run in the same retry still read the cache. A
+cell with hits is never selected. The last line then ends with
+`zeros_tally`: " Zero-hit searches: S stayed zero, F now have hits."
+("has" for 1), counted from the re-runs' answers (outcome answered or
+kept); a zero whose re-run failed counts under "failed again". The
+empty-selection line says "failed or found nothing" with `--zeros`.
+The dry run's label and `sessions show`'s hits carry
+`marked_outcome_label` (cli.nw): `zero_hits_mark` (review.nw) appends
+"(from cache, 2026-12-04)" / "(from cache, fetch date unknown)" or
+"(not cached: <reason>)" to a zero without error (not merged);
+`sessions show -f json` adds `not_cached` when set.
 
 Together these let scripted/agent-driven systematic reviews produce the same
 session record and `sessions export` audit trail as TUI reviews.
