@@ -353,8 +353,8 @@ moved five places, `paper_id` stays last): empty when unset,
   `decision_state`/`human_record_of` and the saved JSON); with
   enrichment on (as in an ordinary run) a missing abstract may be filled
   and saved, and every copy under the paper's id gets the filled
-  `Paper` (the lookup record, `abstract_lookup`, only the copy
-  shown). Selection (`second_screen_candidates`): `all` every decided
+  `Paper` and the lookup record, `abstract_lookup`
+  (`share_what_was_filled`). Selection (`second_screen_candidates`): `all` every decided
   paper,
   `machine` = `is_unreviewed_machine`, `--sample` = a band's
   `sample_id` (that band) or a banded draw's group id (`sample_group`,
@@ -518,3 +518,38 @@ are pruned on each write (`prune_kept_answers`, its own guard; the file
 just written is spared by path and counts as one of the 20). Tests:
 `TestKeptWithheldAnswers` (llm_review.nw), `TestKeptAnswersInTheTally`
 (cli.nw).
+
+### Copies of one paper (#477)
+
+llm_review.nw `sec:classify-copies`. Pending decisions under one paper
+id (one DOI found by two providers) are one paper to the classifier.
+The candidates (the session's pending decisions, or `candidates=`)
+choose the ids and their order, grouped by `copies_by_paper_id`; the
+first pending candidate of each id is the copy shown, so a paper takes
+one place in the batch and in `-n` and one entry in the prompt. Each
+id's group (`pending_copies`) holds every PENDING decision of the
+session under it, also when the candidates hold one copy per id
+(`--top`/`--min-providers` pass `review.pending_papers`, first copy of
+each id). `before_lookups(copies)` notes each first copy's `Paper` and
+`abstract_lookup`; `share_what_was_filled(copies, shown)` gives the
+other copies only what was replaced since (`is not`), before
+`after_lookups`, so the save ahead of the model holds it on every copy
+and an older record of the first copy never overwrites a copy's own
+(the first version of #477, and #417's second screen, gave any record
+the first held). An unfilled paper is not shared (a loaded session's
+copies share one `Paper` through the registry anyway; copies built in
+memory may not). `apply_llm_decisions` gives each answer, with the
+whole record and a list of tags of its own, to EVERY pending decision
+under its id and returns them all; decided copies are passed by.
+Before: a map id -> last decision, so the first answer decided the last
+copy, the second was passed by and the first copy stayed pending; a
+pending copy followed by a decided one was never decided. `llm
+classify`'s "Classified N papers" and `rq`'s "Labeled by LLM: N" count
+paper ids, as "Left of the list/tier/sample" does (an `rq` session
+holds no copies: a DOI two of its providers find is one decision). The
+second screen groups with the same functions (it already showed the
+first copy and screened every copy). Tests:
+`TestClassifyTakesCopiesTogether`, `TestSecondScreen` (copy methods),
+`TestClassifyLooksFurther` (copy methods) in llm_review.nw;
+`TestClassifyIds.test_copies_of_a_listed_paper_take_one_place` in
+cli.nw.
