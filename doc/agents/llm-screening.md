@@ -527,8 +527,9 @@ The candidates (the session's pending decisions, or `candidates=`)
 choose the ids and their order, grouped by `copies_by_paper_id`; the
 first pending candidate of each id is the copy shown, so a paper takes
 one place in the batch and in `-n` and one entry in the prompt. Each
-id's group (`pending_copies`) holds every PENDING decision of the
-session under it, also when the candidates hold one copy per id
+id's group (`pending_copies`) holds the PENDING decisions of the
+session under it that are copies of the candidate's work, also when
+the candidates hold one copy per id
 (`--top`/`--min-providers` pass `review.pending_papers`, first copy of
 each id). `before_lookups(copies)` notes each first copy's `Paper` and
 `abstract_lookup`; `share_what_was_filled(copies, shown)` gives the
@@ -537,10 +538,20 @@ other copies only what was replaced since (`is not`), before
 and an older record of the first copy never overwrites a copy's own
 (the first version of #477, and #417's second screen, gave any record
 the first held). An unfilled paper is not shared (a loaded session's
-copies share one `Paper` through the registry anyway; copies built in
-memory may not). `apply_llm_decisions` gives each answer, with the
-whole record and a list of tags of its own, to EVERY pending decision
-under its id and returns them all; decided copies are passed by.
+copies of one work share one `Paper`, `review.copy_unions` at load;
+copies built in memory may not). `apply_llm_decisions` gives each
+answer, with the whole record and a list of tags of its own, to the
+first pending decision under its id and its pending copies of the same
+work, and returns them; decided copies are passed by. **Namesakes**
+(#482 fix round): `copies_by_paper_id` keeps under each id only the
+first decision and later copies of its work, by the load's union rule
+(`review.copy_unions`, shared, so the two cannot differ); a DOI-less
+namesake years away (or a yearless copy that may be of two works) is
+left out: not shown, not given the shown paper, lookup or verdict. It
+cannot share the prompt (answers are matched by paper id), so it stays
+pending and is shown alone on the next run, when it is the id's first
+pending decision. The second screen counts such a left-out decision in
+`remaining`.
 Before: a map id -> last decision, so the first answer decided the last
 copy, the second was passed by and the first copy stayed pending; a
 pending copy followed by a decided one was never decided. `llm

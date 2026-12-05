@@ -361,24 +361,33 @@ saved only when non-empty, unioned by the concurrent merge), which
 
 **Copies on reload** (#482, review.nw `sec:copies-on-reload`):
 `read_session_file` reads all of a file's papers first and
-`united_copies` makes the copies of one work under one id one `Paper`:
-the first copy in file order keeps its values, its empty fields are
-filled from later copies (`paper_merged_from(first, later, None)`, the
-save's no-baseline rule: Crossref notices and version links united,
-the Unpaywall pair whole). Before, the registry's get-or-create gave
-every copy the first copy's object, so a pending copy whose abstract
-the lookup filled (a new object, `decision.paper = enriched_paper`)
-after a bare decided copy lost it on reload. A copy that is not
-`plausibly_same_work` with the union so far (a namesake years away)
-keeps its own file paper, unregistered (before it got the first
-work's, and the next save overwrote its own); the id's baseline is
-the first work's merged copy (`stored`). Same in the save's re-read
-(`use_registry=False`), so the file's view of an id is the union
-there too. Fixed in the load, not the registry (shared objects; no
-notion of namesakes) nor the save (files already written keep copies
-apart). Known limits: where two copies hold different non-empty
-values, the first wins (as before; the other is in the `.bak` after the
-next save), e.g. a doubtful abstract on the first copy over a
-replacement on the later one; a paper the registry already held before
+`copy_unions` (or `united_copies`, papers only) makes the copies of one
+work under one id one `Paper`: per id, a copy joins the union it may be
+a copy of (`may_be_copies`: any copy under a `doi:` id, since one DOI
+is one work whatever the years; else `plausibly_same_work` against the
+union so far) or starts one; a copy that may be of 2+ unions (a yearless
+copy beside a 2020 and a 2024 work) is in none and keeps its own paper
+(told after all unions are formed: members are re-judged against the
+other unions, unions that lost one are merged again). Each union: its
+earliest copy's values, gaps filled from later copies in file order
+(`paper_merged_from(union, copy, None, one_work=...)`, the save's
+no-baseline rule: Crossref notices and version links united, the
+Unpaywall pair whole). The first union of an id is registered; other
+unions and ambiguous copies stay outside the registry (before, they got
+the first work's object and the next save overwrote their own). The
+id's baseline is the first union (`stored`); after a save,
+`SessionBaseline.of` keeps the FIRST decision's paper state per id (it
+kept the last, a namesake's, so another process's change to the first
+work was written back). The save's re-read (`use_registry=False`)
+unites too. `llm classify`/second screen group copies by the same rule
+(llm-screening.md, Copies of one paper). Fixed in the load, not the
+registry (shared objects; no notion of namesakes) nor the save (files
+already written keep copies apart). Known limits: conflicting non-empty
+values: the earliest copy wins (as before; the other is in the `.bak`
+after the next save), so a deliberate edit on a later copy alone (a
+doubtful abstract replaced only there) is lost on reload; paper states
+are by id, so a concurrent change to the second work of an id (a
+namesake) is kept only where our copy lacks the field (per-decision
+states would change `baseline_data`); a paper the registry held before
 the load (another session of the same process) is not filled from the
-file (as before; the save's merge fills it).
+file until the next save's merge.
