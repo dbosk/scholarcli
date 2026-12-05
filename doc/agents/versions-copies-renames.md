@@ -47,8 +47,9 @@ returns a `NoteMove`: MOVED (also nothing to move), JOINED,
 KEPT_APART, LEFT (lock refused, the only false one); the TUI notifies
 on JOINED and KEPT_APART (`notes_move_message`).
 `reconcile_copies` still skips a pair with two notes;
-`move_stranded_notes` joins an old note into the new id's since #443
-(KEPT_APART leaves it, uncounted, still listed). The move is announced by `scholar enrich`
+`move_stranded_notes` COPIES (since #443's fix round; never moves)
+an old note to the new id, joining it into a note there
+(`migrate_paper_id(..., keep_old_note=True)`). The move is announced by `scholar enrich`
 ("Adopted preprint <doi> ..."), and reconciled at session append in
 `review.py` (both directions: returning published version folds into the
 adopted entry; a later-arriving adoption upgrades an existing published
@@ -84,21 +85,34 @@ inner `save_session` takes it again), loads fresh, folds every
 -- pending, untagged, human, no confidence or `LLM_AUDIT_FIELDS` -- into
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
-notes), saves, and only then moves notes: `move_stranded_notes` moves
-(or joins, #443) every `stranded_notes` pair: a tombstoned or renamed
-id with a note whose old id the session no longer holds (a copy kept
-apart keeps its note), so a re-run repairs a failed note write or a
-note a stale process saved under the old id. **Notes under old ids**
+notes), saves, and only then copies notes: `move_stranded_notes`
+copies (or joins) every `stranded_notes` entry to the new id, the old id
+KEEPS its note (notes are shared by all sessions; another session may
+hold the old id: reviewer's case s1 holds D with a note, s2 renamed D ->
+P; a move left s1's `get_note(D)` None). A re-run repairs a failed note
+write or a note a stale process saved under the old id. **Notes under old ids**
 (#443, review.nw after `move_stranded_notes`): a stale process writes a
 note under the id it knows; `has_note`/`get_note` find it only when old
 = legacy hash and new = DOI. Not resolved at lookup/save (the stale
 writer has no rename record; notes are shared by all sessions and a
-hash id may be another work's elsewhere): `sessions show` prints
-"Notes under old ids: N — run scholar sessions reconcile S" and JSON
-`stranded_notes` [[old, new], ...] (key only when non-empty; notes file
-read only for sessions with `folded`/`renamed`; unreadable → main's
-one-line NotesFileError, exit 1). Tests `TestStrandedNotes`,
-`TestShowStrandedNotes`.
+hash id may be another work's elsewhere). `stranded_notes(session,
+notes)` (`notes` = `load_note_texts()`, id -> text) gives `(old, new,
+action)`: old has a note, no decision holds old, `current_paper_id`
+leads it to a HELD new id (a dead-end chain is not listed); action
+"copy" (new has no note), "join", "by hand" (`NoteJoinConflict`); a
+note whose text the new note already holds (`join_notes` adds nothing)
+is NOT listed, so a copied note drops off the list. Rejected rule:
+skip ids other sessions hold (would read every session file at every
+reconcile and show). `sessions show`: "Notes under old ids: N — run
+scholar sessions reconcile S" (copy/join), "Notes under old ids to join
+by hand: M (scholar notes)"; JSON `stranded_notes` [{old_id, new_id,
+action}] only when non-empty; notes read only for sessions with
+`folded`/`renamed`; unreadable notes file → one stderr line "Notes
+under old ids not checked: ...", exit 0. `sessions reconcile` prints
+"Notes under old ids: X copied, Y joined, Z kept apart" (+ "(join those
+by hand: scholar notes)", + ", N left for the next run (notes locked)")
+from `reconcile_session(..., note_moves=list)`. Tests
+`TestStrandedNotes`, `TestShowStrandedNotes`.
 `--dry-run` runs `reconcile_copies` in memory without saving, so it
 lists exactly what a real run folds. Each fold leaves a tombstone in `ReviewSession.folded` (`{old_id: new_id}`,
 the DOI-less id always the old one; saved as `"folded"` only when
@@ -166,7 +180,7 @@ unites links etc. as a fold drop plus `unite_screenings` and
 them and `sessions reconcile` folds them (no `foldable_copy` guard:
 a year guard would split true adoption copies, as the adopted paper
 carries the preprint's year; survivor takes the target's paper;
-tombstone old -> target; `move_stranded_notes` then moves a stale
+tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
 into F, F renamed to G. `folded_copy_targets` gives each decision under
@@ -174,12 +188,17 @@ a folded id its target via `fold_target_id` (the fold chain's end if
 held, as before; else `current_paper_id` from that end, kind
 "chained"). `apply_tombstones` judges a chained copy by the fold rule
 (unscreened only; decided-alike stays) plus the rename's own-baseline-key
-condition, because the append follows only `folded` and keeps a paper a
-search brings back under O as a new pending decision (would otherwise
-be dropped into G with no `plausibly_same_work` guard).
-`folded_then_renamed_pairs` joins `_renamed_pairs_apart`, so a kept
-chained copy is listed and reconcile folds it (tombstone O -> G); before,
-with G a preprint (no DOI pair) the pair was kept and listed nowhere.
+condition (keeps the save from dropping an append's pending O into G).
+The append (`<<note a namesake of a renamed fold target>>`) follows a
+folded id whose target is gone on through `current_paper_id`; a result
+`plausibly_same_work` keeps apart from G is noted in G's
+`same_id_copies` (as the single fold does), a plausible one stays a
+pending O. `folded_then_renamed_pairs` (joins `_renamed_pairs_apart`)
+lists only plausible pairs, so reconcile never folds a 1990 namesake
+into a 2021 G (reviewer's case); an implausible decision is counted in
+`possible_copies`. Cost: a stale copy dated >1 year from the adopted
+version is only counted there. Before #431, with G a preprint (no DOI
+pair) the pair was kept and listed nowhere.
 Tests `TestFoldThenRename` (in-process loads). A paper a
 later search brings back under an adoption's old hash id (the append
 does not follow `renamed`; homonym ids cannot come back, numbers are
@@ -225,9 +244,15 @@ gives it the file N's links/metadata/screenings/lookup; the file N is
 not added. NOT the naive "merge our N with the file N using O's base":
 a pending N a search brought back would reset our verdict
 (`test_a_pending_copy_brought_back_resets_no_verdict`). File N decided
-since → O stays beside, listed. `warn_if_decisions_dropped` counts
-decided file copies under ids this process loaded, renamed and no
-longer holds (`merged_here`). Real-subprocess tests
+since → O stays beside, listed. OUR N changed since load (e.g. a
+human discard) → no merge, O stays beside, listed (a human verdict is
+never reduced to the both-decided warning on this path).
+`warn_if_decisions_dropped` counts decided file copies under renamed
+ids this process no longer holds (`merged_here`; such a copy is always
+under an id this process loaded, since the merge adds file copies of
+ids it never loaded). `test_a_verdict_of_ours_keeps_the_decider_s_copy_beside`
+(subprocesses), `test_the_other_copy_s_screening_comes_along`
+(`unite_dropped_copy`). Real-subprocess tests
 `test_two_appends_rename_...`, `test_two_adoptions_...`,
 `test_a_new_id_decided_since_keeps_the_verdict_beside`. A gone
 key no renamed decision answers for (folded/dropped here): still
