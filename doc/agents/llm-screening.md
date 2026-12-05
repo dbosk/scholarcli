@@ -587,31 +587,52 @@ the model's: the final save's merge keeps this process's change when
 both changed a decision (it only logs a WARNING), and "pending" was
 judged by the session in memory.
 
-- **Held back before the model**: a paper with a pending copy and a
-  copy `decided_by_hand` (review.nw: decided and source in
-  `REVIEWED_BY_A_HUMAN`) is not selected (`held_back_by_hand(session,
-  candidates)`, used by the selection and by `llm classify`, which
-  prints once, before the model: "N paper(s) has/have a copy decided by
-  hand and another pending: left for you (`scholar sessions decide S
-  --paper-id ID --all-copies --keep`, or `--discard --tag TAG`):" and
-  the ids). Such ids are not counted in "Left of the list/tier/sample"
-  (run again would never take them). A copy decided by an LLM or agent
-  (unreviewed) holds nothing back: the pending copies get the answer
-  (#477).
+- **Held back before the model**: a pending copy of a WORK with a copy
+  `decided_by_hand` (review.nw: decided and source in
+  `REVIEWED_BY_A_HUMAN`) is not selected (`held_back_decisions(session,
+  candidates)`; works told by `copy_unions` over all decisions under the
+  id, so a namesake decided by hand, or a copy in no union (may be of
+  either work), holds nothing back and is not held back).
+  `held_back_by_hand` gives their ids; `llm classify` prints once,
+  before the model: "N paper(s) has/have a copy decided by hand and
+  another pending: left for you (`scholar sessions decide S --source
+  human --paper-id ID --keep`, or `--discard --tag TAG`):" and the ids
+  (no `--all-copies`: decide refuses only copies decided apart; the
+  CLI test runs the command). "Left of the list/tier/sample" counts out
+  `held_back_by_hand(session)` computed AFTER the save, so a paper with
+  a copy decided by hand during the run is not "run again" either. A
+  copy decided by an LLM or agent (unreviewed) holds nothing back: the
+  pending copies get the answer (#477).
 - **Applied under the lock**: `save_llm_decisions(session, batch) ->
-  (updated, left ids)` holds `session_lock` (re-entrant), notes the ids
-  (`id()`) of the decisions decided now, calls `save_session` (catch-up:
-  merges what others saved, incl. folds/renames via `apply_tombstones`,
-  and writes, so the baseline is the file), then
-  `decided_meanwhile(session, batch, decided_before)`: each answer's id
-  followed with `current_paper_id`; left when a copy there is
-  `decided_by_hand` or decided and not in `decided_before`. Then
-  `apply_llm_decisions(..., leave=ids)` (skips EVERY copy of a left id;
-  follows other ids with `current_paper_id`, so a paper renamed/folded
-  meanwhile gets the answer under its new id, never the old) and
-  `save_session` again. Cost: one more save per run. `save_session` is
-  looked up in `scholar.review` at call time (tests patch it there).
-  The merge rule itself is unchanged.
+  (updated, left ids)` holds `session_lock` (re-entrant), takes
+  `decided_states(session)` (per paper id, a Counter of
+  `repr(decision_state)` of the decided decisions), calls `save_session`
+  (catch-up: merges what others saved, incl. folds/renames via
+  `apply_tombstones`, and writes, so the baseline is the file), then
+  `decided_meanwhile(session, batch, decided_before)`, then
+  `apply_llm_decisions(..., leave=ids)` and `save_session(session,
+  backup=False)`: the second save must not rotate the `.bak`, which
+  holds the file as the run found it and is what the catch-up's
+  warnings name (unreadable file, decisions dropped). Cost: one more
+  save per run. `save_session` is looked up in `scholar.review` at call
+  time (tests patch it there; patches must accept `**options`). The
+  merge rule itself is unchanged.
+- **decided_meanwhile**: each answer's id is followed along
+  `paper_id_chain` (folded/renamed, ALSO past an id still held:
+  `apply_tombstones` keeps an old copy that was reset, screened, noted
+  or differs, beside the renamed one). Left when, under an id of the
+  chain, a decided state is NEW (count above the pre-catch-up count;
+  each pre-run id's states are added to every id on its chain, so a
+  rename or fold alone, which replaces the object, is not new), or,
+  under an id it was folded/renamed TO, a copy is `decided_by_hand`.
+  Judging by `id()` (first version) dropped paid answers after a bare
+  rename. After a fold that gave the pending copy the earlier verdict,
+  the answer finds nothing pending: neither applied nor "left".
+- **apply_llm_decisions** (merged with #482): decides the copies in
+  `LLMBatchResult.copies` that the session still holds (`copies_now`);
+  each answer's id is followed with `current_paper_id` (stops at a held
+  id); when the merge dropped the grouped copies, the pending decisions
+  under the new id are grouped afresh. `leave` skips every copy.
 - **Output**: under "Classified N papers" (N excludes them) a yellow
   "N paper(s) decided meanwhile by another process: left as it is/they
   are", only when N > 0.
@@ -629,5 +650,8 @@ judged by the session in memory.
   both survive (tested). `rq` is unchanged (plain apply + save).
 
 Tests: `TestAnswersAfterAHandVerdict`, `TestClassifyTakesCopiesTogether`
-(held back) in llm_review.nw; `TestClassifyDecidedMeanwhile` in cli.nw;
-`TestYieldToHandVerdicts` in review.nw.
+(held back, by work) in llm_review.nw; `TestClassifyDecidedMeanwhile` in
+cli.nw; `TestYieldToHandVerdicts` and `TestRecoveryChecksUnderTheLock`
+in review.nw. Known, not fixed here: a stale save brings back a decided
+copy under a folded id (`apply_tombstones` drops a folded copy only
+when unscreened; predates #483).

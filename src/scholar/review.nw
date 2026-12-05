@@ -19423,7 +19423,7 @@ def keep_copy_before_run(
 @
 
 <<review session functions>>=
-def save_session(session: ReviewSession) -> Path:
+def save_session(session: ReviewSession, *, backup: bool = True) -> Path:
     """
     Save a review session to disk.
 
@@ -19434,6 +19434,10 @@ def save_session(session: ReviewSession) -> Path:
 
     Args:
         session: The ReviewSession to save.
+        backup: Keep the previous file as the `.bak`. A caller that
+            saves twice under one hold of the lock passes False to the
+            second save, so that the `.bak` stays the file as it was
+            before its first save (`save_llm_decisions`).
 
     Returns:
         Path to the saved session file.
@@ -20255,7 +20259,12 @@ write (seconds for the largest sessions, \cref{sec:save-cost}), never
 the time between loading a session and
 saving it, which may be hours of enrichment or a whole TUI session; the
 merge is what reconciles that.  The write itself serialises the merged
-session:
+session.  It keeps the previous file as the [[.bak]], unless the caller
+says not to ([[backup=False]]): [[save_llm_decisions]] in the
+classifier module saves twice under one hold of the lock, and its
+second save must not copy the first one's output over the [[.bak]]
+that the first one's warnings name (an unreadable file, decisions
+dropped).
 
 <<write the session file>>=
 data = session_file_data(session)
@@ -20263,7 +20272,7 @@ data = session_file_data(session)
 atomic_write_text(
     session_path,
     json.dumps(data, indent=2, ensure_ascii=False),
-    backup=True,
+    backup=backup,
 )
 @
 
@@ -23802,7 +23811,11 @@ session object changes as another process would.  On disk, one paper
 is decided by hand, one by another classifier and one by hand again;
 the kept session gave the first two a classifier's verdict and the
 third a person's.  Only the first yields: a machine's verdict on disk
-does not win over ours, nor a person's over a person's.
+does not win over ours, nor a person's over a person's.  A fourth paper
+was decided by hand before the load and nobody touched it on disk; the
+kept session changed it on purpose, as [[sessions decide --source
+agent --force]] does.  The hand verdict on disk is not new, so the
+forced change stays.
 
 <<test functions>>=
 class TestYieldToHandVerdicts:
@@ -23811,15 +23824,19 @@ class TestYieldToHandVerdicts:
   def test_only_a_hand_verdict_over_a_machines_wins(self, tmp_path,
                                                     monkeypatch):
     monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
-    keys = ("hand", "machine", "both")
+    keys = ("hand", "machine", "both", "forced")
+    decisions = [
+      ReviewDecision(paper=Paper(title=f"Paper {key}",
+                                 authors=["Ada Lovelace"],
+                                 doi=f"10.5555/yield-{key}"),
+                     provider="openalex")
+      for key in keys]
+    decisions[3].status = DecisionStatus.KEPT
+    decisions[3].tags = ["at-load"]
+    record_human_decision(decisions[3], "decide")
     save_session(ReviewSession(
       query="q", providers=["openalex"], name="kept",
-      timestamp=datetime(2026, 12, 5), decisions=[
-        ReviewDecision(paper=Paper(title=f"Paper {key}",
-                                   authors=["Ada Lovelace"],
-                                   doi=f"10.5555/yield-{key}"),
-                       provider="openalex")
-        for key in keys]))
+      timestamp=datetime(2026, 12, 5), decisions=decisions))
     ours = load_session("kept")
     theirs = read_session_file(session_file_path(ours), use_registry=False)
     for decision, source in zip(theirs.decisions, (
@@ -23837,12 +23854,53 @@ class TestYieldToHandVerdicts:
       decision.status = DecisionStatus.DISCARDED
       decision.tags = ["kept"]
       decision.source = source
+    forced = ours.decisions[3]
+    forced.status = DecisionStatus.DISCARDED
+    forced.tags = ["forced"]
+    forced.source = ReviewSource.AGENT_UNREVIEWED
     assert yield_to_hand_verdicts(ours) == ["doi:10.5555/yield-hand"]
     assert [(d.status.value, d.tags, d.source.value)
             for d in ours.decisions] == [
       ("kept", ["on-disk"], "human"),
       ("discarded", ["kept"], "llm"),
-      ("discarded", ["kept"], "human")]
+      ("discarded", ["kept"], "human"),
+      ("discarded", ["forced"], "agent")]
+@
+
+The check runs under the session file's lock, so that no process saves
+between the reading it makes and the save that follows.  A stand-in
+for the check notes whether the lock is held when a kept file is
+recovered.
+
+<<test functions>>=
+class TestRecoveryChecksUnderTheLock:
+  """`recover_unsaved_session` holds the lock around the check (#483)."""
+
+  def test_the_lock_is_held_for_the_check(self, tmp_path, monkeypatch):
+    import scholar.review as review
+    from scholar.utils import LockNotTaken, _FILE_LOCKS, lock_path
+
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(
+      query="q", providers=["openalex"], name="kept",
+      timestamp=datetime(2026, 12, 5), decisions=[ReviewDecision(
+        paper=Paper(title="A paper", authors=["Ada Lovelace"],
+                    doi="10.5555/yield-lock"),
+        provider="openalex")])
+    path = save_session(session)
+    kept = refused_save(session, path, LockNotTaken(
+      path, "still locked", held=True, lock_file=lock_path(path),
+    )).unsaved
+    held = []
+
+    def noting_check(recovered):
+      lock = _FILE_LOCKS.get(lock_path(path).absolute())
+      held.append(lock is not None and lock.is_locked)
+      return []
+
+    monkeypatch.setattr(review, "yield_to_hand_verdicts", noting_check)
+    assert recover_unsaved_session(kept) == path
+    assert held == [True]
 @
 
 \paragraph{Kept files pile up.}

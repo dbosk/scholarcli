@@ -166,9 +166,13 @@ context (#107). `review.save_session` now:
   `NOTHING_CHANGED_HINT`; refused: `lock_refusal`, `SessionNotSaved`
   with no kept file, "run the command again"). `llm classify`'s
   `save_llm_decisions` (#483) holds `session_lock` around a catch-up
-  `save_session`, its check, apply and a second `save_session` (the
-  lock is re-entrant in a process: `file_lock` keeps one `FileLock` per
-  path; refused: answers applied unchecked, `refused_save`'s kept file).
+  `save_session`, its check, apply and a second `save_session(...,
+  backup=False)` (the lock is re-entrant in a process: `file_lock`
+  keeps one `FileLock` per path; refused: answers applied unchecked,
+  `refused_save`'s kept file). `save_session(session, *, backup=True)`:
+  a second save under one hold of the lock passes `backup=False`, so the
+  `.bak` stays the file before the first save (the one its warnings
+  name).
   `recover_unsaved_session` takes the lock too and first calls
   `yield_to_hand_verdicts`: a kept machine verdict (changed since the
   baseline) yields to a file copy changed since the baseline to a
