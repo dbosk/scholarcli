@@ -2271,7 +2271,8 @@ def classify_papers_with_llm(
 
     Args:
         session: The review session
-        count: Number of papers to classify in this batch
+        count: Number of papers to classify in this batch; the copies
+            of one paper (pending decisions under one id) are one paper
         model_selection: LLM model selection policy (task override → base → llm default)
         model_id: Deprecated compatibility alias for selecting the analytic model
         vocabulary: Tags the model may use besides the session's existing
@@ -2325,21 +2326,17 @@ def classify_papers_with_llm(
         NoPaperToSend: If no paper of the selection can be sent
         ImportError: If llm package is not installed
     """
+    pending_copies: dict[str, list[ReviewDecision]] = {}
     if papers is not None:
         selected = list(papers)
         if not selected:
             raise ValueError("No papers to screen")
     else:
-        # Get pending papers
-        selected = [
-            d for d in (
-                session.decisions if candidates is None else candidates
-            )
-            if d.status == DecisionStatus.PENDING
-        ]
+        <<take the pending copies of each paper together>>
 
         if not selected:
             raise ValueError("No pending papers to classify")
+    shown_papers = before_lookups(pending_copies)
 
     to_classify = selected[:count]
     title_tally = TitleLookupTally() if title_lookups is None else title_lookups
@@ -2499,6 +2496,143 @@ set whatever the model answers afterwards, since it describes the
 lookup, not the verdict, and the caller can save it before the model
 is asked (\cref{sec:keep-lookups-first}); a dry run looks up and sets
 it too, but a dry run's session is not saved.
+
+\subsubsection{Copies of one paper}
+\label{sec:classify-copies}
+
+A session may hold a paper more than once under one id: a DOI found by
+two providers gives two decisions, copies of one paper.  The classifier
+took each pending copy as a candidate of its own.  The two copies took
+two of the [[count]] places, the prompt showed the paper twice, and the
+answers were applied through a map from paper id to decision that held
+only the last copy of each id: the first answer decided the last copy,
+the second found that copy no longer pending and was passed by, and the
+first copy stayed pending.  A pending copy followed by a
+decided one was not decided at all, since the map named the decided
+copy and the answer was passed by
+(\url{https://github.com/dbosk/scholarcli/issues/477}).  A paper that
+was classified still counted as pending, and the next run, which takes
+the pending decisions, asked the model about it again.
+
+So the copies are taken together, in three places.  The selection
+groups the pending copies by id, the ids in the order of their first
+copy ([[copies_by_paper_id]]), and the run goes on with the first copy
+of each: a paper is one place in the batch, and in [[-n]], and one
+entry in the prompt.  The lookups of the run are made on those first
+copies, and what they fill is given to the other pending copies
+([[share_what_was_filled]]), before the caller saves the session ahead
+of the model (\cref{sec:keep-lookups-first}); otherwise only the copy
+shown would keep the abstract the run had paid for.  And the verdict is
+given, with the whole record, to every pending copy of its id
+([[apply_llm_decisions]], \cref{sec:decision-application}); a copy that
+is decided is left as it was, as a decided paper always was.
+
+Applying each answer to every copy would on its own have decided both
+copies, but the paper would still have taken two places and been shown
+twice, and the model could answer the two entries differently: the
+earlier answer would have decided both copies, and the later found none
+pending.  Grouping before the batch is cut gives
+one answer per paper.  The second screen took copies together already
+(\cref{sec:second-screen}): it passes the first copy of each id as
+[[papers]] and records the answer on every copy, so the grouping and
+the sharing are written once, here, for both.
+
+The copies that share the lookup must be those the verdict is given to,
+and [[apply_llm_decisions]] gives it to every pending decision of the
+session under the id.  So the groups are taken from the session, not
+from the candidates alone: a first tier ([[llm classify --top]]) is
+chosen from [[pending_papers]], which holds only the first pending copy
+of each id, and its copies were decided without the abstract the run
+had found for the copy shown.  The candidates choose the ids and their
+order, and the copy shown is the candidate.  The function imports
+[[get_paper_id]] where it is first used, since a later chunk of it
+imports the name too, which makes it local to the whole function.
+
+<<take the pending copies of each paper together>>=
+from scholar.notes import get_paper_id
+
+chosen_copies = copies_by_paper_id(
+    d for d in (session.decisions if candidates is None else candidates)
+    if d.status == DecisionStatus.PENDING
+)
+selected = [held[0] for held in chosen_copies.values()]
+in_session = copies_by_paper_id(
+    d for d in session.decisions
+    if d.status == DecisionStatus.PENDING
+    and get_paper_id(d.paper) in chosen_copies
+)
+pending_copies = {
+    paper_id: [first, *(d for d in in_session.get(paper_id, [])
+                        if d is not first)]
+    for paper_id, first in zip(chosen_copies, selected)
+}
+@
+
+A lookup replaces the paper of the decision it fills
+([[decision.paper = enriched_paper]] in [[fill_missing_abstracts]]) and
+sets a new record of the lookup on it, so the other copies are given
+the first copy's paper and record.  Only what this run changed is
+given.  A record the first copy held before the run may be older than
+the record another copy holds: a lookup that failed in January on one
+copy and one that found nothing in June on the other.  The first
+version gave the other copies any record the first held, and so put the
+January failure over the June outcome on a run that looked nothing up.
+A paper that was not filled is left as it was on every copy too.  In a
+session read from its file the copies of an id hold one [[Paper]]
+object, since [[Paper.from_dict]] returns the registered paper for a
+known id, but copies built in memory may hold different ones (a title
+in another case), and nothing was learnt that would make them one.  So
+[[before_lookups]] notes the paper and the record each first copy holds
+before the lookups, and [[share_what_was_filled]] shares only those
+that are no longer the same objects.  It is called after every lookup
+of a run and before the callback, so it may be called again on copies
+already shared, which changes nothing.
+
+<<llm review llm interaction>>=
+def copies_by_paper_id(decisions) -> dict[str, list[ReviewDecision]]:
+    """The decisions under each paper id, in order.
+
+    The ids are in the order of their first decision, and each id's
+    decisions in the order given.
+    """
+    copies: dict[str, list[ReviewDecision]] = {}
+    for decision in decisions:
+        copies.setdefault(get_paper_id(decision.paper), []).append(decision)
+    return copies
+
+
+def before_lookups(
+    copies: dict[str, list[ReviewDecision]],
+) -> dict[str, tuple[Paper, dict | None]]:
+    """The paper and lookup record of each id's first copy, as they are."""
+    return {
+        paper_id: (held[0].paper, held[0].abstract_lookup)
+        for paper_id, held in copies.items()
+    }
+
+
+def share_what_was_filled(
+    copies: dict[str, list[ReviewDecision]],
+    shown: dict[str, tuple[Paper, dict | None]],
+) -> None:
+    """Give each id's other copies what a lookup filled on its first.
+
+    `copies` maps ids to decisions (see `copies_by_paper_id`), `shown`
+    each id to what its first decision held before the lookups (see
+    `before_lookups`). A first decision whose paper was replaced gives
+    the others its paper; one whose record of a lookup was replaced
+    gives them the record. What was not replaced is not given.
+    """
+    for paper_id, held in copies.items():
+        first = held[0]
+        paper_before, record_before = shown[paper_id]
+        if first.paper is not paper_before:
+            for other in held[1:]:
+                other.paper = first.paper
+        if first.abstract_lookup is not record_before:
+            for other in held[1:]:
+                other.abstract_lookup = first.abstract_lookup
+@
 
 \subsubsection{Records nobody could read}
 \label{sec:classify-needs-a-lookup}
@@ -2842,6 +2976,13 @@ When every lookup fails, nothing is sent.
 
 <<classify needs a lookup test methods>>=
 def _failing_lookup(self, monkeypatch):
+  return failing_lookup(monkeypatch)
+<<test functions>>=
+def failing_lookup(monkeypatch):
+  """Stand in for `enrich_papers`: fill "Work fillable", fail the rest.
+
+  Returns the list of titles asked about, in order.
+  """
   from dataclasses import replace
   import scholar.enrich
   from scholar.enrich import LookupOutcome
@@ -2864,7 +3005,7 @@ def _failing_lookup(self, monkeypatch):
 
   monkeypatch.setattr(scholar.enrich, "enrich_papers", lookup)
   return asked
-
+<<classify needs a lookup test methods>>=
 def test_a_failed_lookup_in_the_run_is_set_apart(self, monkeypatch):
   self._failing_lookup(monkeypatch)
   model = self._model(monkeypatch)
@@ -3126,6 +3267,9 @@ rule the walk uses ([[unread_paper_ids]]), and a paper held twice is
 looked up once in a run: a paper among the first [[count]] records was
 looked up there, or needed no lookup, so its copies further down are
 left out, and of two copies further down only the first is taken.
+The selection of the ordinary run holds one copy of each paper
+(\cref{sec:classify-copies}), and so do the [[papers]] of the second
+screen, so this guards a caller that passes copies.
 
 The lookups by title among them count against the run's limit
 ([[title_lookup_max]]): the second call may make as many as the first
@@ -3222,6 +3366,7 @@ looked up and the run is no dry run, whose session is never saved.
 (\cref{sec:llm-classify-unread} in the command-line module).
 
 <<keep the run's lookups before the model is asked>>=
+share_what_was_filled(pending_copies, shown_papers)
 if looked_up and not dry_run and after_lookups is not None:
     after_lookups(looked_up)
 @
@@ -3322,12 +3467,17 @@ A paper held twice is looked up once in a run, also when one copy is
 among the first records and the other further down.  The copies have
 no DOI and one title, so one id, and each lookup of them would be a
 search by title.  With one place, the copy among the first records is
-looked up and set apart; the step that looks further passes the other
-copy and looks up the next record nobody has looked up.  The copy
+looked up and set apart; the other copy takes no place of its own
+(\cref{sec:classify-copies}), so the step that looks further looks up
+the next record nobody has looked up, and the other copy is given the
+record of the lookup of the first.  (It was left without one before
+issue 477, when the copies were candidates of their own and the step
+passed the second by.)  The copy
 further down is not counted among the records the walk did not reach
 either, since its paper is the one named as left pending.  With two
-places and both copies further down, the first is looked up and the
-second passed.
+places and both copies further down, the paper is looked up once.  A
+copy that holds a record of its own from an earlier run is given the
+record of this run's lookup of the first copy, which is newer.
 
 <<classify looks further test methods>>=
 def _doi_less_session(self, states):
@@ -3352,9 +3502,26 @@ def test_a_copy_further_down_is_not_looked_up_again(self, monkeypatch):
     title_lookup_max=10, unread=unread, unread_further=further,
   )
   assert asked == ["Work twin", "Work other"]
-  assert copy.abstract_lookup is None
+  assert copy.abstract_lookup == twin.abstract_lookup
+  assert copy.abstract_lookup["outcome"] == "failed"
   assert unread == [get_paper_id(twin.paper)]
   assert further == [get_paper_id(other.paper)]
+
+def test_the_run_s_record_replaces_a_copy_s_own(self, monkeypatch):
+  self._failing_lookup(monkeypatch)
+  self._model(monkeypatch)
+  session = self._doi_less_session((
+    ("twin", None, None), ("read", "An invented abstract.", None),
+    ("twin", None, "failed")))
+  twin, _, copy = session.decisions
+  older = copy.abstract_lookup
+  classify_papers_with_llm(
+    session, count=1, model_id="stub-model", require_examples=False,
+    title_lookup_max=10,
+  )
+  assert twin.abstract_lookup is not None
+  assert copy.abstract_lookup == twin.abstract_lookup
+  assert copy.abstract_lookup is not older
 
 def test_two_copies_further_down_are_looked_up_once(self, monkeypatch):
   asked = self._failing_lookup(monkeypatch)
@@ -6023,6 +6190,14 @@ essay would otherwise be copied into the session file once per paper.
 An empty reason is stored as [[None]], unknown, rather than as an
 empty string that would read as \enquote{no reason given}.
 
+An answer names a paper id, and it is given to every pending decision
+under that id, the copies of one paper (\cref{sec:classify-copies}),
+each with the whole record; the decided copies are passed by.  The map
+from id to decision used before held one decision per id, the last, so
+that a pending copy before it was never decided.  Each copy gets a list
+of tags of its own, so that a change made in place to one copy's tags
+does not change the others'.
+
 <<llm review constants>>=
 MAX_REASON_CHARS = 500
 <<llm review decision application>>=
@@ -6036,14 +6211,6 @@ def truncate_reason(reasoning: str) -> str | None:
     return reasoning[: MAX_REASON_CHARS - 1].rstrip() + "\u2026"
 
 
-def _build_paper_id_lookup(
-    session: ReviewSession,
-) -> dict[str, ReviewDecision]:
-    """Build a lookup dict from paper_id to decision."""
-    from scholar.notes import get_paper_id
-    return {get_paper_id(d.paper): d for d in session.decisions}
-
-
 def apply_llm_decisions(
     session: ReviewSession,
     batch_result: LLMBatchResult,
@@ -6051,56 +6218,59 @@ def apply_llm_decisions(
     """
     Apply LLM decisions to session, marking as LLM_UNREVIEWED.
 
+    Each answer is given to every pending decision under its paper id
+    (the copies of one paper); decided ones are left as they are.
+
     Args:
         session: The review session to update
         batch_result: Results from LLM classification
 
     Returns:
-        List of ReviewDecision objects that were updated
+        List of ReviewDecision objects that were updated, in session
+        order within each answer
     """
     updated = []
-
-    # Build lookup for efficient paper_id matching
-    paper_id_lookup = _build_paper_id_lookup(session)
+    copies = copies_by_paper_id(session.decisions)
 
     logger.info(f"Applying LLM decisions for {len(batch_result.decisions)} papers")
 
     for llm_decision in batch_result.decisions:
-        if llm_decision.paper_id not in paper_id_lookup:
+        if llm_decision.paper_id not in copies:
             logger.warning(
                 f"Paper {llm_decision.paper_id} not in session, skipping"
             )
             continue
 
-        decision = paper_id_lookup[llm_decision.paper_id]
-
-        # Only update pending papers
-        if decision.status != DecisionStatus.PENDING:
+        pending = [
+            decision for decision in copies[llm_decision.paper_id]
+            if decision.status == DecisionStatus.PENDING
+        ]
+        if not pending:
             logger.debug(
                 f"Paper {llm_decision.paper_id} already decided, skipping"
             )
             continue
 
-        # Apply LLM decision
-        decision.status = (
-            DecisionStatus.KEPT if llm_decision.status == "kept"
-            else DecisionStatus.DISCARDED
-        )
-        decision.tags = llm_decision.tags
-        decision.source = ReviewSource.LLM_UNREVIEWED
-        decision.llm_confidence = llm_decision.confidence
-        decision.is_example = False  # Not an example until user reviews
-        decision.llm_model = batch_result.model_id
-        decision.llm_decided_at = batch_result.timestamp
-        decision.llm_prompt_version = batch_result.prompt_version
-        decision.llm_reason = truncate_reason(llm_decision.reasoning)
-        decision.llm_abstract_truncated = llm_decision.abstract_truncated
+        for decision in pending:
+            decision.status = (
+                DecisionStatus.KEPT if llm_decision.status == "kept"
+                else DecisionStatus.DISCARDED
+            )
+            decision.tags = list(llm_decision.tags)
+            decision.source = ReviewSource.LLM_UNREVIEWED
+            decision.llm_confidence = llm_decision.confidence
+            decision.is_example = False  # Not an example until user reviews
+            decision.llm_model = batch_result.model_id
+            decision.llm_decided_at = batch_result.timestamp
+            decision.llm_prompt_version = batch_result.prompt_version
+            decision.llm_reason = truncate_reason(llm_decision.reasoning)
+            decision.llm_abstract_truncated = llm_decision.abstract_truncated
 
         # Log info about each paper's review outcome
         status_str = "KEPT" if llm_decision.status == "kept" else "DISCARDED"
         logger.info(
             f"  {status_str} (conf={llm_decision.confidence:.2f}): "
-            f"{decision.paper.title[:50]}..."
+            f"{pending[0].paper.title[:50]}..."
         )
         logger.info(
             f"    Tags: {', '.join(llm_decision.tags)}"
@@ -6110,7 +6280,7 @@ def apply_llm_decisions(
                 f"    Reason: {llm_decision.reasoning[:80]}..."
             )
 
-        updated.append(decision)
+        updated.extend(pending)
 
     logger.info(f"Applied LLM decisions to {len(updated)} papers")
     return updated
@@ -6178,6 +6348,176 @@ class TestClassificationIsRecorded:
             assert pending.status == DecisionStatus.PENDING
             assert pending.llm_model is None
         assert [d.abstract_truncated for d in result.withheld] == [True, True]
+@
+
+Copies of one paper are classified as one paper
+(\cref{sec:classify-copies}).  Let's check it on an invented session:
+one paper found by two providers, its two pending copies first, and
+another paper after them, classified with [[count=2]] by the stand-in
+that answers each paper by its title.  The prompt shows the two papers,
+each once, and both copies are given the model's verdict with the
+whole record, so that nothing is left pending.  A copy that was decided
+before is left as it was, even when it comes after the pending one,
+which is where the old lookup by id found the copy to decide (new
+tags are allowed there, since the decided copy's tag makes a vocabulary
+the stand-in's tags are not in).  And a
+missing abstract is looked up once for the paper, and every copy has
+the filled paper and the record of the lookup by the time the session
+is saved before the model is asked.
+
+<<test functions>>=
+class TestClassifyTakesCopiesTogether:
+  """Copies of one paper id are one paper to the classifier (#477)."""
+
+  <<classify copies together test methods>>
+<<classify copies together test methods>>=
+@staticmethod
+def _copy(provider, title="Copies of one paper", abstract="Read me.",
+          doi="10.5555/copies-one", **fields):
+  return ReviewDecision(
+    paper=Paper(title=title, authors=["Ada Lovelace"], doi=doi,
+                abstract=abstract),
+    provider=provider, **fields)
+
+def _session(self, decisions):
+  return ReviewSession(query="q", providers=["openalex", "s2"],
+                       timestamp=datetime(2026, 12, 5),
+                       research_context="Does it hold?",
+                       decisions=decisions)
+
+@staticmethod
+def _model(monkeypatch):
+  model = TitleAnsweringModel({
+    "Copies of one paper": [{"decision": "discarded", "tags": ["off"],
+                             "confidence": 0.75,
+                             "reasoning": "Not about it."}],
+  })
+  model.install(monkeypatch)
+  return model
+
+def test_two_pending_copies_are_one_place(self, monkeypatch):
+  first, second = self._copy("openalex"), self._copy("s2")
+  other = self._copy("openalex", title="Another paper",
+                     doi="10.5555/copies-two")
+  session = self._session([first, second, other])
+  model = self._model(monkeypatch)
+  result = classify_papers_with_llm(
+    session, count=2, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+  )
+  assert model.shown == [["Copies of one paper", "Another paper"]]
+  updated = apply_llm_decisions(session, result)
+  assert updated == [first, second, other]
+  assert [d.status for d in session.decisions] == [
+    DecisionStatus.DISCARDED, DecisionStatus.DISCARDED,
+    DecisionStatus.KEPT]
+  record = [(d.tags, d.source, d.llm_model, d.llm_decided_at,
+             d.llm_prompt_version, d.llm_reason, d.llm_confidence)
+            for d in (first, second)]
+  assert record[0] == record[1] == (
+    ["off"], ReviewSource.LLM_UNREVIEWED, "stub-model", result.timestamp,
+    result.prompt_version, "Not about it.", 0.75)
+  assert first.tags is not second.tags
+
+def test_a_decided_copy_is_left_alone(self, monkeypatch):
+  pending = self._copy("openalex")
+  other = self._copy("openalex", title="Another paper",
+                     doi="10.5555/copies-two")
+  decided = self._copy("s2", status=DecisionStatus.KEPT, tags=["mine"])
+  session = self._session([pending, other, decided])
+  self._model(monkeypatch)
+  result = classify_papers_with_llm(
+    session, count=2, model_id="stub-model", enrich_missing=False,
+    require_examples=False, allow_new_tags=True,
+  )
+  assert apply_llm_decisions(session, result) == [pending, other]
+  assert pending.status == DecisionStatus.DISCARDED
+  assert (decided.status, decided.tags, decided.source,
+          decided.llm_model) == (DecisionStatus.KEPT, ["mine"],
+                                 ReviewSource.HUMAN, None)
+
+def test_a_paper_is_looked_up_once_for_its_copies(self, monkeypatch):
+  asked = failing_lookup(monkeypatch)
+  first = self._copy("openalex", title="Work fillable", abstract=None)
+  second = self._copy("s2", title="Work fillable", abstract=None)
+  session = self._session([first, second])
+  self._model(monkeypatch)
+  saved = []
+  classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    after_lookups=lambda looked_up: saved.append(
+      (looked_up, [d.paper.abstract for d in session.decisions],
+       [(d.abstract_lookup or {}).get("outcome")
+        for d in session.decisions])),
+  )
+  assert asked == ["Work fillable"]
+  assert saved == [(1, ["Filled by s2."] * 2, [first.abstract_lookup
+                                                ["outcome"]] * 2)]
+  assert second.paper is first.paper
+  assert second.abstract_lookup == first.abstract_lookup
+@
+
+Only what the run filled is shared.  A copy holding a newer record of
+a lookup than the copy shown keeps it when the run looks nothing up
+(the probe of the review of the first version, which gave the copy the
+older record), and a copy whose paper was not filled keeps its own
+[[Paper]], though another object than the first copy's, as copies built
+in memory may be.
+
+<<classify copies together test methods>>=
+def test_only_what_the_run_filled_is_shared(self, monkeypatch):
+  failed = {"at": "2026-01-10T10:00:00+00:00", "outcome": "failed"}
+  found = {"at": "2026-06-10T10:00:00+00:00", "outcome": "none-found"}
+  readable = self._copy("openalex", title="Another paper",
+                        doi="10.5555/copies-two")
+  older = self._copy("openalex", abstract=None,
+                     abstract_lookup=dict(failed))
+  newer = self._copy("s2", abstract=None, abstract_lookup=dict(found))
+  session = self._session([readable, older, newer])
+  self._model(monkeypatch)
+  classify_papers_with_llm(
+    session, count=1, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+  )
+  assert (older.abstract_lookup, newer.abstract_lookup) == (failed, found)
+
+def test_an_unfilled_paper_is_not_shared(self, monkeypatch):
+  first = self._copy("openalex")
+  second = self._copy("s2", title="COPIES OF ONE PAPER")
+  own_paper = second.paper
+  session = self._session([first, second])
+  self._model(monkeypatch)
+  classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+  )
+  assert second.paper is own_paper
+@
+
+A first tier ([[llm classify --top]]) is chosen from
+[[pending_papers]], which holds the first pending copy of each id, so
+the candidates hold no copies; the copies of a candidate are still
+decided, and they are given the lookup as well.
+
+<<classify copies together test methods>>=
+def test_the_copies_of_a_tier_share_the_lookup(self, monkeypatch):
+  from scholar.review import pending_papers
+
+  failing_lookup(monkeypatch)
+  first = self._copy("openalex", title="Work fillable", abstract=None,
+                     doi="10.5555/fill")
+  second = self._copy("s2", title="Work fillable", abstract=None,
+                      doi="10.5555/fill")
+  session = self._session([first, second])
+  self._model(monkeypatch)
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    candidates=pending_papers(session),
+  )
+  assert apply_llm_decisions(session, result) == [first, second]
+  assert second.paper.abstract == "Filled by s2."
+  assert second.abstract_lookup == first.abstract_lookup
+  assert second.abstract_lookup is not None
 @
 
 \subsection{Marking Decisions as Reviewed}
@@ -10796,28 +11136,24 @@ def second_screen_with_llm(
         NoPaperToSend: When no paper of the selection can be read.
         ImportError: If the llm package is not installed.
     """
-    from scholar.notes import get_paper_id
-
     selection = second_screen_candidates(session, over, sample, ids)
     <<resolve the model of the second screen>>
-    copies: dict[str, list[ReviewDecision]] = {}
-    already = 0
-    for decision in selection.decisions:
-        if not rescreen and has_second_screen_by(decision, name):
-            already += 1
-            continue
-        copies.setdefault(get_paper_id(decision.paper), []).append(decision)
+    to_screen = [
+        decision for decision in selection.decisions
+        if rescreen or not has_second_screen_by(decision, name)
+    ]
+    already = len(selection.decisions) - len(to_screen)
+    copies = copies_by_paper_id(to_screen)
     if not copies:
         raise ValueError(
             f"No decided papers left to screen with {name}"
             + (f": {already} already screened by it since their last "
                "reset (--rescreen screens them again)" if already else "")
         )
-    shown = {paper_id: held[0].paper for paper_id, held in copies.items()}
-    <<share what the lookups filled among the copies>>
+    shown = before_lookups(copies)
 
     def save_after_sharing(looked_up: int) -> None:
-        share_what_was_filled()
+        share_what_was_filled(copies, shown)
         after_lookups(looked_up)
 
     batch = classify_papers_with_llm(
@@ -10830,7 +11166,7 @@ def second_screen_with_llm(
         title_lookup_max=title_lookup_max, title_lookups=title_lookups,
         after_lookups=save_after_sharing if after_lookups else None,
     )
-    share_what_was_filled()
+    share_what_was_filled(copies, shown)
     if dry_run:
         return batch
     result = SecondScreen(batch=batch, selection=selection,
@@ -10909,20 +11245,9 @@ The record of the lookup is given to the other copies in the same way.
 This is done twice: when the classifier calls back after its lookups,
 so that what the command saves there holds the filled paper and the
 record on every copy and not only on the first (issue 417), and again when
-it returns.  A function, not a chunk pasted twice, so that the two
-cannot differ.
-
-<<share what the lookups filled among the copies>>=
-def share_what_was_filled() -> None:
-    for paper_id in copies:
-        first = copies[paper_id][0]
-        if first.paper is not shown[paper_id]:
-            for other in copies[paper_id][1:]:
-                other.paper = first.paper
-        if first.abstract_lookup is not None:
-            for other in copies[paper_id][1:]:
-                other.abstract_lookup = first.abstract_lookup
-@
+it returns.  Both calls go to [[share_what_was_filled]], the function
+the ordinary run shares its lookups with (\cref{sec:classify-copies}),
+so that the two calls, and the two runs, cannot differ.
 
 Whether a screened decision is the model's own call is read before its
 screening is recorded, from the screener its snapshot names
@@ -11457,6 +11782,35 @@ def test_each_copy_under_one_id_is_screened_and_enriched(
   assert [r["via"] for r in copy.screenings] == ["snapshot", "classify"]
   assert machine.paper.abstract == "Filled."
   assert copy.paper is machine.paper
+@
+
+What is shared is only what this run filled: a copy whose own record of
+a lookup is newer than the record of the copy shown keeps it, when the
+run looks nothing up.  (The first version of the sharing gave the
+other copies any record the first held, from any run.)
+
+<<second screen test methods>>=
+def test_a_copy_keeps_its_own_lookup_record(self, monkeypatch):
+  from dataclasses import replace
+
+  session = self._session()
+  machine = session.decisions[0]
+  machine.abstract_lookup = {"at": "2026-01-10T10:00:00+00:00",
+                             "outcome": "failed"}
+  own = {"at": "2026-06-10T10:00:00+00:00", "outcome": "none-found"}
+  copy = ReviewDecision(
+    paper=replace(machine.paper), provider="crossref",
+    status=DecisionStatus.DISCARDED, tags=["off-topic-false-hit"],
+    source=ReviewSource.LLM_UNREVIEWED, llm_model="model-a",
+    abstract_lookup=dict(own),
+  )
+  session.decisions.insert(1, copy)
+  self._fake(monkeypatch)
+  result = second_screen_with_llm(session, over="machine",
+                                  enrich_missing=False)
+  assert [d for d, _ in result.screened] == [machine, copy]
+  assert copy.abstract_lookup == own
+  assert machine.abstract_lookup["outcome"] == "failed"
 @
 
 A model the [[llm]] package does not know is an error of one line,
