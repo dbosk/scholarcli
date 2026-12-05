@@ -240,7 +240,8 @@ appears while such a search runs.
 - Pacing is the limiter's job: S2 (`LIMITS` anonymous 1/3 per second,
   our own conservative choice: S2 documents only a shared 1000 RPS
   anonymous pool; `KEYED_LIMITS` 0.9, a margin under the documented
-  1 RPS on all endpoints; `_acquire(keyed)` re-declares per request,
+  1 RPS on all endpoints (the API page, and the key's approval email,
+  which asks for a rate below it and names no daily limit); `_acquire(keyed)` re-declares per request,
   through `acquire(limits=...)`, because a rejected key, or one throttled for a kind of request
   (#441), changes the rate), OpenAlex and arXiv (a
   `PacedArxivClient` subclass overrides the package's `_parse_feed`, with
