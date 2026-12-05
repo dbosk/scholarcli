@@ -540,7 +540,9 @@ the first held). An unfilled paper is not shared (a loaded session's
 copies share one `Paper` through the registry anyway; copies built in
 memory may not). `apply_llm_decisions` gives each answer, with the
 whole record and a list of tags of its own, to EVERY pending decision
-under its id and returns them all; decided copies are passed by.
+under its id and returns them all; decided copies are passed by (a
+paper with a copy decided by hand is not even sent since #483, see
+below).
 Before: a map id -> last decision, so the first answer decided the last
 copy, the second was passed by and the first copy stayed pending; a
 pending copy followed by a decided one was never decided. `llm
@@ -556,27 +558,54 @@ cli.nw.
 
 ### Answers after a hand verdict (#483)
 
-llm_review.nw `sec:classify-decided-meanwhile`. A verdict another
-process (TUI, `sessions decide`) saved during the model call used to be
-replaced by the model's: the final save's merge keeps this process's
-change when both changed a decision (it only logs a WARNING), and
-"pending" was judged by the session in memory. `llm classify` now ends
-with `save_llm_decisions(session, batch) -> (updated, left ids)`: under
-`session_lock`, `decided_meanwhile(session)` reads the file
-(`use_registry=False`, `record_baseline=False`) and pairs it with
-`pair_with_file` (the merge's pairing); an answered paper id with a
-decision pending here whose file copy is decided is passed to
-`apply_llm_decisions(..., leave=ids)`, which skips EVERY copy of it
-(also one still pending in the file: no copies decided apart, #228);
-then `save_session` (looked up in `scholar.review` at call time, so
-tests that patch it there still work), whose merge takes the file's
-verdict for the copies left as loaded. Copies decided before the run
-are passed by as before (#477). The merge rule itself is unchanged.
-Output: right under "Classified N papers" (N excludes them) a yellow
-"N paper(s) decided meanwhile by another process: left as it is/they
-are", only when N > 0. Lock refused: answers applied unchecked, kept
-file (`refused_save`). `--second-screen` keeps its plain save: it
-changes no decision and screenings are united, so a concurrent hand
-verdict and screening both survive (tested). `rq` is unchanged (plain
-apply + save). Tests: `TestAnswersAfterAHandVerdict` (llm_review.nw),
-`TestClassifyDecidedMeanwhile` (cli.nw).
+llm_review.nw `sec:classify-decided-meanwhile` and `sec:classify-held-back`;
+review.nw `sec:recover-hand-verdicts`. A verdict another process (TUI,
+`sessions decide`) saved during the model call used to be replaced by
+the model's: the final save's merge keeps this process's change when
+both changed a decision (it only logs a WARNING), and "pending" was
+judged by the session in memory.
+
+- **Held back before the model**: a paper with a pending copy and a
+  copy `decided_by_hand` (review.nw: decided and source in
+  `REVIEWED_BY_A_HUMAN`) is not selected (`held_back_by_hand(session,
+  candidates)`, used by the selection and by `llm classify`, which
+  prints once, before the model: "N paper(s) has/have a copy decided by
+  hand and another pending: left for you (`scholar sessions decide S
+  --paper-id ID --all-copies --keep`, or `--discard --tag TAG`):" and
+  the ids). Such ids are not counted in "Left of the list/tier/sample"
+  (run again would never take them). A copy decided by an LLM or agent
+  (unreviewed) holds nothing back: the pending copies get the answer
+  (#477).
+- **Applied under the lock**: `save_llm_decisions(session, batch) ->
+  (updated, left ids)` holds `session_lock` (re-entrant), notes the ids
+  (`id()`) of the decisions decided now, calls `save_session` (catch-up:
+  merges what others saved, incl. folds/renames via `apply_tombstones`,
+  and writes, so the baseline is the file), then
+  `decided_meanwhile(session, batch, decided_before)`: each answer's id
+  followed with `current_paper_id`; left when a copy there is
+  `decided_by_hand` or decided and not in `decided_before`. Then
+  `apply_llm_decisions(..., leave=ids)` (skips EVERY copy of a left id;
+  follows other ids with `current_paper_id`, so a paper renamed/folded
+  meanwhile gets the answer under its new id, never the old) and
+  `save_session` again. Cost: one more save per run. `save_session` is
+  looked up in `scholar.review` at call time (tests patch it there).
+  The merge rule itself is unchanged.
+- **Output**: under "Classified N papers" (N excludes them) a yellow
+  "N paper(s) decided meanwhile by another process: left as it is/they
+  are", only when N > 0.
+- **Lock refused**: answers applied unchecked, kept file
+  (`refused_save`). `recover_unsaved_session` takes the lock and calls
+  `yield_to_hand_verdicts(session)` before `save_session`: a kept
+  decision changed since its baseline to a machine verdict takes the
+  file copy's verdict (`take_verdict_of`, also used by the merge) when
+  that copy changed since the baseline to a `decided_by_hand` verdict;
+  one WARNING per paper. Not followed there: a paper renamed/folded
+  and decided by hand after the kept load (old id keeps the machine
+  verdict beside it).
+- `--second-screen` keeps its plain save: it changes no decision and
+  screenings are united, so a concurrent hand verdict and screening
+  both survive (tested). `rq` is unchanged (plain apply + save).
+
+Tests: `TestAnswersAfterAHandVerdict`, `TestClassifyTakesCopiesTogether`
+(held back) in llm_review.nw; `TestClassifyDecidedMeanwhile` in cli.nw;
+`TestYieldToHandVerdicts` in review.nw.

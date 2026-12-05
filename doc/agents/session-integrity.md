@@ -164,10 +164,14 @@ context (#107). `review.save_session` now:
   `keep_copy_before_run` take `session_lock` too (hint
   `NOTHING_CHANGED_HINT`; refused: `lock_refusal`, `SessionNotSaved`
   with no kept file, "run the command again"). `llm classify`'s
-  `save_llm_decisions` (#483) holds `session_lock` around its check,
-  apply and `save_session` (the lock is re-entrant in a process:
-  `file_lock` keeps one `FileLock` per path; refused: answers applied
-  unchecked, `refused_save`'s kept file). `scholar enrich` stops
+  `save_llm_decisions` (#483) holds `session_lock` around a catch-up
+  `save_session`, its check, apply and a second `save_session` (the
+  lock is re-entrant in a process: `file_lock` keeps one `FileLock` per
+  path; refused: answers applied unchecked, `refused_save`'s kept file).
+  `recover_unsaved_session` takes the lock too and first calls
+  `yield_to_hand_verdicts`: a kept machine verdict (changed since the
+  baseline) yields to a file copy changed since the baseline to a
+  verdict `decided_by_hand` (see llm-screening.md, #483). `scholar enrich` stops
   at a refused chunk save ("Stopped: saved K of N ...", exit 1 or 130;
   earlier chunks saved, the chunk in the kept file); the TUI's exit
   save raises through `run_review`/`sessions resume` to `main`; a
