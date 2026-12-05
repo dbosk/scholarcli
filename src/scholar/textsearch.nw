@@ -1,0 +1,2007 @@
+\chapter{Searching a session's own texts}
+\label{textsearch-module}
+
+A review often has to know whether a record names something: a model, a
+method, a data set.  The searches answered from titles and abstracts;
+the full text, where most names are, was read by a model or an agent.
+The user asked for a local search instead
+(\url{https://github.com/dbosk/scholarcli/issues/446}): \enquote{There is
+no point of having the model read the full text if we can verify with a
+search that what we're looking for isn't there.}  So the main use is
+exclusion: a record whose full text has none of a group's words is set
+aside with that as its reason, and only the matches and the records whose
+text cannot be trusted go on to a reader.
+
+That puts the weight on a trustworthy \enquote{absent}.  Every record
+therefore comes out as one of three verdicts, not two:
+\begin{description}
+\item[matched] every group of the query was found in a searched field;
+\item[absent] a group was found in none of them, and the texts searched
+  can be trusted to contain it if the work did;
+\item[unknown] no group was missing from a trusted text, but a text was
+  missing or cannot be trusted: no cached PDF, an empty extraction (a
+  scan), a text too short for its pages, or a PDF of another work.
+\end{description}
+Unknown never counts as absent.  The command that uses this module is
+[[scholar sessions grep]] (in the CLI module), named for the tool it
+imitates: the user called it \enquote{basically the ripgrep of
+scholarcli}, so its options are ripgrep's where they fit ([[-l]],
+[[-L]], [[-c]], [[-C]], [[-m]], [[--json]]), and its one departure is
+the third verdict, which ripgrep, searching files that are always
+there, has no need of.
+
+The chapter goes from the query to the verdict.
+\begin{description}
+\item[The query] (\cref{sec:textsearch-query}) is read with the query
+  reader of searches, so a search's group can be reused verbatim; a
+  backslash makes a character literal.
+\item[Normalisation] (\cref{sec:textsearch-normalise}) evens out case,
+  Unicode forms, ligatures and the hyphens of PDF text on both sides,
+  and keeps the way back to the original text.
+\item[Tokens] (\cref{sec:textsearch-tokens}) split the text into words,
+  symbols and the gaps between them; the gaps decide where a word ends.
+\item[Matching a term] (\cref{sec:textsearch-match}) finds a term's
+  tokens in the text's, with the word boundaries the issue asked for.
+\item[A usable full text] (\cref{sec:textsearch-fulltext}) is one that
+  may say \enquote{absent}: cached, not empty, long enough, and of the
+  record's own work.
+\item[The verdict] (\cref{sec:textsearch-verdict}) combines groups and
+  fields into the three verdicts.
+\item[Passages] (\cref{sec:textsearch-passages}) give every match a
+  sentence of context on each side, its place (title, abstract, body or
+  references) and its page, so that an agent can decide from them.
+\end{description}
+The chapter ends with the holes the search cannot close
+(\cref{sec:textsearch-holes}).
+
+Nothing here makes a request or writes to a session.  Only the
+[[extract]] option of [[cached_full_text]] writes, and only the text
+file of a cached PDF, through the PDF module's own function.
+
+<<[[textsearch.py]]>>=
+"""
+Local search of a session's records: title, abstract and cached full text.
+
+Reads a query in the group syntax of searches, normalises texts and
+terms alike, and gives each record a verdict: matched, absent (only
+where the searched texts can be trusted) or unknown, with passages of
+context around the matches. Makes no request and changes no session.
+"""
+<<textsearch imports>>
+<<textsearch query>>
+<<textsearch normalisation>>
+<<textsearch tokens>>
+<<textsearch matching>>
+<<textsearch full text>>
+<<textsearch passages>>
+<<textsearch verdict>>
+@
+
+The tests read the module whole.
+
+<<test [[textsearch.py]]>>=
+"""Tests for the local text search."""
+import os
+from pathlib import Path
+
+import pytest
+
+from scholar.textsearch import *
+from scholar.scholar import Paper
+
+<<test functions>>
+@
+
+<<textsearch imports>>=
+import bisect
+import hashlib
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
+@
+
+
+\section{The query}
+\label{sec:textsearch-query}
+
+The issue asked for the group syntax of searches, so that a search's
+group of names can be reused as it stands: OR within a group, AND
+across groups, quoted phrases, and [[*]] at the end of a word for any
+ending.  The query module already reads that syntax
+([[read_query]], \cref{sec:query-reader,sec:query-groups} in the query
+module);
+reading it again here would let the two readings drift apart.  So the
+query is read by [[read_query]], its top-level groups are the groups
+counted here, and each group's own text is parsed into a small
+expression of terms joined by AND and OR.
+
+\subsection{What is refused}
+
+A query that [[read_query]] cannot read is refused with its reason.
+Four readable things are refused too, because a local search could only
+guess at them:
+\begin{description}
+\item[NOT] A record \enquote{absent} here is one whose trusted text has
+  none of a group's words; that is the verdict the exclusion of part B
+  will rest on (\url{https://github.com/dbosk/scholarcli/issues/446}).
+  With NOT, a record could fail the query because it \emph{has} a word,
+  and \enquote{absent} would stop meaning absent.  The records without
+  a group are what [[-L]] lists, which is what NOT was for.
+\item[Field codes] such as [[TI=]] or [[title:]], and Scopus's
+  comparisons: the fields searched are chosen with [[--in]], for the
+  whole query.  A colon meant literally is written [[\:]].
+\item[Proximity operators] ([[NEAR/5]], [[W/3]]): nothing here counts
+  the words between two terms.
+\item[A question mark] not escaped: OpenAlex reads [[?]] as a wildcard
+  for one character, others as punctuation, so it is refused with the
+  hint to write [[\?]] for the character itself.
+\end{description}
+Each refusal names the thing refused and what to write instead.
+
+<<textsearch query>>=
+class GrepQueryError(ValueError):
+    """A query `sessions grep` cannot read; the message says why."""
+
+
+def refuse_query_token(token) -> None:
+    """Raise `GrepQueryError` for a token a local search cannot honour."""
+    written = token.text.strip()
+    if token.kind in ("field", "comparison"):
+        raise GrepQueryError(
+            f"{written} is a field code; sessions grep chooses the fields "
+            "with --in (write \\: for a literal colon)"
+        )
+    if token.kind == "proximity":
+        raise GrepQueryError(
+            f"the proximity operator {written} is not read by sessions grep"
+        )
+    if token.kind == "operator" and token.value in ("NOT", "ANDNOT"):
+        raise GrepQueryError(
+            f"{written} is not read by sessions grep: the records without "
+            "a group are what -L lists"
+        )
+@
+
+\subsection{Literal characters and wildcards}
+
+The user must be able to find [[A*]] (the algorithm), [[C++]] and
+[[why?]].  The providers cannot: OpenAlex drops the [[*]] or refuses
+[["A*"]] (\url{https://github.com/dbosk/scholarcli/issues/457}).  A
+local search can, given a way to say which [[*]] is meant literally.  A
+backslash does it: [[A\*]] is the letter and the star, [[why\?]] the
+word and the question mark, and [[\+]] or [[\:]] are a plus or a colon.
+A character with no meaning in the syntax, as the pluses of [[C++]],
+needs no escape.  This is the local half of the escape planned for
+searches in \#457, where the providers will get what they can search
+and scholar will filter their answers with this engine; both halves read
+the backslash alike.
+
+\paragraph{A quoted star is still a wildcard.}  Making [["A*"]] literal
+would have been another way.  It was rejected because a quoted [[*]] is
+a wildcard to some providers (Scopus and Web of Science truncate inside
+phrases), so the same query text would mean one thing at the providers
+and another here, and \#457 needs the two to agree.  One rule, the
+backslash, is also easier to remember than a rule that depends on the
+quotes around a word.
+
+\paragraph{A wildcard ends a word.}  An unescaped [[*]] must follow a
+letter or a digit and end the word: [[privac*]] finds [[privacy]] and
+[[privacy-preserving]], [[gpt-4*]] finds [[GPT-4o]].  A [[*]] inside a
+word ([[pri*cy]]) or after a symbol is refused rather than read some
+way the user did not mean.  A wildcard on fewer than three characters
+([[A*]]) is legal, since it is the syntax of searches, but the command
+warns about it ([[GrepQuery.short_wildcards]]), as it almost always is
+the algorithm meant literally.
+
+[[term_of]] reads one word or one phrase's content: it takes the
+escapes out, notes where each unescaped star stood, and normalises and
+tokenises what is left exactly as the texts will be
+(\cref{sec:textsearch-normalise,sec:textsearch-tokens}).  A star's
+place is then mapped to the token that ends there, which becomes a
+prefix.
+
+<<textsearch query>>=
+@dataclass(frozen=True)
+class TermToken:
+    """One token of a term: its normalised text, whether it is a word,
+    and whether it is a prefix (a word followed by `*` in the query)."""
+
+    text: str
+    word: bool
+    prefix: bool = False
+
+
+def term_of(written: str) -> "Term":
+    """The term `written` (a word, or a phrase without its quotes).
+
+    A backslash makes the next character literal; an unescaped `*`
+    ending a word makes it a prefix. Raises `GrepQueryError`.
+    """
+    literal, stars = term_characters(written)
+    source = "".join(literal)
+    normal = normalise(source)
+    tokens = text_tokens(normal.text)
+    prefixes = set()
+    for place in stars:
+        prefixes.add(star_token(written, source, normal, tokens, place))
+    term_tokens = tuple(
+        TermToken(tokens.texts[i], tokens.words[i], i in prefixes)
+        for i in range(len(tokens.texts))
+    )
+    if not term_tokens:
+        raise GrepQueryError(
+            f"{written!r} has no letter, digit or symbol to find"
+        )
+    return Term(written, term_tokens)
+
+
+def term_characters(written: str) -> tuple[list[str], list[int]]:
+    """The literal characters of `written` and where its stars stood."""
+    literal, stars = [], []
+    index = 0
+    while index < len(written):
+        char = written[index]
+        if char == "\\":
+            if index + 1 == len(written):
+                raise GrepQueryError(
+                    f"the backslash at the end of {written!r} escapes "
+                    "nothing"
+                )
+            literal.append(written[index + 1])
+            index += 2
+            continue
+        if char == "?":
+            raise GrepQueryError(
+                f"{written!r}: a ? is a wildcard to some providers and is "
+                "not read by sessions grep; write \\? for the question "
+                "mark itself"
+            )
+        if char == "*":
+            stars.append(len(literal))
+        else:
+            literal.append(char)
+        index += 1
+    return literal, stars
+
+
+def star_token(written, source, normal, tokens, place) -> int:
+    """The index of the word token that the star at `place` ends."""
+    following = source[place : place + 1]
+    if following and following.isalnum():
+        raise GrepQueryError(
+            f"{written!r}: a * inside a word is not read by sessions grep; "
+            "it may only end a word (or write \\* for the star itself)"
+        )
+    for index in range(len(tokens.texts)):
+        end = normal.original_span(tokens.starts[index], tokens.ends[index])
+        if end[1] == place and tokens.words[index]:
+            return index
+    raise GrepQueryError(
+        f"{written!r}: a * must follow a letter or digit to end a word "
+        "(write \\* for the star itself)"
+    )
+@
+
+A term knows two more things the matching needs.  Its [[needles]] are
+strings that any text containing the term must contain once everything
+but letters and digits is taken out (\cref{sec:textsearch-prefilter}
+says why that is true and what it saves); its [[symbols]] are the
+characters other than letters and digits that it must contain.  Its
+[[normalised]] form, the tokens as matched, is what [[--json]] records
+so that part B can show what was searched.
+
+<<textsearch query>>=
+@dataclass(frozen=True)
+class Term:
+    """A word or phrase of the query, as tokens to find in a text."""
+
+    written: str
+    tokens: tuple[TermToken, ...]
+
+    @property
+    def normalised(self) -> str:
+        """The tokens as matched, a `*` after a prefix, `\\` before a
+        literal star or question mark."""
+        parts = []
+        for token in self.tokens:
+            text = token.text
+            if not token.word and text in "*?\\":
+                text = "\\" + text
+            parts.append(text + ("*" if token.prefix else ""))
+        return " ".join(parts)
+
+    @property
+    def needles(self) -> tuple[str, ...]:
+        """Letters and digits a text with the term must contain in a row."""
+        needles, current = [], ""
+        for token in self.tokens:
+            if token.word:
+                current += token.text
+                if token.prefix:
+                    needles.append(current)
+                    current = ""
+        if current:
+            needles.append(current)
+        return tuple(needles)
+
+    @property
+    def symbols(self) -> frozenset[str]:
+        """The characters other than letters and digits in the term."""
+        return frozenset(t.text for t in self.tokens if not t.word)
+@
+
+\subsection{Groups}
+
+A group's expression is built from the parser's tree of its own text:
+an AND or OR level becomes an [[and]] or [[or]] node, words written
+side by side are AND-ed (as the query reader reads them: implicit AND
+is what the providers document), and a word or phrase becomes a term.
+A phrase keeps its words in order; side-by-side words need only all be
+in the same field.  So [[Opus 4.8]] unquoted asks for both words, and
+[["Opus 4.8"]] or [[Opus-4.8]] for the name: the hyphen keeps it one
+word to the query reader, and to the matching a hyphen and a space are
+the same (\cref{sec:textsearch-tokens}).
+
+<<textsearch query>>=
+@dataclass(frozen=True)
+class GrepGroup:
+    """One top-level group of the query: its text and its expression.
+
+    An expression is `("term", Term)` or `("and" | "or", parts)`.
+    """
+
+    number: int
+    text: str
+    expression: tuple
+
+    @property
+    def terms(self) -> list[Term]:
+        """The group's terms, in the order written."""
+        return list(expression_terms(self.expression))
+
+
+def expression_terms(expression):
+    """The terms of an expression, depth first."""
+    kind, content = expression
+    if kind == "term":
+        yield content
+    else:
+        for part in content:
+            yield from expression_terms(part)
+
+
+def expression_true(expression, found) -> bool:
+    """Whether `expression` holds, given `found(term)` for each term."""
+    kind, content = expression
+    if kind == "term":
+        return found(content)
+    parts = (expression_true(part, found) for part in content)
+    return all(parts) if kind == "and" else any(parts)
+
+
+def group_expression(text: str) -> tuple:
+    """The expression of a group, from the parser's tree of its text."""
+    from scholar.query import QueryParser, query_tokens
+
+    return level_expression(text, QueryParser(query_tokens(text), text).level())
+
+
+def level_expression(text: str, level) -> tuple:
+    """The expression of one level: its operands AND-ed or OR-ed."""
+    operands = [operand_expression(text, o) for o in level.operands]
+    if len(operands) == 1:
+        return operands[0]
+    kind = "or" if level.operators[0].value == "OR" else "and"
+    return (kind, tuple(operands))
+
+
+def operand_expression(text: str, operand) -> tuple:
+    """Items written side by side are AND-ed, as the query reader reads."""
+    items = [item_expression(text, item) for item in operand.items]
+    return items[0] if len(items) == 1 else ("and", tuple(items))
+
+
+def item_expression(text: str, item) -> tuple:
+    """A word, a phrase (without its quotes) or a parenthesised level."""
+    if item.kind == "parens":
+        return level_expression(text, item.inner)
+    if item.kind == "phrase":
+        return ("term", term_of(text[item.start + 1 : item.end - 1]))
+    return ("term", term_of(text[item.start : item.end]))
+@
+
+\subsection{The query as a whole}
+
+[[grep_query]] is the entry point: it reads the query, refuses what it
+must, and builds one [[GrepGroup]] per top-level group of
+[[read_query]], so that the groups counted here are the groups that
+[[scholar lint]] numbers.
+
+<<textsearch query>>=
+@dataclass(frozen=True)
+class GrepQuery:
+    """A query read for `sessions grep`: its text and its groups."""
+
+    text: str
+    groups: tuple[GrepGroup, ...]
+
+    def short_wildcards(self) -> list[Term]:
+        """Terms that are one wildcard on fewer than three characters."""
+        return [
+            term
+            for group in self.groups
+            for term in group.terms
+            if len(term.tokens) == 1
+            and term.tokens[0].prefix
+            and len(term.tokens[0].text) < SHORT_WILDCARD
+        ]
+
+    def as_dict(self) -> dict:
+        """The query and its normalised groups, as JSON-ready data."""
+        return {
+            "query": self.text,
+            "groups": [
+                {
+                    "number": group.number,
+                    "text": group.text,
+                    "terms": [term.normalised for term in group.terms],
+                }
+                for group in self.groups
+            ],
+        }
+
+
+def grep_query(text: str) -> GrepQuery:
+    """Read `text` for a local search; raises `GrepQueryError`."""
+    from scholar.query import read_query
+
+    structure = read_query(text)
+    if not structure.readable:
+        raise GrepQueryError(f"the query is unreadable: {structure.reason}")
+    for token in structure.tokens:
+        refuse_query_token(token)
+    return GrepQuery(
+        text,
+        tuple(
+            GrepGroup(group.number, group.text, group_expression(group.text))
+            for group in structure.groups
+        ),
+    )
+<<textsearch query>>=
+SHORT_WILDCARD = 3
+@
+
+Let's check the reading on invented queries: the groups and their
+terms, a phrase, a prefix, the escapes, and each refusal.
+
+<<test functions>>=
+class TestGrepQuery:
+  """Queries are read with the query reader; escapes make characters
+  literal; what a local search cannot honour is refused."""
+
+  <<grep query test methods>>
+<<grep query test methods>>=
+def test_groups_and_terms(self):
+  query = grep_query('("Opus 4.8" OR opus-4-8 OR o1) AND privac*')
+  assert [g.text for g in query.groups] == [
+    '("Opus 4.8" OR opus-4-8 OR o1)', "privac*"]
+  assert [t.normalised for t in query.groups[0].terms] == [
+    "opus 4 8", "opus 4 8", "o 1"]
+  assert query.groups[0].expression[0] == "or"
+  assert query.as_dict()["groups"][1]["terms"] == ["privac*"]
+
+def test_side_by_side_words_are_and(self):
+  [group] = grep_query("large language").groups
+  assert group.expression[0] == "and"
+
+def test_escapes_are_literal(self):
+  [group] = grep_query("A\\* OR why\\? OR C++").groups
+  assert [t.normalised for t in group.terms] == [
+    "a \\*", "why \\?", "c + +"]
+  assert not any(t.prefix for term in group.terms for t in term.tokens)
+
+def test_a_quoted_star_is_still_a_wildcard(self):
+  [group] = grep_query('"privac* law"').groups
+  assert group.terms[0].normalised == "privac* law"
+
+def test_short_wildcards(self):
+  assert [t.written for t in grep_query("A* OR privac*").short_wildcards()
+          ] == ["A*"]
+
+@pytest.mark.parametrize("text, words", [
+  ("privacy NOT phishing", "NOT"),
+  ("TI=(privacy)", "field code"),
+  ("title:privacy", "field code"),
+  ("privacy NEAR/3 phishing", "proximity"),
+  ("why?", "write \\? for the question mark"),
+  ("pri*cy", "inside a word"),
+  ("C+*", "must follow a letter or digit"),
+  ("(privacy", "unreadable"),
+  ('""', "no letter, digit or symbol"),
+])
+def test_refusals(self, text, words):
+  with pytest.raises(GrepQueryError, match=re.escape(words)):
+    grep_query(text)
+@
+
+The test file needs [[re]] for that last test.
+
+<<test functions>>=
+import re
+@
+
+
+\section{Normalisation}
+\label{sec:textsearch-normalise}
+
+The same name is written in many ways, and PDF text adds more.  The kept
+studies of the tier-miss case (\#440) wrote \enquote{Opus 4.8},
+\enquote{Opus-4.8}, \enquote{opus-4-8} and \enquote{claude-opus-4-8};
+their cached texts held \enquote{re}, U+FFFE, \enquote{leased}, where
+PDFium had joined a word hyphenated at a line end.  A text and a term
+are therefore normalised alike before they are compared:
+\begin{description}
+\item[Unicode] NFKC, which also undoes ligatures (U+FB01 becomes
+  \enquote{fi}) and full-width forms, then case folding.
+\item[Soft hyphens] (U+00AD) and zero-width characters are deleted,
+  with the white space after a soft hyphen, so that a word broken at
+  one is whole again.
+\item[Hyphens and line breaks] are left for the tokens: a hyphen
+  between two words is a gap like a space, and a hyphen at a line end
+  (or PDFium's U+FFFE) is read both ways, as a gap and as a join
+  (\cref{sec:textsearch-tokens}).
+\end{description}
+Accents are kept: NFKC does not remove them, and a name with an accent
+is another name often enough.
+
+The context passages must show the original text, not the normalised
+one, so normalisation keeps a map: [[offsets[i]]] is the place in the
+original of the character the [[i]]th normalised character came from.
+NFKC and case folding work per character here, a base character with
+its combining marks taken together, so the map is exact; doing them on
+the whole text at once would have been simpler and would lose the map.
+
+Most of a text is ASCII, where NFKC changes nothing and case folding is
+[[lower]]; only the runs with other characters go through the loop
+over characters, which keeps a text of a hundred pages fast.  A run
+takes the ASCII character before it too, so that a combining mark
+written after an ASCII letter (\enquote{e} then U+0301) is normalised
+with its letter.
+
+<<textsearch normalisation>>=
+@dataclass
+class NormalText:
+    """A text normalised for matching, with the map back to the original.
+
+    `offsets[i]` is the index in `original` of the character that
+    `text[i]` came from; `offsets[len(text)]` is `len(original)`.
+    """
+
+    original: str
+    text: str
+    offsets: list[int]
+
+    def original_span(self, start: int, end: int) -> tuple[int, int]:
+        """The span of the original that `text[start:end]` came from."""
+        if end <= start:
+            return self.offsets[start], self.offsets[start]
+        after = end
+        while after < len(self.text) and (
+            self.offsets[after] == self.offsets[end - 1]
+        ):
+            after += 1
+        return self.offsets[start], self.offsets[after]
+
+
+def normalise(original: str) -> NormalText:
+    """`original` in NFKC, case-folded, soft hyphens and zero widths gone."""
+    pieces, offsets = [], []
+    position = 0
+    for run in SPECIAL_RUN.finditer(original):
+        if run.start() > position:
+            pieces.append(original[position : run.start()].lower())
+            offsets.extend(range(position, run.start()))
+        for start, cluster in character_clusters(original, run.start(), run.end()):
+            out = unicodedata.normalize("NFKC", cluster).casefold()
+            pieces.append(out)
+            offsets.extend([start] * len(out))
+        position = run.end()
+    pieces.append(original[position:].lower())
+    offsets.extend(range(position, len(original) + 1))
+    return delete_joiners(NormalText(original, "".join(pieces), offsets))
+
+
+def character_clusters(text: str, start: int, end: int):
+    """`(index, cluster)`: each base character with its combining marks."""
+    index = start
+    while index < end:
+        after = index + 1
+        while after < end and unicodedata.combining(text[after]):
+            after += 1
+        yield index, text[index:after]
+        index = after
+
+
+def delete_joiners(normal: NormalText) -> NormalText:
+    """`normal` without soft hyphens (and the space after) and zero widths."""
+    if not JOINERS.search(normal.text):
+        return normal
+    kept, offsets, position = [], [], 0
+    for joiner in JOINERS.finditer(normal.text):
+        kept.append(normal.text[position : joiner.start()])
+        offsets.extend(normal.offsets[position : joiner.start()])
+        position = joiner.end()
+    kept.append(normal.text[position:])
+    offsets.extend(normal.offsets[position:])
+    return NormalText(normal.original, "".join(kept), offsets)
+<<textsearch normalisation>>=
+SPECIAL_RUN = re.compile(r"[\x00-\x7f]?[^\x00-\x7f]+")
+JOINERS = re.compile(r"\u00ad\s*|[\u200b-\u200d\u2060\ufeff]")
+@
+
+Let's check each case on text shaped like extracted PDF text, and that a
+span of the normalised text maps back to the original characters.
+
+<<test functions>>=
+class TestNormalise:
+  """Case, NFKC, ligatures, soft hyphens and the map back."""
+
+  <<normalise test methods>>
+<<normalise test methods>>=
+def test_case_nfkc_and_ligatures(self):
+  normal = normalise("E\ufb03cient GPT\uff0d4 \u2160")
+  assert normal.text == "efficient gpt-4 i"
+
+def test_combining_marks_join_their_letter(self):
+  assert normalise("Cafe\u0301").text == "caf\u00e9"
+
+def test_soft_hyphens_and_zero_widths_are_deleted(self):
+  normal = normalise("re\u00ad\nleased co\u200bde")
+  assert normal.text == "released code"
+
+def test_the_map_leads_back_to_the_original(self):
+  original = "The \ufb01rst re\u00ad\nleased model"
+  normal = normalise(original)
+  start = normal.text.index("first")
+  span = normal.original_span(start, start + len("first"))
+  assert original[span[0]:span[1]] == "\ufb01rst"
+  start = normal.text.index("released")
+  span = normal.original_span(start, start + len("released"))
+  assert original[span[0]:span[1]] == "re\u00ad\nleased"
+
+def test_a_span_ending_inside_a_ligature_keeps_it(self):
+  original = "e\ufb03cient"
+  normal = normalise(original)
+  assert normal.original_span(0, 3) == (0, 2)
+@
+
+
+\section{Tokens and word boundaries}
+\label{sec:textsearch-tokens}
+
+A normalised text is split into three kinds of pieces:
+\begin{description}
+\item[words] runs of letters and digits, split further where letters
+  meet digits, so that [[gpt4o]] is [[gpt]], [[4]], [[o]];
+\item[gaps] runs of white space, hyphens and dashes, full stops,
+  underscores and slashes, and PDFium's U+FFFE: the characters that may
+  stand between the parts of one name;
+\item[symbols] every other character, one token each: [[+]], [[*]],
+  [[?]], brackets, commas.
+\end{description}
+A term is split the same way, so \enquote{Opus 4.8}, \enquote{Opus-4.8}
+and \enquote{opus-4-8} are all [[opus]], [[4]], [[8]], and a term
+matches where its tokens follow each other in the text with any gap, or
+none, between them.  Splitting letters from digits is what makes
+[[opus4.8]] and [[GPT 4o]] match too.  A comma or a bracket is a symbol,
+not a gap, so it breaks a name ([[Opus (4.8)]] is not [[Opus 4.8]]),
+and a symbol in a term ([[C++]], [[A\*]]) must be in the text.
+
+Each token records the gap before it, of four kinds, because the gaps
+decide where a word ends:
+\begin{description}
+\item[ [[GLUE]] ] no gap: the token continues the word before it
+  ([[4]] after [[gpt]] in [[gpt4o]]);
+\item[ [[JOIN]] ] only full stops, hyphens, dashes or underscores, no
+  space: the gap inside [[4.8]] or [[opus-4-8]];
+\item[ [[BREAK]] ] a hyphen at a line end or U+FFFE: a word hyphenated
+  by the layout, or a hyphen that happened to fall at a line end;
+\item[ [[OPEN]] ] anything else: a space, a line end, a slash.
+\end{description}
+A hyphen at a line end cannot be told apart: \enquote{re-} then
+\enquote{leased} is one word, \enquote{state-of-the-} then
+\enquote{art} is four.  So a [[BREAK]] is read both ways: as a gap
+between two tokens, and as a join that the matching may spell one term
+token across (\cref{sec:textsearch-match}).
+
+<<textsearch tokens>>=
+GLUE, JOIN, BREAK, OPEN = "glue", "join", "break", "open"
+
+
+@dataclass
+class Tokens:
+    """The tokens of a normalised text, as parallel lists.
+
+    `gaps[i]` is the kind of gap before token `i`; `starts` and `ends`
+    are spans in the normalised text.
+    """
+
+    texts: list[str] = field(default_factory=list)
+    words: list[bool] = field(default_factory=list)
+    starts: list[int] = field(default_factory=list)
+    ends: list[int] = field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
+
+    def add(self, text: str, word: bool, start: int, gap: str) -> None:
+        self.texts.append(text)
+        self.words.append(word)
+        self.starts.append(start)
+        self.ends.append(start + len(text))
+        self.gaps.append(gap)
+
+
+def text_tokens(text: str) -> Tokens:
+    """The words, symbols and gaps of a normalised `text`."""
+    tokens = Tokens()
+    gap = OPEN
+    for piece in TEXT_TOKEN.finditer(text):
+        kind = piece.lastgroup
+        if kind == "gap":
+            gap = gap_kind(piece.group())
+            continue
+        if kind == "word":
+            for part in WORD_PART.finditer(piece.group()):
+                tokens.add(part.group(), True, piece.start() + part.start(), gap)
+                gap = GLUE
+        else:
+            tokens.add(piece.group(), False, piece.start(), gap)
+        gap = GLUE
+    return tokens
+
+
+def gap_kind(gap: str) -> str:
+    """The kind of a gap between two tokens."""
+    if "\ufffe" in gap or LINE_END_HYPHEN.match(gap):
+        return BREAK
+    if JOIN_GAP.fullmatch(gap):
+        return JOIN
+    return OPEN
+<<textsearch tokens>>=
+DASHES = "\\-\u2010-\u2015\u2212"
+TEXT_TOKEN = re.compile(
+    rf"(?P<word>[^\W_]+)|(?P<gap>[\s{DASHES}._/\ufffe]+)|(?P<symbol>.)",
+    re.DOTALL,
+)
+WORD_PART = re.compile(r"\d+|\D+")
+LINE_END_HYPHEN = re.compile(rf"[{DASHES}][^\S\n]*\n")
+JOIN_GAP = re.compile(rf"[{DASHES}._]+")
+@
+
+The word boundaries the issue asked for follow from the gaps.
+\begin{description}
+\item[A word matches whole.]  A match may not begin after a [[GLUE]]
+  word token or end before one: [[o1]] is not found in [[co1d]] or in
+  [[o10]] (the digits [[10]] are one token), and [[gpt-4]] is not found
+  in [[gpt-4o]], where [[o]] is glued to the [[4]].
+\item[A number matches whole.]  A match that ends in a digit may not be
+  followed by a [[JOIN]] and more digits, nor begin after digits and a
+  [[JOIN]]: [[Opus 5]] is not found in [[Opus 5.5]], [[Opus 4]] not in
+  [[opus-4-8]], [[4.8]] not in [[3.4.8]].  A space ends the number, so
+  \enquote{Opus 5. Then} matches.
+\item[A wildcard lifts both rules at its end.]  [[Opus 5*]] finds
+  [[Opus 5.5]], and [[gpt*]] the whole of [[gpt4o]], as the issue
+  asked (\enquote{unless asked}).
+\end{description}
+A letter after a hyphen does not end a number: [[gpt-4]] is found in
+[[gpt-4-turbo]], a version of the same model.  That is a choice; a
+query that must tell them apart can name [[gpt-4-turbo]] in a group of
+its own.
+
+Let's check the tokens of a few names, and the four gaps.
+
+<<test functions>>=
+class TestTextTokens:
+  """Words split at letters and digits; symbols one by one; four gaps."""
+
+  <<text tokens test methods>>
+<<text tokens test methods>>=
+def test_words_symbols_and_gaps(self):
+  tokens = text_tokens(normalise("GPT4o, C++ and opus-4.8 re-\nleased").text)
+  assert tokens.texts == [
+    "gpt", "4", "o", ",", "c", "+", "+", "and", "opus", "4", "8",
+    "re", "leased"]
+  assert tokens.gaps == [
+    OPEN, GLUE, GLUE, GLUE, OPEN, GLUE, GLUE, OPEN, OPEN, JOIN, JOIN,
+    OPEN, BREAK]
+
+def test_pdfium_line_end_marker_is_a_break(self):
+  tokens = text_tokens(normalise("re\ufffeleased cor\ufffe\npus").text)
+  assert tokens.texts == ["re", "leased", "cor", "pus"]
+  assert tokens.gaps[1] == BREAK and tokens.gaps[3] == BREAK
+@
+
+
+\section{Matching a term}
+\label{sec:textsearch-match}
+
+\subsection{Spelling one token}
+
+A term token matches a text token of the same kind with the same text.
+Two things widen that.  Across a [[BREAK]] the text may spell the term
+token in pieces (\enquote{re}, \enquote{leased} for [[released]]): the
+pieces are joined while they are still the start of the term token.
+And a prefix matches any word starting with it, and then takes in the
+rest of its word: the glued tokens after it, and the parts of a number
+after a [[JOIN]], so that [[gpt*]] covers [[gpt4o]] whole and
+[[Opus 5*]] marks [[Opus 5.5]], not [[Opus 5]].
+
+<<textsearch matching>>=
+def spelled_until(tokens: Tokens, index: int, token: TermToken) -> int | None:
+    """Where term token `token` ends if the text spells it at `index`."""
+    if tokens.words[index] != token.word:
+        return None
+    if not token.word:
+        return index + 1 if tokens.texts[index] == token.text else None
+    want, spelled, after = token.text, tokens.texts[index], index + 1
+    while True:
+        if token.prefix and spelled.startswith(want):
+            return rest_of_word(tokens, after)
+        if not token.prefix and spelled == want:
+            return after
+        if (
+            len(spelled) >= len(want)
+            or not want.startswith(spelled)
+            or after >= len(tokens.texts)
+            or tokens.gaps[after] != BREAK
+            or not tokens.words[after]
+        ):
+            return None
+        spelled += tokens.texts[after]
+        after += 1
+
+
+def rest_of_word(tokens: Tokens, index: int) -> int:
+    """The index after the rest of the word or number ending at `index`."""
+    while index < len(tokens.texts) and tokens.words[index]:
+        gap = tokens.gaps[index]
+        number_goes_on = (
+            gap == JOIN
+            and tokens.texts[index].isdigit()
+            and tokens.texts[index - 1].isdigit()
+        )
+        if gap != GLUE and not number_goes_on:
+            break
+        index += 1
+    return index
+@
+
+\subsection{Finding a term}
+
+A term is found where its tokens are spelled one after another and the
+boundaries of \cref{sec:textsearch-tokens} hold at both ends.  The
+search moves on after each match, so that the count of a term is the
+number of places it stands, not of overlapping readings.
+
+<<textsearch matching>>=
+def term_token_spans(term: Term, tokens: Tokens) -> list[tuple[int, int]]:
+    """The `(first, after)` token spans where `term` stands in `tokens`."""
+    spans, index, count = [], 0, len(tokens.texts)
+    while index < count:
+        after = term_ends_at(term, tokens, index)
+        if after is None:
+            index += 1
+        else:
+            spans.append((index, after))
+            index = after
+    return spans
+
+
+def term_ends_at(term: Term, tokens: Tokens, index: int) -> int | None:
+    """Where `term` ends if it starts at token `index`, else None."""
+    if not starts_a_word(term.tokens[0], tokens, index):
+        return None
+    after = index
+    for token in term.tokens:
+        if after >= len(tokens.texts):
+            return None
+        after = spelled_until(tokens, after, token)
+        if after is None:
+            return None
+    if not ends_a_word(term.tokens[-1], tokens, after):
+        return None
+    return after
+
+
+def starts_a_word(first: TermToken, tokens: Tokens, index: int) -> bool:
+    """Whether a match may begin at `index`: no word or number cut."""
+    if index == 0:
+        return True
+    gap, before = tokens.gaps[index], index - 1
+    if first.word and tokens.words[before] and gap == GLUE:
+        return False
+    return not (
+        first.text.isdigit() and tokens.texts[before].isdigit() and gap == JOIN
+    )
+
+
+def ends_a_word(last: TermToken, tokens: Tokens, after: int) -> bool:
+    """Whether a match may end before `after`: no word or number cut."""
+    if last.prefix or after >= len(tokens.texts):
+        return True
+    gap = tokens.gaps[after]
+    if last.word and tokens.words[after] and gap == GLUE:
+        return False
+    return not (
+        last.text.isdigit() and tokens.texts[after].isdigit() and gap == JOIN
+    )
+@
+
+\subsection{A field's text}
+\label{sec:textsearch-prefilter}
+
+Tokenising a full text costs a Python step per token, some ten thousand
+for a paper, and a session of eleven thousand records with full texts
+is the case the issue measures.  Most records of the main use have none
+of the words, so a cheap test that can only say \enquote{surely not}
+comes first.  Take everything but letters and digits out of the
+normalised text (the [[squashed]] text).  A match of a term covers text
+tokens whose letters and digits are exactly the term's word tokens in
+order, with only gaps and the term's own symbols between them, and the
+pieces of a [[BREAK]] spell its tokens; so the term's letters and digits
+in a row (up to each prefix, which may be followed by more) stand in the
+squashed text.  If a needle is not there, or a symbol is not in the
+text, the term is not in the field, and the field is never tokenised.
+Only a field where some term passes is tokenised, once, and kept.
+
+<<textsearch matching>>=
+class FieldText:
+    """One field's text: normalised once, tokenised only when needed."""
+
+    def __init__(self, name: str, original: str):
+        self.name = name
+        self.original = original
+        self.normal = normalise(original)
+        self.squashed = NOT_A_WORD_CHARACTER.sub("", self.normal.text)
+        self._tokens = None
+        self._spans = {}
+
+    @property
+    def tokens(self) -> Tokens:
+        if self._tokens is None:
+            self._tokens = text_tokens(self.normal.text)
+        return self._tokens
+
+    def may_contain(self, term: Term) -> bool:
+        """False only if `term` is surely not in the text."""
+        return all(n in self.squashed for n in term.needles) and all(
+            s in self.normal.text for s in term.symbols
+        )
+
+    def spans(self, term: Term) -> list[tuple[int, int]]:
+        """The spans of the original text where `term` stands."""
+        if term not in self._spans:
+            found = []
+            if self.may_contain(term):
+                tokens = self.tokens
+                for first, after in term_token_spans(term, tokens):
+                    found.append(
+                        self.normal.original_span(
+                            tokens.starts[first], tokens.ends[after - 1]
+                        )
+                    )
+            self._spans[term] = found
+        return self._spans[term]
+<<textsearch matching>>=
+NOT_A_WORD_CHARACTER = re.compile(r"[\W_]+")
+@
+
+Let's check the variants, the boundaries and the literal characters the
+issue named, each on text shaped like a PDF's: the name spelled four
+ways, short names inside words and longer versions, a wildcard that
+asks for them, and the three literal terms beside the prefix.
+
+<<test functions>>=
+def found(query_text, text):
+  """The original text of each place the one-term query stands."""
+  [group] = grep_query(query_text).groups
+  [term] = group.terms
+  field_text = FieldText("body", text)
+  return [text[s:e] for s, e in field_text.spans(term)]
+
+
+class TestTermMatching:
+  """Variants of a name match; words and numbers match whole."""
+
+  <<term matching test methods>>
+<<term matching test methods>>=
+@pytest.mark.parametrize("text", [
+  "we used Opus 4.8 here", "we used Opus-4.8 here",
+  "we used opus-4-8 here", "the claude-opus-4-8 model",
+  "we used Opus\n4.8 here", "we used OPUS 4\u20138 here",
+  "we used opus4.8 here",
+])
+def test_variants_of_a_name(self, text):
+  assert found('"Opus 4.8"', text)
+  assert found("opus-4-8", text)
+
+@pytest.mark.parametrize("text", [
+  "Opus (4.8)", "Opus 4.9", "Opus 4.8.1", "Opus 14.8", "Opus 4.80",
+])
+def test_what_a_name_is_not(self, text):
+  assert not found('"Opus 4.8"', text)
+
+def test_short_names_match_whole_words(self):
+  assert found("o1", "We tested o1 and o1-preview.") == ["o1", "o1"]
+  assert found("o1", "a co1d, the o10, gpt-o1x, the 5o1 chip") == []
+  assert found("4o", "gpt4o and 4o") == ["4o"]
+  assert found("gpt-4", "GPT-4 and GPT-4o and GPT-4-turbo") == [
+    "GPT-4", "GPT-4"]
+
+def test_a_number_matches_whole(self):
+  text = "Opus 5.5 beat Opus 5. Then opus-4-8 and 3.4.8"
+  assert found('"Opus 5"', text) == ["Opus 5"]
+  assert found('"Opus 4"', text) == []
+  assert found('"4.8"', text) == ["4-8"]
+
+def test_a_wildcard_asks_for_the_longer_versions(self):
+  text = "Opus 5.5 and gpt4o"
+  assert found('"Opus 5*"', text) == ["Opus 5.5"]
+  assert found("gpt*", text) == ["gpt4o"]
+
+def test_literal_punctuation_beside_a_prefix(self):
+  text = "A* search, A search, C++11 code, C code; why? Privacy-aware."
+  assert found("A\\*", text) == ["A*"]
+  assert found("C++", text) == ["C++"]
+  assert found("why\\?", text) == ["why?"]
+  assert found("privac*", text) == ["Privacy"]
+  assert found("privac*", "private data") == []
+
+def test_line_break_hyphens_are_read_both_ways(self):
+  text = "the model was re-\nleased as state-of-the-\nart"
+  assert found("released", text) == ["re-\nleased"]
+  assert found("state-of-the-art", text) == ["state-of-the-\nart"]
+  assert found("released", "re\ufffeleased") == ["re\ufffeleased"]
+  assert found("privac*", "pri-\nvacy") == ["pri-\nvacy"]
+
+def test_a_term_not_in_the_squashed_text_is_never_tokenised(self):
+  field_text = FieldText("body", "nothing to see " * 100)
+  [group] = grep_query("opus").groups
+  assert field_text.spans(group.terms[0]) == []
+  assert field_text._tokens is None
+@
+
+
+\section{A usable full text}
+\label{sec:textsearch-fulltext}
+
+\subsection{Finding the text without a request}
+
+A record's full text is the text the PDF module keeps beside a cached
+PDF ([[pdf_text_path]], \cref{sec:pdf-text} in the PDF module).  The PDF
+is found as [[cached_pdf_for]] finds it, without any request: one
+imported for the DOI, one downloaded from the link a cached Unpaywall
+answer names, or one downloaded from the record's [[pdf_url]].  A PDF
+that a download found through Semantic Scholar or a publisher's page is
+cached under that link, which nothing records, so it is not found here;
+such a record is unknown (\enquote{no cached PDF}), never absent.
+
+The text must be current ([[text_is_current]]: not older than its PDF).
+Nothing is downloaded, and a missing or stale text is not extracted
+unless asked: extraction runs PDFium over the whole PDF and writes a file
+in the cache, which a read-only search should not do on its own.  With
+[[extract]] the text is written by [[write_pdf_text]], the function
+[[scholar pdf fetch --text]] uses, so the two give the same text.
+
+<<textsearch full text>>=
+def cached_full_text(paper, extract: bool = False) -> "FullText":
+    """The full text of `paper`'s cached PDF, judged; never downloads.
+
+    With `extract`, a missing or stale text of a cached PDF is written
+    first (`write_pdf_text`); otherwise such a record is unknown.
+    """
+    from scholar.pdf import (
+        PDFTextError,
+        cached_pdf_for,
+        pdf_text_path,
+        text_is_current,
+        write_pdf_text,
+    )
+
+    doi = paper.doi if isinstance(paper.doi, str) and paper.doi.strip() else None
+    pdf = cached_pdf_for(doi, paper.pdf_url or None)
+    if pdf is None:
+        return FullText.unknown("no-pdf")
+    text_path = pdf_text_path(pdf)
+    if not text_is_current(text_path, pdf):
+        if not extract:
+            return FullText.unknown(
+                "stale-text" if text_path.exists() else "not-extracted"
+            )
+        try:
+            write_pdf_text(pdf)
+        except (PDFTextError, OSError) as error:
+            return FullText.unknown("extraction-failed", str(error))
+    try:
+        text = text_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return FullText.unknown("unreadable-text", str(error))
+    return judge_full_text(text, paper.title)
+@
+
+\subsection{When a text may say \enquote{absent}}
+
+A text that is there may still not be the work's text, or not all of
+it.  Four checks stand between a cached text and a verdict of absent,
+each failing to \enquote{unknown} with its reason.  An unknown costs
+tokens, since a reader must look; a wrong absent excludes a record
+nobody reads again.  So each check errs towards unknown.
+\begin{description}
+\item[Not empty.]  A scanned PDF without a text layer gives form feeds
+  and nothing else.
+\item[Long enough for its pages.]  At least [[MIN_CHARACTERS_PER_PAGE]]
+  characters other than white space per page on average, 500.  A page
+  of running text has several thousand; a page that is mostly a figure
+  still has its caption and the text around it.  What has less is a
+  scan with a little text: a cover page of a repository before scanned
+  pages, or a download stamp on each page.  Those stamps (a line
+  naming the site, the date and the terms of use) can be longer than
+  300 characters, so lines that recur on more than half the pages (with
+  their numbers evened out) are not counted; running heads go with
+  them, which only makes the test stricter.  This is measured against
+  the PDF's own pages, which the text marks with form feeds.
+\item[The record's own title.]  A cached PDF can be of another work: a
+  preprint server once served another paper under a DOI
+  (10.21203/rs.3.rs-11962627/v1, \#446).  The stored title must stand
+  in the first [[TITLE_PAGES]] pages (three, so that a cover page added
+  by a repository does not hide it) as a chain of consecutive words of
+  the title, each at most [[TITLE_GAP]] (two) words of the text after
+  the one before, covering
+  at least [[TITLE_SHARE]] (three quarters) of its words and at least
+  [[TITLE_MIN_WORDS]] (four) of them, or all of a shorter title.  A
+  chain, not a share of the words found anywhere: a paper on the same
+  topic has most of a generic title's words on its first page, but not
+  in the title's order and close together.  Not an unbroken run either:
+  a stored title may write \enquote{\&} where the PDF prints
+  \enquote{and}, or the PDF add a footnote mark, and each would break a
+  run in two; a gap of two words absorbs those.  A title word may not be
+  left out of the chain, though: allowing it let an invented related
+  paper pass, whose first page said \enquote{the completion of code by
+  language models} against the title \enquote{Safe completion of code
+  by small language models} (the test of a PDF of another work below).
+  A long subtitle that the PDF lacks fails the share, and the record is
+  unknown, which costs a reader but excludes nobody.  The four words
+  are for short titles, where three quarters of five words (\enquote{large
+  language models for code}) is a phrase that related papers print too.
+  The comparison is on words split at letters and digits, as the tokens
+  are, with HTML tags taken out of the stored title and a line-end
+  hyphen read both ways.
+\item[A stored title at all.]  Without one the text cannot be checked,
+  so it is not trusted.
+\end{description}
+A text that passes is described for part B by its SHA-256 and its
+length, so that a verdict can be tied to the text it was made on.
+
+<<textsearch full text>>=
+@dataclass
+class FullText:
+    """A record's full text, and whether it may say "absent".
+
+    `reason` is one of `UNKNOWN_REASONS`' keys when it may not; `detail`
+    adds what an error said.
+    """
+
+    usable: bool
+    reason: str | None = None
+    detail: str | None = None
+    text: str | None = None
+    sha256: str | None = None
+    characters: int | None = None
+    pages: int | None = None
+
+    @classmethod
+    def unknown(cls, reason: str, detail: str | None = None, **known):
+        return cls(False, reason, detail, **known)
+
+    @property
+    def message(self) -> str | None:
+        """Why the text cannot say "absent", in words."""
+        if self.reason is None:
+            return None
+        text = UNKNOWN_REASONS[self.reason]
+        return f"{text}: {self.detail}" if self.detail else text
+
+    def as_dict(self) -> dict:
+        """What part B needs to tie a verdict to this text."""
+        return {
+            "usable": self.usable,
+            "reason": self.reason,
+            "message": self.message,
+            "sha256": self.sha256,
+            "characters": self.characters,
+            "pages": self.pages,
+        }
+
+
+def judge_full_text(text: str, title: str | None) -> FullText:
+    """Whether `text`, the cached text of `title`'s PDF, may say "absent"."""
+    known = {
+        "text": text,
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "characters": len(text),
+        "pages": max(text.count("\f"), 1),
+    }
+    if not text.strip():
+        return FullText.unknown("empty", **known)
+    content = content_characters(text)
+    if content < MIN_CHARACTERS_PER_PAGE * known["pages"]:
+        return FullText.unknown(
+            "too-short",
+            f"{content} characters on {known['pages']} page(s)",
+            **known,
+        )
+    if not title or not words_of(strip_tags(title)):
+        return FullText.unknown("no-title", **known)
+    if not title_in_text(title, text):
+        return FullText.unknown("title-not-found", **known)
+    return FullText(True, **known)
+<<textsearch full text>>=
+MIN_CHARACTERS_PER_PAGE = 500
+TITLE_PAGES = 3
+TITLE_GAP = 2
+TITLE_SHARE = 0.75
+TITLE_MIN_WORDS = 4
+REPEATED_LINE_MIN_PAGES = 3
+UNKNOWN_REASONS = {
+    "no-pdf": "no cached PDF",
+    "not-extracted": "the cached PDF's text is not extracted (--extract "
+    "extracts it)",
+    "stale-text": "the cached text is older than its PDF (--extract "
+    "extracts it again)",
+    "extraction-failed": "the text could not be extracted",
+    "unreadable-text": "the cached text cannot be read",
+    "empty": "the extraction is empty (a scan without a text layer?)",
+    "too-short": "the text is too short for its pages",
+    "no-title": "no stored title to check the text against",
+    "title-not-found": "the stored title is not in the first pages (a PDF "
+    "of another work?)",
+    "no-stored-title": "no title stored",
+    "no-stored-abstract": "no abstract stored",
+}
+@
+
+The characters are counted without the lines that recur on most pages.
+A line is compared across pages by its key: case folded, numbers
+evened out and white space collapsed.  The numbers are evened out page
+by page rather than line by line, which keeps a session of thousands of
+texts from spending most of its time in the regular expression's calls.
+
+<<textsearch full text>>=
+def content_characters(text: str) -> int:
+    """Characters other than white space, lines on most pages left out."""
+    pages = text.split("\f")
+    if pages and not pages[-1].strip():
+        pages.pop()
+    lines = [page_lines(page) for page in pages]
+    repeated = set()
+    if len(pages) >= REPEATED_LINE_MIN_PAGES:
+        on_pages = Counter()
+        for page in lines:
+            on_pages.update({key for key, _ in page})
+        repeated = {key for key, n in on_pages.items() if n > len(pages) / 2}
+    return sum(
+        size for page in lines for key, size in page if key not in repeated
+    )
+
+
+def page_lines(page: str) -> list[tuple[str, int]]:
+    """Each line's key and its number of characters other than spaces."""
+    keys = DIGITS.sub("0", page.casefold()).splitlines()
+    return [
+        (" ".join(key.split()), len("".join(line.split())))
+        for key, line in zip(keys, page.splitlines())
+    ]
+<<textsearch full text>>=
+DIGITS = re.compile(r"\d+")
+@
+
+The title is looked for as a chain of its words.  The words of the
+first pages are taken twice, with line-end hyphens split and joined, and
+the second reading is tried only when the first falls short.  Only the
+places of the title's own words are visited, and the search stops as
+soon as the chain is long enough, which in a paper is on its first
+lines.  The words are normalised without the map back to the original
+(NFKC on the whole text), since no passage is shown from them.
+
+<<textsearch full text>>=
+def title_in_text(title: str, text: str) -> bool:
+    """Whether the first pages hold enough of `title`'s words in order."""
+    wanted = words_of(strip_tags(title))
+    needed = max(TITLE_SHARE * len(wanted), min(TITLE_MIN_WORDS, len(wanted)))
+    first_pages = "\f".join(text.split("\f")[:TITLE_PAGES])
+    for reading in (first_pages, BROKEN_WORD.sub("", first_pages)):
+        if title_chain(wanted, words_of(reading), needed) >= needed:
+            return True
+    return False
+
+
+def words_of(text: str) -> list[str]:
+    """The normalised words of `text`, split at letters and digits."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return WORD_OR_NUMBER.findall(JOINERS.sub("", folded))
+
+
+def strip_tags(title: str) -> str:
+    """A stored title without HTML tags (`<i>`, `<sub>`)."""
+    return HTML_TAG.sub(" ", title)
+
+
+def title_chain(wanted: list[str], words: list[str], enough=None) -> int:
+    """The longest chain of consecutive words of `wanted` in `words`.
+
+    Each word of the chain stands at most `TITLE_GAP` words after the one
+    before it. Stops early once the chain is `enough` words long.
+    """
+    positions = {}
+    for index, word in enumerate(wanted):
+        positions.setdefault(word, []).append(index)
+    chains = {}
+    longest = 0
+    for place, word in enumerate(words):
+        for index in positions.get(word, ()):
+            best = 1
+            for before in range(max(0, place - TITLE_GAP - 1), place):
+                length = chains.get(before, {}).get(index - 1)
+                if length:
+                    best = max(best, length + 1)
+            chains.setdefault(place, {})[index] = best
+            longest = max(longest, best)
+            if enough is not None and longest >= enough:
+                return longest
+    return longest
+<<textsearch full text>>=
+WORD_OR_NUMBER = re.compile(r"\d+|[^\W\d_]+")
+HTML_TAG = re.compile(r"<[^>]{1,40}>")
+BROKEN_WORD = re.compile(rf"\ufffe\s*|(?<=\w)[{DASHES}][^\S\n]*\n\s*")
+@
+
+Let's check the judgement on invented texts: a paper of five pages; the
+same with its title changed in small ways; a scan; a scan with a cover
+page and a download stamp on each page; the PDF of another work on the
+same topic, whose first page has every word of the title but not in a
+row.
+
+<<test functions>>=
+TITLE = "Safe completion of code by small language models"
+PAGE_WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+
+def paper_text(title=TITLE, pages=5, body="Models complete code. " * 60):
+  """An invented paper's cached text: title on page 1, pages ended by \\f.
+
+  Each page's body ends in a word of its own, as real pages differ."""
+  first = f"Journal of Invented Results 12 (2026)\n{title}\nA. Author\n"
+  return "".join(
+    (first if page == 0 else "") + f"{body}{PAGE_WORDS[page]}\n"
+    f"{page + 1}\n\f"
+    for page in range(pages))
+
+
+class TestJudgeFullText:
+  """A cached text says "absent" only when it can be trusted to."""
+
+  <<judge full text test methods>>
+<<judge full text test methods>>=
+def test_a_paper_is_usable(self):
+  judged = judge_full_text(paper_text(), TITLE)
+  assert judged.usable and judged.reason is None
+  assert judged.pages == 5 and len(judged.sha256) == 64
+
+@pytest.mark.parametrize("stored", [
+  TITLE + ": a review",
+  "<i>Safe</i> completion of code by small language models",
+  "Safe completion of code & small language models",
+  "Safe completion of code by small language models1",
+])
+def test_small_differences_in_the_title_pass(self, stored):
+  assert judge_full_text(paper_text(), stored).usable
+
+def test_a_long_subtitle_the_pdf_lacks_is_unknown(self):
+  stored = TITLE + ": what four tools and their users told us"
+  assert judge_full_text(paper_text(), stored).reason == "title-not-found"
+
+def test_a_title_broken_at_a_line_end(self):
+  text = paper_text(title="Safe completion of code by small lan-\nguage "
+                    "models")
+  assert judge_full_text(text, TITLE).usable
+
+def test_a_scan_is_empty(self):
+  judged = judge_full_text("\n\f\n\f\n\f", TITLE)
+  assert (judged.usable, judged.reason) == (False, "empty")
+
+def test_a_scan_with_a_cover_and_stamps_is_too_short(self):
+  stamp = ("Downloaded from https://library.example.org/doi/10.5555/x by "
+           "Example University on 05/12/2026. See the terms and conditions "
+           "at https://library.example.org/terms for rules of use; open "
+           "access articles are governed by the applicable licence.")
+  cover = f"{TITLE}\nA. Author\n" + "Cover page text. " * 60
+  text = cover + "\n\f" + "".join(
+    f"{stamp.replace('05/12', f'0{n}/12')}\n\f" for n in range(1, 10))
+  judged = judge_full_text(text, TITLE)
+  assert (judged.usable, judged.reason) == (False, "too-short")
+  assert judged.message.startswith("the text is too short for its pages: ")
+
+def test_stamps_alone_do_not_make_a_scan_long_enough(self):
+  stamp = "Downloaded from https://library.example.org/doi/10.5555/x " * 12
+  text = f"{TITLE}\n" + "".join(f"{stamp}\n{n}\n\f" for n in range(10))
+  assert len(stamp) > MIN_CHARACTERS_PER_PAGE
+  assert judge_full_text(text, TITLE).reason == "too-short"
+
+def test_a_pdf_of_another_work(self):
+  other = paper_text(
+    title="Small language models for safe code",
+    body=("We study the completion of code by language models. "
+          "Small models are safe in many settings. ") * 20)
+  judged = judge_full_text(other, TITLE)
+  assert (judged.usable, judged.reason) == (False, "title-not-found")
+
+def test_no_stored_title(self):
+  assert judge_full_text(paper_text(), "").reason == "no-title"
+@
+
+
+\section{The verdict}
+\label{sec:textsearch-verdict}
+
+\subsection{Groups, fields and coverage}
+
+The fields searched are chosen per query ([[FIELDS]]: title, abstract
+and full text, by default all three).  A field is known when its text
+is there (a stored title or abstract, a usable full text) and unknown
+otherwise, with the reason.  In each known field a group's expression
+is true or false; a group is
+\begin{description}
+\item[matched] if it is true in some known field;
+\item[absent] if it is false in all of them and the record's coverage is
+  complete;
+\item[unknown] otherwise.
+\end{description}
+The coverage is complete when the full text is searched and usable, or
+when every searched field is known.  A usable full text covers the title
+and the abstract too, since the work prints both: a record without a
+stored abstract can still be absent if its full text is usable.  Without
+the full text, a missing abstract leaves the record unknown.
+
+The record's verdict is the AND of its groups in three values: absent
+if a group is absent, matched if all are matched, unknown otherwise.  A
+group's count is the number of places its terms stand in the fields
+where it is true, so that a name given once in passing is told apart
+from one used throughout.  A place is counted once, however many of the
+group's alternatives stand there: [["Opus 4.8" OR opus-4-8]] finds both
+alternatives at every \enquote{Opus 4.8}, and counting each would double
+the count.  Overlapping matches are one place ([[merged_marks]]).
+
+<<textsearch verdict>>=
+FIELDS = ("title", "abstract", "fulltext")
+
+
+@dataclass
+class GroupOutcome:
+    """One group in one record: its outcome, count and outcome per field."""
+
+    number: int
+    outcome: str
+    count: int
+    fields: dict[str, str]
+
+
+@dataclass
+class GrepRecord:
+    """A record's verdict, with the evidence for it."""
+
+    verdict: str
+    groups: list[GroupOutcome]
+    unknown: list[dict]
+    passages: list["GrepPassage"]
+    notes: list[dict]
+    full_text: FullText | None = None
+
+
+def grep_record(
+    query: GrepQuery,
+    title: str | None,
+    abstract: str | None,
+    full_text: FullText | None = None,
+    fields=FIELDS,
+    context: int = 1,
+) -> GrepRecord:
+    """Match `query` against a record's texts and give the verdict.
+
+    `full_text` is required when `fields` holds "fulltext".
+    """
+    <<the record's fields, known or unknown>>
+    <<each group's outcome in the record>>
+    <<the record's verdict>>
+@
+
+Each field searched is a [[FieldText]] when it is known, else the reason
+it is not.
+
+<<the record's fields, known or unknown>>=
+texts, unknown = {}, []
+stored = {"title": title, "abstract": abstract}
+for name in FIELDS:
+    if name not in fields:
+        continue
+    if name == "fulltext":
+        if full_text.usable:
+            texts[name] = FieldText(name, full_text.text)
+        else:
+            unknown.append(
+                {"field": name, "reason": full_text.reason,
+                 "message": full_text.message}
+            )
+    elif isinstance(stored[name], str) and stored[name].strip():
+        texts[name] = FieldText(name, stored[name])
+    else:
+        reason = f"no-stored-{name}"
+        unknown.append(
+            {"field": name, "reason": reason,
+             "message": UNKNOWN_REASONS[reason]}
+        )
+complete = "fulltext" in texts or not unknown
+@
+
+<<each group's outcome in the record>>=
+outcomes, true_in = [], {}
+for group in query.groups:
+    per_field, count = {}, 0
+    for name in FIELDS:
+        if name not in fields:
+            continue
+        if name not in texts:
+            per_field[name] = "unknown"
+            continue
+        field_text = texts[name]
+        holds = expression_true(
+            group.expression, lambda term: bool(field_text.spans(term))
+        )
+        per_field[name] = "matched" if holds else "absent"
+        if holds:
+            true_in.setdefault(name, []).append(group)
+            places = [
+                (start, end, group.number)
+                for term in group.terms
+                for start, end in field_text.spans(term)
+            ]
+            count += len(merged_marks(places))
+    if "matched" in per_field.values():
+        outcome = "matched"
+    else:
+        outcome = "absent" if complete else "unknown"
+    outcomes.append(GroupOutcome(group.number, outcome, count, per_field))
+@
+
+\subsection{Notes on disagreeing fields}
+
+A stored abstract may belong to another work (the issue names
+10.51891/rease.v12i11.31592, whose stored title is of another paper).
+So a group found in the title or the abstract but absent from a usable
+full text is noted: the record is matched, since the stored text has
+the words, but a reader should know that the work's own text does not.
+The reverse, a group in the full text but not in the abstract, is not
+noted: it is the usual case, an abstract being short (the five chained
+studies of \#440 named their models in the body only), and noting it
+would note nearly every match.
+
+<<the record's verdict>>=
+notes = []
+for outcome in outcomes:
+    if outcome.fields.get("fulltext") != "absent":
+        continue
+    stored_in = [
+        name for name in ("title", "abstract")
+        if outcome.fields.get(name) == "matched"
+    ]
+    if stored_in:
+        notes.append(
+            {"kind": "not-in-fulltext", "group": outcome.number,
+             "fields": stored_in}
+        )
+values = [outcome.outcome for outcome in outcomes]
+if "absent" in values:
+    verdict = "absent"
+elif all(value == "matched" for value in values):
+    verdict = "matched"
+else:
+    verdict = "unknown"
+passages = record_passages(texts, true_in, full_text, context)
+return GrepRecord(verdict, outcomes, unknown, passages, notes, full_text)
+@
+
+Let's check the verdicts on invented records: matched only in the body,
+the abstract silent; absent in a usable text; unknown when the text is
+missing, even though title and abstract have none of the words; absent
+without a stored abstract when the full text is usable; and the note on
+an abstract the full text contradicts.
+
+<<test functions>>=
+class TestGrepRecord:
+  """Three verdicts from groups and fields; unknown is never absent."""
+
+  <<grep record test methods>>
+<<grep record test methods>>=
+def test_matched_only_in_the_body(self):
+  text = paper_text(body="We ran Opus 4.8 on the tasks. " * 30)
+  query = grep_query('"Opus 4.8" OR opus-4-8 OR opus*')
+  record = grep_record(query, TITLE, "An abstract.",
+                       judge_full_text(text, TITLE))
+  assert record.verdict == "matched"
+  [group] = record.groups
+  assert group.fields == {"title": "absent", "abstract": "absent",
+                          "fulltext": "matched"}
+  assert group.count == 150
+  assert record.notes == []
+
+def test_absent_in_a_usable_text(self):
+  record = grep_record(grep_query("opus-4-8"), TITLE, "An abstract.",
+                       judge_full_text(paper_text(), TITLE))
+  assert record.verdict == "absent"
+  assert record.unknown == []
+
+def test_unknown_without_a_text(self):
+  record = grep_record(grep_query("opus-4-8"), TITLE, "An abstract.",
+                       FullText.unknown("no-pdf"))
+  assert record.verdict == "unknown"
+  assert record.groups[0].fields["fulltext"] == "unknown"
+  assert record.unknown == [{"field": "fulltext", "reason": "no-pdf",
+                             "message": "no cached PDF"}]
+
+def test_a_usable_text_covers_a_missing_abstract(self):
+  record = grep_record(grep_query("opus-4-8"), TITLE, None,
+                       judge_full_text(paper_text(), TITLE))
+  assert record.verdict == "absent"
+  without_text = grep_record(grep_query("opus-4-8"), TITLE, None,
+                             fields=("title", "abstract"))
+  assert without_text.verdict == "unknown"
+
+def test_all_groups_must_match(self):
+  text = paper_text(body="We ran Opus 4.8 on the tasks. " * 30)
+  judged = judge_full_text(text, TITLE)
+  both = grep_record(grep_query("opus-4-8 AND tasks"), TITLE, "", judged)
+  one = grep_record(grep_query("opus-4-8 AND privac*"), TITLE, "", judged)
+  assert (both.verdict, one.verdict) == ("matched", "absent")
+  assert [g.outcome for g in one.groups] == ["matched", "absent"]
+
+def test_an_abstract_the_full_text_lacks_is_noted(self):
+  record = grep_record(grep_query("opus-4-8"), TITLE,
+                       "We evaluate Opus 4.8.",
+                       judge_full_text(paper_text(), TITLE))
+  assert record.verdict == "matched"
+  assert record.notes == [{"kind": "not-in-fulltext", "group": 1,
+                           "fields": ["abstract"]}]
+@
+
+
+\section{Passages}
+\label{sec:textsearch-passages}
+
+An agent should be able to decide from the passages alone, without the
+full text (the user, in the issue: \enquote{Shall the command give a bit
+of context for all matches?}).  So every match gets a passage of
+[[context]] sentences on each side (one by default; none gives just the
+sentence of the match), passages that overlap are merged, and the
+matched words are marked with [[**]] on both sides, as Markdown marks
+bold.  Passages that only touch are kept apart, so that no context
+gives one passage per sentence matched.
+
+Sentences end at a full stop, question or exclamation mark followed by
+white space, unless it follows a capital letter alone (the initial of
+\enquote{A. Author} in a reference list), at a blank line and at a page
+break; in PDF text that is rough (\enquote{e.g.} ends a sentence, a
+table has none), so a passage
+is also cut at [[PASSAGE_SIDE_CHARACTERS]] on each side per sentence of
+context, marked with an ellipsis.  White space is collapsed and PDFium's
+U+FFFE shown as the hyphen it stood for.
+
+<<textsearch passages>>=
+@dataclass
+class GrepPassage:
+    """A passage around matches: field, place, page, marked text, groups."""
+
+    field: str
+    place: str
+    page: int | None
+    text: str
+    groups: list[int]
+
+    def as_dict(self) -> dict:
+        return {
+            "field": self.field,
+            "place": self.place,
+            "page": self.page,
+            "text": self.text,
+            "groups": self.groups,
+        }
+
+
+def passage_spans(text: str, marks, context: int = 1) -> list[tuple]:
+    """Merged `(start, end, marks)` passages around `marks` in `text`.
+
+    `marks` are `(start, end, group number)` spans of matches.
+    """
+    starts = sentence_starts(text)
+    limit = PASSAGE_SIDE_CHARACTERS * max(context, 1)
+    passages = []
+    for start, end, number in sorted(marks):
+        first = bisect.bisect_right(starts, start) - 1
+        last = bisect.bisect_right(starts, max(start, end - 1)) - 1
+        begin = max(starts[max(0, first - context)], start - limit)
+        following = last + context + 1
+        finish = starts[following] if following < len(starts) else len(text)
+        finish = min(finish, end + limit)
+        if passages and begin < passages[-1][1]:
+            previous = passages[-1]
+            passages[-1] = (
+                previous[0],
+                max(previous[1], finish),
+                previous[2] + [(start, end, number)],
+            )
+        else:
+            passages.append((begin, finish, [(start, end, number)]))
+    return passages
+
+
+def sentence_starts(text: str) -> list[int]:
+    """Where the sentences of `text` start, 0 first."""
+    return [0] + [
+        boundary.end()
+        for boundary in SENTENCE_BOUNDARY.finditer(text)
+        if 0 < boundary.end() < len(text)
+    ]
+
+
+def passage_text(text: str, begin: int, finish: int, marks) -> str:
+    """The passage `text[begin:finish]`, matches marked, spaces collapsed."""
+    starts = set(sentence_starts(text))
+    pieces = ["... " if begin not in starts else ""]
+    position = begin
+    for start, end in merged_marks(marks):
+        pieces.append(text[position:start])
+        pieces.append("**" + text[start:end] + "**")
+        position = end
+    pieces.append(text[position:finish])
+    if finish < len(text) and finish not in starts:
+        pieces.append(" ...")
+    shown = "".join(pieces).replace("\ufffe", "-").replace("\u00ad", "")
+    return " ".join(shown.split())
+
+
+def merged_marks(marks) -> list[tuple[int, int]]:
+    """The spans of `marks`, overlapping ones merged."""
+    merged = []
+    for start, end, *_ in sorted(marks):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+<<textsearch passages>>=
+PASSAGE_SIDE_CHARACTERS = 300
+SENTENCE_BOUNDARY = re.compile(
+    r"(?<=[.!?])(?<!\b[A-Z]\.)\s+|\n[^\S\n]*\n\s*|\f\s*"
+)
+@
+
+\subsection{Place and page}
+
+The issue asked where each match is: title, abstract, body or reference
+list.  A match only in the references suggests that the work cites a
+model rather than tests it; the search reports the place and does not
+decide on it.  The reference list is found from its heading: the last
+line of the text that is only \enquote{References},
+\enquote{Bibliography} or a kin, perhaps numbered, up to a later
+heading of an appendix or supplementary material.  The last such line,
+because a table of contents names the heading early.  Without a heading
+the place is \enquote{body}, never a guess.  An appendix without its own
+heading after the references is counted as references, and a running
+head \enquote{References} on the list's later pages moves the start to
+the last of them; both make the place of a match in the list's first
+pages \enquote{body}, which a reader then sees as such.
+
+The page is the number of form feeds before the match, plus one: the
+text marks the end of every page with one
+([[PAGE_END]], \cref{sec:pdf-text} in the PDF module).
+
+<<textsearch passages>>=
+def reference_span(text: str) -> tuple[int, int] | None:
+    """The span of the reference list, found from its heading, or None."""
+    headings = list(REFERENCES_HEADING.finditer(text))
+    if not headings:
+        return None
+    start = headings[-1].start()
+    appendix = APPENDIX_HEADING.search(text, headings[-1].end())
+    return start, appendix.start() if appendix else len(text)
+
+
+def record_passages(texts, true_in, full_text, context) -> list[GrepPassage]:
+    """The passages of a record, field by field in the order of `FIELDS`."""
+    passages = []
+    for name in FIELDS:
+        if name not in true_in:
+            continue
+        field_text = texts[name]
+        marks = [
+            (start, end, group.number)
+            for group in true_in[name]
+            for term in group.terms
+            for start, end in field_text.spans(term)
+        ]
+        original = field_text.original
+        references = reference_span(original) if name == "fulltext" else None
+        page_ends = [m.start() for m in PAGE_BREAK.finditer(original)]
+        for begin, finish, inside in passage_spans(original, marks, context):
+            first = min(start for start, _, _ in inside)
+            place, page = name, None
+            if name == "fulltext":
+                place = "body"
+                if references and references[0] <= first < references[1]:
+                    place = "references"
+                page = bisect.bisect_left(page_ends, first) + 1
+            passages.append(
+                GrepPassage(
+                    name,
+                    place,
+                    page,
+                    passage_text(original, begin, finish, inside),
+                    sorted({number for _, _, number in inside}),
+                )
+            )
+    return passages
+<<textsearch passages>>=
+PAGE_BREAK = re.compile("\f")
+REFERENCES_HEADING = re.compile(
+    r"^[^\S\n]*(?:\d+\.?|[ivx]+\.)?[^\S\n]*(?:references|bibliography|"
+    r"reference list|works cited|literature cited)[^\S\n]*:?[^\S\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+APPENDIX_HEADING = re.compile(
+    r"^[^\S\n]*(?:[a-z]\.?[^\S\n]+)?(?:appendix|appendices|"
+    r"supplementary materials?|supplemental materials?)\b[^\n]{0,60}$",
+    re.IGNORECASE | re.MULTILINE,
+)
+@
+
+Let's check passages on an invented paper: a sentence on each side,
+merged when two matches are close, marked, with the page; a match only
+in the reference list placed there; and the cut of a passage without
+sentence ends.
+
+<<test functions>>=
+class TestPassages:
+  """Context sentences, merged and marked; place and page."""
+
+  <<passages test methods>>
+<<passages test methods>>=
+def test_a_sentence_on_each_side_merged_and_marked(self):
+  text = ("First one. We tried Opus 4.8 today. It worked. Then o1 too. "
+          "Far away. Unrelated. Still unrelated. Last Opus-4.8 here.")
+  marks = [(text.index(w), text.index(w) + len(w), 1)
+           for w in ("Opus 4.8", "o1", "Opus-4.8")]
+  spans = passage_spans(text, marks)
+  shown = [passage_text(text, b, f, m) for b, f, m in spans]
+  assert shown == [
+    "First one. We tried **Opus 4.8** today. It worked. Then **o1** too. "
+    "Far away.",
+    "Still unrelated. Last **Opus-4.8** here."]
+
+def test_no_context_is_the_sentence_alone(self):
+  text = "First one. We tried Opus 4.8 today. It worked."
+  start = text.index("Opus")
+  [(begin, finish, marks)] = passage_spans(text, [(start, start + 8, 1)],
+                                           context=0)
+  assert passage_text(text, begin, finish, marks) == (
+    "We tried **Opus 4.8** today.")
+
+def test_a_long_run_without_sentence_ends_is_cut(self):
+  text = "x " * 1000 + "Opus 4.8 " + "y " * 1000
+  [(begin, finish, marks)] = passage_spans(text, [(2000, 2008, 1)])
+  shown = passage_text(text, begin, finish, marks)
+  assert shown.startswith("... x") and shown.endswith("y ...")
+  assert len(shown) < 2 * PASSAGE_SIDE_CHARACTERS + 30
+
+def test_place_and_page(self):
+  text = (paper_text(pages=3)
+          + "References\n[1] A. Author. Opus 4.8 explained. 2026.\n\f")
+  record = grep_record(grep_query("opus-4-8"), TITLE, "",
+                       judge_full_text(text, TITLE))
+  assert record.verdict == "matched"
+  [passage] = record.passages
+  assert (passage.field, passage.place, passage.page) == (
+    "fulltext", "references", 4)
+  assert "**Opus 4.8**" in passage.text
+
+def test_a_table_of_contents_does_not_start_the_references(self):
+  text = "Contents\nReferences\n\fBody with Opus 4.8 in it.\n\f"
+  assert reference_span(text) == (9, len(text))
+  text += "References\n[1] Something.\n\f"
+  assert reference_span(text)[0] > text.index("Opus")
+
+def test_an_appendix_ends_the_references(self):
+  text = "Body.\nReferences\n[1] A.\nAppendix A: More\nOpus 4.8.\n"
+  start, end = reference_span(text)
+  assert text[start:end] == "References\n[1] A.\n"
+@
+
+
+\section{The holes}
+\label{sec:textsearch-holes}
+
+Two holes cannot be closed here, and the command's help states them.
+\begin{description}
+\item[Words in images.]  A name that appears only in a figure or a
+  table set as an image is not in the extracted text: one study of
+  \#440 gave its per-model results in figures whose labels extraction
+  separated from the names.  A usable text can therefore be wrong about
+  absence for such a record, and the verdict cannot tell.
+\item[A stored abstract of another work.]  It may match where the work
+  does not, or miss where it does; the note on a group found in the
+  title or abstract but absent from a usable full text
+  (\cref{sec:textsearch-verdict}) catches the first case when the full
+  text is there.
+\end{description}
+The checks of a usable text narrow a third: a PDF of another work
+passes only if it holds most of the record's title in a row in its first
+pages.
+
+\subsection{Finding cached texts}
+
+Last, the full-text verdicts of whole records through
+[[cached_full_text]], on a cache in a temporary directory: a record
+without a PDF, a PDF whose text is not extracted, the same extracted
+with [[extract]] by the PDF module's own function, and a PDF without a
+text layer, which comes out empty.  The PDFs are written by the PDF
+module's test helper [[pdf_document]], a real one-page PDF.
+
+<<test functions>>=
+class TestCachedFullText:
+  """Texts are found in the cache without requests; extraction is asked."""
+
+  <<cached full text test methods>>
+<<cached full text test methods>>=
+def _pdf(self, tmp_path, monkeypatch, doi, text=None):
+  from test_pdf import pdf_document
+  from scholar.pdf import get_cached_doi_pdf_path
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
+  path = get_cached_doi_pdf_path(doi)
+  path.write_bytes(pdf_document(text=text))
+  return path
+
+def test_no_pdf(self, tmp_path, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
+  paper = Paper(title=TITLE, authors=[], doi="10.5555/none")
+  assert cached_full_text(paper).reason == "no-pdf"
+
+def test_a_text_is_extracted_only_when_asked(self, tmp_path, monkeypatch):
+  from scholar.pdf import pdf_text_path
+  pdf = self._pdf(tmp_path, monkeypatch, "10.5555/one", text="Safe code")
+  paper = Paper(title="Safe code", authors=[], doi="10.5555/one")
+  assert cached_full_text(paper).reason == "not-extracted"
+  assert not pdf_text_path(pdf).exists()
+  judged = cached_full_text(paper, extract=True)
+  assert pdf_text_path(pdf).exists()
+  assert judged.reason == "too-short" and judged.pages == 1
+
+def test_a_current_text_is_read(self, tmp_path, monkeypatch):
+  from scholar.pdf import pdf_text_path
+  pdf = self._pdf(tmp_path, monkeypatch, "10.5555/two")
+  pdf_text_path(pdf).write_text(paper_text(), encoding="utf-8")
+  paper = Paper(title=TITLE, authors=[], doi="10.5555/two")
+  assert cached_full_text(paper).usable
+  os.utime(pdf, ns=(pdf.stat().st_mtime_ns + 10**9,) * 2)
+  assert cached_full_text(paper).reason == "stale-text"
+
+def test_a_pdf_without_text_is_empty(self, tmp_path, monkeypatch):
+  self._pdf(tmp_path, monkeypatch, "10.5555/scan")
+  paper = Paper(title=TITLE, authors=[], doi="10.5555/scan")
+  assert cached_full_text(paper, extract=True).reason == "empty"
+@

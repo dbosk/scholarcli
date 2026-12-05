@@ -15,6 +15,7 @@ TESTS+=		test_notes.py
 TESTS+=		test_llm_review.py
 TESTS+=		test_agreement.py
 TESTS+=		test_query.py
+TESTS+=		test_textsearch.py
 TESTS+=		test_pdf.py
 TESTS+=		test_utils.py
 
@@ -74,6 +75,9 @@ test_agreement.py: ../src/scholar/agreement.nw
 
 test_query.py: ../src/scholar/query.nw
 	notangle -R"test [[query.py]]" $< | cpif $@
+
+test_textsearch.py: ../src/scholar/textsearch.nw
+	notangle -R"test [[textsearch.py]]" $< | cpif $@
 
 test_pdf.py: ../src/scholar/pdf.nw
 	notangle -R"test [[pdf.py]]" $< | cpif $@
