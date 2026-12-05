@@ -131,7 +131,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json.
-  Exit 0 if a record is listed, 1 if none (or no session).
+  Exit 0 if a record is listed, 1 if none, 2 on a usage error or a
+  missing or unreadable session (as grep/rg for an unopenable file;
+  `exit_on_unreadable_session(error, status=2)`).
 - **Recorded data** (`tests/data/textsearch/`, cited by identifier in
   textsearch.nw `sec:textsearch-recorded`): `checkpoints.tsv` (real
   checkpoint lines, name TAB line) and six trimmed excerpts of real
