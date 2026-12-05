@@ -102,7 +102,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Sequence
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 import glob
 import gzip
 import json
@@ -15562,7 +15562,8 @@ without the test the note would be listed as one to join into itself.
 
 <<review session functions>>=
 def stranded_notes(
-    session: ReviewSession, notes: dict[str, str]
+    session: ReviewSession, notes: dict[str, str],
+    made_from: Collection[tuple[str, str]] = (),
 ) -> list[tuple[str, str, str]]:
     """The notes left under the folded-away or renamed ids of `session`.
 
@@ -15573,7 +15574,10 @@ def stranded_notes(
     decision of another saved session holds `old id`
     (`ids_held_elsewhere`), else `"move"` when `new id` has no note,
     `"join"` when it has one, and `"by hand"` when a join would drop
-    text.
+    text. `made_from` holds the `(old id, new id)` pairs whose new
+    note was made from the old one, unchanged since
+    (`load_made_from`): the old note is all in the new, so the action
+    is `"join"` whatever the texts now say.
     """
     if not session.folded and not session.renamed:
         return []
@@ -15599,6 +15603,8 @@ def stranded_notes(
 kept_text = notes.get(new_id)
 if kept_text is None:
     action = "move"
+elif (old_id, new_id) in made_from:
+    action = "join"
 else:
     try:
         join_notes(kept_text, old_text, old_id)
@@ -15606,7 +15612,9 @@ else:
     except NoteJoinConflict:
         action = "by hand"
 <<review imports>>=
-from scholar.notes import NoteJoinConflict, join_notes, load_note_texts
+from scholar.notes import (
+    NoteJoinConflict, join_notes, load_made_from, load_note_texts,
+)
 @
 
 The reconcile hands the outcome for each note to its caller in
@@ -15667,7 +15675,7 @@ def move_stranded_notes(
     moves = []
     with moving_records():
         for old_id, new_id, action in stranded_notes(
-                session, load_note_texts()):
+                session, load_note_texts(), load_made_from()):
             if action == "shared":
                 moves.append((old_id, new_id, NoteMove.SHARED))
             else:
@@ -15675,6 +15683,22 @@ def move_stranded_notes(
                     (old_id, new_id, migrate_paper_id(old_id, new_id)))
     return moves
 @
+
+\paragraph{An edited legacy note is not brought back (\#473).}
+[[get_note]] shows the note under a paper's legacy hash id and
+[[save_note]] stores the edit under the DOI id, leaving the legacy
+note (\cref{sec:notes-lock}).  The reconcile would then join the
+legacy text, as it was before the edit, into the edited note: a revised
+line returned beside its revision, a deleted line came back, and an
+edited provenance block was kept apart for good.  The edited note
+records the version it was made from ([[based_on]]), and
+[[load_made_from]] lists the pairs where the legacy note is unchanged
+since.  For such a pair the action is [[join]] and the join drops the
+legacy note, whatever the texts say now.  This holds only where the
+rules above would move or join the note: another session that holds
+the id still makes it [[shared]].  A legacy note that the other
+session edited after the DOI note was made from it has another
+[[updated_at]] and is joined as before.
 
 <<review session functions>>=
 def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
@@ -15714,6 +15738,89 @@ def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
             return set(ids)
         held |= ids & {get_paper_id(d.paper) for d in other.decisions}
     return held
+@
+
+The edit cases of the paragraph above: a session that holds the DOI
+copy and folded the DOI-less one into it, whose note a user revised or
+shortened in the editor.
+
+<<test functions>>=
+class TestEditedLegacyNote:
+  """An edit of a legacy note ends as one note (#473)."""
+
+  NAME = "edited-legacy"
+  BARE = Paper(title="Edited Legacy", authors=["Ada Lovelace"], year=2021)
+  WITH_DOI = Paper(title="Edited Legacy", authors=["Ada Lovelace"],
+                   year=2021, doi="10.5555/edited")
+  TEXT = "First line.\nSecond line."
+
+  def _session(self, text=TEXT):
+    from scholar.notes import save_note
+    from scholar.scholar import isolated_registry
+
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["dblp"], timestamp=datetime(2026, 12, 5),
+        name=self.NAME, folded={self.BARE.id: self.WITH_DOI.id},
+        decisions=[ReviewDecision(
+          paper=self.WITH_DOI, provider="dblp",
+          status=DecisionStatus.KEPT)]))
+    save_note(self.BARE, text)
+    self.shown = text
+
+  def _edit_and_reconcile(self, edited):
+    from scholar.notes import get_note, save_note
+
+    assert get_note(self.WITH_DOI).note == self.shown
+    save_note(self.WITH_DOI, edited)
+    moves = []
+    reconcile_session(self.NAME, note_moves=moves)
+    return moves, TestStrandedNotes._noted()
+
+  def test_a_revised_line_is_not_joined_back(self):
+    self._session()
+    moves, noted = self._edit_and_reconcile(
+      "First line.\nSecond line, revised.")
+    assert noted == {self.WITH_DOI.id: "First line.\nSecond line, revised."}
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.JOINED)]
+
+  def test_a_deleted_line_is_not_joined_back(self):
+    self._session()
+    _, noted = self._edit_and_reconcile("First line.")
+    assert noted == {self.WITH_DOI.id: "First line."}
+
+  def test_an_edited_provenance_block_is_not_kept_apart(self):
+    block = ("=== provenance: k ===\nCLAIM: Loops are hard\n"
+             "QUOTE (p.3): {}\nDATE: 2026-11-30")
+    self._session(block.format("p.3"))
+    moves, noted = self._edit_and_reconcile(block.format("p.9"))
+    assert noted == {self.WITH_DOI.id: block.format("p.9")}
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.JOINED)]
+
+  def test_a_legacy_note_edited_since_is_still_joined(self):
+    from scholar.notes import get_note, save_note
+
+    self._session()
+    get_note(self.WITH_DOI)
+    save_note(self.WITH_DOI, "First line.\nSecond line, revised.")
+    save_note(self.BARE, "First line.\nSecond line.\nAdded elsewhere.")
+    reconcile_session(self.NAME)
+    [text] = TestStrandedNotes._noted().values()
+    assert "Second line, revised." in text
+    assert "Added elsewhere." in text
+
+  def test_a_note_another_session_holds_stays(self):
+    from scholar.scholar import isolated_registry
+
+    self._session()
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="r", providers=["dblp"], timestamp=datetime(2026, 12, 5),
+        name="the-other", decisions=[ReviewDecision(
+          paper=self.BARE, provider="dblp", status=DecisionStatus.KEPT)]))
+    moves, noted = self._edit_and_reconcile("First line.")
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.SHARED)]
+    assert noted[self.BARE.id] == self.TEXT
 @
 
 The tests write the note as the issue describes it: a stale process
