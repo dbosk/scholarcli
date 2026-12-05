@@ -482,6 +482,10 @@ The state record is deliberately small and self-describing:
   authoritative, ours is a reconstruction.
 \item[ [[last_request]] ] when we last talked to this provider, giving
   free cross-process request spacing.
+\item[ [[refusals]] ] the most recent refusals of the quota or the rate,
+  each with its time and reason; absent until the first.  They outlive
+  the cooldown they set, so that an empty answer of the same day can be
+  doubted (\cref{sec:ratelimit-refusals}).
 \end{description}
 
 <<state functions>>=
@@ -1184,6 +1188,7 @@ def record_response(self, response) -> None:
                 headers, "Retry-After"
             )),
             reason="rate limited (HTTP 429)",
+            refusal=True,
         )
 @
 
@@ -1301,17 +1306,22 @@ rejection re-establishes the truth.
 <<rate limiter methods>>=
 def record_limit_hit(self, *, retry_after: float | None = None,
                      until: float | None = None, reason: str = "",
-                     exhausted_daily: bool = False) -> None:
+                     exhausted_daily: bool = False,
+                     refusal: bool = False) -> None:
     """Persist a rate-limit or quota rejection.
 
     `retry_after` is a delay in seconds, `until` an absolute epoch
     timestamp; with neither, a default cooldown applies.  Set
     `exhausted_daily` when the provider signalled that the daily quota
     is spent: the day count is forced to the declared limit and the
-    cooldown extends to the next daily reset.
+    cooldown extends to the next daily reset.  Such a rejection, and
+    one given with `refusal` (an HTTP 429), is also remembered among
+    the refusals that `quota_doubt` reads.
     """
     with self._exclusive():
         state = load_state(self.name)
+        if exhausted_daily or refusal:
+            <<remember the refusal>>
         if exhausted_daily:
             if self.limits.daily:
                 state["day_count"] = max(
@@ -1356,6 +1366,169 @@ class TestRecordLimitHit:
         limiter.record_limit_hit()
         state = load_state("wos")
         assert state["cooldown_until"] == clock["now"] + DEFAULT_COOLDOWN
+@
+
+\subsection{Remembering refusals}
+\label{sec:ratelimit-refusals}
+
+A provider with a small daily quota may give a doubtful answer near its
+end: on 2026-12-04 IEEE Xplore answered a query with one record, an
+hour later with none for the same query, while a query with a known
+match was refused because the day's quota ran out
+(\url{https://github.com/dbosk/scholarcli/issues/453}).  Whether IEEE
+really answers with an empty page near the end of its quota is not
+proven; the sequence suggests it.  A zero is the one answer nobody
+checks again, and a cached zero is served on every later run, so the
+providers do not cache an empty answer of such a provider when its
+quota was refused or spent on the same day (\cref{sec:doubtful-zeros}
+in the providers chapter).  For that the limiter must remember the
+refusals: the cooldown a refusal sets is dropped once it has passed
+([[<<normalise expired state>>]]), and a refusal recorded after the
+zero was cached, by this process or another, must count as well.
+
+So [[record_limit_hit]] keeps a list of the refusals in the state,
+[[refusals]], each a pair of its time and its reason.  A refusal is
+what a provider says when its quota or its rate is at an end: a
+rejection that spends the day ([[exhausted_daily]]) and an HTTP 429,
+which [[record_response]] records with [[refusal=True]].  A per-second
+rejection such as IEEE's [[OVER_QPS]] is not one: it asks only to slow
+down, and says nothing about the day's quota.
+
+The list is only ever asked about the day of an answer, so it keeps
+the latest refusal of each UTC day, for the most recent
+[[REFUSALS_KEPT]] days.  It is bounded because the state file is read
+and written on every request, and one entry per day keeps a burst of
+429s from pushing the refusal of an earlier day out: a zero cached on
+that day stays in the cache file (a save adds to the file and never
+removes from it, \cref{sec:cache-concurrency} in the cache chapter), and
+is doubted only while the refusal of its day is remembered.  The
+state's version stays the same: a file without the list reads as one
+without refusals.
+
+<<remember the refusal>>=
+now = _now()
+refusals = [
+    refusal for refusal in state.get("refusals") or []
+    if _utc_day(refusal[0]) != _utc_day(now)
+]
+refusals.append([now, reason or "rate limited"])
+state["refusals"] = refusals[-REFUSALS_KEPT:]
+<<constants>>=
+REFUSALS_KEPT = 32  # days whose latest refusal is kept, for quota_doubt
+@
+
+[[quota_doubt]] says why an empty answer fetched at a given time may
+be the quota's doing, or [[None]].  It looks for a refusal on the same
+UTC day as the answer, the day the limiter counts the quota in
+(\cref{sec:ratelimit-time}); the reset time of IEEE is not documented,
+and the limiter's own day is the one guess the rest of the module
+already makes.  A refusal on the same day counts whether it came
+before the answer or after it: after a refusal the limiter refuses
+every request until the reset, so an answer after one came from
+another process or machine, and an answer before one came while the
+quota was running out.  Without a refusal, an answer fetched today is
+also doubtful when the quota is spent now by the limiter's own count
+or the provider's reported budget (the [[quota]] of [[_availability]]),
+which is the case of the request that spent the last of the day.  A
+refusal of another day does not count: the quota was reset between.
+The reason names the refusal and its time in UTC, so that a record can
+say \enquote{daily quota exhausted (IEEE) at 15:05 UTC}.
+
+<<rate limiter methods>>=
+def quota_doubt(self, at: float | None = None) -> str | None:
+    """Why an empty answer fetched at `at` may be the quota's doing.
+
+    `at` is an epoch time (now when None). Returns the reason, naming
+    the latest refusal of the same UTC day and its time, or the spent
+    quota when `at` is today; None when there is no reason to doubt.
+    """
+    state = load_state(self.name)
+    at = _now() if at is None else at
+    day = _utc_day(at)
+    same_day = [
+        refusal for refusal in state.get("refusals") or []
+        if _utc_day(refusal[0]) == day
+    ]
+    if same_day:
+        stamp, reason = max(same_day)
+        clock = datetime.fromtimestamp(stamp, tz=timezone.utc)
+        return f"{reason} at {clock.strftime('%H:%M')} UTC"
+    if day == _today():
+        availability = _availability(state, self.limits)
+        if not availability.ok and availability.quota:
+            return availability.reason
+    return None
+<<time helpers>>=
+def _utc_day(stamp: float) -> str:
+    """Return the UTC calendar day of epoch time `stamp`, `YYYY-MM-DD`."""
+    return datetime.fromtimestamp(stamp, tz=timezone.utc).strftime(
+        "%Y-%m-%d"
+    )
+@
+
+Let's verify the four cases with the frozen clock, which stands at
+22:13 UTC: a refusal of the same day doubts an answer before it and one
+after it, a refusal of the day before does not, a per-second refusal
+is none, and a spent count doubts an answer of today without any
+refusal.  The list keeps one refusal a day, for a bounded number of
+days.
+
+<<test functions>>=
+class TestQuotaDoubt:
+  """`quota_doubt`: is an empty answer the quota's doing? (#453)"""
+
+  def test_a_quota_refusal_doubts_the_same_day(self, clock):
+    limiter = RateLimiter("ieee", Limits(daily=200))
+    limiter.record_limit_hit(
+      reason="daily quota exhausted (IEEE)", exhausted_daily=True
+    )
+    reason = "daily quota exhausted (IEEE) at 22:13 UTC"
+    assert limiter.quota_doubt(clock["now"] - 3600) == reason
+    assert limiter.quota_doubt() == reason
+
+  def test_a_refusal_of_another_day_does_not(self, clock):
+    limiter = RateLimiter("ieee", Limits(daily=200))
+    limiter.record_limit_hit(
+      reason="daily quota exhausted (IEEE)", exhausted_daily=True
+    )
+    assert limiter.quota_doubt(clock["now"] - 86400) is None
+    clock["now"] += 4 * 3600  # 02:13 UTC the next day
+    assert limiter.quota_doubt() is None
+
+  def test_a_429_is_a_refusal_and_qps_is_not(self, clock):
+    limiter = RateLimiter("ieee", Limits(daily=200))
+    limiter.record_limit_hit(
+      retry_after=1.0, reason="per-second rate exceeded (IEEE)"
+    )
+    assert limiter.quota_doubt() is None
+    limiter.record_response(FakeResponse(429))
+    assert limiter.quota_doubt() == "rate limited (HTTP 429) at 22:13 UTC"
+
+  def test_a_spent_count_doubts_today_only(self, clock):
+    limiter = RateLimiter("ieee", Limits(daily=2))
+    limiter.acquire()
+    assert limiter.quota_doubt() is None
+    limiter.acquire()
+    assert limiter.quota_doubt() == "daily quota spent (2/2 requests)"
+    assert limiter.quota_doubt(clock["now"] - 86400) is None
+
+  def test_one_refusal_a_day_for_a_bounded_number_of_days(self, clock):
+    limiter = RateLimiter("ieee", Limits(daily=200))
+    first_day = clock["now"]
+    limiter.record_limit_hit(
+      reason="daily quota exhausted (IEEE)", exhausted_daily=True
+    )
+    for _ in range(5):
+      clock["now"] += 60
+      limiter.record_response(FakeResponse(429))
+    [(stamp, reason)] = load_state("ieee")["refusals"]
+    assert (stamp, reason) == (clock["now"], "rate limited (HTTP 429)")
+    for _ in range(REFUSALS_KEPT + 5):
+      clock["now"] += 86400
+      limiter.record_response(FakeResponse(429))
+    refusals = load_state("ieee")["refusals"]
+    assert len(refusals) == REFUSALS_KEPT
+    assert limiter.quota_doubt(first_day) is None
 @
 
 \subsection{Reporting status}
