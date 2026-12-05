@@ -95,6 +95,26 @@ and caches under whichever delivered.
   objects `source, path|null, status OK|ERROR, error|null[, text]`
   (`fetch_object`), printed at the end. Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
+  **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
+  `fetch_pdf` calls `judge_fetched_text` = `textsearch.judge_full_text(
+  text, None)` (the SAME function `sessions grep` uses; imported inside
+  the functions). No title is known, so a text that passes the length
+  checks comes back as `no-title`, read as "plausible, title not
+  checked"; `empty`, `too-short`, `short-document` and `unreadable-text`
+  (a .txt that cannot be read; the batch goes on) make
+  `PDFFetch.text_suspect`. `text_summary`: "N pages, M characters of
+  text; NOT usable as the work's text: reason, message" (M = the
+  non-space count the judgement uses) or "...; long enough for a whole
+  work, title not checked". A suspect text is a warning: file cached,
+  status `OK`, exit status unchanged (0), a 5th TSV column (columns 1-4
+  as before; `-f json` is the stable interface: `text_check`,
+  `text_usable`, `text_reason`), stderr names the source and counts
+  (also when another source failed). `--strict` makes a suspect text
+  count as failed (exit 1). Known misses: an abstract plus its
+  translation on 2 pages (3,100 characters, `no-title`); a full-length
+  wrong paper (needs the title). Not done: marking a cached file "not
+  the article"; a `--title`/record title for the check; thresholds were
+  measured on Latin-script texts only.
 - **Text** (`--text`): `write_pdf_text(pdf)` → `<hash>.txt`
   (`pdf_text_path`), PDFium via `extract_pdf_pages` (not `pdftotext`,
   which the old skill script ran: not a dependency), `\r\n`/`\r` → `\n`,
