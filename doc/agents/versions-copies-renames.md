@@ -107,7 +107,12 @@ synthetic sessions x 2000 decisions (77 MB): 0.10 s (DOI, unmentioned),
 write or a note a stale process saved under the old id. **Notes under old ids**
 (#443, review.nw after `move_stranded_notes`): a stale process writes a
 note under the id it knows; `has_note`/`get_note` find it only when old
-= legacy hash and new = DOI. Not resolved at lookup/save (the stale
+= legacy hash and new = DOI. **The lookup is read-only (#473):** `get_note`
+returns a note under the legacy hash id re-keyed to the DOI id and moves nothing;
+`save_note` writes the DOI id (keeping the legacy `created_at`) and leaves the
+legacy entry; `delete_note` deletes only the paper's own id (an emptied editor
+over a legacy note leaves it). Two notes may result; reconcile/`migrate_paper_id`
+join them with the other sessions asked. Tests `TestLegacyHashNoteIsReadOnly`. Not resolved at lookup/save (the stale
 writer has no rename record; notes are shared by all sessions and a
 hash id may be another work's elsewhere). `stranded_notes(session,
 notes)` (`notes` = `load_note_texts()`, id -> text) gives `(old, new,

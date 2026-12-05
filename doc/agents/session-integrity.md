@@ -180,12 +180,10 @@ context (#107). `review.save_session` now:
   written."), nothing written. Locked writers: `save_note`,
   `delete_note`, `delete_all_notes` (`notes clear`), `import_notes`,
   `save_search_decisions`, `get_previous_decision`,
-  `clear_all_decisions`, the move inside `get_note`
-  (`_move_legacy_note`) and `migrate_paper_id` (`_move_records`).
-  Readers take no lock (atomic replace); `get_note` reads unlocked and
-  moves a legacy note only if the lock is free at once
-  (`_if_notes_lock_free`, timeout 0, no notice, nothing logged), else
-  returns it unmoved: the TUI's detail screen never waits. `main()` prints `NotesNotLocked` as its one line without
+  `clear_all_decisions` and `migrate_paper_id` (`_move_records`).
+  Readers take no lock (atomic replace); `get_note` never writes (#473:
+  it used to move a legacy note under `_if_notes_lock_free`, removed),
+  so the TUI's detail screen never waits. `main()` prints `NotesNotLocked` as its one line without
   the `.bak` repair advice (exit 1); the TUI's
   `notes_unavailable_message` likewise, the typed note kept in
   `unsaved-note-*.md` (`edit_note_in_editor` catches any

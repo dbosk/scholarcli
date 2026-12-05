@@ -801,9 +801,8 @@ no longer true.
 Readers take no lock.  A write replaces the file in one rename, so a
 reader sees the old file or the new one, never a part; locking a read
 would only make a stuck writer stop every command that shows a note.
-[[get_note]] is a reader that sometimes writes (it moves a note to a
-paper's new DOI id, below); it takes the lock for that move alone, and
-only when the lock is free at once.
+[[get_note]] is a reader and never writes (below), so it never needs
+the lock.
 
 <<notes constants>>=
 NOTES_LOCK_TIMEOUT = 30  # seconds a notes write waits for its lock
@@ -845,15 +844,6 @@ def _holding_notes_lock(function):
     return _with_notes_lock(function, wait=True)
 
 
-def _if_notes_lock_free(function):
-    """Run `function` under the notes file's lock if it is free now.
-
-    Raises `NotesNotLocked` at once, without a wait or a notice, if
-    another holder has it.
-    """
-    return _with_notes_lock(function, wait=False)
-
-
 def _with_notes_lock(function, wait: bool):
     @functools.wraps(function)
     def locked(*args, **kwargs):
@@ -878,8 +868,7 @@ shortened to fractions of a second.  A refused write must leave the
 notes file byte for byte as it was, raise [[NotesNotLocked]] with one
 line, and say once that it waits; deletion (of one note or all),
 import and the decision stores are refused alike; a read still reads,
-at once, a legacy note included, which stays where it is until a read
-finds the lock free; and a lock file that cannot be opened gets its
+at once, a legacy note included, which stays where it is; and a lock file that cannot be opened gets its
 own words.
 
 <<test functions>>=
@@ -993,9 +982,7 @@ class TestNotesLockRefused:
                 assert note.paper_id == "doi:10.1/gained"
         assert self.stores() == before
         assert get_note(with_doi).note == "Under the hash."
-        invalidate_notes_cache()
-        assert {n.paper_id for n in list_papers_with_notes()} == {
-            "doi:10.1/held", "doi:10.1/gained"}
+        assert self.stores() == before
 
     def test_a_lock_file_that_cannot_be_opened(self, notes_file):
         from scholar.utils import lock_path
@@ -1057,30 +1044,29 @@ def test_concurrent_note_saves_keep_both(tmp_path, monkeypatch):
     assert get_note(second).note == "Second."
 @
 
-[[get_note]] reads without the lock.  When it finds the note under
-the paper's legacy hash id (a paper that has gained a DOI since), it
-moves the note to the DOI id, and that move is a write: it takes the
-lock and reads the file again under it, since another process may have
-changed the notes since the unlocked read.  But it takes the lock only
-if the lock is free at that moment ([[_if_notes_lock_free]]), without
-waiting.  A reader must not be stopped by a writer, and this one is
-called on the TUI's main thread whenever a paper's details are shown: a
-wait of [[NOTES_LOCK_TIMEOUT]] there froze the screen on every view of
-such a paper while another process held the lock.  A move that finds
-the lock taken is simply not made: the note is returned all the same
-and stays where it is, under the legacy id, where every lookup still
-finds it, and a later read that finds the lock free moves it.  Nothing
-is logged for it, since it is no failure and would repeat on every
-read.
+[[get_note]] reads without the lock and never writes.  When the
+paper's own id has no note, it looks under the paper's legacy hash id
+(the id the paper would have without its DOI, [[legacy_hash_paper_id]]),
+and returns a note found there, re-keyed to the paper's id, so that the
+reader sees it.  It does not move it.  Notes are shared by all
+sessions, and a note under a hash id may belong to another session: the
+DOI-less copy of this paper that a session still holds, or an unrelated
+DOI-less paper with the same title and first-author surname.  Moving it
+on a read took it from that session, and a read that writes freezes the
+TUI's main thread behind another process's lock too (it is called
+whenever a paper's details are shown).  Carrying a note from an old id
+to a new one is [[migrate_paper_id]]'s and [[sessions reconcile]]'s
+work, which check whether another session holds the old id and leave
+the note in place if one does (the rule of \#443, in
+\cref{sec:notes-migrate-paper-id}); a read has no session to ask.
 
 <<paper notes functions>>=
 def get_note(paper: Any) -> PaperNote | None:
     """
     Get the note for a paper, if one exists.
 
-    A note stored under the paper's legacy hash id is moved to its DOI
-    id, under the notes lock if it is free; if it is not, the note is
-    returned unmoved, without waiting.
+    A note stored under the paper's legacy hash id is returned, re-keyed
+    to the paper's id, but not moved: a read writes nothing.
 
     Args:
         paper: A Paper object.
@@ -1103,10 +1089,7 @@ def get_note(paper: Any) -> PaperNote | None:
     legacy_note = notes.get(legacy_id)
     if legacy_note is None:
         return None
-    try:
-        return _move_legacy_note(paper, legacy_id)
-    except NotesNotLocked:
-        return _note_under(paper, paper_id, legacy_note)
+    return _note_under(paper, paper_id, legacy_note)
 
 
 def _note_under(paper: Any, paper_id: str, note: PaperNote) -> PaperNote:
@@ -1120,21 +1103,23 @@ def _note_under(paper: Any, paper_id: str, note: PaperNote) -> PaperNote:
     )
 
 
-@_if_notes_lock_free
-def _move_legacy_note(paper: Any, legacy_id: str) -> PaperNote | None:
-    """Move `paper`'s note from `legacy_id` to its own id; return it."""
-    paper_id = get_paper_id(paper)
-    notes = _load_all_notes()
-    if paper_id in notes:
-        return notes[paper_id]
-    legacy_note = notes.pop(legacy_id, None)
-    if legacy_note is None:
-        return None
-    notes[paper_id] = _note_under(paper, paper_id, legacy_note)
-    _save_all_notes(notes)
-    return notes[paper_id]
+@
 
+[[save_note]] and [[delete_note]] leave the legacy entry alone for the
+same reason.  [[save_note]] writes the new text under the paper's own
+id, with the [[created_at]] of the legacy note the editor showed, and
+the legacy entry stays where it is.  The two notes that result lose
+nothing and take nothing from another session; [[migrate_paper_id]]
+and [[sessions reconcile]] join them, with the other sessions asked.
+The alternative, carrying the note over in [[save_note]] when no
+session holds the legacy id, would make the notes module read every
+session, and the review module that holds the check
+([[ids_held_elsewhere]]) imports this one; a note kept twice is the
+cheaper mistake.  [[delete_note]] deletes only the paper's own id, so
+emptying the editor over a legacy note leaves it, and [[get_note]] and
+[[has_note]] go on showing it.
 
+<<paper notes functions>>=
 @_holding_notes_lock
 def save_note(paper: Any, note_text: str) -> PaperNote:
     """
@@ -1154,15 +1139,14 @@ def save_note(paper: Any, note_text: str) -> PaperNote:
 
     existing = notes.get(paper_id)
 
-    # If the paper gained a DOI, migrate any legacy note before updating.
+    # The note [[get_note]] showed under the legacy hash id is the
+    # starting point, but that entry is left where it is (see below).
     if existing is None and getattr(paper, "doi", None):
         legacy_id = legacy_hash_paper_id(
             getattr(paper, "title", ""),
             getattr(paper, "authors", []) or [],
         )
-        if legacy_id in notes:
-            existing = notes[legacy_id]
-            del notes[legacy_id]
+        existing = notes.get(legacy_id)
 
     if existing is not None:
         notes[paper_id] = PaperNote(
@@ -1203,16 +1187,6 @@ def delete_note(paper: Any) -> bool:
         del notes[paper_id]
         _save_all_notes(notes)
         return True
-
-    if getattr(paper, "doi", None):
-        legacy_id = legacy_hash_paper_id(
-            getattr(paper, "title", ""),
-            getattr(paper, "authors", []) or [],
-        )
-        if legacy_id in notes:
-            del notes[legacy_id]
-            _save_all_notes(notes)
-            return True
 
     return False
 
@@ -1445,6 +1419,61 @@ class TestSearchNotes:
 
 \subsection{Testing paper notes}
 
+Another session's note under a hash id must survive every call that
+shows, edits or deletes the DOI paper's note (\#473).  The fixture is
+the case the issue names: a note under the hash id, which a session
+holding a DOI-less copy of the paper still lists, and the DOI paper,
+which has no note of its own.
+
+<<test functions>>=
+class TestLegacyHashNoteIsReadOnly:
+    """The legacy-hash fallback reads and never writes (#473)."""
+
+    @pytest.fixture
+    def held_elsewhere(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+        bare = Paper(title="Shared Title", authors=["Ada Lovelace"])
+        save_note(bare, "The other session's note.")
+        with_doi = Paper(title="Shared Title", authors=["Ada Lovelace"],
+                         doi="10.1/shared")
+        notes_file = get_data_dir() / NOTES_FILE
+        return bare, with_doi, notes_file
+
+    def test_get_note_returns_it_and_writes_nothing(self, held_elsewhere):
+        bare, with_doi, notes_file = held_elsewhere
+        before = notes_file.read_bytes()
+        invalidate_notes_cache()
+        note = get_note(with_doi)
+        assert note.note == "The other session's note."
+        assert note.paper_id == get_paper_id(with_doi)
+        assert notes_file.read_bytes() == before
+        assert has_note(with_doi)
+
+    def test_save_note_keeps_the_legacy_entry(self, held_elsewhere):
+        bare, with_doi, notes_file = held_elsewhere
+        save_note(with_doi, "My own text.")
+        data = json.loads(notes_file.read_text(encoding="utf-8"))
+        assert data[get_paper_id(bare)]["note"] == "The other session's note."
+        assert data[get_paper_id(with_doi)]["note"] == "My own text."
+        assert (data[get_paper_id(with_doi)]["created_at"]
+                == data[get_paper_id(bare)]["created_at"])
+
+    def test_delete_note_keeps_the_legacy_entry(self, held_elsewhere):
+        bare, with_doi, notes_file = held_elsewhere
+        before = notes_file.read_bytes()
+        assert delete_note(with_doi) is False
+        assert notes_file.read_bytes() == before
+
+    def test_an_emptied_editor_keeps_the_legacy_entry(
+        self, held_elsewhere, monkeypatch
+    ):
+        bare, with_doi, notes_file = held_elsewhere
+        before = notes_file.read_bytes()
+        monkeypatch.setattr("click.edit", lambda text, **kw: "# only header\n")
+        assert edit_note_in_editor(with_doi) is None
+        assert notes_file.read_bytes() == before
+@
+
 <<test functions>>=
 class TestPaperNotes:
     """Tests for paper notes functions."""
@@ -1466,12 +1495,12 @@ class TestPaperNotes:
         assert note.note == "This is my note."
         assert note.title == "Test Paper"
 
-    def test_get_note_migrates_legacy_hash_when_doi_added(
+    def test_get_note_finds_legacy_hash_when_doi_added(
         self,
         tmp_path,
         monkeypatch,
     ):
-        """Legacy hash-keyed notes are migrated when a paper gains a DOI."""
+        """A legacy hash-keyed note is found, not moved (#473)."""
         monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
 
         legacy_paper = Paper(
@@ -1490,11 +1519,11 @@ class TestPaperNotes:
         assert note is not None
         assert note.note == "Legacy note"
 
-        # Verify storage key migration.
+        # The read wrote nothing: the note is still under the hash id.
         notes_file = get_data_dir() / NOTES_FILE
         data = json.loads(notes_file.read_text(encoding="utf-8"))
-        assert get_paper_id(paper_with_doi) in data
-        assert get_paper_id(legacy_paper) not in data
+        assert get_paper_id(paper_with_doi) not in data
+        assert get_paper_id(legacy_paper) in data
 
     def test_update_note(self, tmp_path, monkeypatch):
         """Updating a note preserves created_at."""
