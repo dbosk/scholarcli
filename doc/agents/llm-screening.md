@@ -527,8 +527,9 @@ The candidates (the session's pending decisions, or `candidates=`)
 choose the ids and their order, grouped by `copies_by_paper_id`; the
 first pending candidate of each id is the copy shown, so a paper takes
 one place in the batch and in `-n` and one entry in the prompt. Each
-id's group (`pending_copies`) holds every PENDING decision of the
-session under it, also when the candidates hold one copy per id
+id's group (`pending_copies`) holds the PENDING decisions of the
+session under it that are copies of the candidate's work, also when
+the candidates hold one copy per id
 (`--top`/`--min-providers` pass `review.pending_papers`, first copy of
 each id). `before_lookups(copies)` notes each first copy's `Paper` and
 `abstract_lookup`; `share_what_was_filled(copies, shown)` gives the
@@ -537,12 +538,33 @@ other copies only what was replaced since (`is not`), before
 and an older record of the first copy never overwrites a copy's own
 (the first version of #477, and #417's second screen, gave any record
 the first held). An unfilled paper is not shared (a loaded session's
-copies share one `Paper` through the registry anyway; copies built in
-memory may not). `apply_llm_decisions` gives each answer, with the
-whole record and a list of tags of its own, to EVERY pending decision
-under its id and returns them all; decided copies are passed by (a
-paper with a copy decided by hand is not even sent since #483, see
-below).
+copies of one work share one `Paper`, `review.copy_unions` at load;
+copies built in memory may not). `apply_llm_decisions` gives each
+answer, with the whole record and a list of tags of its own, to the
+first pending decision under its id and its pending copies of the same
+work, and returns them; decided copies are passed by (a paper with
+a copy decided by hand is not even sent since #483, see below).
+**Namesakes**
+(#482 fix rounds): `copies_by_paper_id(decisions, held)` keeps under
+each id only the first given decision and later given copies of its
+work, the works told by `review.copy_unions` over ALL of the id's
+decisions in `held` (the session's, session order), as the load does
+(over pending ones alone a yearless copy beside a decided 2020 copy
+joined a pending 2024 copy); an ambiguous head stays alone. Classify
+passes its groups on in `LLMBatchResult.copies`, and
+`apply_llm_decisions` decides exactly those (still pending), never
+regrouping after the lookups (fallback grouping for results without
+groups); a DOI-less
+namesake years away (or a yearless copy that may be of two works) is
+left out: not shown, not given the shown paper, lookup or verdict. It
+cannot share the prompt (answers are matched by paper id), so it stays
+pending and is shown alone on the next run, when it is the id's first
+pending decision. The second screen counts such a left-out decision in
+`remaining`, except under `--rescreen`, where no run reaches it (the
+first work is shown every time): then `SecondScreen.set_apart`, and the
+CLI prints "Not screened: N decision(s) of another work under a paper
+id shown ...; a run without --rescreen reaches those not yet
+screened." instead of counting it in "Left to screen".
 Before: a map id -> last decision, so the first answer decided the last
 copy, the second was passed by and the first copy stayed pending; a
 pending copy followed by a decided one was never decided. `llm

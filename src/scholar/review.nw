@@ -102,7 +102,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Sequence
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 import glob
 import gzip
 import json
@@ -15575,7 +15575,8 @@ without the test the note would be listed as one to join into itself.
 
 <<review session functions>>=
 def stranded_notes(
-    session: ReviewSession, notes: dict[str, str]
+    session: ReviewSession, notes: dict[str, str],
+    made_from: Collection[tuple[str, str]] = (),
 ) -> list[tuple[str, str, str]]:
     """The notes left under the folded-away or renamed ids of `session`.
 
@@ -15586,7 +15587,10 @@ def stranded_notes(
     decision of another saved session holds `old id`
     (`ids_held_elsewhere`), else `"move"` when `new id` has no note,
     `"join"` when it has one, and `"by hand"` when a join would drop
-    text.
+    text. `made_from` holds the `(old id, new id)` pairs whose new
+    note was made from the old one, unchanged since
+    (`load_made_from`): the old note is all in the new, so the action
+    is `"join"` whatever the texts now say.
     """
     if not session.folded and not session.renamed:
         return []
@@ -15612,6 +15616,8 @@ def stranded_notes(
 kept_text = notes.get(new_id)
 if kept_text is None:
     action = "move"
+elif (old_id, new_id) in made_from:
+    action = "join"
 else:
     try:
         join_notes(kept_text, old_text, old_id)
@@ -15619,7 +15625,9 @@ else:
     except NoteJoinConflict:
         action = "by hand"
 <<review imports>>=
-from scholar.notes import NoteJoinConflict, join_notes, load_note_texts
+from scholar.notes import (
+    NoteJoinConflict, join_notes, load_made_from, load_note_texts,
+)
 @
 
 The reconcile hands the outcome for each note to its caller in
@@ -15680,7 +15688,7 @@ def move_stranded_notes(
     moves = []
     with moving_records():
         for old_id, new_id, action in stranded_notes(
-                session, load_note_texts()):
+                session, load_note_texts(), load_made_from()):
             if action == "shared":
                 moves.append((old_id, new_id, NoteMove.SHARED))
             else:
@@ -15688,6 +15696,22 @@ def move_stranded_notes(
                     (old_id, new_id, migrate_paper_id(old_id, new_id)))
     return moves
 @
+
+\paragraph{An edited legacy note is not brought back (\#473).}
+[[get_note]] shows the note under a paper's legacy hash id and
+[[save_note]] stores the edit under the DOI id, leaving the legacy
+note (\cref{sec:notes-lock}).  The reconcile would then join the
+legacy text, as it was before the edit, into the edited note: a revised
+line returned beside its revision, a deleted line came back, and an
+edited provenance block was kept apart for good.  The edited note
+records the version it was made from ([[based_on]]), and
+[[load_made_from]] lists the pairs where the legacy note is unchanged
+since.  For such a pair the action is [[join]] and the join drops the
+legacy note, whatever the texts say now.  This holds only where the
+rules above would move or join the note: another session that holds
+the id still makes it [[shared]].  A legacy note that the other
+session edited after the DOI note was made from it has another
+[[updated_at]] and is joined as before.
 
 <<review session functions>>=
 def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
@@ -15727,6 +15751,89 @@ def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
             return set(ids)
         held |= ids & {get_paper_id(d.paper) for d in other.decisions}
     return held
+@
+
+The edit cases of the paragraph above: a session that holds the DOI
+copy and folded the DOI-less one into it, whose note a user revised or
+shortened in the editor.
+
+<<test functions>>=
+class TestEditedLegacyNote:
+  """An edit of a legacy note ends as one note (#473)."""
+
+  NAME = "edited-legacy"
+  BARE = Paper(title="Edited Legacy", authors=["Ada Lovelace"], year=2021)
+  WITH_DOI = Paper(title="Edited Legacy", authors=["Ada Lovelace"],
+                   year=2021, doi="10.5555/edited")
+  TEXT = "First line.\nSecond line."
+
+  def _session(self, text=TEXT):
+    from scholar.notes import save_note
+    from scholar.scholar import isolated_registry
+
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["dblp"], timestamp=datetime(2026, 12, 5),
+        name=self.NAME, folded={self.BARE.id: self.WITH_DOI.id},
+        decisions=[ReviewDecision(
+          paper=self.WITH_DOI, provider="dblp",
+          status=DecisionStatus.KEPT)]))
+    save_note(self.BARE, text)
+    self.shown = text
+
+  def _edit_and_reconcile(self, edited):
+    from scholar.notes import get_note, save_note
+
+    assert get_note(self.WITH_DOI).note == self.shown
+    save_note(self.WITH_DOI, edited)
+    moves = []
+    reconcile_session(self.NAME, note_moves=moves)
+    return moves, TestStrandedNotes._noted()
+
+  def test_a_revised_line_is_not_joined_back(self):
+    self._session()
+    moves, noted = self._edit_and_reconcile(
+      "First line.\nSecond line, revised.")
+    assert noted == {self.WITH_DOI.id: "First line.\nSecond line, revised."}
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.JOINED)]
+
+  def test_a_deleted_line_is_not_joined_back(self):
+    self._session()
+    _, noted = self._edit_and_reconcile("First line.")
+    assert noted == {self.WITH_DOI.id: "First line."}
+
+  def test_an_edited_provenance_block_is_not_kept_apart(self):
+    block = ("=== provenance: k ===\nCLAIM: Loops are hard\n"
+             "QUOTE (p.3): {}\nDATE: 2026-11-30")
+    self._session(block.format("p.3"))
+    moves, noted = self._edit_and_reconcile(block.format("p.9"))
+    assert noted == {self.WITH_DOI.id: block.format("p.9")}
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.JOINED)]
+
+  def test_a_legacy_note_edited_since_is_still_joined(self):
+    from scholar.notes import get_note, save_note
+
+    self._session()
+    get_note(self.WITH_DOI)
+    save_note(self.WITH_DOI, "First line.\nSecond line, revised.")
+    save_note(self.BARE, "First line.\nSecond line.\nAdded elsewhere.")
+    reconcile_session(self.NAME)
+    [text] = TestStrandedNotes._noted().values()
+    assert "Second line, revised." in text
+    assert "Added elsewhere." in text
+
+  def test_a_note_another_session_holds_stays(self):
+    from scholar.scholar import isolated_registry
+
+    self._session()
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="r", providers=["dblp"], timestamp=datetime(2026, 12, 5),
+        name="the-other", decisions=[ReviewDecision(
+          paper=self.BARE, provider="dblp", status=DecisionStatus.KEPT)]))
+    moves, noted = self._edit_and_reconcile("First line.")
+    assert moves == [(self.BARE.id, self.WITH_DOI.id, NoteMove.SHARED)]
+    assert noted[self.BARE.id] == self.TEXT
 @
 
 The tests write the note as the issue describes it: a stale process
@@ -19475,14 +19582,11 @@ def read_session_file(
         session.renamed = dict(data.get("renamed") or {})
 
         stored: dict[str, Paper] = {}
-        for dec_data in data["decisions"]:
-            paper_data = dec_data["paper"]
-            # Handle legacy format where "source" was a comma-separated string
-            if "sources" not in paper_data and "source" in paper_data:
-                paper_data["sources"] = [
-                    s.strip() for s in paper_data["source"].split(",")
-                ] if paper_data["source"] else []
-            <<read the paper and note the copy the file stores>>
+        <<read the papers the file stores, copies of one work as one>>
+        for dec_data, (union_number, as_stored) in zip(
+            data["decisions"], file_unions
+        ):
+            <<hold the paper and note the copy the file stores>>
             status = DecisionStatus(dec_data["status"])
             tags = dec_data.get("tags", []) or []
 
@@ -19561,12 +19665,558 @@ when the registry returns another object we remember the file's copy
 in [[stored]] for the baseline.  Building the copy costs nothing
 extra: the registry built the same temporary paper to learn its id.
 
-<<read the paper and note the copy the file stores>>=
-as_stored = Paper.from_dict(paper_data, use_registry=False)
-held = get_registry().register(as_stored) if use_registry else as_stored
+\paragraph{Copies of one work under one id.}
+\label{sec:copies-on-reload}
+A session can hold two decisions under one paper id: copies of one
+work decided apart (\cref{sec:session-copies}).  Once loaded they
+share one [[Paper]], but code that changes one copy's paper often gives
+that decision a new object rather than changing the shared one: the
+abstract lookup before a classification sets the paper it got back on
+each pending decision ([[decision.paper = enriched_paper]] in the
+LLM review module), and a decided copy of the same id keeps the
+object it had.  The save writes each decision's paper as it holds it,
+so the file then stores the copies with different fields, the decided
+copy without the abstract and the pending one with it.  Until
+December 2026 the load gave every copy the paper of the first one in
+the file, since the registry returns the object it already holds for
+an id, so a pending copy found after a bare decided one lost its
+abstract on every reload, while it kept its lookup record with the
+outcome \enquote{found}; the next run looked it up again
+(\url{https://github.com/dbosk/scholarcli/issues/482}).
+
+The fix is in the load, not in the registry.  The registry's
+[[get_or_create]] keeps the first object for an id and ignores the
+data it is given later: the registry exists so that every part of a
+process shares one object per paper (\cref{sec:paper-registry}), and
+filling that object from whatever dictionary arrives next would change
+it behind the backs of the parts that hold it, from caches and other
+sessions alike.  It also cannot tell two works apart: without a DOI
+the id is a hash of the title and the first author, so a namesake of
+another year shares it, and only the session knows to keep the two
+apart.  Nor is the fix in the save, writing the copies as one paper:
+the files already written, by every Scholar before this one, store the
+copies apart, and a save-side rule could not recover their fields,
+which the next load would drop before any save.  The load reads all of
+a file's papers first and makes the copies of one work one paper, with
+the rule a save applies to two copies gathered apart
+([[paper_merged_from]] without a baseline,
+\cref{sec:paper-three-way}): the earliest copy of the work in the file
+keeps every value it holds, its empty fields are filled from the later
+copies in file order, the Crossref notices and version links are
+united, so a retraction one copy found is never lost to another's
+\enquote{checked, clean}, and an Unpaywall answer stays whole, so a
+first copy's \enquote{closed, no link} does not get a later copy's
+stale link.  The earliest copy wins where both hold a value because
+nothing in the file says which is newer, and it is what the registry
+gave every copy before; the other value stays in the [[.bak]] after
+the next save.  So a deliberate change made on a later copy alone, a
+doubtful abstract replaced on that copy but not on the earlier one, is
+lost on reload, as it was before.
+
+We read the deliberate clearings too, since a fill must not undo one.
+An abstract is never cleared on purpose: [[set_abstract]] refuses an
+empty text and gives the text to every decision that holds the paper,
+and a doubtful abstract (\cref{sec:doubtful-abstracts} in the
+enrichment module) is flagged, or replaced by a later source's, never
+dropped.  The one clearing we know of is the Unpaywall answer's link,
+which the whole pair covers.
+
+\paragraph{Which copies are one work.}
+Copies under a DOI id share the DOI, and one DOI is one work, whatever
+years the providers gave its copies.  [[plausibly_same_work]] is the
+guard of title
+matches (\cref{sec:same-work-guard} in the scholar module), and its
+year test would keep such copies apart, so under a DOI id it is not
+asked ([[one_work]]).  Under a hash id, the hash of the title and the
+first author, two works of one name can meet: an editorial column of
+1990 and one of 2024.  There each copy is judged against the copies
+seen before it, gathered in unions, one per work: a copy joins the
+union it may be a copy of, judged against the union so far, which is
+the paper its other copies will hold, or starts a union of its own.
+Judging against the first copy alone would let a copy without a year
+admit both a 2020 and a 2024 copy into one paper.
+
+A copy that may be a copy of more than one union is ambiguous, and it
+neither joins a union nor gives its fields to one: a copy without a
+year, beside a 2020 and a 2024 work of its title.  Filling it from
+one of them would depend on the order of the file only, and filling
+one of them from it could give that work the other's abstract.  It
+keeps the paper the file stores for it.  Whether a copy is ambiguous
+can only be told once all unions are formed, since the yearless copy
+may come first and seed a union that a 2020 copy then joins and gives
+its year to; so the unions are formed in file order, each member is
+then judged against the unions it is not in, and a union that lost a
+member is merged again from the members it kept.  Taking a member out
+cannot change what the other members are judged against: a union's
+year is its first member's that has one, and a member that gave a union
+its year is plausibly the same as no other union, since the first
+copy of that union would then have joined this one.
+
+The unions still depend on the order of the file where years alone
+decide.  [[plausibly_same_work]] allows one year of slack, and that is
+not transitive: copies of 2020, 2021 and 2022, in that order, give a
+union of 2020 that the 2021 copy joins and a union of 2022 that it fits
+too, and so three papers, the 2021 copy ambiguous; with the 2021 copy
+first the other two both fit its union, and the three are one paper of
+2021, so the 2020 and 2022 copies, which the rule would keep apart if
+they met alone, fill each other's gaps and hold the year 2021, as any
+copy holds the earliest copy's value where the two differ.  We accept
+it: each of the two is within a year of a copy that may be either, so
+nothing in the copies says that they are two works, and a rule that did
+not depend on the order would have to choose where the slack ends,
+which the years alone cannot tell.
+
+The first union of an id is registered, and its paper is held by the
+decisions of that work.  Every other union, and each ambiguous copy,
+keeps a paper outside the registry, as a decision new on disk keeps
+its own paper when the paper this process holds is another work
+(\cref{sec:paper-merge}).  Before, such a copy was loaded with the
+first work's paper, and the next save wrote that paper over its own.
+
+<<read the papers the file stores, copies of one work as one>>=
+papers_as_stored = []
+for dec_data in data["decisions"]:
+    paper_data = dec_data["paper"]
+    # Handle legacy format where "source" was a comma-separated string
+    if "sources" not in paper_data and "source" in paper_data:
+        paper_data["sources"] = [
+            s.strip() for s in paper_data["source"].split(",")
+        ] if paper_data["source"] else []
+    papers_as_stored.append(Paper.from_dict(paper_data, use_registry=False))
+file_unions = copy_unions(papers_as_stored)
+first_union_of_id = {
+    paper.id: paper for number, paper in file_unions if number == 0
+}
+@
+
+[[copy_unions]] gives each paper the number of its union among the
+unions of its id, [[None]] for an ambiguous copy, and the paper it is
+to hold; [[united_copies]] gives only the papers.  The classifier
+groups the copies it shows by the same rule (\cref{sec:classify-copies}
+in the LLM review module).
+
+<<review session functions>>=
+def copy_unions(papers: list[Paper]) -> list[tuple[int | None, Paper]]:
+    """The union of copies of one work each paper belongs to, by id.
+
+    Under each paper id a paper joins the union, one per work, it may be
+    a copy of (`plausibly_same_work` against the union so far; any
+    copy under a DOI id), or starts one. Each union is one `Paper`: its
+    earliest copy, empty fields filled from the later ones in order
+    (`paper_merged_from` without a baseline). A paper that may be a
+    copy of more than one union is in none. Returns, for each paper,
+    its union's number among the unions of its id (0 for the first) and
+    that union's paper; `None` and the paper itself for one in none.
+    The input papers are not modified.
+    """
+    ids = [paper.id for paper in papers]
+    <<form the unions of copies in file order>>
+    <<take out the copies that may belong to another union>>
+    <<merge again the unions that lost a copy>>
+    return [
+        (numbers[index], unions[paper_id][numbers[index]])
+        if numbers[index] is not None else (None, papers[index])
+        for index, paper_id in enumerate(ids)
+    ]
+
+
+def united_copies(papers: list[Paper]) -> list[Paper]:
+    """`papers`, each copy of one work replaced by its union (`copy_unions`)."""
+    return [paper for _, paper in copy_unions(papers)]
+
+
+def may_be_copies(paper_id: str, union: Paper, paper: Paper) -> bool:
+    """Whether `paper` may be a copy of `union`, both under `paper_id`."""
+    return paper_id.startswith("doi:") or plausibly_same_work(union, paper)
+@
+
+[[members]] keeps the indices of each union's papers, so that a union
+can be merged again without the copies taken out.
+
+<<form the unions of copies in file order>>=
+unions: dict[str, list[Paper]] = {}
+members: dict[str, list[list[int]]] = {}
+for index, (paper, paper_id) in enumerate(zip(papers, ids)):
+    held = unions.setdefault(paper_id, [])
+    indices = members.setdefault(paper_id, [])
+    fits = [k for k, union in enumerate(held)
+            if may_be_copies(paper_id, union, paper)]
+    if not fits:
+        held.append(paper)
+        indices.append([index])
+    elif len(fits) == 1:
+        held[fits[0]] = paper_merged_from(
+            held[fits[0]], paper, None,
+            one_work=paper_id.startswith("doi:"),
+        )
+        indices[fits[0]].append(index)
+@
+
+A copy is judged by its own paper against the other unions as they
+were formed.  An id of one union has nothing to take out, which is
+every DOI id and nearly every hash id.
+
+<<take out the copies that may belong to another union>>=
+lost: set[tuple[str, int]] = set()
+for paper_id, held in unions.items():
+    if len(held) < 2:
+        continue
+    for k, indices in enumerate(members[paper_id]):
+        for index in list(indices):
+            if any(may_be_copies(paper_id, union, papers[index])
+                   for j, union in enumerate(held) if j != k):
+                indices.remove(index)
+                lost.add((paper_id, k))
+@
+
+A union is numbered by its place among those that kept a member, so
+the first union is number 0 whenever the id has one.
+
+<<merge again the unions that lost a copy>>=
+numbers: list[int | None] = [None] * len(papers)
+for paper_id, held in unions.items():
+    kept = []
+    for k, indices in enumerate(members[paper_id]):
+        if not indices:
+            continue
+        if (paper_id, k) in lost:
+            union = papers[indices[0]]
+            for index in indices[1:]:
+                union = paper_merged_from(union, papers[index], None)
+            held[k] = union
+        for index in indices:
+            numbers[index] = len(kept)
+        kept.append(held[k])
+    unions[paper_id] = kept
+@
+
+Each decision then holds its paper as before: the paper of the first
+union of its id is registered, and the decisions of that work get the
+object the registry returns.  That is the union itself when this
+process held no paper of that id, and the paper it held otherwise,
+whose baseline is then the union ([[stored]]).  In that second case the
+held paper is not filled from the file, as before: a process that
+loaded another session holding the paper first sees the file's fields
+only after its next save, whose merge fills them.  A decision of
+another union, or an ambiguous copy, holds its own paper, and its id's
+baseline is the first union's, since paper states are kept by id
+([[SessionBaseline]]).
+
+<<hold the paper and note the copy the file stores>>=
+file_copy = first_union_of_id.get(as_stored.id, as_stored)
+held = (
+    get_registry().register(as_stored)
+    if use_registry and union_number == 0 else as_stored
+)
 paper = _normalize_paper_identifiers(held)
-if held is not as_stored:
-    stored[get_paper_id(paper)] = _normalize_paper_identifiers(as_stored)
+if held is not file_copy:
+    stored[get_paper_id(paper)] = _normalize_paper_identifiers(file_copy)
+@
+
+The tests save real sessions to a data directory of their own and
+reload them in a fresh registry, as another process would.  First the
+case of the issue: a decided copy without an abstract, then a pending
+copy that the lookup filled with a new object.  The file stores the two
+apart; the reload must give both copies the abstract, as one paper,
+and the next save then writes it for both.
+
+<<test functions>>=
+class TestCopiesOnReload:
+  """Copies of one paper id keep what any copy holds over a reload (#482)."""
+
+  DOI = "10.5555/copies-482"
+  AT = "2026-12-05T10:00:00+00:00"
+
+  def _save(self, tmp_path, monkeypatch, name, *decisions):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(query="q", providers=["openalex"],
+                            timestamp=datetime(2026, 12, 5), name=name)
+    session.decisions.extend(decisions)
+    save_session(session)
+    return session
+
+  def _reload(self, name):
+    from scholar.scholar import isolated_registry
+
+    with isolated_registry():
+      return load_session(name)
+
+  def _stored_papers(self, session):
+    import json
+
+    data = json.loads(session_file_path(session).read_text())
+    return [d["paper"] for d in data["decisions"]]
+
+  def _work(self, year=2021, **fields):
+    return Paper(title="Two Copies", authors=["Ada Lovelace"], year=year,
+                 doi=self.DOI, **fields)
+  <<copies on reload test methods>>
+@
+
+<<copies on reload test methods>>=
+def test_a_filled_copy_after_a_bare_one_keeps_its_abstract(
+  self, tmp_path, monkeypatch
+):
+  from dataclasses import replace
+
+  decided = ReviewDecision(paper=self._work(), provider="openalex",
+                           status=DecisionStatus.KEPT, tags=["t"])
+  pending = ReviewDecision(paper=decided.paper, provider="s2")
+  session = self._save(tmp_path, monkeypatch, "copies-482",
+                       decided, pending)
+  loaded = self._reload("copies-482")
+  bare, filled = loaded.decisions
+  assert bare.paper is filled.paper
+  filled.paper = replace(filled.paper, abstract="Found by the lookup.")
+  filled.abstract_lookup = {"at": self.AT, "outcome": "found"}
+  save_session(loaded)
+  assert [p.get("abstract") for p in self._stored_papers(session)] == [
+    None, "Found by the lookup."]
+
+  bare, filled = self._reload("copies-482").decisions
+  assert filled.abstract_lookup["outcome"] == "found"
+  assert filled.paper.abstract == "Found by the lookup."
+  assert bare.paper is filled.paper
+  save_session(self._reload("copies-482"))
+  assert [p.get("abstract") for p in self._stored_papers(session)] == [
+    "Found by the lookup."] * 2
+@
+
+The reverse order changes nothing the first copy holds: a later copy
+fills only its gaps (here the PDF link), and its own abstract or venue
+never replaces the first's.
+
+<<copies on reload test methods>>=
+def test_the_first_copy_keeps_what_it_holds(self, tmp_path, monkeypatch):
+  first = ReviewDecision(
+    paper=self._work(abstract="Given by hand.", venue="First venue"),
+    provider="openalex", status=DecisionStatus.KEPT,
+  )
+  later = ReviewDecision(paper=self._work(venue="Other venue",
+                                          pdf_url="https://e.org/a.pdf"),
+                         provider="s2")
+  self._save(tmp_path, monkeypatch, "first-482", first, later)
+  first, later = self._reload("first-482").decisions
+  assert first.paper is later.paper
+  assert first.paper.abstract == "Given by hand."
+  assert first.paper.venue == "First venue"
+  assert first.paper.pdf_url == "https://e.org/a.pdf"
+@
+
+Two works under one hash id stay apart: the namesake of 2024 keeps its
+own year and abstract, the editorial of 1990 gets nothing of it, and a
+save writes each as it is.
+
+<<copies on reload test methods>>=
+def test_a_namesake_keeps_its_own_paper(self, tmp_path, monkeypatch):
+  old = ReviewDecision(
+    paper=Paper(title="Editorial", authors=["Ada Lovelace"], year=1990),
+    provider="dblp", status=DecisionStatus.DISCARDED,
+  )
+  namesake = ReviewDecision(
+    paper=Paper(title="Editorial", authors=["Ada Lovelace"], year=2024,
+                abstract="A column of 2024.", venue="Later venue"),
+    provider="openalex",
+  )
+  assert old.paper.id == namesake.paper.id
+  session = self._save(tmp_path, monkeypatch, "namesake-482",
+                       old, namesake)
+  loaded = self._reload("namesake-482")
+  old, namesake = loaded.decisions
+  assert (old.paper.year, old.paper.abstract, old.paper.venue) == (
+    1990, None, None)
+  assert (namesake.paper.year, namesake.paper.abstract) == (
+    2024, "A column of 2024.")
+  save_session(loaded)
+  assert [p.get("abstract") for p in self._stored_papers(session)] == [
+    None, "A column of 2024."]
+@
+
+Last, the rules the fill shares with the save's merge: a first copy
+that Unpaywall found closed keeps \enquote{closed, no link} rather
+than taking the older copy's link, and a retraction notice that only
+the later copy holds is kept beside the first's \enquote{checked,
+clean}.
+
+<<copies on reload test methods>>=
+def test_a_closed_answer_stays_whole_and_notices_are_united(
+  self, tmp_path, monkeypatch
+):
+  retraction = {"doi": "10.1/retraction-482", "type": "retraction",
+                "label": "Retraction", "date": "2026-11-01",
+                "source": "retraction-watch"}
+  checked = ReviewDecision(
+    paper=self._work(oa_status="closed", oa_url=None, updated_by=[]),
+    provider="openalex", status=DecisionStatus.KEPT,
+  )
+  older = ReviewDecision(
+    paper=self._work(oa_status="green", oa_url="https://e.org/green.pdf",
+                     updated_by=[retraction]),
+    provider="s2",
+  )
+  self._save(tmp_path, monkeypatch, "answers-482", checked, older)
+  paper = self._reload("answers-482").decisions[1].paper
+  assert (paper.oa_status, paper.oa_url) == ("closed", None)
+  assert paper.updated_by == [retraction]
+@
+
+The unions, on papers alone.  A copy without a year beside a 2020 and
+a 2024 work is ambiguous, whichever of the two comes first, and keeps
+its own paper; the two works keep theirs.  The yearless copy comes
+first and holds an abstract, so the union it seeded with the next work
+held that abstract until the copy was taken out; the first work's
+paper is merged again without it and holds none.  Two copies of 2024 beside a
+1990 namesake are one paper holding what each had.  Copies under one
+DOI are one work even when their years are three apart.
+
+<<copies on reload test methods>>=
+@pytest.mark.parametrize("years", [(2020, 2024), (2024, 2020)])
+def test_a_yearless_copy_between_two_works_is_left_alone(self, years):
+  yearless = Paper(title="Editorial", authors=["Ada Lovelace"],
+                   abstract="Yearless text.")
+  works = [Paper(title="Editorial", authors=["Ada Lovelace"], year=year,
+                 abstract=abstract)
+           for year, abstract in zip(years, [None, "A later column."])]
+  unions = copy_unions([yearless, *works])
+  assert unions[0] == (None, yearless)
+  assert (unions[0][1].year, unions[0][1].abstract) == (
+    None, "Yearless text.")
+  assert [(number, paper.year, paper.abstract)
+          for number, paper in unions[1:]] == [
+    (0, years[0], None), (1, years[1], "A later column."),
+  ]
+
+def test_copies_of_one_namesake_are_united(self):
+  def editorial(year, **fields):
+    return Paper(title="Editorial", authors=["Ada Lovelace"], year=year,
+                 **fields)
+
+  old, with_abstract, with_link = united_copies([
+    editorial(1990), editorial(2024, abstract="A column of 2024."),
+    editorial(2024, pdf_url="https://e.org/2024.pdf"),
+  ])
+  assert with_abstract is with_link and with_link is not old
+  assert (with_link.abstract, with_link.pdf_url) == (
+    "A column of 2024.", "https://e.org/2024.pdf")
+  assert (old.year, old.abstract, old.pdf_url) == (1990, None, None)
+
+def test_copies_under_one_doi_years_apart_are_one_work(self):
+  first, later = united_copies([
+    self._work(year=2019), self._work(year=2022, abstract="Filled later"),
+  ])
+  assert first is later
+  assert (first.year, first.abstract) == (2019, "Filled later")
+@
+
+Two processes now.  Process A loads a session of two bare copies;
+process B fills the second copy's abstract with a new object and saves;
+A changes a tag on the first copy and saves.  A's save reads the file
+with the copies united, so both copies take B's abstract, in the file
+and in A's memory, and neither looks like a field A changed.
+
+<<copies on reload test methods>>=
+def test_a_save_takes_what_another_process_filled_on_a_copy(
+  self, tmp_path, monkeypatch
+):
+  from dataclasses import replace
+
+  session = self._save(
+    tmp_path, monkeypatch, "race-482",
+    ReviewDecision(paper=self._work(), provider="openalex",
+                   status=DecisionStatus.KEPT, tags=["t"]),
+    ReviewDecision(paper=self._work(), provider="s2"),
+  )
+  process_a = self._reload("race-482")
+  process_b = self._reload("race-482")
+  filled = process_b.decisions[1]
+  filled.paper = replace(filled.paper, abstract="Found by B.")
+  save_session(process_b)
+  process_a.decisions[0].tags = ["t", "u"]
+  save_session(process_a)
+  assert [d.paper.abstract for d in process_a.decisions] == [
+    "Found by B."] * 2
+  assert [p.get("abstract") for p in self._stored_papers(session)] == [
+    "Found by B."] * 2
+@
+
+The baseline of an id with a namesake.  Process A loads a 2020
+editorial and a 2024 namesake, in either order, the first with a venue
+and an Unpaywall answer of \enquote{closed}, and may save once;
+process B corrects the venue of the work that comes first and finds it
+open, and saves; A saves again.  The first work's baseline is its own,
+also after A's first save, so B's correction stands.
+
+<<copies on reload test methods>>=
+@pytest.mark.parametrize("years", [(2020, 2024), (2024, 2020)])
+@pytest.mark.parametrize("saved_once", [True, False])
+def test_another_process_changes_the_first_work_beside_a_namesake(
+  self, tmp_path, monkeypatch, years, saved_once
+):
+  from dataclasses import replace
+
+  def editorial(year, **fields):
+    return ReviewDecision(
+      paper=Paper(title="Editorial", authors=["Ada Lovelace"], year=year,
+                  **fields),
+      provider="dblp", status=DecisionStatus.KEPT,
+    )
+
+  self._save(tmp_path, monkeypatch, "baseline-482",
+             editorial(years[0], venue="V", oa_status="closed"),
+             editorial(years[1]))
+  process_a = self._reload("baseline-482")
+  if saved_once:
+    save_session(process_a)
+  process_b = self._reload("baseline-482")
+  first = process_b.decisions[0]
+  first.paper = replace(first.paper, venue="V corrected",
+                        oa_status="green", oa_url="https://e.org/open.pdf")
+  save_session(process_b)
+  save_session(process_a)
+  first, other = self._reload("baseline-482").decisions
+  assert (first.paper.year, first.paper.venue, first.paper.oa_status,
+          first.paper.oa_url) == (years[0], "V corrected", "green",
+                                  "https://e.org/open.pdf")
+  assert (other.paper.year, other.paper.venue, other.paper.oa_url) == (
+    years[1], None, None)
+@
+
+The same, with a copy without a year first, which is ambiguous between
+the two works and holds its own paper.  The id's baseline after A's
+save is the first work's, not the yearless copy's, so B's correction
+of the first work stands, whichever year comes first.
+
+<<copies on reload test methods>>=
+@pytest.mark.parametrize("years", [(2020, 2024), (2024, 2020)])
+def test_an_ambiguous_first_copy_leaves_the_first_work_its_baseline(
+  self, tmp_path, monkeypatch, years
+):
+  from dataclasses import replace
+
+  def editorial(year=None, **fields):
+    return ReviewDecision(
+      paper=Paper(title="Editorial", authors=["Ada Lovelace"], year=year,
+                  **fields),
+      provider="dblp", status=DecisionStatus.KEPT,
+    )
+
+  self._save(tmp_path, monkeypatch, "yearless-482", editorial(),
+             editorial(years[0], venue="V", oa_status="closed"),
+             editorial(years[1]))
+  process_a = self._reload("yearless-482")
+  save_session(process_a)
+  process_b = self._reload("yearless-482")
+  work = process_b.decisions[1]
+  work.paper = replace(work.paper, venue="V corrected",
+                       oa_status="green", oa_url="https://e.org/open.pdf")
+  save_session(process_b)
+  save_session(process_a)
+  yearless, work, other = self._reload("yearless-482").decisions
+  assert (work.paper.year, work.paper.venue, work.paper.oa_status,
+          work.paper.oa_url) == (years[0], "V corrected", "green",
+                                 "https://e.org/open.pdf")
+  assert (yearless.paper.year, yearless.paper.venue) == (None, None)
+  assert (other.paper.year, other.paper.venue) == (years[1], None)
 @
 
 A decision of unknown source (\cref{sec:review-source}) loads as it is,
@@ -20533,15 +21183,19 @@ class SessionBaseline:
         """
         stored = stored or {}
         decisions, papers, ids = {}, {}, {}
+        held_under: dict[str, list[Paper]] = {}
         keys = decision_keys(session.decisions)
         for key, decision in zip(keys, session.decisions):
             paper_id = get_paper_id(decision.paper)
             decisions[key] = decision_state(decision)
             ids[key] = paper_id
             if from_file:
+                held_under.setdefault(paper_id, []).append(decision.paper)
+            if from_file and paper_id not in papers:
                 papers[paper_id] = paper_state(
                     stored.get(paper_id, decision.paper)
                 )
+        <<take the state of an id held apart from its first union>>
         return cls(
             decisions=decisions,
             research_context=session.research_context,
@@ -20574,6 +21228,39 @@ shared, not copied, which keeps a baseline small.  [[None]] and an
 empty list stay apart ([[None]] against [[()]]), since for the check
 fields they mean \enquote{never checked} and \enquote{checked, nothing
 found} (\cref{crossref-module,unpaywall-module}).
+
+Paper states are kept by paper id, one per id, and the state of an id
+is its first work's paper.  Two decisions under one id hold one paper
+when they are copies of one work, but a namesake, another work of that
+title and first author, holds its own (\cref{sec:copies-on-reload}),
+and an id's state taken from the last decision was the namesake's
+after every save: a field of the first work that another process then
+changed looked like a field this process had changed, and its value
+was written back.  Nor is the first decision's paper always the first
+work's: a copy without a year, ambiguous between two works, may come
+first and holds its own paper.  So the state is the paper of the first
+union of the id's papers ([[copy_unions]]), as the state a load
+records is ([[stored]]), and that is the paper the next re-read of the
+file gives the first work.  Only ids whose decisions hold more than
+one [[Paper]] object are judged, so the cost is that of the few such
+ids; the others take the first decision's paper, which is the only
+one.  The other work of the id still has no state of its own,
+so a change another process makes to it alone is kept only where our
+copy lacks the field.  Keying paper states by decision would mend
+that, but it would change the form in which a refused save keeps its
+baseline ([[baseline_data]]), for the few works that share an id.
+
+<<take the state of an id held apart from its first union>>=
+for paper_id, held_papers in held_under.items():
+    if (paper_id not in stored
+            and any(paper is not held_papers[0] for paper in held_papers)):
+        first_union = next(
+            (paper for number, paper in copy_unions(held_papers)
+             if number == 0),
+            held_papers[0],
+        )
+        papers[paper_id] = paper_state(first_union)
+@
 
 \label{sec:paper-baseline}
 Paper states are recorded only from a file: when [[read_session_file]]
@@ -22163,6 +22850,7 @@ logger.warning(
 @
 
 \paragraph{Merging a paper both processes hold.}
+\label{sec:paper-merge}
 A paper's fields are facts gathered by searches and enrichment, and
 scholar hardly ever clears one once it is known (in November 2026 the
 sources assigned [[None]] to a paper field directly only in tests; the
@@ -22213,14 +22901,16 @@ another work, the file's decision keeps the file's paper: the decision
 was taken on that work, and our namesake must not stand in for it.
 
 <<review session functions>>=
-def paper_filled_from(ours: Paper, theirs: Paper) -> Paper:
+def paper_filled_from(
+    ours: Paper, theirs: Paper, *, one_work: bool = False
+) -> Paper:
     """`ours`, its empty fields filled from `theirs` (`Paper.merge_with`).
 
     Returns `ours` itself, unchanged, when `theirs` adds nothing or is
-    another work (`plausibly_same_work`); otherwise a new `Paper`.
-    Neither argument is modified.
+    another work (`plausibly_same_work`, not asked when `one_work`);
+    otherwise a new `Paper`. Neither argument is modified.
     """
-    if theirs is ours or not plausibly_same_work(ours, theirs):
+    if theirs is ours or not (one_work or plausibly_same_work(ours, theirs)):
         return ours
     merged = ours.merge_with(theirs)
     if all(
@@ -24074,7 +24764,8 @@ ACCUMULATED_PAPER_FIELDS = frozenset(
 
 
 def paper_merged_from(
-    ours: Paper, theirs: Paper, base_state: tuple | None
+    ours: Paper, theirs: Paper, base_state: tuple | None, *,
+    one_work: bool = False,
 ) -> Paper:
     """`ours`, with the fields that only `theirs` changed taken from it.
 
@@ -24090,9 +24781,11 @@ def paper_merged_from(
     both copies changed them. Gaps are then filled (`paper_filled_from`),
     except in a group that ours holds. Without a baseline no field is
     taken. Returns `ours` itself when nothing changes, or when `theirs`
-    is another work. Neither argument is modified.
+    is another work (`plausibly_same_work`; not asked when `one_work`,
+    the caller knowing the two for copies of one work). Neither
+    argument is modified.
     """
-    if theirs is ours or not plausibly_same_work(ours, theirs):
+    if theirs is ours or not (one_work or plausibly_same_work(ours, theirs)):
         return ours
     base = dict(zip(PAPER_STATE_FIELDS, base_state or ()))
     changed_there, ours_whole = {}, {}
@@ -24104,7 +24797,7 @@ def paper_merged_from(
         if frozen_value(links) != frozen_value(getattr(ours, name)):
             changed_there[name] = links
     resolved = replace(ours, **changed_there) if changed_there else ours
-    merged = paper_filled_from(resolved, theirs)
+    merged = paper_filled_from(resolved, theirs, one_work=one_work)
     if any(getattr(merged, name) != value
            for name, value in ours_whole.items()):
         merged = replace(merged, **ours_whole)

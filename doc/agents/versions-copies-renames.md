@@ -107,7 +107,24 @@ synthetic sessions x 2000 decisions (77 MB): 0.10 s (DOI, unmentioned),
 write or a note a stale process saved under the old id. **Notes under old ids**
 (#443, review.nw after `move_stranded_notes`): a stale process writes a
 note under the id it knows; `has_note`/`get_note` find it only when old
-= legacy hash and new = DOI. Not resolved at lookup/save (the stale
+= legacy hash and new = DOI. **The lookup is read-only (#473):** `get_note`
+returns a note under the legacy hash id re-keyed to the DOI id and moves nothing;
+`save_note` writes the DOI id (keeping the legacy `created_at`) and leaves the
+legacy entry, recording the version it started from in `PaperNote.based_on`
+(`{legacy id: legacy updated_at ISO}`, written only when non-empty; older code
+ignores it); `delete_note` deletes only the paper's own id. Then the
+legacy note and the DOI note both show in `notes list` until `sessions reconcile`
+joins them: `load_made_from()` -> `stranded_notes(..., made_from)` makes
+the action "join" and `_move_records` drops the old note ("all its text is in
+the note") when `made_from(kept, old_id, old)` (the old `updated_at` is
+unchanged), so an edit is not joined back; an old note edited since
+is joined as before; another session holding the id still means "shared".
+Only `sessions reconcile` (`move_stranded_notes`) checks other sessions;
+`migrate_paper_id` does not (some direct callers do not either). An empty
+save over a legacy note, or over a DOI note made from one, raises
+`NoteNotDeleted` from `edit_note_in_editor` (the TUI notifies "stored under
+<id> (another id) and was not deleted"; there is no `notes edit` command).
+Tests `TestLegacyHashNoteIsReadOnly`, `TestEditedLegacyNote`. Not resolved at lookup/save (the stale
 writer has no rename record; notes are shared by all sessions and a
 hash id may be another work's elsewhere). `stranded_notes(session,
 notes)` (`notes` = `load_note_texts()`, id -> text) gives `(old, new,
@@ -320,7 +337,8 @@ they would be in `decision_lookup` and catch the returned paper); the
 baseline keys decisions by occurrence when taken (`decision_keys`:
 paper id, then `id#2`, `id#3` in session order; one decision per id =
 plain ids; `decision_ids` maps key → paper id; paper states stay by
-id, the registry gives copies one `Paper`). Places move, so each
+id, the load gives copies of one work one `Paper`, see Copies on
+reload below). Places move, so each
 decision carries its key (`ReviewDecision.baseline_key`, not saved,
 `compare=False`, kept by `replace`), set by `assign_baseline_keys` at
 load, after a save and for a built baseline of a session that loaded
@@ -357,3 +375,41 @@ the stored paper unmerged and notes the newcomer in
 `ReviewDecision.same_id_copies` (`{"year", "venue", "provider"}`,
 saved only when non-empty, unioned by the concurrent merge), which
 `sessions show` lists as a conflicting copy naming both years.
+
+**Copies on reload** (#482, review.nw `sec:copies-on-reload`):
+`read_session_file` reads all of a file's papers first and
+`copy_unions` (or `united_copies`, papers only) makes the copies of one
+work under one id one `Paper`: per id, a copy joins the union it may be
+a copy of (`may_be_copies`: any copy under a `doi:` id, since one DOI
+is one work whatever the years; else `plausibly_same_work` against the
+union so far) or starts one; a copy that may be of 2+ unions (a yearless
+copy beside a 2020 and a 2024 work) is in none and keeps its own paper
+(told after all unions are formed: members are re-judged against the
+other unions, unions that lost one are merged again). Each union: its
+earliest copy's values, gaps filled from later copies in file order
+(`paper_merged_from(union, copy, None, one_work=...)`, the save's
+no-baseline rule: Crossref notices and version links united, the
+Unpaywall pair whole). The first union of an id is registered; other
+unions and ambiguous copies stay outside the registry (before, they got
+the first work's object and the next save overwrote their own). The
+id's baseline is the first union (`stored`); after a save,
+`SessionBaseline.of` takes, for an id whose decisions hold 2+ `Paper`
+objects, the state of `copy_unions`' union 0 (else the first
+decision's paper): it kept the last decision's, a namesake's, so
+another process's change to the first work was written back, and the
+first decision may be an ambiguous yearless copy. File order matters
+where years alone decide (one year of slack is not transitive):
+[2020, 2021, 2022] give three papers (2021 ambiguous), [2021, 2020,
+2022] one paper of 2021; accepted, documented in the prose. The save's re-read (`use_registry=False`)
+unites too. `llm classify`/second screen group copies by the same rule
+(llm-screening.md, Copies of one paper). Fixed in the load, not the
+registry (shared objects; no notion of namesakes) nor the save (files
+already written keep copies apart). Known limits: conflicting non-empty
+values: the earliest copy wins (as before; the other is in the `.bak`
+after the next save), so a deliberate edit on a later copy alone (a
+doubtful abstract replaced only there) is lost on reload; paper states
+are by id, so a concurrent change to the second work of an id (a
+namesake) is kept only where our copy lacks the field (per-decision
+states would change `baseline_data`); a paper the registry held before
+the load (another session of the same process) is not filled from the
+file until the next save's merge.
