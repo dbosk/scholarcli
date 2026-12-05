@@ -192,8 +192,12 @@ session there (cli.nw `sec:llm-lookups-saved-first`) and, if the run
 then fails (ValueError, ImportError, any other exception or Ctrl-C,
 re-raised), print "The abstract lookups of N paper(s) were saved to the
 session before the run failed."; the note is dropped after the run's
-own save. The second screen does not pass it (it saves only after a
-screening, after a pre-screen copy: left for a decision).
+own save. The second screen passes it too (#417; cli.nw
+`sec:second-screen-lookups-first`): the lookups are on disk before the
+screening's own save, so the `pre-screen` copy, which is of the file as
+saved, holds them and a restore undoes only the screening, keeping the
+lookups. A run that fails or is interrupted before any screening makes
+no copy. Test: `TestLookupsSavedFirst` (second-screen methods).
 Tests: `TestClassifyLooksFurther` (llm_review.nw),
 `TestLookupsSavedFirst` (cli.nw). Test: `TestVerdictsNeedALookup` in cli.nw. The lookup and
 the record are one function, `fill_missing_abstracts(decisions,
