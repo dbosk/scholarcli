@@ -148,34 +148,44 @@ the adopted decision (not fixed; test
 and not any untouched copy: when both processes decided the paper, the
 renaming process that saves last keeps its own verdict (with a
 warning, see the carry below), and a stale copy may then be the only
-holder of the other verdict. **A changed copy of a paper renamed here**
+holder of the other verdict. **The file copy of a paper renamed here**
 (#428, review.nw `sec:renamed-copy-in-the-merge`): `pair_with_file`
 used to absorb a file copy under an id this process renamed as "loaded
-and gone" even when another process had changed it since (a
-delete-vs-change resolved as a delete; a human's verdict replacing the
-LLM's was lost with no warning, the decided count unchanged). Now
-`pair_with_file(..., changed_gone_copies)` hands each absorbed copy
-that matches no gone key's state (= changed since the load) with its
-gone key to `pair_renamed_file_copies`, which pairs it with the
-decision whose `baseline_key` is that key, whose id differs now and
+and gone", with whatever another process had done to it since (a
+human's verdict replacing the LLM's lost with no warning, the decided
+count unchanged; a screening, a `set_abstract` record or a link, which
+leave `decision_state` as loaded, lost too). Now
+`pair_with_file(..., gone_copies)` reports every gone key with the file
+copy that accounted for it and whether it changed (matched no gone
+key's state) to `pair_renamed_file_copies`, which pairs the copy with
+the decision whose `baseline_key` is that key, whose id differs now and
 whose old id is in `session.renamed`; the merge then runs as for any
-pair with the gone key's baseline state (`moved_keys`): we left the
-verdict as loaded → the file's verdict, source, human record taken
-whole; both changed → ours kept, the both-decided warning naming
-"N (renamed here from O)"; histories united; paper by
-`merge_version_of` (version-specific fields not taken: an adoption is
-another version), not three ways. If the renamed decision is already
-paired with a file copy under its new id → the changed copy is added
-beside it under the old id (kept by `apply_tombstones`, listed by
-`renamed_copy_pairs`). An untouched file copy is still dropped (#327).
-A gone key no renamed decision answers for (folded/dropped here):
-still absorbed, but logged "... was changed by another process
+pair with the gone key's baseline state (`moved_keys`): file copy as
+loaded → verdict unchanged; only theirs changed → the file's verdict,
+source, human record taken whole; both changed → ours kept, the
+both-decided warning naming "N (renamed here from O)"; histories
+united either way; paper by `merge_version_of` (version-specific
+fields not taken: an adoption is another version), not three ways.
+Changed copies are given to gone keys by place; the renamed decision
+takes, among the one given to its key and the added copies of its old
+id, the one sharing a link with it, then its provider, then the first
+(a pending copy inserted before the decided one does not take the
+human's place; `test_the_renamed_decision_takes_its_own_changed_copy`).
+If the renamed decision is already paired with a file copy under its
+new id → a changed old-id copy is added beside it (kept by
+`apply_tombstones`, listed by `renamed_copy_pairs`); an unchanged one
+is dropped there (#327 behaviour), its histories not united. Both renames to the same N: could be merged with O's state as base, left open (#442). A gone
+key no renamed decision answers for (folded/dropped here): still
+absorbed, a changed copy logged "... was changed by another process
 meanwhile (...), but this process no longer holds it (folded or removed
-here) ..." (the count warning misses a fold of a decided copy). B (the
-decider) saving last is unchanged: its changed O stays beside N,
-listed as conflicting. The append's baseline has a built state for the
-new id (`sec:append-baseline`), an adoption in a loaded session none,
-so `test_a_verdict_given_under_the_old_id_follows_an_adoption` is the
+here) ..." (the count warning misses a fold of a decided copy; from the
+CLI unreachable for folds, as `reconcile_session` reads, folds and
+saves under `session_lock`; only an in-process `reconcile_copies` on a
+stale session meets it). B (the decider) saving last is unchanged: its
+changed O stays beside N, listed as conflicting. The append's baseline
+has a built state for the new id (`sec:append-baseline`), an adoption
+in a loaded session none, so
+`test_a_verdict_given_under_the_old_id_follows_an_adoption` is the
 test that needs the gone key's state. Two targets of one old id (adoption vs append rename):
 `unite_renames` follows both targets through the united map to their
 ends (`resolve_folded_id`), keeps old -> winning target and adds losing
@@ -226,8 +236,8 @@ then the rest by order; links, notes, paper fields and
 decision changes pass only within pairs. Unpaired file copies: the
 baseline's entries of the id no copy of ours carries were loaded and
 are gone here (renamed/folded/dropped), matched by state first, then
-by order; the rest are added (a changed one under an id renamed here is
-carried to the renamed decision, #428 above). `apply_tombstones(session, base,
+by order; the rest are added (the one under an id renamed here is
+paired with the renamed decision, #428 above). `apply_tombstones(session, base,
 paired)` judges each decision under a folded id, "no longer in the
 file" = unpaired; `warn_if_decisions_dropped` uses `base_key_of`.
 `sessions decide` selects every decision of a `--doi`/`--paper-id`;
