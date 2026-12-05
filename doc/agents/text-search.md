@@ -151,6 +151,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   Exit 0 if a record is listed, 1 if none, 2 on a usage error or a
   missing or unreadable session (as grep/rg for an unopenable file;
   `exit_on_unreadable_session(error, status=2)`).
+  A reader that closes the pipe early (`| head`): exit 141 (128 +
+  SIGPIPE, as GNU grep), no output, no traceback (#462). `sessions_grep`
+  catches `BrokenPipeError` and calls `exit_on_closed_pipe()`, which
+  points stdout at /dev/null first (else Python prints "Exception
+  ignored" at exit). Without it click exits 1 = "nothing listed". Tested
+  with a real subprocess pipe (`TestSessionsGrepClosedPipe`).
 - **Recorded data** (`tests/data/textsearch/`, cited by identifier in
   textsearch.nw `sec:textsearch-recorded`): `checkpoints.tsv` (real
   checkpoint lines, name TAB line) and six trimmed excerpts of real
