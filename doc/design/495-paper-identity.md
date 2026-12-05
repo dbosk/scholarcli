@@ -1,729 +1,851 @@
 # What identifies a paper and a decision (#495): a design
 
-Status: design only, no code changed. Written against `main` at
-5f9137a (2026-12-05). The issue is #495, which lists #170, #203, #211,
-#443, #473, #477, #482, #483, #487, #488, #489, #490, #493 and #494.
+Status: design only, no code changed. Revision 2, written against
+`main` at 800bbd2 (2026-12-05; #483 merged as PR #496). Revision 1
+(9a0a470, against 5f9137a) was reviewed independently. Section 10
+lists each of the review's findings and what this revision did with it.
 
 How each claim was checked is marked:
 
 - **[read]**: read in the literate sources (`src/scholar/*.nw` at
-  5f9137a) or in `doc/agents/*.md`, with the place named;
-- **[ran]**: run, either against the code tangled from 5f9137a in this
+  800bbd2) or in `doc/agents/*.md`, with the place named;
+- **[ran]**: run, either against the code tangled from 800bbd2 in this
   worktree or as read-only scripts over the real data (section 2);
-- **[issue]**: taken from the issue text, which itself says whether it
-  was found by a probe or by reading.
+- **[issue]**: taken from an issue's text;
+- **[review]**: taken from the independent review, not re-checked.
 
-Things I could not check are left out, and each omission is named
-where it matters (and listed in section 9).
+What I could not check is left out, and section 9 names it.
 
-## 1. The problem in one paragraph
+## 1. The problem
 
-Today one string, `Paper.id`, does two jobs. It is the **matching key**
-("might these two records be the same work?") for search-time
-deduplication, the paper registry, DOI-less/DOI copy pairing and the
-lookups in the notes file and the decision store. It is also the
-**identity of a decision** in a session: the save's merge pairs
-decisions by it, the baseline keys states by it, tombstones and rename
-records are maps between such ids, and every command that names a
-paper takes one. A matching key has to change when the metadata
-changes (enrich fills a DOI or an author), and it is shared by records
-that only might be one work (copies, namesakes). An identity must
-do neither. Each issue listed in #495 is a place where the two jobs
-pulled apart, and each fix added rules to follow one id to another.
+One string, `Paper.id`, does two jobs.
+
+- It is the **matching key** ("may these two records be one work?") in
+  search-time deduplication, the paper registry, DOI-less/DOI pairing,
+  the append's routing of returned papers to decisions, and the
+  lookups in the notes file and the old decision store.
+- It is also the **identity of a decision**. The save's merge pairs
+  decisions by it, the baseline keys states by it (`id`, `id#2`, ...),
+  tombstones and rename records map one id to another, and every
+  command that names a paper takes one.
+
+A matching key has to change when the metadata changes (enrich fills
+a DOI or an author). It is also shared by records that may or may not
+be one work: copies and namesakes. An identity must do neither. Each
+issue that #495 lists is a place where the two jobs pulled apart.
 
 What the code does today:
 
-- `Paper.id` is `doi:` plus the normalised DOI (lower-cased, trimmed,
-  resolver prefix removed), else `hash:` plus the first 16 hex digits
-  of SHA-256 over `title.lower().strip()` and the last word of the
-  first author's name, lower-cased. It is a `cached_property`, and
-  `__eq__`/`__hash__` use it [read: scholar.nw, `<<paper methods>>`
-  around line 962]. `legacy_hash_paper_id` repeats the hash part
-  for a title and author list [read: utils.nw line 331].
-- The saved decision's `paper_id` is written as `get_paper_id(d.paper)`
-  [read: review.nw `session_file_data`, line 20262], and the loader
-  never reads it back: it builds the paper from the stored paper fields
-  and takes their id [read: review.nw `read_session_file`, lines
-  19560-19700, which reads the decision keys by name]. On the real data
-  the stored `paper_id` equals the id recomputed from the stored paper
-  for every one of 489,011 decisions [ran].
-- `plausibly_same_work` refuses a title match when both records have
-  DOIs that differ and are not version-linked, or both have years more
-  than `SAME_WORK_YEAR_SLACK = 1` apart [read: scholar.nw lines
-  3486-3530].
-- `copy_unions` groups the copies of one id into one paper per work at
-  load: any copy under a `doi:` id is the same work, under a `hash:` id
-  `plausibly_same_work` decides, and a copy that fits two unions belongs
-  to none [read: review.nw lines 19786-19900; ran on a three-copy
-  example: years 2020, 2024 and none gave unions 0, 1 and none].
-- Renames (`ReviewSession.renamed`, old id to new id) and fold
-  tombstones (`ReviewSession.folded`) are session-level maps from id to
-  id. `current_paper_id` follows `folded`, then `renamed`, with a cycle
-  guard, and an id a decision still holds counts as its own current id
-  [read: review.nw lines 16334-16380]. `repoint_paper_ids` rewrites
-  the ids stored in snowball rounds, LLM samples and tier samples
-  through those maps [read: review.nw line 16381].
-- The save's merge pairs our decisions with the file's per paper id
-  (`pair_with_file`), then pairs the file copy of an id renamed here
-  (`pair_renamed_file_copies`), and only then applies tombstones
-  [read: review.nw `merge_concurrent_changes`, line 21361]. The
-  pairing rule within one id (state, then `found_by`, then provider,
-  then order) and the baseline keys `id`, `id#2`, ... are described in
-  versions-copies-renames.md [read]. I did not read the body of
-  `pair_with_file` or `SessionBaseline`; what this document says about
-  them comes from that topic file and from #489 and #493.
-- The decision store (`search_decisions/<query hash>.json`) is keyed
-  by paper id. It predates session files; the TUI no longer writes it,
-  and `create_review_session` reads it only when no session file exists
-  [read: notes.nw, section "Search Decisions Functions", around line
-  1760]. `get_previous_decision` still moves a record from the legacy
-  hash id to the DOI id, under the notes lock, when it reads one (#487)
-  [read: notes.nw lines 1859-1903].
-- `migrate_paper_id(old, new)` moves notes and decision-store records
-  from one id to another [read: notes.nw line 2094]; its callers are
-  enrich, the append and the TUI [read, via the subagent map below;
-  #488 lists the same callers].
+- `Paper.id` is `doi:` plus the normalised DOI. Without a DOI, it is
+  `hash:` plus the first 16 hex digits of SHA-256 over
+  `title.lower().strip()` and the last word of the first author's name,
+  lower-cased [read: scholar.nw `<<paper methods>>`].
+  `legacy_hash_paper_id` repeats the hash part [read: utils.nw].
+- A decision's `paper_id` is written as `get_paper_id(d.paper)`
+  [read: review.nw `session_file_data`]. The loader never reads it
+  back: it reads the decision's keys by name and takes the id of the
+  stored paper [read: review.nw `read_session_file`]. On the real data,
+  the stored `paper_id` equals the recomputed id for all 489,011
+  decisions [ran].
+- `plausibly_same_work` refuses a title match in two cases: both
+  records have DOIs that differ and are not version-linked, or both
+  have years more than `SAME_WORK_YEAR_SLACK = 1` apart [read:
+  scholar.nw `sec:same-work-guard`].
+- The append's conversion routes each returned paper by its id, in this
+  order [read: review.nw `<<convert search results to decisions>>`]:
+  1. a folded-away id goes to its fold target (a namesake there is
+     noted instead);
+  2. a namesake of a renamed fold target is noted;
+  3. an id already held goes to that decision, or is noted
+     (`same_id_copies`) when `is_same_id_namesake`;
+  4. an id that names a held decision after a homonym or surname-first
+     repair is renamed (`migrate_paper_id`, `record_rename`);
+  5. a published version arriving after its preprint was adopted joins
+     the adopted decision;
+  6. an adoption arriving where its published entry is held renames
+     that entry (`migrate_paper_id`, `record_rename`);
+  7. the previous session's decision under the id is taken, or for a
+     DOI paper the one under its legacy hash, if plausible;
+  8. a record of the old decision store is taken;
+  9. otherwise a new pending decision is made.
+
+  **The append never makes a second decision under an id it holds**: a
+  namesake goes to `same_id_copies`. Copies of an id beyond the first
+  are carried through unchanged [read: same chunk and
+  `<<carry the other copies of an id through>>`].
+- Renames (`ReviewSession.renamed`) and fold tombstones
+  (`ReviewSession.folded`) are session-level maps from id to id.
+  `current_paper_id` follows `folded`, then `renamed`, with a cycle
+  guard [read: review.nw]. `folded` is also matching: step 1 above
+  routes a result by it, key to decision [read].
+- The baseline keys decisions with `decision_keys`: the paper id for
+  the first decision of an id, `id#2`, `id#3` for later ones.
+  `ReviewDecision.baseline_key` holds that key, and `base_key_of`
+  falls back to the paper id once the paper's id has changed. Paper
+  states are kept per paper id, one per id, taken from the first union
+  of `copy_unions` [read: review.nw `decision_keys`,
+  `assign_baseline_keys`, `base_key_of`, `SessionBaseline`].
+- `pair_with_file` groups our decisions and the file's by paper id. In
+  each group it pairs copies in their loaded state first, then by place,
+  and adds the file copies this session never loaded [read: its body
+  and chunk names]. `merge_concurrent_changes` then pairs file copies
+  of ids renamed here, runs the three-way rule per pair, adds the file's
+  additions, unites `folded` and `renamed`, and calls `apply_tombstones`
+  [read].
+- **A save never folds a decision.** `apply_tombstones` drops only a
+  copy under a folded-away id that is unscreened, unchanged since load,
+  without a note and no longer in the file. The prose says why: every
+  attempt to let a save settle a stale copy against its target lost a
+  decision in some order of saves [read: review.nw "Tombstones"].
+- The old decision store (`search_decisions/`) is read only when a
+  query has no session file. `get_previous_decision` moves a record
+  from a legacy hash id to a DOI id when it reads one, but it has **no
+  caller outside the tests** [read: notes.nw; grep of all `.nw`].
+- `migrate_paper_id(old, new)` moves notes and store records. It is
+  called by four places without checking other sessions: enrich
+  (cli.nw, `if migrate_paper_id(...)`), the append's steps 4 and 6
+  (review.nw), and the TUI's enrichment (tui.nw). It is also called by
+  `move_stranded_notes`, which `sessions reconcile` runs and which
+  checks other sessions first [grep, read].
+- Since #492, the loader unites the copies of one work into one paper
+  on purpose. One reason: a retraction notice on one copy must not be
+  lost to another copy's clean record. `llm classify` groups copies by
+  the same rule [read: review.nw `sec:copies-on-reload`;
+  versions-copies-renames.md].
+- Since #496, `llm classify` applies its answers under the session lock
+  (`save_llm_decisions`). It leaves papers decided meanwhile: these are
+  found by counting decided states per paper id before and after the
+  merge, along fold and rename chains (`decided_meanwhile`, `moves_of`,
+  `paper_id_chain`). It holds back copies of a work decided by hand
+  (`held_back_decisions`, through `copy_unions` and the chains) [read:
+  llm_review.nw docstrings].
+- A session file that lacks a required key (`query`, `providers`,
+  `timestamp`, a decision's `status`, `provider` or `paper`) raises
+  `SessionFileError` when it is loaded [read: `read_session_file`'s
+  `except`]. When the save's re-read hits such an error, the save
+  replaces the file, keeping the unreadable version as `.bak` [read:
+  `<<merge changes other processes saved>>`].
+
+Size of the surface: in the non-test modules tangled from 800bbd2,
+excluding `providers.py`, about 744 lines name a paper id. The grep
+pattern was `paper_id|get_paper_id|paper\.id\b|legacy_hash_paper_id|current_paper_id|"hash:|"doi:`.
+The most are in review.py (236), cli.py (228) and llm_review.py (166)
+[ran]. The review's rougher count was about 590 [review].
 
 ## 2. Measurements on the real data
 
-### How they were taken
+### How they were taken [ran]
 
-- Data: the 192 `*.json` files in
-  `~/.local/share/scholar/review_sessions/` (2.6 GB; the other 256 files
-  there are `.bak`, run copies and the like, and were not read), the 10
-  files in `search_decisions/` and `paper_notes.json`.
-- Read-only, one file at a time: the decisions were streamed with
-  `ijson`; the small top-level keys (`folded`, `renamed`, samples,
-  snowball rounds, known studies) were found by their two-space
-  indentation in a read-only `mmap` and decoded alone. Five files are
-  not indented that way; I loaded those five (all under 5 MB) whole and
-  checked that none of them holds `folded` or `renamed` [ran]. Every
-  file was read in full: no sampling. Nothing was written to the data
-  directory, and no scholar code that saves was called.
-- The current rules (`Paper.id`, `legacy_hash_paper_id`,
+- Sessions: all 192 `*.json` files in
+  `~/.local/share/scholar/review_sessions/` (2.6 GB) were read in full,
+  read-only, one at a time. Decisions were streamed with `ijson`, and
+  the small top-level keys were read through a read-only `mmap`. Five
+  files are not indented the usual way. I loaded those whole (each is
+  under 5 MB) and checked that none holds `folded` or `renamed`.
+- Raw provider records: these are scholar's own provider caches
+  (`~/.cache/scholar/{s2,scopus,wos,arxiv,ieee}.pkl`), unpickled
+  read-only, one process each, under a memory limit. I kept the
+  distinct records: 82,074 from Scopus, 68,116 from S2, 52,567 from WoS
+  and 11,426 from arXiv. `openalex.pkl` (1.4 GB) was not loaded,
+  because it is too large to load safely on this machine.
+- Shared state: the 10 files in `search_decisions/` and
+  `paper_notes.json`.
+- The current rules were imported from code tangled from this branch,
+  not re-implemented: `Paper.id`, `legacy_hash_paper_id`,
   `plausibly_same_work`, `copy_unions`, `is_preprint_paper`,
-  `given_name_first`, `get_query_hash`) were not re-implemented: they
-  were imported from the code tangled from 5f9137a in this worktree,
-  with `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR` pointing to scratch.
-- Only aggregates are given. The scripts were throw-away and were
-  deleted with the scratch data; section 9 says how to redo them.
+  `given_name_first` and `get_query_hash`. `SCHOLAR_CACHE_DIR` and
+  `SCHOLAR_DATA_DIR` pointed to scratch, and nothing was saved.
+- Only aggregates are given. The scripts were deleted with the scratch
+  data; section 9 says how to redo them.
 
-### The numbers [ran]
+**Normalised** in the tables below means three things. The title is
+case-folded, with accents removed and runs of punctuation turned into
+one space. A surname is the part before the comma of a
+`Surname, Given` name, or else the last word after `given_name_first`.
+Accents and punctuation are also removed from surnames.
 
-**Decisions and their ids.**
+### Decisions and their ids
 
 | | count |
 |---|---:|
 | decisions | 489,011 |
 | under a `doi:` id | 428,506 (87.6 %) |
 | under a `hash:` id | 60,505 (12.4 %) |
-| decided (not pending), `doi:` / `hash:` | 147,725 / 23,815 |
-| `hash:` decisions without a year | 1,060 |
-| `hash:` decisions without an author | 2,396 |
-| first provider of the `hash:` decisions | OpenAlex 29,261; WoS 11,945; Scopus 9,041; S2 7,721; IEEE 1,814; DBLP 620; others 103 |
+| decided, `doi:` / `hash:` | 147,725 / 23,815 |
+| `hash:` decisions without a year / without an author | 1,060 / 2,396 |
+| `hash:` decisions whose provider field names 2+ providers | 6,143 (2,241 decided) |
+| `hash:` decisions whose first author is written `Surname, Given` | 13,436 (11,807 first found by WoS) |
 
-**One id, several decisions in one session.**
+The last row points to a defect in today's key. The WoS provider stores
+the name as the API gives it, `Surname, Given` [read: providers.nw, WoS
+author extraction and its fixtures]. `Paper.id` then hashes the last
+word, which is the given name. 99.6 % of the first-author names in
+the raw WoS records have the comma form (52,343 of 52,567) [ran]. A DOI-less WoS record
+therefore matches another provider's copy only by chance, and
+normalising the key would rename these 13,436 decisions. This is a
+follow-up issue in its own right (section 8).
 
-| | count |
-|---|---:|
-| `hash:` ids with more than one decision | **0** |
-| `doi:` ids with more than one decision | 4 (8 decisions; 3 of the 4 have identical metadata) |
-| `hash:` ids holding more than one work (`copy_unions`) | 0 |
-| namesakes noted beside a decision (`same_id_copies`) | 22 entries on 21 decisions |
-
-So the copy and namesake machinery behind #477, #482, #489 and #493
-deals, on this data, with 4 ids out of about 489,000. The 22 noted
-namesakes are works that a search returned and that the session did not
-take as decisions: they are listed by `sessions show` [read:
-versions-copies-renames.md, "Known limitation"], but nobody screened
-them.
-
-**Renames and folds recorded.**
+### One id, several decisions; renames and folds
 
 | | count |
 |---|---:|
-| `renamed` entries | 9, all `hash:` to `hash:`, in 4 sessions |
+| `hash:` ids with 2+ decisions in one session | 0 |
+| `doi:` ids with 2+ decisions in one session | 4 (8 decisions) |
+| namesakes noted beside a decision (`same_id_copies`), never screened | 22 entries on 21 decisions |
+| `renamed` entries | 9, all `hash:` to `hash:`, in 4 sessions (a lower bound: renames before #319 left no record) |
 | `folded` entries | 44, all `hash:` to `doi:`, in 7 sessions |
 | other stored ids: tier samples / LLM samples / snowball sources / known studies | 1,160 / 130 / 158 / 89 |
 
-Renames from before #319 left no record [read:
-versions-copies-renames.md], so 9 is a lower bound for renames.
+### Copies under two ids (a matching problem)
 
-**Copies of one work under two ids (the matching problem).** DOI-less
-decisions whose id equals the legacy hash of a published DOI decision
-in the same session, judged with `doi_copy_of`'s rule:
+DOI-less decisions whose id is the legacy hash of a published DOI
+decision in the same session, judged by `doi_copy_of`'s rule:
 
 | | count |
 |---|---:|
-| DOI-less decisions with a hash match | 1,689 |
-| exactly one plausible DOI copy (a pair) | 1,566 |
-| more than one plausible DOI copy | 31 |
-| hash match, but not plausibly the same work | 92 |
+| pairs (exactly one plausible DOI copy) | 1,566 |
+| ambiguous / hash match but implausible | 31 / 92 |
 | pairs: both pending / one decided / both decided | 1,058 / 85 / 423 |
 | pairs decided both, with different statuses | 18 |
 
-These 1,566 pairs are screened twice or wait to be folded by
-`sessions reconcile`; 18 have contradicting verdicts. Against 44 folds
-recorded, this is the larger real-data problem, and it is a matching
-problem: no identity scheme removes it.
+### Would a richer key split one work?
 
-**Would the richer hash split copies of one work?** Two tests, each
-with records the data says are one work.
+Pairing looks the DOI-less copy up in an index keyed by
+`legacy_hash_paper_id` [read: scholar.nw `doi_copy_index`/`doi_copy_of`].
+A richer id could keep that weak key for pairing, so how many of these
+pairs a richer key splits is *not* a cost the richer id has to pay. It
+is not used as an argument below.
 
-(1) The 1,566 DOI-less/DOI pairs above (one work by today's rule). A
-key that differs between the two copies would no longer pair them:
+The tests that do bear on it:
 
-| key | pairs split |
+**R1. One DOI, raw records from 2+ providers** (52,188 DOIs). This is
+the ground truth: one work, described by different providers.
+
+| key | DOIs whose records get 2+ keys |
 |---|---:|
-| today: title + first surname | 0 (by construction) |
-| **proposal: title + all surnames + year** | **699 (44.6 %)** |
-| proposal, names and title normalised¹ | 676 (43.2 %) |
-| title + all surnames, normalised, no year | 591 (37.7 %) |
-| title + first surname + year, normalised | 138 (8.8 %) |
+| today's key, as computed | 40,625 (77.8 %), mostly because of WoS's comma names |
+| today's key, normalised | 2,248 (4.3 %) |
+| title + first surname + year, normalised | 5,422 (10.4 %) |
+| title + all surnames, normalised | 6,898 (13.2 %) |
+| **title + all surnames + year (the proposal), normalised** | **9,673 (18.5 %)** |
+| title + year, normalised | 4,425 (8.5 %) |
 
-Why the proposal's key differs in those 699 pairs (a pair can have
-several reasons): number of authors 460, a surname spelled differently
-140, years one apart 98, a year missing on one side 39, the same names
-in another order 19.
+**R2. DOI-less raw records that today's key joins across providers**
+(380 groups, years within one of each other). This is the population
+the proposal would split, measured directly:
 
-(2) One DOI seen in two or more sessions: 59,253 DOIs, of which 16,719
-carry different titles, author lists or years in different sessions.
-Here the DOI proves that the records are one work, so this measures how
-often a title-and-author key would split a work if it had no DOI:
-
-| key | DOIs split (of 59,253) |
+| key | groups split |
 |---|---:|
-| today: title + first surname | 6,892 (11.6 %) |
-| today's key, normalised¹ | 5,300 (8.9 %) |
-| **proposal: title + all surnames + year** | **10,634 (17.9 %)** |
-| proposal, normalised¹ | 9,394 (15.9 %) |
-| title + all surnames, normalised, no year | 8,615 (14.5 %) |
-| title + first surname + year, normalised | 6,355 (10.7 %) |
-| title + year, normalised (no authors) | 2,032 (3.4 %) |
+| today's key | 0 (by construction) |
+| the proposal, as computed / normalised | 162 (42.6 %) / 154 (40.5 %) |
+| title + all surnames, normalised (no year) | 49 (12.9 %) |
+| title + first surname + year, normalised | 125 (32.9 %) |
 
-Reasons for the proposal's splits there: surname spelled differently
-6,492, number of authors 2,828, title 1,853, year 1,501, order 43,
-authors missing 29, year missing 17.
+In the sessions, the matching population is the 6,143 `hash:`
+decisions whose provider field names more than one provider. These are
+works that today's key joined across providers. If R2's rate holds for
+them, the proposal would have split roughly 2,500 of them into two
+decisions. That figure is an extrapolation, not a count.
 
-¹ Normalised: title case-folded, accents removed, punctuation runs
-replaced by one space; surnames taken after `given_name_first`, with
-accents and punctuation removed.
+**R3. Namesakes within the year slack.** Among 99,232 published DOIs
+with a title in the raw records, 135 legacy keys are shared by 2+
+distinct DOIs. For 105 of them the years are within one of each other.
+Without DOIs, those would merge at deduplication and be counted
+nowhere. The proposal (normalised) gives every record its own key in 37
+of the 105; title + first surname + year does so in 29. Some of the 105
+are probably one work under two DOIs (for example, conference and
+journal versions); I did not check which. So the 33 namesakes counted
+below are a lower bound, as the review said.
 
-Caveat on test (2): a session stores a paper as deduplicated and
-enriched by scholar, not each provider's raw record, and DOI works may
-be better described than DOI-less ones. It is a proxy for DOI-less
-works, not a measurement of them. I did not measure raw provider
-records (the provider caches hold them, but `openalex.pkl` is 1.4 GB,
-too large to load safely here), so that is left out.
+**Session proxy** (revision 1's test 2). One DOI seen in 2+ sessions,
+59,253 DOIs, from session metadata that is already deduplicated and
+enriched. Today's key splits 11.6 % of them and the proposal 17.9 %.
+On the raw records (R1, normalised) the gap is wider: 4.3 % against
+18.5 %. The proxy understated the proposal's relative cost.
 
-**Namesakes the proposal would separate.**
+**Renames on filled fields** were not measured: no history of filled
+fields is kept. What can be said: every `hash:` decision without a
+year (1,060) or with a shorter author list than another provider's
+(R2: 12.9 % differ in authors alone) would be renamed when enrich
+fills the field. In R2, 32.9 % of the cross-provider groups differ in
+year by one. Which year the id holds would then depend on which
+provider came first.
+
+### Namesakes the proposal separates
 
 | | count |
 |---|---:|
-| `hash:` ids holding 2+ works in one session | 0 |
-| noted namesakes (`same_id_copies`), years more than 1 apart by definition | 22: a key with the year separates all 22 |
-| `hash:` ids found in 2+ sessions | 6,040 |
-| of which the records' years are more than 1 apart | 11: the proposal separates all 11 |
-| of which the author lists differ | 132 (the data does not say how many are one work) |
+| `hash:` ids holding 2+ works within a session | 0 |
+| noted namesakes (`same_id_copies`; years more than 1 apart by definition) | 22: any key with the year separates all of them |
+| `hash:` ids in 2+ sessions with years more than 1 apart | 11: the proposal separates all of them |
+| namesakes within the slack | not countable from sessions (R3 estimates from DOI works) |
 
-**Shared state.**
+### Shared state
 
 | | count |
 |---|---:|
-| notes in `paper_notes.json` | 1 (under a `doi:` id) |
+| notes | 1 (under a `doi:` id) |
 | decision-store files / records / under `hash:` ids | 10 / 2,099 / 107 |
 | newest decision-store write | 2026-09-03 |
 | store files whose query has no session file (the only case the store is read) | 5 files, 728 records |
 
-On this installation, the cross-session state that the id-moving code
-(#443, #473, #487, #488) protects is one note and 728 readable store
-records. Other users of the public tool may have many notes; I have no
-data on them.
-
-### What the numbers say
-
-1. The richer hash would separate 22 noted namesakes in sessions and 11
-   across sessions, a total of 33 cases. It would split 699 of 1,566
-   pairs of copies that today's rule joins. If DOI-less works behave
-   like the DOI works of test (2), it would also split 17.9 % of works
-   seen twice, against 11.6 % today. On this data it splits more works
-   than it separates, by more than an order of magnitude.
-2. The author list is what splits: the number of authors differs
-   between providers more often than the year does. A key of title,
-   first surname and year costs much less (8.8 % of the pairs, 10.7 %
-   of DOIs) and still separates the 33 namesakes, since all of them
-   differ by year. That variant is weighed in 4.1.
-3. Within a session, copies and namesakes under one id are nearly
-   absent (4 ids), and renames and folds are rare (9 and 44). The
-   listed issues were found by probes and reviews, not by lost data
-   (#477, #482, #483, #489, #493 and #494 each say "probe" or "found in
-   review" [issue]). What they cost is review rounds and code: the open
-   #483 branch adds 2,005 lines and removes 59 against `main` in five
-   commits [ran: `git diff --stat`].
-
 ## 3. Two concepts, not one
 
-Deduplication at search time and identity in a session are two
-concepts, and the redesign starts by separating them:
-
 - **Matching** answers "may these records be one work?" It is a
-  judgement: a heuristic over DOIs, titles, names, years and version
-  links. It must be allowed to improve, and to get a different answer
-  once enrich fills a DOI. Search-time deduplication, DOI-less/DOI
-  pairing, version-aware deduplication, the append's routing of a
-  returned paper to an existing decision, and lookups in the notes file
-  and decision store are all matching.
-- **Identity** answers "which decision (or record) is this?" It is
-  not a judgement. It is assigned once, never recomputed, and is the
-  same in every process that loads the file. The merge's pairing,
-  baselines, tombstones, samples and snowball sources, verdicts applied
-  after a model call, and every round trip through a file the user
-  keeps (screen sheets, `grep -l` lists) need identity.
+  judgement over DOIs, titles, names, years and version links. It must
+  be free to improve (the WoS comma names above need it), and it must
+  be free to give a new answer once enrich fills a DOI.
+  Deduplication, pairing, version links, the append's routing, and the
+  lookups in notes and the store are matching.
+- **Identity** answers "which decision is this?" It is assigned once,
+  never recomputed, and the same in every process that loads the file.
+  The merge's pairing, baselines, tombstones, samples, snowball
+  sources, verdicts applied after a model call, and round trips through
+  files the user keeps all need identity.
 
-Today `Paper.id` serves both, so every change to the matching key is a
-change of identity that must be chased.
+Search-time deduplication and session identity are two concepts. Today
+`Paper.id` serves both, so improving the matching key renames
+decisions. With the identity separated, the comma-name fix becomes a
+matching change instead of 13,436 renames.
 
 ## 4. The designs compared
 
-### 4.1 (A) A richer hash: title, all surnames, year
+### 4.1 (A) A richer hash as the id: title, all surnames, year
 
-The id stays derived from the metadata. Only the hash part changes.
+The id stays derived from the metadata, with more fields in the hash.
 
-- **Namesakes**: separated where their years or author lists differ:
-  the 33 cases measured above. Two works of one title, author list and
-  year still collide (a talk given twice in one year).
-- **Splits and renames**: every field in the hash is a field whose
-  change renames a paper, and whose disagreement between providers
-  splits one work. The data: 44.6 % of today's copy pairs split, and
-  17.9 % of works seen twice (against 11.6 %). Enrich renames more: a
-  filled year (1,060 `hash:` decisions have none) or a longer author
-  list is a rename, besides a filled DOI.
-- **Variant A′, title + first surname + year**: splits 8.8 % of the
-  pairs and 10.7 % of works seen twice, and still separates the 33
-  namesakes. It is the cheapest form of (A). It still renames on
-  every filled year, and the year slack that `plausibly_same_work`
-  allows on purpose (online-first against issue year [read: scholar.nw
-  `sec:same-work-guard`]) cannot be expressed in an exact hash: 98 of
-  the pairs are exactly one year apart.
-- **Issues**: it removes none outright. It makes #203 and #211 (the
-  store lending a namesake's decision) rarer. It makes #170 worse (more
-  copies the pairing misses) and #443, #473, #487 and #488 (records
-  under an old id) more frequent, because there are more renames. It
-  leaves #477, #482 and #489 (copies under one DOI id) as they are, and
-  #483, #490, #493 and #494 (the merge) too; #493 becomes rarer.
+- **What it gains**: it separates namesakes whose years or author lists
+  differ. That is all 33 counted cases (22 + 11), plus some within the
+  slack (R3: 37 of 105 DOI collisions). Two works with the same title,
+  authors and year still collide.
+- **Splitting one work**: every field in the id is a field on which
+  providers disagree. R1: 18.5 % of works described by two providers
+  get two ids, against 4.3 % for today's key normalised. R2: 40.5 % of
+  the DOI-less groups that today's key joins across providers would
+  split, which is a population of about 6,143 decisions in the
+  sessions. A split work becomes two decisions, screened twice.
+- **Renames**: a filled year or a longer author list renames a paper,
+  as a filled DOI does today. This is not measured (section 2), but at
+  least 1,060 decisions lack a year.
 - **Migration**: every one of the 60,505 `hash:` decisions changes id
-  at once, with each note and store record under one, and each stored
-  sample, snowball source, rename and tombstone. Old and new versions
-  would compute different ids for the same paper, so they cannot share
-  files: each would read the other's decisions as unknown papers.
-- **Users**: the shape of the id (`hash:` + 16 hex) stays, so every
-  place that shows or takes one is unchanged in form, but every
-  `hash:` id written in a sheet, a list or a `.bib` before the change
-  stops matching.
+  at once, together with every note and store record under one, and
+  every stored sample, snowball source, rename and tombstone. Old and
+  new versions compute different ids for the same paper, so they
+  cannot share files.
+- **The pairing need not suffer**: pairing can keep the legacy key
+  (above). But then the append must also route returned papers by the
+  legacy key plus `plausibly_same_work`, or a work returned by another
+  provider becomes a new decision. Once it does, the richer id tells
+  apart only what the matching rules already tell apart. The
+  separation of namesakes can be had without renaming anything: make a
+  namesake its own decision under an assigned identity (4.4).
+- **Issues**: (A) closes none of the open issues. It makes #487 and
+  #488 (moves of records under an old id) more frequent, because there
+  are more renames. It leaves #489, #490 and #494 as they are, and
+  makes #493 rarer.
 
-Verdict on (A): it attacks the rarest symptom (namesakes: 33 cases)
-and makes the most frequent one (renames, splits) worse. I recommend
-against it, also in the A′ form, as a change of identity. A′ may still
-be a useful *matching* signal once matching no longer renames anything
-(phase 6 below).
+Verdict: do not make it the identity, in the full form or as title +
+first surname + year (10.4 % splits in R1, and every filled year a
+rename). The author list and the year may still be useful as matching
+signals once matching renames nothing (phase 5).
 
-### 4.2 (B) An identity assigned once
+### 4.2 (B) An identity assigned once per decision
 
-Each decision gets an identity when it is created, stored in the
-session file and never recomputed. DOI and hash become matching keys
-only. Two sub-choices: what the identity names, and how it is made.
+Each decision gets an identity, stored in the session file and never
+recomputed. DOI and hash stay as matching keys only.
 
-**What it names: the decision, not the work.**
+**It names the decision, not the work.** A work identity shared across
+sessions would need a global registry: a new shared file, locked and
+merged. The first sighting in a second session would still be a
+matching problem. A decision identity lives in the session file, which
+already has a lock, a merge and recovery. After `sessions reconcile`,
+one decision is one work within a session.
 
-- A *work* identity shared across sessions needs a global registry
-  that hands out work ids (a new shared file, locked, merged), and the
-  first sighting of a work in a second session is still a matching
-  problem. It moves the hard question without answering it.
-- A *decision* identity needs nothing shared: it lives in the session
-  file, which already has a lock, a merge and a recovery path. Within a
-  session, after `sessions reconcile`, one decision is one work, so a
-  decision id is a work id within a session.
-- Across sessions (notes, the decision store) only matching can work,
-  since the sessions found the paper independently. Section 4.4 says
-  how those lookups change.
+**Derived once, then frozen.** The id is
 
-**How it is made: random, or derived once and then frozen.**
+    decision_id = "d:" + base32(sha256(S + "\x1f" + K + "#" + str(n)))[:12]
 
-- *Random* (for example 10 base32 characters from `secrets`): unique,
-  but two processes that add the same new paper at the same time (two
-  `search -n` appends) make two ids, and the merge must then decide
-  whether to unite them. That is matching again inside the merge.
-- *Derived once*: computed at creation from the matching key the paper
-  has then and the number of decisions this session already made from
-  that key, for example `d:` + 10 base32 characters of
-  SHA-256(`<Paper.id at creation>#<n>`), and then stored and never
-  recomputed. Two processes adding the same paper compute the same id,
-  so the merge pairs them with no rule. Old files migrate the same way
-  (below), and every process computes the same ids for them. The one
-  collision is two processes adding two *different* namesakes at once
-  (both compute `#2`). The merge sees one decision id with two papers
-  that `plausibly_same_work` keeps apart, neither in its baseline, and
-  renumbers the file's copy to the next free `n`. That rule is local
-  and rare: it needs a namesake and a race at once. On this data no
-  session holds two works under one `hash:` id.
+where:
 
-Derived-once is the better choice. The prefix must not be `doi:` or
-`hash:`, and must not parse as a DOI: `listed_paper_id` reads anything
-that does not start with `hash:` as a DOI [read: llm_review.nw line
-10857], so a new prefix needs that reader changed first.
+- **S** is the session's identity: its own file name,
+  `own_session_file_name(name, query)` [read: session-integrity.md].
+  Mixing in the session means that two sessions get different ids for
+  the same paper. Anyone who treats a `d:` id as a cross-session paper
+  id then fails at once, instead of mostly succeeding. A hand copy
+  keeps the ids already stored.
+- **K** is the matching key when the id is given. For a decision in an
+  old file, K is the **stored `paper_id` string**, not a recomputed
+  `Paper.id`. Otherwise a later change to the matching key (phase 5)
+  would make two releases derive different ids for the same old file.
+  This means the loader must start reading `paper_id`.
+- **n** is the smallest ordinal ≥ 1 for which the derived id is
+  neither held by a decision of the session nor listed as retired (see
+  `retired_decisions` below). So a new decision can never take a
+  tombstoned id.
 
-**What the session stores per decision** (all new keys, written only
-when non-empty, except the id):
-
-- `decision_id`: the identity.
-- `former_ids`: the matching keys the decision had before (a filled
-  DOI, an adoption, a homonym repair), oldest first. It replaces the
-  session-level `renamed` map. A per-decision list cannot make cycles
-  and cannot be shared by two works, which the id-to-id map can.
-- `merged_into` at session level: retired decision id to surviving
-  decision id, written by `sessions reconcile`. It replaces `folded`.
-  Since decision ids are unique, a tombstone can never name a namesake.
+When the id is given: ids are assigned by one function,
+`assign_decision_ids(session)`. It is called at load (for old files),
+before each save's merge, and wherever a consumer needs an id before
+the first save (`llm classify`). So none of the places that construct
+decisions needs a change. Those places are `add_found_work`,
+`add_papers_from_snowball`, `returned_works` (a stand-in),
+`create_review_session`, `decision_from_record`,
+`create_notes_session` and `read_session_file` [grep]. One effect: a
+decision made and renamed before its first save gets an id from its
+new key. Two processes that hold the same new paper under different
+keys at their first saves (one enriched it, the other did not) make
+two ids. Today's merge does not pair such a pair by id either.
 
 **Concurrency.**
 
-- Merge: our decisions and the file's are paired by `decision_id`, an
-  exact join. The state, `found_by` and order heuristics of
-  `pair_with_file`, and `pair_renamed_file_copies`, are no longer
-  needed. The three-way rule (ours unchanged since the baseline, so
-  take theirs) stays as it is.
-- Baseline: decision states *and paper states* are keyed by
-  `decision_id`. Today paper states are kept per paper id [read:
-  versions-copies-renames.md, "Copies on reload"; #493]. The kept file
-  of a refused save stores the baseline [read: session-integrity.md],
-  so its format changes; it is read with the old format as fallback.
-- Tombstones: a decision whose id the file lists in `merged_into` is
-  dropped from the saving session when this process did not change it
-  since its baseline, decided or not. A changed one is kept beside the
-  survivor and listed, with a warning. This is the rule #494 asks for,
-  and it can only be stated simply because the id names one decision.
-- Two processes creating the same paper: same derived id, paired, no
-  duplicate (above).
-- Refused saves and `sessions recover`: unchanged in kind. The kept
-  file holds the session with its decision ids and the baseline keyed by
-  them. A kept file from before the change has no ids. Its decisions
-  get derived ids on recover, as an old session file does, and its
-  baseline is read in the old per-paper-id format. That means the old
-  pairing code must stay for this one path, or a pre-change kept file
-  must be refused with a message. I recommend refusing, since kept files
-  are rare and never removed automatically, so the user can keep it and
-  recover it with the old version.
-- The registry: the paper registry shares one `Paper` per `Paper.id`
-  across a process [read: session-integrity.md, end]. #482's cause was
-  that copies under one id got one object at load. With decisions
-  identified by their own id, a decision can own its paper, and the
-  registry can stay a cache for matching (filling gaps across sessions
-  in one process), never the source of identity.
+- *Two processes add the same paper*: both derive the same id with
+  n = 1. The merge pairs the two decisions, and no duplicate arises.
+- *Two processes add two different works with one key* (namesakes,
+  each process unaware of the other): both derive n = 1, because the
+  append makes no second decision under an id it holds. At the second
+  saver's merge, the file holds the first saver's decision under that
+  id, and the papers are not `plausibly_same_work`. The **saver
+  renumbers its own decision**, never the file's: its decision is not
+  in its baseline (never saved), so no other process holds that id.
+  It takes the next free n. A decision that is in the saver's baseline
+  is never renumbered. (Revision 1 renumbered the file's copy. Its
+  writer would then pair its decision with the namesake under that id
+  on its next save, and a verdict could land on another work.)
+- *Refused saves and recovery*: the kept file holds the session with
+  its ids, and the baseline keyed by them (below). A kept file from
+  before the change has no ids. Its decisions get derived ids on
+  recover, and its baseline's keys stay in the old form. The old
+  pairing passes stay (4.3), so such a file is merged by them; there is
+  no need to refuse it.
 
-**Migration.**
+**What the session stores**:
 
-- Old session files: a decision without `decision_id` gets the derived
-  id from its stored paper id and its occurrence number among that id's
-  decisions in file order. Every process computes the same ids for the
-  same file, so two new processes that load an old file at once agree.
-  The ids are written by the first save. Old `renamed` entries become
-  `former_ids` of the decision their chain ends at, and old `folded`
-  entries become `merged_into` by the same rule. An entry whose chain
-  ends at no decision is kept as it is, for the note lookup only.
-- Old and new versions sharing files: the loader reads decision keys
-  by name and ignores the rest [read: review.nw 19560-19700], and a
-  save writes only the fields it knows. So an old version loads a new
-  file and drops `decision_id`, `former_ids` and `merged_into` when it
-  saves. versions-copies-renames.md records the same for `renamed`
-  under the pipx build 1.29 [read]. A new version then re-derives the
-  ids, which gives the same id for every decision whose matching key
-  has not changed since creation. A decision renamed since gets a
-  different id, so a new process still holding the old baseline sees
-  one decision gone and one added. **Old and new versions must not
-  write the same sessions.** The tool cannot enforce that, since an old
-  version reads no format marker. On this machine it means one `pipx
-  reinstall` and every checkout updated before the first new save.
-- The decision store and notes: unchanged in format (keyed by matching
-  key); see 4.4.
-- Size: about 35 more bytes per decision for `"decision_id": "d:…"`,
-  about 17 MB over the 2.6 GB of sessions (my arithmetic from the
-  decision count, not measured).
+- per decision, `decision_id`;
+- at session level, `retired_decisions`: retired decision id to
+  surviving decision id, written by `sessions reconcile`. It is the
+  exact tombstone, and it is needed for n.
+- `folded` and `renamed` stay, as matching maps that are still written
+  (4.3).
 
-**Users** (the places listed by a read-only sweep of cli.nw, tui.nw,
-llm_review.nw, review.nw, notes.nw and enrich.nw, spot-checked by me
-[read]):
+### 4.3 Adding the id to the merge, not rewriting it
 
-- Today `sessions decide/relabel/reset/set-abstract/screen/chain
-  --paper-id` and `enrich --paper-id` match `d.paper.id` exactly
-  [read: cli.nw lines 21254-21280 for `decide`]; none follows `renamed`
-  or `folded`. `llm classify --ids` follows folds, renames and version
-  links (`listed_decisions`); `prov found-via` and `notes show` also
-  take a substring.
-- Proposed: every option that takes a paper id takes a decision id, a
-  current matching key (`doi:…`, a bare DOI where accepted today,
-  `hash:…`), or any former key of a decision (`former_ids`). It selects
-  every decision the value names, as `decide` already does for copies,
-  and refuses where today's copy rules refuse. A typed id then survives
-  enrich and reconcile, which is what the round trips need.
-- Shown: the text views keep showing the matching key (a DOI means
-  something to a reader; a `d:` id does not), and add the decision id
-  where two decisions share a key (copy lines). JSON outputs add
-  `decision_id` beside `paper_id`. Screen sheets and `grep -l` write
-  the decision id, since they are read back into the same session
-  (`--verdicts-file`/`--sheet`, `llm classify --ids -`). The screen
-  sheet's batch id is a digest over the rows' ids [read: cli.nw line
-  18080], so batch ids of new sheets differ from old ones. Old sheets
-  still import, through the former-key lookup.
-- `bibtex+prov` writes `% ID:` and `prov import`/`prov export` read
-  it back to find notes [read: cli.nw around 48829-48960]. Notes are
-  shared across sessions, so this round trip keeps the matching key,
-  not a decision id.
-- Stability across sessions: the decision id is per session and must
-  be documented as such. Derived ids of the same paper made from the
-  same key will often coincide across sessions. Users and agents must
-  not rely on that, since a decision made after a rename differs.
+The merge already carries a per-decision key (`baseline_key`). So:
 
-**Issues under (B):** see the table in 4.5.
+- `decision_keys` returns the `decision_id` when a decision has one,
+  else today's `id` / `id#n`. Decision states, and **paper states
+  too**, are then keyed per decision for every decision that has an id
+  (#493). The kept file's baseline stores keys as opaque strings
+  [read: session-integrity.md, `baseline_data`], so its codec needs no
+  change.
+- `pair_with_file` gets a **first pass**: an exact join of our
+  decisions and the file's on `decision_id`, including the renumbering
+  rule above. Only decisions left unpaired (those without ids: old
+  kept files, files an old version wrote) go through the existing
+  passes. Those passes retire once every file carries ids. This
+  removes #489 for decisions with ids.
+- `folded` and `renamed` stay and are still written. They are matching
+  maps: step 1 of the append routes a result by `folded`, key to
+  decision, and the retired decisions of old tombstones have no
+  decision id. Writing them also means that a downgrade, which drops
+  `retired_decisions`, keeps the tombstones. An old `folded` entry
+  `old -> new` converts to `retired_decisions` as
+  derive(S, old, 1) -> the decision holding `new`. That conversion is
+  exact when one decision held the old key. On this data every
+  `hash:` key has at most one decision. A fold of a fold is still
+  followed, through `resolve_folded_id`.
+- **Tombstones and "a save never folds a decision".** A retired
+  decision is one whose id `retired_decisions` lists. For such a
+  decision, I propose that a save drops our copy **when it is unchanged
+  since our baseline** (state, links, histories), whether decided or
+  not, uniting its links into the survivor as `apply_tombstones` does
+  today. A copy we changed stays beside the survivor and is listed as
+  conflicting. The principle holds, because nothing is folded by the
+  save. The reconcile chose the surviving verdict, and it folds only an
+  unscreened copy or two equal decisions [read:
+  versions-copies-renames.md]. Take each order of saves the prose names:
+  - *Reconcile, then a stale save* (#494): our copy equals what the
+    reconcile saw, or is older than it. In either case it is unscreened
+    or equal to the survivor, so dropping it loses nothing.
+  - *We changed the copy after loading, then save after the reconcile*:
+    kept beside and listed, as today.
+  - *A stale save before the reconcile*: no tombstone exists yet. The
+    reconcile loads afresh under the lock.
+  - *A third process changes the copy between our load and the
+    reconcile*: the reconcile folded that process's version, and ours
+    is older, so dropping ours loses nothing.
 
-### 4.3 (C) Other designs considered
+  The failure cases the prose records came from a save *copying a
+  verdict* between copy and target, and this rule copies none. The rule
+  applies only to decisions with ids; renames keep today's rules. This
+  argument should be checked by the phase 2 review with the existing
+  subprocess race tests, in both save orders.
 
-- **C1, freeze today's id at creation** (the decision id is the
-  `Paper.id` the paper had when the decision was made, with `#n` for a
-  namesake, never recomputed). Migration is trivial (the id is the
-  stored `paper_id`), and users keep the familiar form. Rejected
-  because the frozen id lies once the paper changes: a `hash:` id on a
-  paper that has a DOI, or the published `doi:` on a decision that has
-  adopted the preprint. Code and agents would treat it as a matching
-  key: `listed_paper_id` already reads any non-`hash:` id as a DOI.
-  Derived-once (4.2) is the same idea with an opaque form that cannot
-  be mistaken for a key.
-- **C2, a global works registry** (one work id per work across all
-  sessions, in a shared file). Rejected for 4.2's reasons: a new shared
-  file with its own lock, merge and refusal, and the first sighting is
-  still matching. On this machine the cross-session state is one note.
-- **C3, better matching without new identity** (normalise titles and
-  names in the hash; keep `Paper.id` as the identity). Normalising cuts
-  the splits of works seen twice from 11.6 % to 8.9 %. But it renames
-  every `hash:` decision whose title or first author normalises
-  differently, at once, and fixes none of the listed issues. It is
-  worth doing only after identity no longer depends on the key
-  (phase 6).
-- **C4, the hybrid I recommend**: (B) for identity inside a session
-  (derived-once decision ids, `former_ids`, `merged_into`), matching
-  keys for everything across sessions, and a rule that **nothing is
-  ever moved from one key to another in the shared files** (4.4).
+### 4.4 What becomes of namesakes
 
-### 4.4 Cross-session state under C4: notes and the decision store
+Today a namesake (same key, not plausibly the same work) is noted in
+`same_id_copies` and never screened. There are 22 such entries here,
+and an unknown number within the slack, which merge at deduplication.
+Decision ids allow the direct fix: **a namesake becomes its own
+decision**, under the same key with the next ordinal.
 
-Notes and the decision store are shared by every session, so they stay
-keyed by matching keys, and the moving stops:
+- The append's routing (steps 1, 3 and 7) changes from "one decision
+  per key" to "the decisions under a key, chosen by
+  `plausibly_same_work`", as `copy_unions` already chooses at load.
+  A namesake that fits no decision under the key gets a new one.
+- Notes under a `hash:` key are shared by namesakes. A note should
+  carry the year of the paper it was written on (`PaperNote` holds a
+  title, but no year [read: notes.nw]), and should be shown for a
+  namesake only with a label naming the other year.
+- `sessions add` refuses a namesake today (`SameIdWorkError`) [read:
+  versions-copies-renames.md]. With ids it can accept it.
+- Namesakes within the slack stay undetectable by any key: the data
+  holds nothing that tells them apart. Whether author lists should
+  count as evidence against a match (R3: they separate 37 of 105) is a
+  matching question for phase 5. It is listed as an open question.
 
-- **Read** a decision's note or store record by every key it has had:
-  its current key, its `former_ids`, the legacy hash of its title and
-  first author, and its version-link DOIs. Where several keys hold
-  notes, show them all, each labelled with its key. Today `get_note`
-  already does this for one fallback, read-only since #473 [read:
-  versions-copies-renames.md, "The lookup is read-only"].
-- **Write** under the current key. Keep `based_on` (the version of an
-  old-key note a new note was made from) as today [read: same place].
-- **Never move** on read, rename, adoption or fold. This removes what
-  #473, #487 and #488 are about (moving a record another session still
-  holds) and the stranding of #443 (a note under an old key is found
-  through `former_ids`). `migrate_paper_id`, `move_stranded_notes`,
-  `ids_held_elsewhere` and the `SHARED` outcome are then not needed for
-  correctness. Joining two notes of one work into one stays available
-  as a user command.
-- The decision store is read only when a query has no session file
-  [read], which on this machine is 5 files and 728 records. Make
-  `get_previous_decision` read-only (#487). Later, offer a one-time
-  import of a store file into a new session and retire the store.
+### 4.5 Notes and the decision store: read every key, move nothing
 
-### 4.5 Which issues each design removes
+Notes and the store are shared by all sessions, so they stay keyed by
+matching keys. **No automatic move.** A lookup reads every key a
+decision has had: its current key, the ids that lead to it through the
+session's `renamed`/`folded`, its legacy hash (DOI papers, as today)
+and its version-link DOIs. Writes go to the current key. This alone
+removes #487 and #488, and it is phase 1 (section 5). It needs no
+decision id.
 
-"Removes" means the cause cannot arise. "Simpler" means a fix is still
-needed but needs no id chasing. "Leaves" means the design does not
-touch it.
+### 4.6 Other designs considered
 
-| issue | what it was | (A) richer hash | (B)/C4 decision ids |
+- **C1, freeze today's id at creation.** Migration would be trivial,
+  but a frozen `hash:` id on a paper that now has a DOI, or a published
+  DOI on an adopted preprint, would lie. `listed_paper_id` reads every
+  non-`hash:` id as a DOI [read: llm_review.nw]. The derived-once `d:`
+  form is the same idea in a form that cannot be mistaken for a key.
+- **C2, a global works registry**: rejected (4.2).
+- **C3, better matching first, without an identity**: the comma fix
+  and normalisation would cut R1's splits from 77.8 % to 4.3 %, but
+  they rename 13,436+ decisions at once. Do it after the identity
+  exists (phase 5).
+
+### 4.7 Issues
+
+"Removed" means the cause cannot arise; "simpler" means a fix is still
+needed but needs no id chasing. Seven of the fourteen are closed
+already [ran: `gh issue view`].
+
+| issue | state | under (A) | under the recommendation |
 |---|---|---|---|
-| #170 | DOI-less and DOI copies stay apart | worse (more splits) | leaves (matching) |
-| #203 | store lends a namesake's decision | rarer | leaves (matching, already guarded) |
-| #211 | store restores a record a DOI paper took over | rarer | simpler (no takeover moves; store read-only) |
-| #443 | note stranded after a hash-to-hash rename | more frequent | removes (former-key lookup) |
-| #473 | legacy fallback moves another session's note | more frequent | removes (nothing moves) |
-| #477 | classify decides one of two copies | leaves | removes (verdicts per decision id) |
-| #482 | reload drops a copy's abstract | leaves | removes (a decision owns its paper) |
-| #483 | classify overwrites a hand verdict | leaves | simpler (apply to ids still pending on disk, under the lock) |
-| #487 | store record moved on read | more frequent | removes (nothing moves) |
-| #488 | migrate_paper_id's callers move held notes | more frequent | removes (nothing moves) |
-| #489 | merge pairs copies by state | leaves | removes (pairing by decision id) |
-| #490 | rq overwrites a hand verdict | leaves | simpler (same path as #483) |
-| #493 | baseline keeps one paper state per id | rarer | removes (baseline per decision id) |
-| #494 | stale save brings back a folded copy | leaves | removes the ambiguity; the rule is "tombstone wins over an unchanged decision" |
+| #170 DOI-less and DOI copies apart | closed | worse if pairing also moved to the richer key; else unchanged | unchanged (matching) |
+| #203 store lends a namesake's decision | closed | rarer | unchanged |
+| #211 store restores a taken-over record | closed | rarer | unchanged |
+| #443 note stranded after a rename | closed | more frequent | the lookup over every key covers it without its fix (phase 1) |
+| #473 legacy fallback moves notes | closed | more frequent | moot: nothing moves (phase 1) |
+| #477 classify decides one of two copies | closed | unchanged | moved, not removed: copies stay united at load (#492), and classify keeps grouping them |
+| #482 reload drops a copy's abstract | closed | unchanged | moved, not removed: same reason |
+| #483 classify overwrites a hand verdict | closed (#496) | unchanged | simpler: `decided_meanwhile` compares states per decision id, with no chains (phase 3) |
+| #487 store record moved on read | open | more frequent | removed (phase 1) |
+| #488 callers move held notes | open | more frequent | removed (phase 1) |
+| #489 merge pairs copies by state | open | unchanged | removed for decisions with ids (phase 2) |
+| #490 rq overwrites a hand verdict | open | unchanged | simpler: rq takes `save_llm_decisions`; with ids, by decision id (phase 3) |
+| #493 one paper state per id | open | rarer | removed for decisions with ids (phase 2) |
+| #494 stale save brings back a folded copy | open | unchanged | simpler: exact tombstones and the rule of 4.3, if its argument holds (phase 2) |
 
-## 5. Recommendation
+## 5. Phase 1, specified
 
-Adopt **C4**:
+Phase 1 stops every automatic move of notes and store records, makes
+the lookups read every key, and adds a session format marker. It is
+one PR and one release, and needs no decision ids.
 
-- a derived-once decision identity per decision (`decision_id`, an
-  opaque `d:` form), stored in the session file and never recomputed;
-- `former_ids` per decision in place of the session-level `renamed`
-  map, and `merged_into` (decision id to decision id) in place of
-  `folded`;
-- `Paper.id` kept exactly as it is, but used only as a matching key;
-- notes and the decision store keyed by matching keys, read by every
-  key a decision has had, and never moved.
+### 5.1 Stop the moves
 
-Do not put more fields into the hash as a change of identity.
+| place | today [read/grep] | phase 1 |
+|---|---|---|
+| `get_previous_decision` (notes.nw) | moves the record from the legacy hash to the DOI id on read; no caller outside tests | read-only: return the record re-keyed, write nothing (or delete it with its tests) |
+| enrich's adoption (cli.nw, `if migrate_paper_id(get_paper_id(orig), get_paper_id(new))`) | moves notes and records | no call; `record_rename` stays, so the lookup finds the old key; the "Adopted preprint" line stays |
+| append, step 4 (review.nw, homonym/surname-first repair) | `migrate_paper_id(old_id, paper_id)` | no call; `record_rename` stays |
+| append, step 6 (review.nw, published entry takes the adoption's id) | `migrate_paper_id(...)` | no call; `record_rename` stays |
+| TUI enrichment `finish()` (tui.nw) | `migrate_paper_id(...)` | no call; `record_rename` stays |
+| `move_stranded_notes` (`sessions reconcile`) | moves or joins a note when no other session holds the old id | keep (explicit, checked); open question whether to keep it |
 
-### Phases, each a pull request
+`migrate_paper_id` then has one caller, the checked one. Its
+`moving_records` batches in enrich and the append go away, and so does
+the warning that names notes "left for `sessions reconcile`".
 
-1. **Freeze the moving.** `get_previous_decision` read-only (#487);
-   `migrate_paper_id`'s direct callers stop moving notes and records
-   that another session may hold (#488): leave the old record, as
-   reconcile does. Small, and independent of the rest. Removes the data
-   hazard now.
-2. **Carry decision ids.** The field, its derivation at creation and
-   for old files, `former_ids`, `merged_into` (with the conversion of
-   `renamed`/`folded`), serialisation, and refusal of a kept file from
-   before the change. No behaviour change otherwise. Tests: two
-   processes that derive ids for one old file agree; an append of one
-   paper in two processes gives one id; two concurrent namesakes get
-   two ids; an old-version save followed by a new load keeps the ids
-   of unrenamed decisions.
-3. **Merge by decision id.** `pair_with_file` joins on the id; the
-   baseline (decision and paper states) is keyed by it; tombstones by
-   `merged_into`; `pair_renamed_file_copies`, `renamed_copy_pairs`,
-   `folded_copy_targets` and the fold-then-rename chain retire. Keep
-   the subprocess race tests that exist and port their scenarios
-   (#428, #431, #442, #489, #493, #494). This is the riskiest phase: it
-   rewrites the code every save runs.
-4. **In-session consumers.** `llm classify` and `rq` apply verdicts
-   per decision id under the session lock, to decisions still pending
-   on disk (#477, #483, #490). Samples, tier samples and snowball
-   sources store decision ids (`repoint_paper_ids` retires). Each
-   decision owns its paper at load (#482).
-5. **CLI.** Every `--paper-id`, `--ids`, `--verdicts-file`, `--sheet`
-   and `--abstracts-file` reader accepts decision ids, current keys and
-   former keys (`listed_paper_id` first). `grep -l` and screen sheets
-   write decision ids. JSON outputs add `decision_id`. Topic files and
-   the tutorial are updated.
-6. **Matching, freely.** Once nothing is renamed by a key change,
-   improve the key (normalised titles and names: 8.9 % against 11.6 %
-   splits of works seen twice) and consider title + first surname +
-   year as an extra signal for namesakes. Optionally import and retire
-   the decision store.
+### 5.2 Read every key
 
-Phases 2 to 5 must ship in one release, or behind one switch: a
-version that carries ids but still merges by paper id would write ids
-that the next version trusts without having kept them right. Phase 1
-and phase 6 stand alone.
+- A new function, `paper_keys(paper, session=None) -> list[str]`,
+  returns in this order:
+  1. `paper.id`;
+  2. with a session, every id that leads to `paper.id` through its
+     `renamed`/`folded` maps (the reverse of `current_paper_id`, with
+     the same cycle guard);
+  3. for a DOI paper, `legacy_hash_paper_id(title, authors)`;
+  4. the DOIs of `preprint_versions`/`published_versions` as `doi:` ids.
 
-### The open #483 branch meanwhile
+  Duplicates are dropped.
+- `get_note(paper, session=None)`, `has_note(paper, session=None)` and
+  the cached form read the keys in that order and return the first
+  note found, re-keyed as `_note_under` does today, writing nothing.
+  When more than one key holds a note, the callers that show notes
+  (`sessions show`, the TUI detail screen) say so and name the keys.
+- `save_note(paper, text, session=None)` writes under `paper.id`. It
+  records in `based_on` (an existing field) every other key's note it
+  was made from, not only the legacy one.
+- `delete_note` deletes `paper.id`'s note only, as since #473.
+- Callers that have a session pass it: the TUI, `sessions show`'s
+  markers and stranded-notes lines, and `apply_tombstones`'s note
+  check (a copy whose note sits under a former key counts as noted).
+  Callers without one (`notes show`, `prov import`/`export`) keep
+  today's keys 1, 3 and 4.
+- `store_record_of` (the store fallback when no session file exists)
+  also reads the version-link DOIs. It has no session to supply
+  renames.
+- `stranded_notes` stays as a listing, now with nothing to strand
+  automatically. `sessions show` keeps reporting notes under old ids,
+  and `sessions reconcile` keeps joining them where no other session
+  holds the id.
 
-The branch `fix-483-classify-concurrent-verdict` has five commits and
-2,005 added lines against `main` [ran], most of it the id chasing that
-phase 4 replaces. I recommend not merging it as it is. Instead:
+### 5.3 The format marker
 
-- If the race must be closed before the redesign, land a conservative
-  cut of it. Under the session lock, re-read the file and apply a
-  verdict only to a decision whose paper id and baseline key are
-  unchanged and that is still pending on disk. Hold back, and count in
-  the output, anything renamed, folded or split since: no chain
-  following. On this data renames (9) and folds (44) are rare, so the
-  hold-back seldom triggers. `rq` (#490) takes the same path.
-- Keep the branch's race scenarios as tests to port into phase 4.
+- A new top-level key in session files: `"format": 1`. Phase 1 writes
+  it on every save. A file without it counts as format 1.
+  `SESSION_FORMAT = 1` is the highest format this version writes.
+- When the save's re-read finds `format` greater than
+  `SESSION_FORMAT`, the save is **refused**. It raises
+  `SessionNotSaved` with the existing kept file
+  (`<name>.json.unsaved-*`) and the message "<file> was written by a
+  newer scholar (format N); this version cannot save it. Upgrade
+  scholar; your changes are kept in <kept file>." The file is left
+  byte for byte, and the exit status is 1.
+- `create_review_session` (appends: `search -n`, `--review`, `rq`)
+  checks before searching, and stops with the same one-line message.
+  It does not search and then refuse.
+- Read-only commands (`sessions show`, `export`, `list`, `check`, `llm
+  status`) read a newer file with one WARNING per file. Unknown keys
+  are already ignored by the loader.
+- `sessions recover` into a target of a newer format is refused (it
+  saves through `save_session`).
+- An unreadable file (`SessionFileError`) is still replaced with a
+  `.bak`, as today. Making that refusal too is a separate question
+  (section 7).
+- Which versions refuse what:
+  - versions before phase 1 do not check. They load a newer file,
+    drop the new keys on save, and write no `format`. This is the
+    hazard that remains. The mitigation is to install phase 1
+    everywhere (pipx and every checkout) before phase 2 ships.
+  - phase 1 refuses to save over format ≥ 2.
+  - phase 2 writes `"format": 2`. A phase 2 process whose baseline
+    says format 2 but whose re-read finds no `format` key knows that an
+    older version rewrote the file. It warns, re-derives the missing
+    ids (same S, the stored K, n) and merges by the old passes.
+- The notes file and the store change no format in any phase, so they
+  get no marker.
 
-## 6. The weakest points of the recommendation
+### 5.4 Tests for phase 1
 
-- **The benefit is mostly maintenance, not observed data loss.** On
-  this machine, copies under one id (4), renames (9) and folds (44) are
-  rare, and the shared state is one note and 728 readable store
-  records. The case for C4 is the cost of review rounds and code in
-  this area (the #483 branch alone adds 2,005 lines), and the hazards
-  reviewers proved with probes. It is not damage seen in the sessions.
-  Other users may have many notes; I have no data on them.
-- **Phase 3 rewrites the most delicate code in the project**, the
-  save's merge, with years of edge cases encoded in it. A bug there
-  loses verdicts. The existing subprocess race tests are the guard, and
-  they were written for the old keys.
-- **Old and new versions cannot safely write the same sessions**, and
-  nothing in an old version can be made to notice. The mitigation is
-  procedural (reinstall everywhere first).
-- **The derived-once id has one race left**: two concurrent namesakes
-  under one key. It is rare, but it needs a renumbering rule in the
-  merge, which is the kind of rule this redesign tries to remove.
-- **It does nothing for the larger real-data problem.** 1,566
-  DOI-less/DOI pairs sit unfolded (18 with contradicting verdicts), and
-  2,995 DOI-less records share a work key with a DOI record while only
-  403 pair (that last figure is from versions-copies-renames.md, not
-  re-measured here). That is matching, and it needs its own work:
-  phase 6, or running `sessions reconcile`.
-- **The measurement of splits is a proxy.** Session metadata is
-  already deduplicated and enriched, and DOI works stand in for
-  DOI-less ones. Raw provider records were not measured.
-- **Users see a second kind of id.** It is shown only where needed,
-  but documents, agents and habits that assume "the paper id is the
-  DOI" must learn that in-session tools write `d:` ids.
+1. Enrich's adoption, the TUI's `finish()` and an append's step-4 and
+   step-6 renames leave `paper_notes.json` and every store file byte
+   for byte the same. Afterwards, `get_note(paper, session)` returns
+   the note under the old key (#488's probe: sessions A and B both hold
+   `hash:X` with a note; renaming in A leaves B's note under `hash:X`,
+   still shown in both).
+2. `get_previous_decision` leaves the store byte for byte the same
+   (#487), or the function and its tests are gone.
+3. A stale process writes a note under the old id after a hash-to-hash
+   rename. `sessions show` and the TUI find it through the session's
+   `renamed` (#443's case, now with no move).
+4. A note under a version-link DOI is found for the adopted preprint.
+5. `save_note` on a paper whose note lies under a former key writes
+   `paper.id` with `based_on` naming that key, and `sessions reconcile`
+   then joins them as it does now.
+6. A file with `"format": 2`: the save is refused, the kept file is
+   written, the target is byte for byte the same, and the exit status
+   is 1. `search -n` stops before searching. `sessions show` works,
+   with one warning. Recovering into it is refused.
+7. A file without `format` saves and gains `"format": 1`. Version 1.29
+   (pipx) still loads it, which is checked by hand, as the topic file
+   did for `renamed`.
+8. The documents: versions-copies-renames.md (notes under old ids,
+   `migrate_paper_id`'s callers), session-integrity.md (the marker,
+   notes locks) and the chapters' prose are updated in the same PR.
+
+## 6. Recommendation and later phases
+
+Adopt C4:
+
+- a derived-once decision identity per decision, added to the merge as
+  a first pass;
+- `Paper.id` unchanged, as a matching key;
+- `folded`/`renamed` kept and written as matching maps, with
+  `retired_decisions` as the exact tombstone;
+- notes and the store read by every key and never moved
+  automatically;
+- namesakes as decisions of their own.
+
+Do not put more fields into the id.
+
+1. **Phase 1** (now): section 5.
+2. **Phase 2** (one release; was phases 2 and 3 in revision 1):
+   `decision_id`, its derivation, `assign_decision_ids`, the loader
+   reading the stored `paper_id`, `retired_decisions` with the
+   conversion of old `folded`, `decision_keys` per decision id, the
+   first pass in `pair_with_file` with the renumbering rule, paper
+   states per decision, and the tombstone rule of 4.3. Port the
+   subprocess race tests of #428, #431, #442, #489, #493 and #494, and
+   add: two processes adding one paper give one decision; two
+   concurrent namesakes keep both works and both verdicts; a downgrade
+   save followed by a phase 2 load re-derives the same ids for
+   unrenamed decisions.
+3. **Phase 3** (later): consumers and CLI.
+   - `decided_meanwhile` compares decision states per decision id
+     before and after the merge, and follows `retired_decisions` one
+     hop, instead of counting states per paper id along chains
+     (`moves_of`, `paper_id_chain`).
+   - `apply_llm_decisions` targets the decision ids of the copies shown.
+   - `held_back_decisions` keeps its matching (`copy_unions`), without
+     the chains.
+   - #496's tests are behaviour tests, inputs and outcomes, and stay
+     as they are.
+   - rq goes through `save_llm_decisions` (#490).
+   - Samples and snowball sources store decision ids.
+   - Every `--paper-id`/`--ids`/`--verdicts-file`/`--sheet` reader
+     accepts a decision id, a current key or a former key;
+     `listed_paper_id` learns the `d:` prefix first.
+   - `grep -l` and screen sheets write decision ids (batch ids change:
+     they are digests over the rows' ids [read: cli.nw
+     `screen_sheet_batches`]).
+   - JSON outputs add `decision_id`.
+4. **Phase 4**: namesakes as decisions (4.4).
+5. **Phase 5**: matching. Fix the WoS comma names, normalise the key
+   (R1: 77.8 % to 4.3 %), and decide on author lists and years as
+   signals. Optionally import and retire the decision store.
+
+Only phase 2 must ship as one release. Phases 3 to 5 can come one at
+a time.
+
+### Weakest points
+
+- **The benefit is mostly lower maintenance, not data loss seen in
+  the sessions.** Copies under one id (4), renames (9) and folds (44)
+  are rare here, and the shared state is one note. Other users may
+  have more; I have no data on them.
+- **The tombstone rule of 4.3 relaxes a principle bought with lost
+  decisions.** The argument for it is given, but only race tests in
+  both orders can confirm it. If they fail, keep today's
+  "unscreened only" rule for decisions with ids too. #494 then stays
+  a listed conflict.
+- **Pre-phase-1 versions cannot be stopped** from dropping the new
+  keys. Phase 1's marker stops every later version, and the rest is
+  procedure.
+- **The renumbering rule is still a rule in the merge**, though it is
+  local: only a never-saved decision of the saver is renumbered.
+- **Namesakes within the slack stay unsolved.** Nothing in the
+  records tells them apart.
+- **None of this folds the 1,566 copy pairs** (18 of them with
+  contradicting verdicts). That is matching, and needs reconcile runs
+  and phase 5.
+- **R2 and R3 are small** (380 groups, 105 collisions). OpenAlex, the
+  largest provider of DOI-less decisions here, is missing from the raw
+  records.
 
 ## 7. Open questions for the maintainer
 
-1. Does an occasional unscreened namesake (22 noted here) matter enough
-   to want title + first surname + year as an extra matching signal
-   (phase 6)? It would not be the identity.
-2. Is it acceptable that screen sheets and `grep -l` write `d:` ids
-   instead of DOIs? The alternative keeps writing keys and resolves
-   them through `former_ids` on the way back in. That works across
-   renames, but not between two copies under one key.
-3. Should a kept file from before the change be refused (my proposal),
-   or should the old pairing be kept for that one path?
-4. Phase 1 alone (stop moving records) removes the shared-state
-   hazards cheaply. Should it go first, whatever is decided on the
-   rest?
-5. Retire the decision store, after a one-time import for the queries
-   that have no session (5 files here)?
-6. #483: land the conservative cut now, or wait for phase 4?
+1. Phase 4: should a namesake become its own decision, so that it is
+   screened? Should notes under a `hash:` key record the year so that
+   namesakes do not show each other's notes?
+2. Phase 1: keep `sessions reconcile`'s checked join of notes under old
+   keys, or stop all moving and only list them?
+3. Should a session file that cannot be parsed still be replaced at
+   save (kept as `.bak`, as today), or should that refuse too?
+4. Phase 5: should author lists count as evidence *against* a match
+   (they separate 37 of 105 DOI collisions within the slack, and split
+   13.2 % of works described by two providers)?
+5. Should the WoS comma-name defect (13,436 decisions) be filed now as
+   its own issue, with its fix waiting for phase 2?
+6. Retire the decision store after a one-time import for the 5 queries
+   without a session?
 
-## 8. Places read
+## 8. Follow-up found while measuring
 
-- doc/agents: versions-copies-renames.md and session-integrity.md in
-  full; the identity parts of the others only through those two and
-  the issue texts. I did not read search-records.md, review-sessions.md,
-  llm-screening.md, session-corrections.md, enrichment.md and
-  exports-latex.md in full; where this document relies on them, it says
-  so.
-- scholar.nw: `Paper.id`, DOI normalisation, `plausibly_same_work`,
-  `different_dois`, `SAME_WORK_YEAR_SLACK` and its prose,
-  `doi_copy_index`, `doi_copy_of`, `foldable_copy`,
-  `link_doi_less_copies`.
-- utils.nw: `legacy_hash_paper_id`, `given_name_first`.
-- review.nw: `ReviewDecision`, `ReviewSession`, `session_file_data`,
-  `read_session_file` (decision part), `copy_unions`, `may_be_copies`,
-  `resolve_folded_id`, `current_paper_id`, `settle_rename_cycles`,
-  `record_rename`, `repoint_paper_ids`, `apply_tombstones` (docstring),
-  `merge_concurrent_changes` (decision part).
-- notes.nw: `ReviewDecisionRecord`, `SearchDecisions`,
-  `get_paper_id`, the search-decisions functions,
-  `get_previous_decision`, the list of note functions.
-- llm_review.nw: `listed_paper_id`, `read_paper_ids`.
-- cli.nw: `sessions decide`'s selection (21254-21280),
-  `screen_sheet_batches` (18080). The other id surfaces in cli.nw,
-  tui.nw, enrich.nw and agreement.nw come from a read-only sweep by a
-  subagent, which I spot-checked at these three places.
+The WoS provider stores first authors as `Surname, Given`, and
+`Paper.id` hashes the last word, which is the given name. This affects
+13,436 `hash:` decisions (and 30,876 `doi:` decisions, where the
+legacy hash is used for pairing and version deduplication). I checked
+for an existing issue (`gh issue list --search`) and found none. It is
+not filed: I report it to `main`.
 
 ## 9. Left out, and how to redo the measurements
 
-Left out because I could not verify them here: raw provider records
-for one DOI (the caches are too large to load safely on this machine);
-how often enrich would rename under (A) in practice (no history of
-filled fields is kept); notes and stores of other users; the bodies of
-`pair_with_file` and `SessionBaseline`; timing of any of the proposed
-phases.
+Left out because I could not verify them:
 
-To redo the measurements: stream each `review_sessions/*.json` (for
-example with `ijson.items(f, "decisions.item")`), keep `paper_id`,
-`status`, `provider`, `same_id_copies` and the paper's `title`,
-`authors`, `year`, `doi`, `venue` and version links, and read `folded`
-and `renamed` from the top level. Then call `copy_unions`,
-`plausibly_same_work`, `legacy_hash_paper_id` and `given_name_first`
-from the tangled code to form the groups and keys. Only read; never
-call a function that saves.
+- OpenAlex raw records;
+- renames on filled fields (no history);
+- other users' notes and stores;
+- whether the append's step 7 (a DOI paper taking a previous decision
+  under its legacy hash) records a rename. I did not trace it;
+- the full bodies of `decided_meanwhile` and `held_back_decisions`,
+  beyond their docstrings and opening lines;
+- the review's code/prose/test split of #496 (380 / 510 / 1,033 lines
+  [review]): I did not recount it, and revision 1's claim about it is
+  withdrawn.
+
+To redo the measurements:
+
+- Stream each `review_sessions/*.json` with
+  `ijson.items(f, "decisions.item")`, keeping `paper_id`, `status`,
+  `provider`, `same_id_copies` and the paper's `title`, `authors`,
+  `year`, `doi`, `venue` and version links. Read `folded` and
+  `renamed` from the top level.
+- For the raw records, unpickle each provider cache in its own process,
+  with the tangled code on the path, and keep the distinct `Paper`
+  records.
+- Form the groups and keys with the imported rules.
+- Only read; never call a function that saves.
+
+## 10. The review's findings and what changed
+
+1. **Renumbering hit the wrong copy**: the saver now renumbers its own
+   never-saved decision (4.2).
+2. **n was undefined, and the race example was wrong**: n is now the
+   smallest ordinal free among held and retired ids. The example now
+   follows the append (namesakes go to `same_id_copies`; concurrent
+   namesakes collide at n = 1). What happens to namesakes: 4.4.
+3. **Removals were overstated**: the table now says which issues are
+   closed. #443, #473, #487 and #488 go with phase 1 alone. #477 and
+   #482 are moved, not removed.
+4. **Test (1) measured a cost (A) need not pay**: it is no longer used
+   as an argument. The case now rests on R1 and R2 (raw records),
+   migration, and renames, which are marked as unmeasured.
+5. **"Nothing can enforce" was too strong**: corrected. Phase 1 adds the
+   format marker, and the remaining hazard (versions before phase 1) is
+   named.
+6. **Shipping phases 2 to 5 together was unsupported**: only phase 2
+   (the old 2 + 3) ships as one release.
+7. **Phase 3 need not be a rewrite**: the id is now a first pass in
+   `pair_with_file`, and the old passes stay for decisions without ids
+   (4.3). `pair_with_file`, `SessionBaseline`, `apply_tombstones` and
+   `create_review_session` were read.
+8. **`folded` does matching**: `folded` and `renamed` are kept and
+   written as matching maps. `retired_decisions` is added because the
+   exact tombstone and n need it.
+9. **The #483 cut is moot**: dropped. Phase 3 says how #496's code
+   simplifies and why its tests stay.
+10. **The tombstone rule reversed a recorded principle**: argued per
+    save order in 4.3, with a fallback if the race tests disagree.
+11. **Namesakes stayed unsolved**: 4.4 and phase 4. The 33 are called
+    a lower bound, and R3 estimates the rest.
+12. **The population at risk under (A) was not measured**: it is now
+    measured. 6,143 multi-provider `hash:` decisions in the sessions;
+    R2 on raw records; and the direction of the session proxy (it
+    understated the cost).
+13. **The routing branches and the places that create decisions were
+    not read**: they are now read (section 1, 4.2).
+14. **The #496 size claim was wrong**: withdrawn.
+15. **No size of the surface was given**: about 744 lines by my grep
+    (section 1).
+16. **Several migration questions were open**: `folded`/`renamed`
+    stay written during the transition; old-file ids derive from the
+    stored `paper_id`; the session is mixed into the derivation.
+    Nits: a key in two decisions' former ids is resolved by
+    `current_paper_id`'s rule that a held id is its own, and an
+    ambiguous selection selects every decision it names, as `decide`
+    does for copies; a fold of a fold is followed (4.3).
