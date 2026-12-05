@@ -266,11 +266,14 @@ appears while such a search runs.
   `WebOfScienceProvider._get`; Scopus has no extended methods and all its
   requests already go through `ScopusProvider._get`. IEEE, HAL and WoS
   probes are counted too. `pdf.resolve_doi_s2` sends through the
-  registered `s2` provider's `_request` (#454), so it carries the key
-  by `_sends_key(S2_LOOKUP)` and is paced at the rate of what it sends
-  (before, a bare `acquire()` paced its keyless request at the keyed
-  rate); not `get_paper_by_doi`, whose `last_lookup_error` the TUI's
-  enrichment thread reads.
+  registered `s2` provider's `request_paper(paper_id, fields)` (#454),
+  a public wrapper of `_request` that caches nothing and leaves
+  `last_lookup_error` alone (the TUI's enrichment thread reads it), so
+  it carries the key by `_sends_key(S2_LOOKUP)` and is paced at the
+  rate of what it sends (before, a bare `acquire()` paced its keyless
+  request at the keyed rate). Its `except` catches only `RateLimited`
+  and `requests.RequestException`, so a stand-in without
+  `request_paper` fails loudly.
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
   (used by `_request`, so search, DOI lookup, citations/references,
   the PDF lookup and the 403 fallback) retries 429/500/502/503/504

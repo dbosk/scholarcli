@@ -118,6 +118,7 @@ from dataclasses import dataclass, field
 import requests
 
 from scholar import network
+from scholar.ratelimit import RateLimited
 from scholar.cache import get_cache_dir
 from scholar.unpaywall import resolve_pdf_url
 from scholar.utils import (
@@ -622,13 +623,14 @@ def resolve_doi_unpaywall(
 Semantic Scholar also provides PDF links for many papers. We query their
 API using the DOI.
 That is a request against the same API as the [[s2]] search provider,
-and the provider already knows how to send one: its [[_request]]
+and the provider already knows how to send one: its request path
 (\cref{sec:semantic-scholar} in the providers module) decides whether
 the key goes with it, paces and counts it on the shared limiter at the
 rate of the request it sends, retries a 429 or a 5xx, drops a rejected
 key and pauses Semantic Scholar when the retries run out.
 So the PDF lookup sends its request through the registered provider's
-[[_request]] rather than making one of its own.
+[[request_paper]], which is that path and nothing more, rather than
+making one of its own.
 
 This module used to make its own: it took the provider's limiter,
 called [[acquire]] with no rate, and sent the request without
@@ -656,16 +658,19 @@ Copying that rule here would make two places that decide it, and the
 copy would also have to repeat the anonymous retry of a throttled key
 and the 403 fallback, so we reuse the request path itself.
 
-We do not call the provider's public [[get_paper_by_doi]], although its
+We do not call the provider's [[get_paper_by_doi]], although its
 fields include [[openAccessPdf]] and its [[Paper]] keeps the URL as
-[[pdf_url]].
-It records the outcome of each lookup on the provider, in
-[[last_lookup_error]], which the enrichment reads after its own call;
-the terminal interface enriches in a thread of its own, so a PDF lookup
-in between could reset what the enrichment is about to read.
-[[_request]] keeps no state about the call but the key's, which is
-meant to be shared, and [[last_retries]], which only a search reads.
+[[pdf_url]]: it caches the paper and records the outcome of each call
+in [[last_lookup_error]], which the enrichment reads after its own call
+from a thread of its own, and the providers module explains why
+[[request_paper]] leaves both alone.
 It also asks for the one field we need, so the answer stays small.
+What the request path does record is shared on purpose: the key's
+state, and the retry count [[last_retries]].
+The latter a search resets when it starts and reports when it ends, so
+a PDF lookup retried in another thread while a search runs adds to that
+search's reported retries.
+The enrichment lookups did the same before this change.
 
 The request changes in two smaller ways as well.
 It waits up to 30~seconds for an answer, the provider's timeout, where
@@ -674,10 +679,29 @@ And a 429 or a 5xx is retried, with the provider's back-off, rather
 than taken as a failure at once: the PDF lookup now waits for
 Semantic Scholar as every other lookup does, and a server that keeps
 refusing pauses Semantic Scholar for them all.
-The limiter's refusal while a cooldown lasts is a [[RateLimited]], and
-a connection that keeps failing is re-raised after its retries; both
-end in the [[except]] below, as any failure of this step does, and the
-next source is tried.
+When a 429 or a 5xx to the PDF lookup outlasts the retries, the
+provider's [[_pause]] records a cooldown on the shared [[s2]] limiter,
+for as long as the last [[Retry-After]] asked, else the limiter's
+[[DEFAULT_COOLDOWN]] of 60~seconds (a connection that keeps failing
+pauses it for [[CONNECTION_PAUSE]], also a minute).
+The cooldown is saved in the limiter's state file in the data directory
+(\cref{ch:ratelimit}), and every [[acquire]] reads that file, so the
+searches and lookups of this run, and of every other [[scholar]]
+process sharing the data directory, are refused until it ends.
+
+The limiter's refusal while a cooldown lasts is a [[RateLimited]]; a
+connection that keeps failing is re-raised after its retries as a
+[[requests.ConnectionError]] or [[requests.Timeout]]; any other failure
+of [[requests]], an answer that is not JSON included (its
+[[JSONDecodeError]] is a [[RequestException]]), is a
+[[requests.RequestException]].
+Those are the failures of this step, and they end in the [[except]]
+below, so the next source is tried.
+The [[except]] used to catch every [[Exception]].
+That hid more than a failed request: a registered stand-in for the
+provider without [[request_paper]], or a mistake in this function,
+would have looked like a paper Semantic Scholar has no PDF for, and a
+test would have passed while the step never asked.
 
 We take the provider from the registry rather than building one, so
 that the lookup shares the key's state with the searches and lookups
@@ -686,7 +710,7 @@ again here.
 Importing the providers module registers it, so the registry lacks it
 only if someone removed it; then there is no Semantic Scholar to ask,
 and the step yields nothing.
-The URL comes from the provider module's [[s2_paper_url]], which
+The provider builds the URL with [[s2_paper_url]], which
 percent-encodes the DOI
 (\cref{sec:s2-paper-path} in the providers module).
 This module used to fill in a template of its own,
@@ -717,15 +741,13 @@ def resolve_doi_s2(
         progress_callback(f"Checking Semantic Scholar for {doi}...")
 
     try:
-        from scholar.providers import get_provider, s2_paper_url
+        from scholar.providers import get_provider
 
         provider = get_provider("s2")
         if provider is None:
             logger.debug("No Semantic Scholar provider is registered")
             return None
-        response = provider._request(
-            s2_paper_url(f"DOI:{doi}"), {"fields": "openAccessPdf"}
-        )
+        response = provider.request_paper(f"DOI:{doi}", "openAccessPdf")
 
         if response.status_code != 200:
             logger.debug("Semantic Scholar returned status %d for DOI %s",
@@ -741,7 +763,7 @@ def resolve_doi_s2(
         logger.debug("No PDF URL found in Semantic Scholar response for DOI %s", doi)
         return None
 
-    except Exception as e:
+    except (RateLimited, requests.RequestException) as e:
         logger.debug("Semantic Scholar request failed for DOI %s: %s", doi, e)
         return None
 @
@@ -786,6 +808,12 @@ same request was answered without the key---they go without it and
 three seconds apart, although the rate the provider declared last, at
 construction, is the keyed one: that gap is the one the old code got
 wrong.
+Without a key they go without it, three seconds apart; the old code
+did that too, so this case guards the anonymous pace rather than the
+fix.
+And a key the server rejects: the first lookup goes with the key, is
+answered with a 403 and is sent again without it, three seconds later;
+the next lookup goes without it too.
 
 <<test functions>>=
 S2_OPEN_ACCESS_PDF_RECORDING = (
@@ -860,6 +888,29 @@ class TestS2PdfLookupSendsTheKey:
     [(first_key, first), (second_key, second)] = sent
     assert (first_key, second_key) == (None, None)
     assert second - first == pytest.approx(3.0, abs=1e-6)
+
+  def test_without_a_key_three_seconds_apart(self, sent, monkeypatch):
+    from scholar.providers import PROVIDERS, SemanticScholarProvider
+
+    monkeypatch.setitem(PROVIDERS, "s2", SemanticScholarProvider())
+    self.look_up_both()
+    [(first_key, first), (second_key, second)] = sent
+    assert (first_key, second_key) == (None, None)
+    assert second - first == pytest.approx(3.0, abs=1e-6)
+
+  def test_a_rejected_key_is_dropped(
+      self, sent, provider, request_targets):
+    rejected = "10.1371/journal.pone.0000307"
+    request_targets.answer(
+      f"/graph/v1/paper/DOI:{rejected}", "{}", status=403
+    )
+    assert resolve_doi_s2(rejected) is None
+    assert resolve_doi_s2(self.DOIS[0]) == self.PDF_URL
+    assert [key for key, _ in sent] == ["test-key", None, None]
+    times = [clock for _, clock in sent]
+    assert [b - a for a, b in zip(times, times[1:])] == [
+      pytest.approx(3.0, abs=1e-6)
+    ] * 2
 @
 
 \subsection{DOI Redirect Resolution}
