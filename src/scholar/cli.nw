@@ -11774,9 +11774,7 @@ def _record_outcome_parts(record, linked: int | None = None) -> list:
     `Text.assemble` parts; none when the outcome is unknown. `linked`
     is the number of the session's papers linked to the search.
     """
-    from scholar.review import search_outcome_label
-
-    label = search_outcome_label(record, linked)
+    label = marked_outcome_label(record, linked)
     if not label:
         return []
     if record.error:
@@ -11784,6 +11782,61 @@ def _record_outcome_parts(record, linked: int | None = None) -> list:
     if is_ranked_provider(record.provider) or record.is_merged:
         return [(f" — {label}", "dim")]
     return [(f" — hits: {label}", "dim")]
+
+
+@
+
+\paragraph{The zeros to doubt.}
+\label{sec:sessions-show-zeros}
+A zero gets a mark on its count when there is reason to doubt it
+(\url{https://github.com/dbosk/scholarcli/issues/453}): it came from
+the cache, its provider did not cache it for the quota, or it was
+fetched on a day on which its provider's daily quota was refused, which
+the record cannot say when the refusal came after it
+([[zero_hits_mark]] in the review module).  The last is asked of the
+provider's limiter here, since the review module does not read it:
+[[zero_quota_doubt]] gives [[quota_doubt]] the day the answer was
+fetched, for a registered provider that declares a daily quota
+([[has_daily_quota]], \cref{sec:doubtful-zeros} in the providers
+chapter).  It reads one small state file per such zero; the zeros of
+other providers ask nothing.  The dry run of [[sessions retry]] prints
+the same marks, so the list a user checks says which zeros
+[[--zeros]] would ask again for a reason.
+
+<<sessions command>>=
+def marked_outcome_label(record, linked: int | None = None) -> str:
+    """A record's outcome label with the mark of a zero to doubt.
+
+    "0 (from cache, 2026-12-04)", "0 (not cached: <reason>)" or "0
+    (quota refused that day: <reason>)"; the plain label otherwise
+    (`zero_hits_mark`, `zero_quota_doubt`).
+    """
+    from scholar.review import search_outcome_label, zero_hits_mark
+
+    label = search_outcome_label(record, linked)
+    mark = zero_hits_mark(record, zero_quota_doubt)
+    return f"{label} ({mark})" if label and mark else label
+
+
+def zero_quota_doubt(record) -> str | None:
+    """Why a fresh zero of a daily-quota provider may be the quota's doing.
+
+    Asks the provider's limiter about the day the answer was fetched
+    (`quota_doubt`); None for a provider that is not registered or has
+    no daily quota, or a record without a date.
+    """
+    from scholar.providers import get_provider, has_daily_quota
+    from scholar.ratelimit import limiter_for
+
+    provider = get_provider(record.provider)
+    when = record.fetched_at or record.searched_at
+    if provider is None or not has_daily_quota(provider) or not when:
+        return None
+    try:
+        at = datetime.fromisoformat(when).timestamp()
+    except ValueError:
+        return None
+    return limiter_for(provider).quota_doubt(at)
 
 
 def _record_order_parts(record) -> list:
@@ -12855,6 +12908,10 @@ def sessions_show(
                     ),
                     **({"via": r.via} if r.via else {}),
                     **({"order": r.order} if r.order else {}),
+                    **(
+                        {"not_cached": r.not_cached}
+                        if r.not_cached else {}
+                    ),
                     **(
                         {"retired": r.retired}
                         if r.retired is not None else {}
@@ -30111,12 +30168,13 @@ providers or groups, expanded as [[search -p]] expands them.
 <<sessions retry helpers>>=
 def searches_to_retry(
     records: list, providers: list[str] | None = None,
-    incomplete: bool = False,
+    incomplete: bool = False, zeros: bool = False,
 ) -> list:
     """The current search records `sessions retry` runs again.
 
     Those that failed outright or were skipped, with `incomplete` also
-    those that failed part-way; with `providers`, only theirs.
+    those that failed part-way, with `zeros` also those that answered
+    with no paper; with `providers`, only theirs.
     """
     from scholar.providers import expand_provider_names
     from scholar.review import current_records, failed_outright
@@ -30124,9 +30182,37 @@ def searches_to_retry(
     wanted = set(expand_provider_names(providers)) if providers else None
     return [
         r for r in current_records(records)
-        if (failed_outright(r) or (incomplete and bool(r.error)))
+        if (failed_outright(r) or (incomplete and bool(r.error))
+            or (zeros and answered_zero(r) and not r.is_merged
+                and not is_ranked_provider(r.provider)))
         and (wanted is None or r.provider in wanted)
     ]
+@
+
+\paragraph{Zeros.}
+A search that answered with no paper is not a failure, and a plain
+retry leaves it alone.  But a zero may be doubtful: one cached on a day
+when the provider's quota ran out is served from the cache on every
+later run, and a retry that ran it would only record it again
+(\url{https://github.com/dbosk/scholarcli/issues/453}).  [[--zeros]]
+adds the current searches that answered with no paper, and runs each
+of them past the cache ([[refreshing_cache]], \cref{sec:doubtful-zeros}
+in the providers chapter), so that the service is asked again and the
+record says so: [[from_cache]] false, a new [[searched_at]].  A search
+with papers is never selected by it, and the failures are run as
+without it, from the cache if the cache has an answer.  Like
+[[--incomplete]] it adds to the selection rather than replacing it:
+the failures are what a retry is for, and a zero worth asking again is
+worth asking together with them.  The last line says what became of
+the zeros: how many stayed zero and how many now have hits.  The
+zeros of the ranked semantic search and of merged records are not
+selected: a retry never runs either (below), and selecting them would
+only count them as not run.
+
+<<sessions retry helpers>>=
+def answered_zero(record) -> bool:
+    """Whether a search record answered, with no paper."""
+    return record.hits == 0 and not record.error
 @
 
 \paragraph{One code path.}
@@ -30362,17 +30448,22 @@ a run adds links to its own search only, so no earlier run of the
 same retry has added to them.
 
 <<sessions retry helpers>>=
-def run_search_again(record, session_name: str) -> tuple[dict | None, str]:
+def run_search_again(
+    record, session_name: str, refresh: bool = False,
+) -> tuple[dict | None, str]:
     """Run `record`'s search as `scholar search ... -n NAME -f json`.
 
     Returns the result the command printed as JSON and "", or None and
-    why the command refused the search or ran none.
+    why the command refused the search or ran none. With `refresh`, the
+    provider asks its service rather than its cache.
     """
     import click
+    from scholar.providers import refreshing_cache
 
     output = io.StringIO()
+    refreshing = refreshing_cache() if refresh else contextlib.nullcontext()
     try:
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), refreshing:
             search(
                 query=record.query, provider=[record.provider],
                 output_format="json", name=session_name,
@@ -30511,6 +30602,14 @@ def sessions_retry(
             help="Also the searches that returned part of their result.",
         ),
     ] = False,
+    zeros: Annotated[
+        bool,
+        typer.Option(
+            "--zeros",
+            help="Also the searches that answered with no paper, asked "
+                 "past the cache.",
+        ),
+    ] = False,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -30536,13 +30635,19 @@ def sessions_retry(
     run. Prints one line per search and "K of N searches now have a
     result; M failed again."
 
+    With --zeros, the searches that answered with no paper are run
+    again too, past the cache, so that a zero cached while a quota ran
+    out is asked again; the last line then says how many stayed zero
+    and how many now have hits.
+
     Examples:
         scholar sessions retry my-review --dry-run
         scholar sessions retry my-review -p dblp
         scholar sessions retry my-review --incomplete
+        scholar sessions retry my-review --zeros -p ieee
     """
     from scholar.review import SessionFileError, read_session_file
-    from scholar.review import search_outcome_label, session_file_path
+    from scholar.review import session_file_path
     from scholar.review import SessionNotSaved, linked_paper_counts
 
     console = Console()
@@ -30553,10 +30658,12 @@ def sessions_retry(
     if session is None:
         console.print(f"[red]Session not found: {escape(name)}[/red]")
         raise typer.Exit(1)
-    chosen = searches_to_retry(session.search_records, provider, incomplete)
+    chosen = searches_to_retry(
+        session.search_records, provider, incomplete, zeros
+    )
     if not chosen:
         console.print(nothing_to_retry_line(
-            session.search_records, provider, incomplete
+            session.search_records, provider, incomplete, zeros
         ), soft_wrap=True)
         return
     session_problem = retry_session_problem(session)
@@ -30572,7 +30679,7 @@ problems = {
 }
 linked_now = linked_paper_counts(session)
 for record in chosen:
-    stored_label = search_outcome_label(
+    stored_label = marked_outcome_label(
         record, linked_now.get(record.key)
     )
     console.print(
@@ -30597,6 +30704,7 @@ console.print(
 <<run the chosen searches again>>=
 path = session_file_path(session)
 answered = failed_again = failed_part = kept_record = not_run = 0
+zeros_stayed = zeros_found = 0
 linked_before = linked_paper_counts(session)
 saves_said_later: list[str] = []
 saves_token = SEARCH_SAVES_SAID_LATER.set(saves_said_later)
@@ -30610,7 +30718,7 @@ console.print(
     retry_summary_line(
         answered, failed_again, not_run, len(chosen), kept_record,
         failed_part,
-    ),
+    ) + (zeros_tally(zeros_stayed, zeros_found) if zeros else ""),
     soft_wrap=True,
 )
 @
@@ -30620,7 +30728,10 @@ for position, record in enumerate(chosen, start=1):
     problem = session_problem or retry_record_problem(record)
     if not problem:
         try:
-            answer, problem = run_search_again(record, session.name)
+            answer, problem = run_search_again(
+                record, session.name,
+                refresh=zeros and answered_zero(record),
+            )
         except SessionNotSaved as error:
             <<stop the retry at a refused save>>
     if problem:
@@ -30650,7 +30761,34 @@ for position, record in enumerate(chosen, start=1):
         not_run += 1
     else:
         answered += 1
+    if zeros and answered_zero(record) and outcome in (
+        RETRY_ANSWERED, RETRY_KEPT
+    ):
+        found_now = bool(answer.get("papers"))
+        zeros_found += found_now
+        zeros_stayed += not found_now
     console.print(f"{_record_line(record)}: {escape(text)}", soft_wrap=True)
+@
+
+With [[--zeros]] the last line ends with the tally of the zeros that
+were run and answered: \enquote{Zero-hit searches: 2 stayed zero, 1 now
+has hits.}  It counts the answers of the re-runs, also of one that did
+not replace its record because it fell in the same second as the
+stored run (\enquote{kept the record it had}, above): that answer was
+zero again, or found something, whichever record the session keeps.
+A zero whose re-run failed is counted with the failures,
+and keeps its record ([[record_rank]] ranks an answer above a
+failure); a zero that could not be run is counted with those.  The
+tally is given also when both its counts are zero, so that a script
+that asked for it can always read it.
+
+<<sessions retry helpers>>=
+def zeros_tally(stayed: int, found: int) -> str:
+    """The end of the last line: Zero-hit searches: S stayed zero, F now
+    have hits."""
+    verb = "has" if found == 1 else "have"
+    return (f" Zero-hit searches: {stayed} stayed zero, {found} now "
+            f"{verb} hits.")
 @
 
 The last line is the same whether the loop ran to its end or stopped.
@@ -30705,7 +30843,8 @@ console.print(
     retry_summary_line(
         answered, failed_again, not_run, len(chosen), kept_record,
         failed_part,
-    ) + f" Stopped at a refused save: {len(chosen) - position} not run.",
+    ) + (zeros_tally(zeros_stayed, zeros_found) if zeros else "")
+    + f" Stopped at a refused save: {len(chosen) - position} not run.",
     soft_wrap=True,
 )
 raise typer.Exit(130 if error.interrupted else 1)
@@ -30722,12 +30861,15 @@ for it.
 <<sessions retry helpers>>=
 def nothing_to_retry_line(
     records: list, providers: list[str] | None, incomplete: bool,
+    zeros: bool = False,
 ) -> str:
     """Say why `sessions retry` selected no search."""
     from scholar.providers import PROVIDER_GROUPS, PROVIDERS
 
-    broke = " or broke off" if incomplete else ""
-    failed = searches_to_retry(records, None, incomplete)
+    broke = (" or broke off" if incomplete else "") + (
+        " or found nothing" if zeros else ""
+    )
+    failed = searches_to_retry(records, None, incomplete, zeros)
     if providers and failed:
         count = len(failed)
         line = (
@@ -31379,6 +31521,219 @@ def test_a_skip_in_the_run_is_not_a_failure(self):
     "run again.")
 @
 
+
+Let's check [[--zeros]] and the marks of \cref{sec:doubtful-zeros}
+through the real [[search]] and [[sessions]] commands.  The providers
+are scripted as above, since a test must not reach a service, but
+their cache is the real one: [[CachingScriptedProvider]] answers
+through the shared helpers of the providers module ([[serve_from_cache]],
+[[answer_from_cache]], [[cache_answer]]), so whether a search was asked
+past the cache shows in the calls that reach its script.  Each cell
+has a provider of its own, so that no test depends on the order in
+which the retry runs the cells.
+
+<<test functions>>=
+class CachingScriptedProvider(ScriptedProvider):
+  """A scripted provider whose cache is kept by the real helpers."""
+
+  def __init__(self, name, *outcomes):
+    super().__init__(name, *outcomes)
+    self._cache = {}
+
+  def search(self, query, limit=100, filters=None):
+    from scholar.providers import (
+      answer_from_cache, cache_answer, fetching_now, serve_from_cache,
+      start_answer)
+    self.last_error = None
+    start_answer(self)
+    key = (query, limit)
+    if serve_from_cache(self, key):
+      return answer_from_cache(self, key)
+    fetching_now(self)
+    papers = super().search(query, limit, filters)
+    if not self.last_error:
+      cache_answer(self, key, papers)
+    return papers
+
+
+class TestRetryZeros:
+  """`sessions retry --zeros` and the marks of doubtful zeros (#453)."""
+
+  PAPER = [Paper(title="Zero paper", authors=["A"], doi="10.5555/zero-1")]
+  FETCHED = "2026-12-04T15:05:00+00:00"
+  _install = TestSessionsRetry._install
+  _search = TestSessionsRetry._search
+  _retry = TestSessionsRetry._retry
+  _record = TestSessionsRetry._record
+  _show = staticmethod(TestRetryShortRerun._show)
+
+  <<retry zeros test methods>>
+
+<<retry zeros test methods>>=
+def test_zeros_are_asked_past_the_cache(self, tmp_path, monkeypatch):
+  empty = CachingScriptedProvider("empty", [], [])
+  late = CachingScriptedProvider("late", [], self.PAPER)
+  full = CachingScriptedProvider("full", self.PAPER)
+  down = CachingScriptedProvider("down", "HTTP 503", "HTTP 503",
+                                 "HTTP 503")
+  self._install(tmp_path, monkeypatch, empty, late, full, down)
+  for fake in (empty, late, full, down):
+    self._search("q", fake.name)
+  with_hits = self._record("q", "full")
+  self._retry()
+  assert [len(f.calls) for f in (empty, late, full, down)] == [1, 1, 1, 2]
+  result, flat = self._retry("--zeros")
+  assert result.exit_code == 0, result.output
+  assert [len(f.calls) for f in (empty, late, full, down)] == [2, 2, 1, 3]
+  assert self._record("q", "full") == with_hits
+  found = self._record("q", "late")
+  assert (found.hits, found.from_cache) == (1, False)
+  assert self._record("q", "empty").from_cache is False
+  assert "Zero-hit searches: 1 stayed zero, 1 now has hits." in flat
+  assert "1 failed again" in flat
+@
+
+[[-p]] narrows the zeros as it narrows the failures, and with nothing
+to run the line says what was looked for:
+
+<<retry zeros test methods>>=
+def test_the_provider_narrows_the_zeros(self, tmp_path, monkeypatch):
+  first = CachingScriptedProvider("first", [], self.PAPER)
+  second = CachingScriptedProvider("second", [], self.PAPER)
+  self._install(tmp_path, monkeypatch, first, second)
+  self._search("q", "first")
+  self._search("q", "second")
+  result, flat = self._retry("--zeros", "-p", "first")
+  assert (len(first.calls), len(second.calls)) == (2, 1)
+  assert "Zero-hit searches: 0 stayed zero, 1 now has hits." in flat
+  result, flat = self._retry("--zeros", "-p", "nowhere")
+  assert "failed or found nothing" in flat
+@
+
+A zero served from the cache is marked with its fetch date in
+[[sessions show]] and in the dry run, and [[--zeros]] replaces it with
+a fresh record that has no mark:
+
+<<retry zeros test methods>>=
+def test_a_cached_zero_is_marked(self, tmp_path, monkeypatch):
+  import scholar.providers
+  cached = CachingScriptedProvider("cached", [], [])
+  self._install(tmp_path, monkeypatch, cached)
+  monkeypatch.setattr(scholar.providers, "utc_now_iso",
+                      lambda: self.FETCHED)
+  self._search("q", "cached")
+  self._search("q", "cached")
+  text, records = self._show()
+  assert "hits: 0 (from cache, 2026-12-04)" in text
+  assert records[0]["from_cache"] is True
+  result, flat = self._retry("--zeros", "--dry-run")
+  assert "0 (from cache, 2026-12-04)" in flat
+  self._retry("--zeros")
+  text, records = self._show()
+  assert "from cache" not in text and records[0]["from_cache"] is False
+@
+
+A zero that the provider did not cache, because its daily quota was
+refused that day, is recorded and shown with the reason.  The provider
+declares a daily quota and its limiter holds a 429 whose cooldown has
+passed, so the real [[cache_answer]] and [[quota_doubt]] decide.
+
+<<retry zeros test methods>>=
+def test_a_doubted_zero_says_why(self, tmp_path, monkeypatch):
+  from scholar.ratelimit import Limits, limiter_for
+  quota = CachingScriptedProvider("quota", [])
+  quota.LIMITS = Limits(daily=200)
+  self._install(tmp_path, monkeypatch, quota)
+  limiter_for(quota).record_limit_hit(
+    retry_after=0.0, reason="rate limited (HTTP 429)", refusal=True)
+  self._search("q", "quota")
+  assert quota._cache == {}
+  record = self._record("q", "quota")
+  assert record.not_cached.startswith("rate limited (HTTP 429) at ")
+  text, records = self._show()
+  assert "hits: 0 (not cached: rate limited (HTTP 429) at " in text
+  assert records[0]["not_cached"] == record.not_cached
+@
+
+The zero of the issue itself was fetched fresh and cached an hour
+before the quota was refused.  Its record says neither, and
+[[sessions show]] asks the limiter (\cref{sec:sessions-show-zeros}):
+no mark before the refusal, the refusal's reason after it.  Both
+clocks are stopped, so that the fetch and the refusal fall on the
+same day.
+
+<<retry zeros test methods>>=
+def test_a_zero_before_the_refusal_is_marked(self, tmp_path, monkeypatch):
+  import datetime
+  import scholar.providers
+  from scholar import ratelimit
+  from scholar.ratelimit import Limits, limiter_for
+  quota = CachingScriptedProvider("quota", [])
+  quota.LIMITS = Limits(daily=200)
+  self._install(tmp_path, monkeypatch, quota)
+  fetched = datetime.datetime.fromisoformat(self.FETCHED).timestamp()
+  monkeypatch.setattr(scholar.providers, "utc_now_iso",
+                      lambda: self.FETCHED)
+  monkeypatch.setattr(ratelimit, "_now", lambda: fetched)
+  self._search("q", "quota")
+  text, records = self._show()
+  assert "hits: 0 —" in text and "quota refused" not in text
+  monkeypatch.setattr(ratelimit, "_now", lambda: fetched + 3600)
+  limiter_for(quota).record_limit_hit(
+    retry_after=0.0, reason="rate limited (HTTP 429)", refusal=True)
+  text, records = self._show()
+  assert ("hits: 0 (quota refused that day: rate limited (HTTP 429) "
+          "at 16:05 UTC)") in text
+@
+
+A failed search run in the same retry as the zeros still reads the
+cache: here the cache got an answer for it from a search outside the
+session, and the retry takes that answer without asking the service.
+The zeros of the ranked semantic search are not selected at all.
+
+<<retry zeros test methods>>=
+def test_a_failure_still_reads_the_cache(self, tmp_path, monkeypatch):
+  down = CachingScriptedProvider("down", "HTTP 503", self.PAPER,
+                                 "HTTP 503")
+  self._install(tmp_path, monkeypatch, down)
+  self._search("q", "down")
+  down.search("q", down.calls[0][1])  # the limit the session's search used
+  result, flat = self._retry("--zeros")
+  assert len(down.calls) == 2
+  assert self._record("q", "down").hits == 1
+
+def test_ranked_zeros_are_not_selected(self, tmp_path, monkeypatch):
+  ranked = CachingScriptedProvider("openalex-semantic", [], [])
+  self._install(tmp_path, monkeypatch, ranked)
+  self._search("q", "openalex-semantic")
+  result, flat = self._retry("--zeros")
+  assert len(ranked.calls) == 1
+  assert ("No current search of the session failed or found nothing; "
+          "nothing to run again.") in flat
+@
+
+A refused save stops the retry with the same last line, the tally of
+the zeros included.
+
+<<retry zeros test methods>>=
+def test_a_refused_save_keeps_the_tally(self, tmp_path, monkeypatch):
+  first = CachingScriptedProvider("first", [], [])
+  second = CachingScriptedProvider("second", [], [])
+  self._install(tmp_path, monkeypatch, first, second)
+  self._search("q", "first")
+  self._search("q", "second")
+  holder = TestRefusedSaveCommands._hold("retry")
+  try:
+    TestRefusedSaveCommands._short_wait(monkeypatch)
+    result, flat = self._retry("--zeros")
+  finally:
+    holder.communicate("go\n", timeout=60)
+  assert result.exit_code == 1, result.output
+  assert flat.endswith(
+    "0 of 2 searches now have a result; 0 failed again. Zero-hit "
+    "searches: 0 stayed zero, 0 now have hits. Stopped at a refused "
+    "save: 1 not run.")
+@
 
 \subsection{Saying so when a screen starts}
 \label{sec:unretried-failures-warning}
