@@ -265,6 +265,10 @@ class LLMBatchResult:
         answers_file: Where the raw answers of the run were kept
             because papers were withheld, else `None` (see
             `keep_withheld_answers`)
+        copies: The pending decisions the run grouped under each paper
+            id it could show, the copy shown first, which
+            `apply_llm_decisions` decides (see `copies_by_paper_id`);
+            empty for a run given its papers
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -281,6 +285,8 @@ class LLMBatchResult:
     unread: list[str] = field(default_factory=list)
     title_lookups: int = 0
     answers_file: Path | None = None
+    copies: dict[str, list] = field(default_factory=dict, repr=False,
+                                    compare=False)
 @
 
 
@@ -2467,6 +2473,7 @@ def classify_papers_with_llm(
         unread=left_unread,
         title_lookups=title_tally.made - made_before,
         answers_file=answers_file,
+        copies=pending_copies,
         passages={
             decision.paper.id: [quote.text for quote in quotes]
             for decision, quotes in zip(to_classify, paper_quotes or [])
@@ -2558,9 +2565,18 @@ a pending namesake was given the shown work's paper by
 the model never read the namesake, and its record then held the other
 work's abstract.  So [[copies_by_paper_id]] keeps, under each id, the
 first decision and the later ones that are copies of its work, by the
-rule a session's load makes copies one paper ([[copy_unions]], the
-same function, so that the two cannot differ), and leaves the others
-out.  A namesake cannot be shown in the same prompt: the answers are
+rule a session's load makes copies one paper ([[copy_unions]]), and
+leaves the others out.  The works are told over all the decisions the
+session holds under the id, in session order, as the load tells them
+over all the copies in the file, and only then are the pending ones
+(or, in the second screen, those to screen) kept.  Told over the
+pending decisions alone, the rule could join what the load keeps
+apart: beside a decided 2020 copy, a pending yearless copy is
+ambiguous between the 2020 and a pending 2024 copy, but among the
+pending ones it is the only other copy of the 2024 one, so the 2024
+copy was given the yearless copy's paper and the verdict on it.  An
+ambiguous first decision stays alone.  A namesake cannot be shown in
+the same prompt: the answers are
 matched to the papers by their id ([[LLMDecision.paper_id]]), so two
 entries with one id would be one answer.  It stays pending, and since
 the shown work is then decided, the namesake is the first pending
@@ -2570,13 +2586,18 @@ the candidate's work is the one whose copies share its lookup; the
 verdict is given to the first pending decision of the id and its
 copies, which is the candidate, since every selection takes the first
 pending decision of an id ([[pending_papers]], or the session's order).
+The groups go with the result ([[LLMBatchResult.copies]]), and
+[[apply_llm_decisions]] decides the copies grouped for the prompt
+rather than grouping again after the lookups, which can change a
+paper's fields and so its group.
 
 <<take the pending copies of each paper together>>=
 from scholar.notes import get_paper_id
 
 chosen_copies = copies_by_paper_id(
-    d for d in (session.decisions if candidates is None else candidates)
-    if d.status == DecisionStatus.PENDING
+    [d for d in (session.decisions if candidates is None else candidates)
+     if d.status == DecisionStatus.PENDING],
+    session.decisions,
 )
 selected = [held[0] for held in chosen_copies.values()]
 in_session: dict[str, list[ReviewDecision]] = {}
@@ -2589,7 +2610,7 @@ for pending_copy in session.decisions:
 pending_copies = {
     paper_id: copies_by_paper_id([
         first, *(d for d in in_session.get(paper_id, []) if d is not first)
-    ])[paper_id]
+    ], session.decisions)[paper_id]
     for paper_id, first in zip(chosen_copies, selected)
 }
 @
@@ -2616,26 +2637,45 @@ of a run and before the callback, so it may be called again on copies
 already shared, which changes nothing.
 
 <<llm review llm interaction>>=
-def copies_by_paper_id(decisions) -> dict[str, list[ReviewDecision]]:
+def copies_by_paper_id(
+    decisions, held: list[ReviewDecision] | None = None,
+) -> dict[str, list[ReviewDecision]]:
     """The copies of each paper id's first decision, in order.
 
-    The ids are in the order of their first decision. Each id's list
-    holds its first decision and the later ones that are copies of the
-    same work, by the rule of a session's load (`copy_unions`), in the
-    order given; a decision of another work under the id, or one that
-    may be of either, is left out.
+    The ids are in the order of their first decision in `decisions`.
+    Each id's list holds that decision and the later ones of
+    `decisions` that are copies of its work, in the order given. The
+    works are told by the rule of a session's load (`copy_unions`) over
+    all the decisions under the id in `held` (the session's, in session
+    order; `decisions` when None). A decision of another work under the
+    id, or one that may be of either, is left out; a first decision
+    that may be of either stays alone.
     """
+    decisions = list(decisions)
     copies: dict[str, list[ReviewDecision]] = {}
     for decision in decisions:
         copies.setdefault(get_paper_id(decision.paper), []).append(decision)
-    for paper_id, held in copies.items():
-        if len(held) > 1:
-            unions = copy_unions([d.paper for d in held])
-            first = unions[0][0]
-            copies[paper_id] = [held[0]] + [
-                d for d, (number, _) in zip(held[1:], unions[1:])
-                if first is not None and number == first
-            ]
+    shared = {paper_id for paper_id, group in copies.items()
+              if len(group) > 1}
+    if not shared:
+        return copies
+    under_id: dict[str, list[ReviewDecision]] = {}
+    for decision in decisions if held is None else held:
+        paper_id = get_paper_id(decision.paper)
+        if paper_id in shared:
+            under_id.setdefault(paper_id, []).append(decision)
+    union_of: dict[int, int | None] = {}
+    for group in under_id.values():
+        unions = copy_unions([d.paper for d in group])
+        for decision, (number, _) in zip(group, unions):
+            union_of[id(decision)] = number
+    for paper_id in shared:
+        head, *rest = copies[paper_id]
+        number = union_of.get(id(head))
+        copies[paper_id] = [head] + [
+            d for d in rest
+            if number is not None and union_of.get(id(d)) == number
+        ]
     return copies
 
 
@@ -6258,10 +6298,12 @@ def apply_llm_decisions(
     """
     Apply LLM decisions to session, marking as LLM_UNREVIEWED.
 
-    Each answer is given to the first pending decision under its paper
-    id and its pending copies of the same work (`copies_by_paper_id`);
-    decided ones, and a pending decision of another work under the id,
-    are left as they are.
+    Each answer is given to the copies the run grouped for the prompt
+    (`batch_result.copies`), those still pending; for a result without
+    groups, to the first pending decision under its paper id and its
+    pending copies of the same work (`copies_by_paper_id`). Decided
+    ones, and a pending decision of another work under the id, are left
+    as they are.
 
     Args:
         session: The review session to update
@@ -6273,8 +6315,9 @@ def apply_llm_decisions(
     """
     updated = []
     held_ids = {get_paper_id(d.paper) for d in session.decisions}
-    copies = copies_by_paper_id(
-        d for d in session.decisions if d.status == DecisionStatus.PENDING
+    copies = batch_result.copies or copies_by_paper_id(
+        [d for d in session.decisions if d.status == DecisionStatus.PENDING],
+        session.decisions,
     )
 
     logger.info(f"Applying LLM decisions for {len(batch_result.decisions)} papers")
@@ -6286,7 +6329,10 @@ def apply_llm_decisions(
             )
             continue
 
-        pending = copies.get(llm_decision.paper_id, [])
+        pending = [
+            decision for decision in copies.get(llm_decision.paper_id, [])
+            if decision.status == DecisionStatus.PENDING
+        ]
         if not pending:
             logger.debug(
                 f"Paper {llm_decision.paper_id} already decided, skipping"
@@ -6608,6 +6654,104 @@ def test_a_pending_namesake_is_its_own_paper(self, monkeypatch):
   assert (namesake.status, namesake.tags, namesake.llm_reason) == (
     DecisionStatus.KEPT, ["on"], "The new column.")
   assert namesake.paper is own_paper
+@
+
+The works are told over all the decisions under the id, decided ones
+too, as the load tells them.  Beside a decided copy of 2020, a pending
+copy without a year is ambiguous between the 2020 and a pending 2024
+copy, so it is shown alone and decided alone; the 2024 copy keeps its
+own paper and abstract and is shown on the next run.  Two pending
+copies without a year beside the two works are both ambiguous, and
+they are not one paper either.
+
+<<classify copies together test methods>>=
+@staticmethod
+def _editorial(year=None, abstract=None, **fields):
+  return ReviewDecision(
+    paper=Paper(title="Work fillable", authors=["Ada Lovelace"],
+                year=year, abstract=abstract),
+    provider="dblp", **fields)
+
+def test_the_works_are_told_over_all_the_copies(self, monkeypatch):
+  failing_lookup(monkeypatch)
+  decided = self._editorial(2020, "Col 2020.",
+                            status=DecisionStatus.KEPT, tags=["on"])
+  yearless = self._editorial()
+  later = self._editorial(2024, "A column of 2024.")
+  own_paper = later.paper
+  session = self._session([decided, yearless, later])
+  model = TitleAnsweringModel({}).install(monkeypatch)
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    allow_new_tags=True,
+  )
+  assert result.copies == {yearless.paper.id: [yearless]}
+  assert apply_llm_decisions(session, result) == [yearless]
+  assert (later.status, later.paper) == (DecisionStatus.PENDING,
+                                         own_paper)
+  assert later.abstract_lookup is None
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    allow_new_tags=True,
+  )
+  assert apply_llm_decisions(session, result) == [later]
+  assert "A column of 2024." in model.prompts[1]
+  assert model.shown == [["Work fillable"], ["Work fillable"]]
+
+def test_two_ambiguous_copies_are_not_one_paper(self, monkeypatch):
+  failing_lookup(monkeypatch)
+  session = self._session([
+    self._editorial(2020, "Col 2020.", status=DecisionStatus.KEPT,
+                    tags=["on"]),
+    self._editorial(), self._editorial(abstract="Its own text."),
+    self._editorial(2024, "A column of 2024.", status=DecisionStatus.KEPT,
+                    tags=["on"]),
+  ])
+  first, second = session.decisions[1:3]
+  own_paper = second.paper
+  TitleAnsweringModel({}).install(monkeypatch)
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    allow_new_tags=True,
+  )
+  assert apply_llm_decisions(session, result) == [first]
+  assert (second.status, second.paper) == (DecisionStatus.PENDING,
+                                           own_paper)
+@
+
+The verdict goes to the copies grouped for the prompt, not to a group
+made again after the lookups.  A lookup that gives the yearless copy
+the year 2024 would make the pending 2024 copy one of its copies; that
+copy was not shown, so it must not get the verdict.  The stand-in
+lookup fills the year, which the run's own lookup (of abstracts) does
+not, to make the case.
+
+<<classify copies together test methods>>=
+def test_the_verdict_goes_to_the_copies_shown(self, monkeypatch):
+  from dataclasses import replace
+  import scholar.enrich
+  from scholar.enrich import LookupOutcome
+
+  def lookup(papers, fields, outcomes=None, **_):
+    for _ in papers:
+      if outcomes is not None:
+        outcomes.append(LookupOutcome(asked=["s2"], abstract_from="s2"))
+    return [replace(p, year=2024, abstract="Filled.") for p in papers]
+
+  monkeypatch.setattr(scholar.enrich, "enrich_papers", lookup)
+  decided = self._editorial(2020, "Col 2020.",
+                            status=DecisionStatus.KEPT, tags=["on"])
+  yearless = self._editorial()
+  later = self._editorial(2024, "A column of 2024.")
+  session = self._session([decided, yearless, later])
+  TitleAnsweringModel({}).install(monkeypatch)
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", require_examples=False,
+    allow_new_tags=True,
+  )
+  assert yearless.paper.year == 2024
+  assert apply_llm_decisions(session, result) == [yearless]
+  assert later.status == DecisionStatus.PENDING
 @
 
 \subsection{Marking Decisions as Reviewed}
@@ -11169,7 +11313,10 @@ class SecondScreen:
     papers of the selection still to screen after this run that the
     model can read; `unreadable` those it cannot, having no abstract
     and no completed lookup. The papers of the run passed over for that
-    reason are in the batch's `unread`.
+    reason are in the batch's `unread`. `set_apart` counts, under
+    `rescreen`, the decisions of another work under an id the run
+    showed, which no `rescreen` run reaches (they are not in
+    `remaining`).
     """
 
     batch: LLMBatchResult
@@ -11180,6 +11327,7 @@ class SecondScreen:
     already_screened: int = 0
     remaining: int = 0
     unreadable: int = 0
+    set_apart: int = 0
 
 
 def second_screen_with_llm(
@@ -11233,7 +11381,7 @@ def second_screen_with_llm(
         if rescreen or not has_second_screen_by(decision, name)
     ]
     already = len(selection.decisions) - len(to_screen)
-    copies = copies_by_paper_id(to_screen)
+    copies = copies_by_paper_id(to_screen, session.decisions)
     if not copies:
         raise ValueError(
             f"No decided papers left to screen with {name}"
@@ -11313,14 +11461,27 @@ command names.  A paper answered in the run is not left, whether its
 screening was stored or withheld, as before.  A decision of another
 work under an id the run showed, which [[copies_by_paper_id]] leaves
 out (\cref{sec:classify-copies}), is left too: the run did not screen
-it, and the next one shows it on its own.
+it, and the next one shows it on its own, since the work shown is then
+screened by the model and skipped.  With [[--rescreen]] nothing is
+skipped, so the id's first decision is shown on every run and such a
+decision is never reached: counted as left, it kept a script that runs
+until nothing is left going for ever.  So under [[--rescreen]] it is
+counted apart ([[set_apart]]), and the command says that a run without
+[[--rescreen]] reaches those the model has not screened.  Putting the
+decisions the model has not screened first would reach it once, but
+the next [[--rescreen]] run would show the first work again and count
+the namesake as left again.
 
 <<count the papers left to screen>>=
 answered = {answer.paper_id for answer in batch.decisions}
 grouped = {id(d) for held in copies.values() for d in held}
 left = [held[0] for paper_id, held in copies.items()
         if paper_id not in answered]
-left += [d for d in to_screen if id(d) not in grouped]
+apart = [d for d in to_screen if id(d) not in grouped]
+if rescreen:
+    result.set_apart = len(apart)
+else:
+    left += apart
 result.unreadable = (
     0 if without_abstract else len(unread_paper_ids(session, left))
 )
@@ -11911,6 +12072,58 @@ def test_a_namesake_is_left_for_the_next_run(self, monkeypatch):
   assert [d for d, _ in again.screened] == [namesake]
   assert "A later column." in model.prompts[1]
   assert again.remaining == 0
+@
+
+Two more cases.  The works are told over the whole session, not over
+the decisions to screen: beside a human's 2020 decision, which
+[[over="machine"]] does not select, a machine's yearless copy is
+ambiguous and is screened alone, and the machine's 2024 copy is left
+with its own paper.  And under [[rescreen]] a namesake is counted
+apart, not as left, since a run that screens again shows the first
+work of its id every time.
+
+<<second screen test methods>>=
+def test_the_works_are_told_over_the_session(self, monkeypatch):
+  from dataclasses import replace
+
+  session = self._session()
+  machine = session.decisions[0]
+  machine.paper = replace(machine.paper, doi=None, year=None)
+  human = ReviewDecision(
+    paper=replace(machine.paper, year=2020, abstract="Col 2020."),
+    provider="dblp", status=DecisionStatus.KEPT, tags=["on"],
+    source=ReviewSource.HUMAN,
+  )
+  later = replace(machine, paper=replace(machine.paper, year=2024,
+                                         abstract="A column of 2024."),
+                  screenings=[])
+  own_paper = later.paper
+  session.decisions[0:1] = [human, machine, later]
+  self._fake(monkeypatch)
+  result = second_screen_with_llm(session, over="machine",
+                                  enrich_missing=False)
+  assert [d for d, _ in result.screened] == [machine]
+  assert later.screenings == [] and later.paper is own_paper
+  assert result.remaining == 1
+
+def test_a_rescreen_counts_a_namesake_apart(self, monkeypatch):
+  from dataclasses import replace
+
+  session = self._session()
+  machine = session.decisions[0]
+  machine.paper = replace(machine.paper, doi=None)
+  namesake = replace(machine, paper=replace(machine.paper, year=2041),
+                     screenings=[])
+  session.decisions.insert(1, namesake)
+  self._fake(monkeypatch)
+  for run in range(2):
+    result = second_screen_with_llm(session, over="machine",
+                                    enrich_missing=False, rescreen=True)
+    assert [d for d, _ in result.screened] == [machine]
+    assert (result.remaining, result.set_apart) == (0, 1)
+  plain = second_screen_with_llm(session, over="machine",
+                                 enrich_missing=False)
+  assert [d for d, _ in plain.screened] == [namesake]
 @
 
 What is shared is only what this run filled: a copy whose own record of

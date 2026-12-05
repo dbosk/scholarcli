@@ -543,15 +543,26 @@ copies built in memory may not). `apply_llm_decisions` gives each
 answer, with the whole record and a list of tags of its own, to the
 first pending decision under its id and its pending copies of the same
 work, and returns them; decided copies are passed by. **Namesakes**
-(#482 fix round): `copies_by_paper_id` keeps under each id only the
-first decision and later copies of its work, by the load's union rule
-(`review.copy_unions`, shared, so the two cannot differ); a DOI-less
+(#482 fix rounds): `copies_by_paper_id(decisions, held)` keeps under
+each id only the first given decision and later given copies of its
+work, the works told by `review.copy_unions` over ALL of the id's
+decisions in `held` (the session's, session order), as the load does
+(over pending ones alone a yearless copy beside a decided 2020 copy
+joined a pending 2024 copy); an ambiguous head stays alone. Classify
+passes its groups on in `LLMBatchResult.copies`, and
+`apply_llm_decisions` decides exactly those (still pending), never
+regrouping after the lookups (fallback grouping for results without
+groups); a DOI-less
 namesake years away (or a yearless copy that may be of two works) is
 left out: not shown, not given the shown paper, lookup or verdict. It
 cannot share the prompt (answers are matched by paper id), so it stays
 pending and is shown alone on the next run, when it is the id's first
 pending decision. The second screen counts such a left-out decision in
-`remaining`.
+`remaining`, except under `--rescreen`, where no run reaches it (the
+first work is shown every time): then `SecondScreen.set_apart`, and the
+CLI prints "Not screened: N decision(s) of another work under a paper
+id shown ...; a run without --rescreen reaches those not yet
+screened." instead of counting it in "Left to screen".
 Before: a map id -> last decision, so the first answer decided the last
 copy, the second was passed by and the first copy stayed pending; a
 pending copy followed by a decided one was never decided. `llm

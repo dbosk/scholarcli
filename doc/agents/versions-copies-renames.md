@@ -393,9 +393,14 @@ Unpaywall pair whole). The first union of an id is registered; other
 unions and ambiguous copies stay outside the registry (before, they got
 the first work's object and the next save overwrote their own). The
 id's baseline is the first union (`stored`); after a save,
-`SessionBaseline.of` keeps the FIRST decision's paper state per id (it
-kept the last, a namesake's, so another process's change to the first
-work was written back). The save's re-read (`use_registry=False`)
+`SessionBaseline.of` takes, for an id whose decisions hold 2+ `Paper`
+objects, the state of `copy_unions`' union 0 (else the first
+decision's paper): it kept the last decision's, a namesake's, so
+another process's change to the first work was written back, and the
+first decision may be an ambiguous yearless copy. File order matters
+where years alone decide (one year of slack is not transitive):
+[2020, 2021, 2022] give three papers (2021 ambiguous), [2021, 2020,
+2022] one paper of 2021; accepted, documented in the prose. The save's re-read (`use_registry=False`)
 unites too. `llm classify`/second screen group copies by the same rule
 (llm-screening.md, Copies of one paper). Fixed in the load, not the
 registry (shared objects; no notion of namesakes) nor the save (files
