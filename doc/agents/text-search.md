@@ -151,7 +151,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   10,469 unknown (10,466 no-pdf), 11 s. Only 24 usable full texts: the
   PDFs were never fetched (~25 cached texts for the session's DOIs), so
   the `cached_pdf_for` gap is not the main limit.
-- **Timing** (synthetic, this machine, 2026-12-05): 2,000 records with
+- **Timing** (synthetic, this machine, 2026-12-05, on b46fa5f, before the fix round): 2,000 records with
   3-page texts, 80 % with a PDF: 8.9 s for a selective name query (`-L`),
   19 s for a common word; 300 records with 10-page texts: 3.4 s and
   12 s. Most time: normalisation, the squash, the title check, and
