@@ -7,6 +7,17 @@ QLABELS.tsv, one line per query: its label, a tab, the query as stored in
 the sessions.  Writes ROWS.json, one row per decision of NARROW, and
 prints the counts on standard output.
 
+In the case QLABELS.tsv was written from the shell file of the queries,
+security/literature-search/insecure-code-newer-queries.sh in
+dbosk/introagents at commit c7a7de9, whose option --print writes each
+query as "LABEL: query":
+
+    bash insecure-code-newer-queries.sh --print S1 S2 S3 S4 S5 S6 U1 \\
+        C1 C2 C3 C4 R1 CR1 R2 CR2 N1 N2 N3 NU1 NC1 NR1 \\
+      | sed -n 's/^\\([A-Z0-9]*\\): /\\1\\t/p' > QLABELS.tsv
+
+(GNU sed); cells.py and fulltext.py read the same file.
+
 Each record of NARROW is looked up in BROAD by paper id, by DOI and by
 its normalised title, and all copies found are merged before it is
 classified (counted apart, one work lands in two classes):

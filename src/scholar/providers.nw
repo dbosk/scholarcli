@@ -2486,6 +2486,9 @@ We implement:
   rate limiter (\cref{ch:ratelimit})
 \item Retries of throttled and failed requests (429, 5xx, a lost
   connection), each one paced by the limiter like any other request
+\item Dropping the key where it does not work: everywhere once the
+  server rejects it (403), for one kind of request once the server
+  throttles it there (\cref{sec:s2-throttled-key})
 \item Clear error messages explaining rate limits
 \end{itemize}
 
@@ -2539,6 +2542,8 @@ class SemanticScholarProvider:
     LIMITS = Limits(per_second=1 / 3)      # anonymous: our own choice
     KEYED_LIMITS = Limits(per_second=0.9)  # with S2_API_KEY: 1 RPS - margin
     MAX_RETRIES = 3                # retries after the initial attempt
+    QUIET_INTERVALS = 2            # keyed intervals of silence, see below
+    KEY_THROTTLE_EXPIRY = 600.0    # seconds before a throttled key is retried
     RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
     RETRY_BACKOFF = 2.0            # seconds before the first retry
     MAX_RETRY_WAIT = 60.0          # longest Retry-After we wait out
@@ -2556,6 +2561,7 @@ class SemanticScholarProvider:
         self._cache: dict = load_cache(self.name)
         register_cache(self.name, self._cache)
         self._key_rejected: bool = False
+        self._key_throttled: dict[str, float] = {}
         self._session = self._create_session()
         self._limiter = limiter_for(self)
         self._limiter.limits = self._current_limits()
@@ -2625,14 +2631,21 @@ class attribute cannot declare it.
 [[LIMITS]] is the anonymous rate---the one [[limiter_for]] sees when it
 creates the shared [[s2]] limiter, and the safe default---and
 [[KEYED_LIMITS]] the rate a key buys.
-[[_current_limits]] picks between them, and [[_acquire]] hands the choice
-to the limiter immediately before each request
+[[_sends_key]] says whether a request of a given kind (a search or a
+paper lookup) carries the key, [[_current_limits]] turns that into a
+rate, and [[_acquire]] hands the rate to the limiter's [[acquire]] with
+each request, which declares it under its lock: lookups without the key
+and searches with it may run in two threads at once, and declared
+outside the lock, one thread's rate could govern the other's request
 (\cref{sec:ratelimit-redeclare}).
 Re-declaring per request rather than once at construction matters
 because the answer changes mid-session, when the server rejects the key
-(next section), and because the limiter is shared: two provider objects
-with different keys would otherwise pace at whichever rate was declared
-last.
+(next section) or throttles it for one kind of request
+(\cref{sec:s2-throttled-key}), and because the limiter is shared: two
+provider objects with different keys would otherwise pace at whichever
+rate was declared last.
+[[_acquire]] passes on what the limiter returns, the stamp of the
+request before this one, which the throttled-key test needs.
 The constructor declares it once too, so that
 [[scholar providers limits]] shows the rate actually in force.
 
@@ -2652,19 +2665,34 @@ resends, so retrying is the request helper's job
 (\cref{sec:s2-retrying}).
 
 <<semantic scholar rate limiting>>=
-def _current_limits(self) -> Limits:
-    """Return the rate our credential allows: keyed or anonymous."""
-    if self.api_key and not self._key_rejected:
+def _sends_key(self, kind: str) -> bool:
+    """Whether requests of `kind` (`S2_SEARCH`, `S2_LOOKUP`) carry the key.
+
+    They do unless the key is missing, was rejected (403), or was found
+    throttled for that kind of request less than `KEY_THROTTLE_EXPIRY`
+    seconds ago.
+    """
+    if not self.api_key or self._key_rejected:
+        return False
+    throttled_at = self._key_throttled.get(kind)
+    return (throttled_at is None
+            or ratelimit._now() - throttled_at >= self.KEY_THROTTLE_EXPIRY)
+
+def _current_limits(self, kind: str = S2_SEARCH) -> Limits:
+    """Return the rate requests of `kind` go at: keyed or anonymous."""
+    if self._sends_key(kind):
         return self.KEYED_LIMITS
     return self.LIMITS
 
-def _acquire(self) -> None:
-    """Pace and count one request at the current credential's rate.
+def _acquire(self, keyed: bool) -> float | None:
+    """Pace and count one request at the keyed or the anonymous rate.
 
-    Raises `RateLimited` while a persistent cooldown is active.
+    Returns the stamp of the request before it, as the limiter's
+    `acquire` does.  Raises `RateLimited` while a cooldown is active.
     """
-    self._limiter.limits = self._current_limits()
-    self._limiter.acquire()
+    return self._limiter.acquire(
+        limits=self.KEYED_LIMITS if keyed else self.LIMITS
+    )
 
 def _create_session(self) -> requests.Session:
     """Create a session that never resends a request by itself."""
@@ -2685,10 +2713,22 @@ waiting or retrying with the same header, because the credential itself is the
 problem.  Anonymous access, on the other hand, still works.  So the right
 recovery is not back-off but \emph{dropping the key}: on the first 403 we warn
 once, set [[_key_rejected]], and re-issue the very same request without the
-header so the caller still gets data on this call.  [[_build_headers]] then
-omits the key for the rest of the session, which also shifts us to the slower
-anonymous rate (see [[_current_limits]] above); the anonymous retry is a
-request of its own, so it passes [[_acquire]] again, at that slower rate.
+header so the caller still gets data on this call.  [[_sends_key]] then
+answers no for the rest of the session, so [[_build_headers]] omits the key
+and [[_current_limits]] shifts us to the slower anonymous rate; the anonymous
+retry is a request of its own, so it passes [[_acquire]] again, at that
+slower rate.
+Only a 403 to a request that carried the key says anything about the key,
+so [[_send]] returns, with the response, whether that response answered
+a request with the key.
+Two kinds of request go without it although a key is set: those of a kind
+for which the key is throttled, and the anonymous retry of a keyed 429
+(both in \cref{sec:s2-throttled-key}); a 403 to either is handled as the
+anonymous 403 below.
+Asking [[_sends_key]] afterwards instead would miss the second: a 429
+followed by an anonymous 403 does not mark the key throttled, so
+[[_sends_key]] still says yes, and a key the server had only throttled
+would be marked rejected and taken from the searches too.
 
 If the anonymous retry \emph{also} returns 403 something more unusual is wrong
 (an IP block, an outage).  We cannot recover, but we must not crash the user's
@@ -2708,10 +2748,10 @@ catch-all, though, since [[acquire]] has logged the refusal already
 (\cref{sec:openalex-refusal}).
 
 <<semantic scholar request helper>>=
-def _build_headers(self) -> dict:
-    """Return request headers, omitting the API key once it was rejected."""
+def _build_headers(self, keyed: bool) -> dict:
+    """Return request headers, with the API key if `keyed`."""
     headers = {}
-    if self.api_key and not self._key_rejected:
+    if keyed and self.api_key:
         headers["x-api-key"] = self.api_key
     return headers
 
@@ -2721,22 +2761,22 @@ def _request(
     """GET ``url`` (POST ``json_body`` if given) with rate limiting and
     stale-key fallback.
 
-    On a 403 while authenticated, warn once, stop sending the key for the
-    rest of the session, and retry the same request anonymously. A 403 that
+    On a 403 to a request sent with the key, warn once, stop sending the
+    key for the rest of the session, and retry the same request
+    anonymously. A 403 that
     persists without a key is logged at error level; the response is returned
     so the caller degrades to an empty result rather than raising.
     Raises `RateLimited` while a persistent cooldown is active.
     """
-    response = self._send(url, params, json_body)
+    response, keyed = self._send(url, params, json_body)
 
-    if (response.status_code == 403
-            and self.api_key and not self._key_rejected):
+    if response.status_code == 403 and keyed:
         logger.warning(
             "s2: API key rejected (403) -- check or replace S2_API_KEY; "
             "falling back to anonymous access"
         )
         self._key_rejected = True
-        response = self._send(url, params, json_body)
+        response, keyed = self._send(url, params, json_body)
 
     if response.status_code == 403:
         logger.error(
@@ -2815,29 +2855,38 @@ reads it there, and the next search starts it from zero again.
 <<semantic scholar request helper>>=
 def _send(
     self, url: str, params: dict, json_body: dict | None = None
-) -> requests.Response:
+) -> tuple[requests.Response, bool]:
     """GET `url` (POST `json_body` if given), retrying failed attempts.
 
-    Every attempt passes the limiter first.  Returns the first response
-    not worth retrying, or the last one once the retries are spent (and
-    then pauses Semantic Scholar).  Re-raises the last connection error.
-    Raises `RateLimited` while a cooldown is active.
+    Every attempt passes the limiter first.  A keyed 429 that our pace
+    cannot explain is retried once without the key, and if that is
+    answered the key is not sent for this kind of request for a while.
+    Returns the first response not worth retrying, or the last one once
+    the retries are spent (and then pauses Semantic Scholar), together
+    with whether that response answered a request with the key.
+    Re-raises the last connection error.  Raises `RateLimited` while a
+    cooldown is active.
     """
+    request_kind = s2_request_kind(url)
     attempt = 0
+    without_key = tried_without_key = False
     while True:
-        self._acquire()
+        keyed = self._sends_key(request_kind) and not without_key
+        previous = self._acquire(keyed)
+        quiet = self._quiet_before(previous)
         try:
             if json_body is None:
                 response = self._session.get(
-                    url, params=params, headers=self._build_headers(),
+                    url, params=params, headers=self._build_headers(keyed),
                     timeout=30,
                 )
             else:
                 response = self._session.post(
                     url, params=params, json=json_body,
-                    headers=self._build_headers(), timeout=30,
+                    headers=self._build_headers(keyed), timeout=30,
                 )
         except (requests.ConnectionError, requests.Timeout) as error:
+            without_key = False
             if attempt >= self.MAX_RETRIES:
                 self._pause(
                     f"connection failed ({type(error).__name__})"
@@ -2847,9 +2896,10 @@ def _send(
                 raise
             self._back_off(attempt, None, type(error).__name__)
         else:
+            <<settle whether the key is throttled for [[request_kind]]>>
             if response.status_code not in self.RETRY_STATUSES:
                 self._limiter.record_response(response)
-                return response
+                return response, keyed
             retry_after = ratelimit.parse_retry_after(
                 response.headers.get("Retry-After")
             )
@@ -2862,7 +2912,7 @@ def _send(
                     f" after {attempt} retries",
                     retry_after,
                 )
-                return response
+                return response, keyed
             self._back_off(
                 attempt, retry_after, f"HTTP {response.status_code}"
             )
@@ -2923,8 +2973,13 @@ The tests vary one thing at a time.
   The sleep starts after the server has answered, so the gap cannot be
   shorter than the header asked.
 \item[Spent retries] On each of the three lookups that used to lack it,
-  four 429s must pause the provider, so that the next lookup sends
-  nothing.
+  429s that keep coming must pause the provider, so that the next
+  lookup sends nothing.
+  There are five of them: the first answers a fresh provider, so it is
+  also retried once without the key (\cref{sec:s2-throttled-key}).
+\item[The [[Retry-After]] header, again] The retry that waited goes
+  with the key: a 429 that says when to come back is a rate limit, not
+  a sign of a throttled key.
 \item[Threads] Enrichment lookups and PDF lookups from two threads at
   five requests per second: five arrivals, at least 0.15~s apart, and
   five stamped and five counted.
@@ -2992,8 +3047,10 @@ class S2Loopback:
   """A local stand-in for api.semanticscholar.org that times arrivals.
 
   `plan` holds the answers to give, in order: a status code, a
-  `(status, headers)` pair, or "drop" to close the connection without
-  answering.  Once it is empty every request gets a 200.  `arrivals`
+  `(status, headers)` pair, a `(status, headers, body)` triple, or
+  "drop" to close the connection without answering.  Once it is empty
+  every request gets a 200.  `keys` holds each request's `x-api-key`
+  (None if it sent none) and `paths` its path.  `arrivals`
   holds the `time.monotonic()` of each request's arrival and
   `wall_arrivals` the `time.time()` of the same moments, the clock
   the limiter's stamps are written in.  `stamps`
@@ -3011,6 +3068,8 @@ class S2Loopback:
     import threading
 
     self.plan = []
+    self.keys = []
+    self.paths = []
     self.arrivals = []
     self.wall_arrivals = []
     self.stamps = []
@@ -3020,19 +3079,21 @@ class S2Loopback:
       def do_GET(self):
         loopback.wall_arrivals.append(time.time())
         loopback.arrivals.append(time.monotonic())
+        loopback.keys.append(self.headers.get("x-api-key"))
+        loopback.paths.append(self.path)
         answer = loopback.plan.pop(0) if loopback.plan else 200
         if answer == "drop":
           return
-        status, headers = (
-          answer if isinstance(answer, tuple) else (answer, {})
-        )
+        if not isinstance(answer, tuple):
+          answer = (answer, {})
+        status, headers, body = (*answer, S2Loopback.BODY)[:3]
         self.send_response(status)
         for name, value in headers.items():
           self.send_header(name, value)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(S2Loopback.BODY)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(S2Loopback.BODY)
+        self.wfile.write(body)
 
       def log_message(self, *args):
         pass
@@ -3197,20 +3258,25 @@ class TestS2OneRequestPerSecond:
 
     assert provider.get_paper_by_doi("10.1/patient") is not None
     assert len(s2_loopback.arrivals) == 2
+    assert s2_loopback.keys == ["test-key", "test-key"]
     assert s2_loopback.gaps()[0] >= 1.0
 
   @pytest.mark.parametrize("lookup", [
     "get_paper_by_doi", "get_paper_citations", "get_paper_references",
   ])
   def test_spent_retries_pause_every_path(self, s2_loopback, lookup):
-    """After the last retry the next request does not go out."""
+    """After the last retry the next request does not go out.
+
+    The first 429 comes to a fresh provider, so it is also retried once
+    without the key (sec:s2-throttled-key): one request more.
+    """
     s2_loopback.plan.extend([429] * 10)
     provider = SemanticScholarProvider(api_key="test-key")
 
     getattr(provider, lookup)("10.1/first")
-    assert len(s2_loopback.arrivals) == provider.MAX_RETRIES + 1
+    assert len(s2_loopback.arrivals) == provider.MAX_RETRIES + 2
     getattr(provider, lookup)("10.1/second")
-    assert len(s2_loopback.arrivals) == provider.MAX_RETRIES + 1
+    assert len(s2_loopback.arrivals) == provider.MAX_RETRIES + 2
     assert not provider._limiter.check_available().ok
 
   def test_threads_take_turns(self, s2_loopback, monkeypatch):
@@ -3328,6 +3394,460 @@ class TestS2OneRequestPerSecond:
     )
 @
 
+\subsubsection{A key throttled for one kind of request}
+\label{sec:s2-throttled-key}
+
+A key can work for one kind of request and not for another.
+On 4~December 2026 Semantic Scholar answered the user's key with 200 on
+the keyword search and with 429 on a DOI lookup and on that paper's
+citations, while the same citations request without the key got 200
+(\url{https://github.com/dbosk/scholarcli/issues/441}).
+No other [[scholar]] process had sent anything for hours.
+A DOI lookup sent with the key later that evening got this answer
+(header names and body as received, other headers left out):
+\begin{verbatim}
+HTTP 429, Content-Type: application/json,
+x-amzn-ErrorType: TooManyRequestsException, no Retry-After
+{"message": "Too Many Requests. Please wait and try again or apply
+ for a key for higher rate limits. https://www.semanticscholar.org/
+ product/api#api-key-form", "code": "429"}
+\end{verbatim}
+Why Semantic Scholar throttles the key on lookups and not on search is
+not known; it lies with the key or its plan.
+What matters here is what the provider did with that 429: [[_send]]
+took it for the server's rate limit, backed off, retried three times
+with the key, and then paused Semantic Scholar
+(\cref{sec:s2-retrying}), so every later request of the run failed
+without being sent.
+In the run the issue describes, 217 of 220 citation fetches failed so.
+The stale-key fallback above does not help, since it reacts to a 403
+only.
+
+So a keyed 429 that our own pace cannot explain is retried once
+without the key.
+If that answer is not a refusal, the key is throttled for this kind of
+request, and Scholar says so once and sends that kind of request
+without the key, at the anonymous rate ([[LIMITS]]), for ten minutes
+before it tries the key again.
+If the anonymous request is refused as well, nothing was learnt about
+the key, and the 429 is handled as before: back off, retry, pause.
+
+\paragraph{When a 429 is suspicious.}
+A 429 leads to the anonymous retry when all of this holds:
+\begin{description}
+\item[It answered the key] A 429 to a request without the key says
+  nothing about the key.
+\item[It names no [[Retry-After]] ] A server that says when to come
+  back is limiting our rate, and we wait as it asks.
+  The throttled answer above named none.
+\item[It came after a quiet spell] No request of ours, from any thread
+  or process, went out in the two keyed intervals (2.2~s,
+  [[QUIET_INTERVALS]]) before it.
+  The limiter tells us when the previous request was stamped
+  (\cref{ch:ratelimit}), and [[_quiet_before]] compares.
+\item[It answered the first attempt, or the last] and the call has not
+  retried without the key yet.
+\end{description}
+
+The quiet spell is what our pace cannot explain.
+Keyed requests are stamped one interval (1.11~s) apart, a tenth of a
+second over Semantic Scholar's documented second, to cover the
+variation in when a request leaves and arrives
+(\cref{sec:semantic-scholar}).
+A 429 one interval after the previous request may still be ours, if
+that variation once exceeded the margin: the case of a chain or an
+enrichment sending lookup after lookup at the keyed rate, where the
+429 is the server's rate limit and handled as before.
+After two intervals of silence the previous request would have to
+arrive more than 1.2~s late for the server to count both in one
+second, ten times the margin; the 429 then means that the key does not
+work for this request now, and an anonymous request may still be
+answered.
+
+The first attempt is where the case of the issue shows: the first
+lookup of the run was refused, and asking at once spares the back-off
+and the three keyed retries.
+A throttled key may also meet its first refusal right after another
+request, a search say, so that the first attempt is not quiet.
+In a single thread the last retry is quiet then, after eight seconds
+of back-off in which nothing was sent, and it is retried without the
+key before Semantic Scholar is paused.
+With other threads or processes sending to Semantic Scholar meanwhile
+it may not be quiet, and then the 429 ends in the pause, as before.
+The retries in between are not tried without the key: that would test
+a real rate limit without the key two seconds after it began, and set
+the key aside for a moment over its rate.
+Once per call bounds the cost: one request more than before.
+
+\paragraph{What the anonymous answer proves.}
+The key counts as throttled when the anonymous request was answered:
+anything but a 429, a 401 or 403, or a server error.
+A 404 is an answer too (the server took the request and has no such
+paper).
+A 5xx proves nothing either way, and the loop goes on retrying with the
+key; an anonymous 403 belongs to the 403 handling of [[_request]].
+
+\paragraph{One kind of request, not the whole key.}
+What is throttled is remembered per kind of request, in
+[[_key_throttled]]: the keyword searches ([[S2_SEARCH]]: the relevance
+search, the bulk search and the snippet search) or the paper lookups
+([[S2_LOOKUP]]: a paper by its id, its citations and references, the
+paper batch).
+The observation is the reason for the split: search answered with the
+key while the lookups did not, and dropping the key for the whole run
+would have cut every search to the anonymous third of a request per
+second for nothing.
+Finer than that, per URL, cannot work, since every DOI makes a URL of
+its own and each would cost an anonymous retry of its own; the
+citations request of the issue was refused like the paper lookup it
+belongs to.
+[[s2_request_kind]] tells the two kinds apart by the endpoint: the
+three search URLs are fixed, and every other request names a paper.
+The PDF module's lookup (\cref{pdf-module}) never sends the key, so it
+is not affected.
+
+The state lives in the provider object, like [[_key_rejected]]: the
+registry holds one Semantic Scholar provider per process, so the
+warning comes once per process and kind, and a test's provider starts
+afresh.
+
+\paragraph{For ten minutes, not for the run.}
+[[_key_throttled]] notes when each kind was found throttled, and
+[[KEY_THROTTLE_EXPIRY]] (ten minutes) later the next request of that
+kind carries the key again, under the same rules.
+If it is answered, that kind goes at the keyed rate again.
+If its 429 leads to an anonymous retry that is answered, the mark is
+renewed for another ten minutes, with a line at [[INFO]] level, since
+the warning has been given.
+Why and for how long Semantic Scholar throttles a key is not known, so
+the ten minutes weigh only what trying the key costs against how soon
+a lifted throttle is noticed.
+Requests without the key go at the anonymous rate, so ten minutes hold
+at most 200 of them.
+Trying the key usually costs one request: the request before it went
+three seconds earlier, at the anonymous rate, so its 429 follows a
+quiet spell and goes straight to the anonymous retry.
+Right after a keyed request of the other kind it costs the three keyed
+retries and their 14~seconds of back-off, and with other threads
+sending meanwhile it can end in the pause, as the first refusal can.
+So trying the key takes one request in 200, or 14~seconds in 600, and
+a key that works again is back at the keyed rate, three times the
+anonymous one, within ten minutes.
+After one minute the back-off alone could take nearly a quarter of the
+time; after an hour, an enrichment would go at a third of its rate for up to
+an hour after the throttle was lifted.
+The mark is not persisted either: the next run starts with the key,
+which costs one anonymous retry if it is still throttled.
+
+<<semantic scholar constants>>=
+S2_SEARCH = "searches"
+S2_LOOKUP = "paper lookups"
+<<semantic scholar helpers>>=
+def s2_request_kind(url: str) -> str:
+    """Return the kind of request `url` is: `S2_SEARCH` or `S2_LOOKUP`."""
+    searches = (SemanticScholarProvider.API_URL, S2_BULK_URL, S2_SNIPPET_URL)
+    return S2_SEARCH if url in searches else S2_LOOKUP
+
+
+def s2_answered(response: requests.Response) -> bool:
+    """Whether the server took the request: no refusal, no server error."""
+    return (response.status_code < 500
+            and response.status_code not in (401, 403, 429))
+@
+
+[[_send]] makes the decision on each answer, before it decides
+whether to retry.
+[[without_key]] marks the attempt that is the anonymous retry: its
+answer settles the question, and the loop goes on with that answer as
+if the keyed one had never come.
+The anonymous retry does not count as one of the [[MAX_RETRIES]], so a
+429 that comes back without the key still gets the keyed retries that
+were left; it does count in [[last_retries]], since it is a request
+sent again.
+
+<<settle whether the key is throttled for [[request_kind]]>>=
+if without_key:
+    without_key = False
+    if s2_answered(response):
+        self._mark_key_throttled(request_kind)
+elif (keyed and not tried_without_key
+        and attempt in (0, self.MAX_RETRIES)
+        and quiet
+        and response.status_code == 429
+        and "Retry-After" not in response.headers):
+    without_key = tried_without_key = True
+    self.last_retries += 1
+    continue
+<<semantic scholar request helper>>=
+def _quiet_before(self, previous: float | None) -> bool:
+    """Whether no request went out in the quiet spell before this one.
+
+    `previous` is the stamp of the request before it, as `_acquire`
+    returns it.
+    """
+    if previous is None:
+        return True
+    spell = self.QUIET_INTERVALS / self.KEYED_LIMITS.per_second
+    return ratelimit._now() - previous >= spell
+
+def _mark_key_throttled(self, kind: str) -> None:
+    """Send requests of `kind` without the key for a while; warn once."""
+    minutes = round(self.KEY_THROTTLE_EXPIRY / 60)
+    if kind in self._key_throttled:
+        logger.info(
+            "s2: %s: HTTP 429 with S2_API_KEY again, answered without "
+            "it; trying the key again in %d minutes", kind, minutes,
+        )
+    else:
+        logger.warning(
+            "s2: %s: HTTP 429 with S2_API_KEY, answered without it; "
+            "sending %s without the key, at the anonymous rate, and "
+            "trying the key again in %d minutes", kind, kind, minutes,
+        )
+    self._key_throttled[kind] = ratelimit._now()
+@
+
+The tests use the loopback server of the previous section, which notes
+whether each request carried the key, and the throttled answer recorded
+above (the loopback adds nothing to it but a [[Content-Length]]).
+Whether a 429 follows a quiet spell depends on the clock, so the tests
+that need a spell between two requests replace the limiter's clock and
+sleep with a simulated one ([[s2_clock]]): a sleep moves the clock on,
+and so does the test, by the time it stands for.
+\begin{description}
+\item[Throttled lookups] The first lookup of a fresh provider is
+  refused with the key and answered without it.
+  The later lookups, a page of citations among them, go
+  without the key, at the anonymous rate; a search still carries it;
+  one warning names the lookups; nothing is paused.
+\item[Refused without the key too] Every answer a 429: one keyed
+  request, one anonymous, three keyed retries, then the pause, as
+  before but for the one request.
+\item[A paced burst] A lookup 1.2~s after the previous one (one keyed
+  interval and a bit) is refused and then answered on its keyed retry:
+  no request goes without the key.
+  The same refusal three seconds after the previous lookup is retried
+  without the key at once.
+\item[A refusal that lasts] A paced lookup refused on every keyed
+  attempt is retried without the key after the last one, and the key is
+  then throttled for lookups instead of Semantic Scholar paused.
+\item[Ten minutes] Before [[KEY_THROTTLE_EXPIRY]] has passed, lookups
+  go without the key; after it the next one carries it.
+  Refused again, the mark is renewed without a second warning; answered,
+  the key is back, at the keyed rate.
+\item[A 403 without the key] Once lookups go without the key, a 403
+  to one of them must not mark the key rejected, which would take it
+  from the searches as well.
+  Nor must a 403 to the anonymous retry of a keyed 429: the key got the
+  429, and the search after it must still carry the key.
+\item[Two threads] With lookups throttled, a thread of lookups and a
+  thread of keyed searches run at once, at fast test rates and in real
+  time.
+  Each request the limiter stamps must come at least its own interval
+  after the request before it, whichever thread sent that one: an
+  anonymous interval for a lookup, a keyed one for a search.
+\end{description}
+
+<<test functions>>=
+S2_THROTTLED_429 = (
+  429,
+  {"x-amzn-ErrorType": "TooManyRequestsException"},
+  json.dumps({
+    "message": "Too Many Requests. Please wait and try again or apply "
+               "for a key for higher rate limits. "
+               "https://www.semanticscholar.org/product/api#api-key-form",
+    "code": "429",
+  }).encode(),
+)
+
+
+@pytest.fixture
+def s2_clock(monkeypatch):
+  """A simulated clock for the limiter: `now[0]`, moved on by sleeps."""
+  now = [time.time()]
+  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+  monkeypatch.setattr(
+    ratelimit, "_sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)
+  )
+  return now
+
+
+def throttled_warnings(caplog):
+  """The warnings that say the key is throttled."""
+  return [r.getMessage() for r in caplog.records
+          if r.levelno == logging.WARNING
+          and "answered without it" in r.getMessage()]
+
+
+class TestS2ThrottledKey:
+  """A key throttled for lookups sends them anonymously, not a pause."""
+
+  def test_throttled_lookups_go_without_the_key(self, s2_loopback, caplog):
+    s2_loopback.plan.append(S2_THROTTLED_429)
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    with caplog.at_level(logging.WARNING):
+      assert provider.get_paper_by_doi("10.1/first") is not None
+      provider.get_paper_citations("10.1/second", limit=5)
+      provider.get_paper_by_doi("10.1/third")
+      assert provider._limiter.limits == provider.LIMITS
+      provider.search("a keyed search", limit=1)
+
+    assert s2_loopback.keys == [
+      "test-key", None, None, None, "test-key",
+    ]
+    assert s2_loopback.paths[-1].startswith("/graph/v1/paper/search?")
+    assert provider._limiter.limits == provider.KEYED_LIMITS
+    [warning] = throttled_warnings(caplog)
+    assert warning == (
+      "s2: paper lookups: HTTP 429 with S2_API_KEY, answered without it; "
+      "sending paper lookups without the key, at the anonymous rate, and "
+      "trying the key again in 10 minutes"
+    )
+    assert provider._limiter.check_available().ok
+
+  def test_refused_without_the_key_too_pauses(self, s2_loopback, caplog):
+    s2_loopback.plan.extend([S2_THROTTLED_429] * 10)
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    with caplog.at_level(logging.WARNING):
+      assert provider.get_paper_by_doi("10.1/first") is None
+    assert s2_loopback.keys == (
+      ["test-key", None] + ["test-key"] * provider.MAX_RETRIES
+    )
+    assert not provider._limiter.check_available().ok
+    assert throttled_warnings(caplog) == []
+    provider.get_paper_by_doi("10.1/second")
+    assert len(s2_loopback.arrivals) == provider.MAX_RETRIES + 2
+
+  @pytest.mark.parametrize("spell, keys", [
+    (1.2, ["test-key", "test-key", "test-key"]),
+    (3.0, ["test-key", "test-key", None]),
+  ], ids=["paced", "quiet"])
+  def test_only_a_quiet_spell_tries_without_the_key(
+      self, s2_loopback, s2_clock, spell, keys):
+    s2_loopback.plan.extend([200, S2_THROTTLED_429, 200])
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    provider.get_paper_by_doi("10.1/first")
+    s2_clock[0] += spell
+    assert provider.get_paper_by_doi("10.1/second") is not None
+    assert s2_loopback.keys == keys
+
+  def test_a_lasting_refusal_is_tried_without_the_key_last(
+      self, s2_loopback, s2_clock, caplog):
+    s2_loopback.plan.extend([200] + [S2_THROTTLED_429] * 4 + [200])
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    provider.get_paper_by_doi("10.1/first")
+    s2_clock[0] += 1.2
+    with caplog.at_level(logging.WARNING):
+      assert provider.get_paper_by_doi("10.1/second") is not None
+    assert s2_loopback.keys == ["test-key"] * 5 + [None]
+    assert len(throttled_warnings(caplog)) == 1
+    assert provider._limiter.check_available().ok
+
+  def test_the_key_is_tried_again_after_a_while(
+      self, s2_loopback, s2_clock, caplog):
+    """Throttled, still throttled after the expiry, then answered."""
+    s2_loopback.plan.extend([S2_THROTTLED_429, 200, 200, S2_THROTTLED_429])
+    provider = SemanticScholarProvider(api_key="test-key")
+    expiry = provider.KEY_THROTTLE_EXPIRY
+
+    with caplog.at_level(logging.INFO):
+      provider.get_paper_by_doi("10.1/throttled")
+      s2_clock[0] += expiry - 5
+      provider.get_paper_by_doi("10.1/before-the-expiry")
+      s2_clock[0] += 10
+      provider.get_paper_by_doi("10.1/still-throttled")
+      provider.get_paper_by_doi("10.1/marked-again")
+      s2_clock[0] += expiry + 5
+      provider.get_paper_by_doi("10.1/answered")
+      provider.get_paper_by_doi("10.1/keyed-again")
+
+    assert s2_loopback.keys == [
+      "test-key", None, None, "test-key", None, None,
+      "test-key", "test-key",
+    ]
+    assert len(throttled_warnings(caplog)) == 1
+    assert provider._limiter.limits == provider.KEYED_LIMITS
+    assert provider._limiter.check_available().ok
+
+  def test_a_403_without_the_key_does_not_reject_it(self, s2_loopback):
+    """A lookup sent without the key says nothing about the key."""
+    s2_loopback.plan.extend([S2_THROTTLED_429, 200, 403])
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    provider.get_paper_by_doi("10.1/first")
+    assert provider.get_paper_by_doi("10.1/forbidden") is None
+    provider.search("a keyed search", limit=1)
+    assert s2_loopback.keys == ["test-key", None, None, "test-key"]
+
+  def test_a_403_to_the_anonymous_retry_does_not_reject_it(
+      self, s2_loopback, caplog):
+    """The key got the 429; the 403 answered the request without it."""
+    s2_loopback.plan.extend([S2_THROTTLED_429, 403])
+    provider = SemanticScholarProvider(api_key="test-key")
+
+    with caplog.at_level(logging.WARNING):
+      assert provider.get_paper_by_doi("10.1/forbidden") is None
+      provider.search("a keyed search", limit=1)
+    assert s2_loopback.keys == ["test-key", None, "test-key"]
+    assert not any("API key rejected" in r.getMessage()
+                   for r in caplog.records)
+
+  def test_anonymous_lookups_keep_their_pace_beside_keyed_searches(
+      self, s2_loopback, monkeypatch):
+    """Every lookup is stamped an anonymous interval after the request
+    before it, whichever thread sent that one; real time, fast rates."""
+    import threading
+
+    monkeypatch.setattr(ratelimit, "_sleep", time.sleep)
+    monkeypatch.setattr(SemanticScholarProvider, "LIMITS",
+                        ratelimit.Limits(per_second=4.0))
+    monkeypatch.setattr(SemanticScholarProvider, "KEYED_LIMITS",
+                        ratelimit.Limits(per_second=20.0))
+    stamped = {}
+    real_save = ratelimit.save_state
+
+    def save_and_note_the_thread(name, state):
+      if name == "s2":
+        stamped.setdefault(state["last_request"],
+                           threading.current_thread().name)
+      real_save(name, state)
+
+    monkeypatch.setattr(ratelimit, "save_state", save_and_note_the_thread)
+    s2_loopback.plan.append(S2_THROTTLED_429)
+    provider = SemanticScholarProvider(api_key="test-key")
+    provider.get_paper_by_doi("10.1/first")
+
+    def look_up():
+      for n in range(3):
+        provider.get_paper_by_doi(f"10.1/lookup-{n}")
+
+    def search():
+      for n in range(8):
+        provider.search(f"keyed search {n}", limit=1)
+
+    threads = [threading.Thread(target=look_up, name="lookups"),
+               threading.Thread(target=search, name="searches")]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)
+
+    assert s2_loopback.keys.count(None) == 1 + 3
+    assert s2_loopback.keys.count("test-key") == 1 + 8
+    order = sorted(stamped.items())
+    assert [name for _, name in order].count("lookups") == 3
+    for (before, _), (stamp, name) in zip(order, order[1:]):
+      if name == "lookups":
+        assert stamp - before >= 1 / 4.0 - CLOCK_SLACK
+      else:
+        assert stamp - before >= 1 / 20.0 - CLOCK_SLACK
+@
+
 \subsubsection{Health check}
 
 The health probe must bypass both resilience layers above.  [[_request]]'s
@@ -3345,15 +3865,42 @@ other, so it is paced and counted, and its response is recorded.
 here is a rare race; it is reported as the status it is rather than
 raised.
 
+A search probe alone reported a key as fine that was throttled for every
+paper lookup (\cref{sec:s2-throttled-key}), so that every citation,
+reference and DOI lookup failed while the check said ok.
+When the search answered with a key, the check therefore also looks up
+one paper with it, asking only for the title: Semantic Scholar's own
+paper on its literature graph ([[S2_CHECK_DOI]]), whose DOI the API
+uses as an example of a paper id (\cref{sec:s2-paper-path}) and which
+was answered with its title, without a key, on 4~December 2026.
+A 429 there is reported in the check's words, as [[rate limited]],
+with a message that says what it means: search works with the key,
+lookups may not, and Scholar would send them without it.
+It is not a failure, since the search path copes; any other refusal of
+the lookup is reported as [[classify_check_response]] reads it, with
+\enquote{paper lookup:} in front.
+Without a key there is nothing to tell apart, and the check makes one
+request as before.
+
+That 429 is not recorded with [[record_response]], unlike every other
+probe answer: it would pause Semantic Scholar for a minute, searches
+included, which the search probe has just shown to work, and the
+pause is persistent, so it would reach the next [[scholar]] run.
+A probe of one request cannot tell a throttled key from a rate limit;
+it says which request was refused and leaves the cooldown to the
+search path, which can tell.
+
+<<semantic scholar constants>>=
+S2_CHECK_DOI = "10.18653/v1/N18-3011"
 <<semantic scholar check method>>=
 def check(self) -> tuple[str, str]:
-    """Probe the search endpoint with a one-result query.
+    """Probe the search endpoint, and with a key a paper lookup too.
 
     Sends the configured API key (if any) so a stale key is surfaced
     rather than silently dropped.
     """
     try:
-        self._acquire()
+        self._acquire(bool(self.api_key))
     except RateLimited as e:
         return HEALTH_RATE_LIMITED, str(e)
     headers = {"x-api-key": self.api_key} if self.api_key else {}
@@ -3364,12 +3911,88 @@ def check(self) -> tuple[str, str]:
         timeout=30,
     )
     self._limiter.record_response(response)
-    return classify_check_response(
+    status, message = classify_check_response(
         response,
         authenticated=bool(self.api_key),
         key_hint="S2_API_KEY",
         expect_json=True,
     )
+    if status != HEALTH_OK or not self.api_key:
+        return status, message
+    return self._check_lookup()
+
+def _check_lookup(self) -> tuple[str, str]:
+    """Probe one paper lookup with the key, after search answered."""
+    try:
+        self._acquire(True)
+    except RateLimited as e:
+        return HEALTH_RATE_LIMITED, str(e)
+    response = network.get(
+        s2_paper_url(f"DOI:{S2_CHECK_DOI}"),
+        params={"fields": "title"},
+        headers={"x-api-key": self.api_key},
+        timeout=30,
+    )
+    if response.status_code == 429:
+        return HEALTH_RATE_LIMITED, (
+            "search answers with S2_API_KEY, but a paper lookup with it "
+            "got HTTP 429: the key may be throttled for lookups "
+            "(DOIs, citations, references); Scholar then sends them "
+            "without the key, at the anonymous rate"
+        )
+    self._limiter.record_response(response)
+    status, message = classify_check_response(
+        response, authenticated=True, key_hint="S2_API_KEY",
+        expect_json=True,
+    )
+    if status != HEALTH_OK:
+        return status, f"paper lookup: {message}"
+    return status, message
+@
+
+The tests send both probes to the loopback server
+(\cref{sec:s2-retrying}); the lookup's 429 is the throttled answer
+recorded in \cref{sec:s2-throttled-key}, and its 200 the answer
+Semantic Scholar gave that DOI without a key.
+The throttled key must be reported as [[rate limited]] with the lookup
+named, after two requests that both carried the key, and Semantic
+Scholar must not be paused.
+
+<<test functions>>=
+S2_CHECK_PAPER = json.dumps({
+  "paperId": "649def34f8be52c8b66281af98ae884c09aef38b",
+  "title": "Construction of the Literature Graph in Semantic Scholar",
+}).encode()
+
+
+class TestS2CheckProbesALookup:
+  """`providers check` notices a key throttled for lookups (#441)."""
+
+  def test_a_key_throttled_for_lookups_is_reported(self, s2_loopback):
+    s2_loopback.plan.extend([200, S2_THROTTLED_429])
+    provider = SemanticScholarProvider(api_key="test-key")
+    health = check_provider(provider)
+
+    assert health.status == HEALTH_RATE_LIMITED
+    assert "paper lookup with it got HTTP 429" in health.message
+    assert s2_loopback.keys == ["test-key", "test-key"]
+    assert s2_loopback.paths[1].startswith(
+      "/graph/v1/paper/DOI:10.18653/v1/N18-3011?"
+    )
+    assert provider._limiter.check_available().ok
+
+  def test_a_working_key_is_ok(self, s2_loopback):
+    s2_loopback.plan.extend([200, (200, {}, S2_CHECK_PAPER)])
+    health = check_provider(SemanticScholarProvider(api_key="test-key"))
+
+    assert (health.status, health.message) == (HEALTH_OK, "")
+    assert len(s2_loopback.arrivals) == 2
+
+  def test_without_a_key_only_search_is_probed(self, s2_loopback):
+    health = check_provider(SemanticScholarProvider(api_key=None))
+
+    assert health.status == HEALTH_OK
+    assert s2_loopback.keys == [None]
 @
 
 \subsubsection{Two search endpoints}
@@ -4054,22 +4677,30 @@ run (the stale-key fallback above), so the 429
 then concerns the anonymous quota, and the key's quota was never
 asked.  That line says that the key was rejected, which is the thing
 to fix, rather than pointing to a sign-up for a key the user has.
-The hint asks what was sent ([[self.api_key]] and not
-[[self._key_rejected]]), the same test as [[_build_headers]].
+A key found throttled for searches (\cref{sec:s2-throttled-key}) is
+left out of them too, and that line says so.
+The hint asks what was sent, [[_sends_key]] for searches, the same
+test as [[_send]].
 
 <<semantic scholar search method>>=
 def _page_refused(self, response: requests.Response) -> bool:
     """Whether a page was refused (429 or 403); a 429 gets a key hint."""
     if response.status_code == 429:
-        if self.api_key and not self._key_rejected:
+        if self._sends_key(S2_SEARCH):
             logger.warning(
                 "s2: Rate limited (429) although S2_API_KEY is set: the "
                 "key's quota was exceeded."
             )
-        elif self.api_key:
+        elif self.api_key and self._key_rejected:
             logger.warning(
                 "s2: Rate limited (429) without a key: S2_API_KEY was "
                 "rejected (403) earlier in this run; check or replace it."
+            )
+        elif self.api_key:
+            logger.warning(
+                "s2: Rate limited (429) without a key: a search got HTTP "
+                "429 with S2_API_KEY and was answered without it, so "
+                "searches go without the key for a while."
             )
         else:
             logger.warning(
@@ -4095,8 +4726,10 @@ class TestS2KeyHint:
   FORBIDDEN = (403, {"message": "Forbidden"})
   QUERY = '("multi-factor authentication" OR "2FA") AND phishing'
 
-  def _hint(self, monkeypatch, caplog, api_key, rejected=False):
+  def _hint(self, monkeypatch, caplog, api_key, rejected=False,
+            throttled=False):
     refused = [self.FORBIDDEN] if rejected else []
+    refused += [self.THROTTLED] if throttled else []
     _replay_s2(monkeypatch,
                refused + [S2_BULK_PAGE_1] + [self.THROTTLED] * 4)
     provider = SemanticScholarProvider(api_key=None)
@@ -4120,6 +4753,13 @@ class TestS2KeyHint:
     assert hint == ("s2: Rate limited (429) without a key: S2_API_KEY "
                     "was rejected (403) earlier in this run; check or "
                     "replace it.")
+
+  def test_after_a_throttled_key_it_says_so(self, monkeypatch, caplog):
+    """The first page is refused with the key, answered without it."""
+    [hint] = self._hint(monkeypatch, caplog, "a-test-key", throttled=True)
+    assert hint == ("s2: Rate limited (429) without a key: a search got "
+                    "HTTP 429 with S2_API_KEY and was answered without "
+                    "it, so searches go without the key for a while.")
 @
 
 \paragraph{The relevance search.}
