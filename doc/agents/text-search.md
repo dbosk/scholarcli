@@ -30,10 +30,13 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Normalisation** (`normalise` → `NormalText(original, text,
   offsets)`): per character cluster NFKC + casefold (ASCII runs:
   `lower()`, fast path), then soft hyphen (+ following white space) and
-  zero widths deleted. `offsets` maps back to the original for passages
+  zero widths deleted; superscript/subscript digits (U+00B2, U+00B3,
+  U+00B9, U+2070-U+209F) get a gap BEFORE them (GPT-4 + footnote 1
+  would be gpt-41; CO + subscript 2 still finds CO2). `offsets` maps back to the original for passages
   (`original_span` keeps a ligature whole). Accents kept.
 - **Tokens** (`text_tokens`): words split at letter/digit (`gpt4o` →
-  gpt 4 o), symbols one each, gaps of four kinds: `GLUE` (none), `JOIN`
+  gpt 4 o), symbols one each, gaps of four kinds (dashes include U+2043, U+02D7; U+00AC only
+  before a line end): `GLUE` (none), `JOIN`
   (only `.`/dashes/`_`), `BREAK` (dash + line end, or U+FFFE, PDFium's
   joined line-end hyphen), `OPEN` (space, slash, ...). Any gap may stand
   between a term's tokens (Opus 4.8 = Opus-4.8 = opus-4-8 = opus4.8). A
