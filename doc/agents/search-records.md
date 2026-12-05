@@ -199,6 +199,9 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
   `PersistentCache` marks it changed and the merge-on-save keeps other
   processes' facts; reading never marks the cache changed. Old entries
   keep loading and read as "fetch date unknown"; no CACHE_VERSION bump.
+  `not_cached` (#453, both classes): why a zero of a daily-quota
+  provider was not cached (`network-cache-ratelimits.md`, Doubtful
+  zeros); `sessions show` marks it and cached zeros on the count.
   `search_dates_label` ("searched 2026-11-18, cached answer fetched
   2026-10-02") in `sessions show`; `search_source_date` feeds the audit
   caption's "Searched A to B." (+ "Search date not recorded for k of n

@@ -142,6 +142,30 @@ The keyed REST providers cache manually (search wrapper +
 `@cachedmethod`, so a rate-limited or errored empty result is never
 frozen into the persistent cache.
 
+**Doubtful zeros** (#453, providers.nw `sec:doubtful-zeros`). Every
+provider's `search()` asks `serve_from_cache(provider, key)` before
+answering from its cache (S2, OpenAlex and the source-pinned ones,
+DBLP, WoS, IEEE, arXiv, HAL, Scopus's two keys; not S2's snippet
+search nor `openalex-semantic`, which are ranked and never retried).
+It is False when the key is absent, inside `refreshing_cache()` (a
+ContextVar context manager: no search answers from the cache, fresh
+answers are cached as usual; `sessions retry --zeros` uses it), or
+for a doubtful cached zero. A provider with a declared daily quota
+(`has_daily_quota`: `LIMITS.daily`; only IEEE today) gets two rules:
+`cache_answer` does not store an empty answer when
+`limiter.quota_doubt()` gives a reason (sets `last_not_cached`, logs
+"<name>: zero not cached: <reason>"; the answer is still a zero, not a
+failure), and a cached empty answer whose fetch day (from the side
+entry's `fetched_at`) has a remembered refusal is not served
+(`doubtful_cached_zero`; warning "cached zero not used, asking
+again"). An entry without `fetched_at` is served as before. Keying on
+the refusals alone would have reached S2 (many 429s a day). A doubted
+zero is not removed from the file (saves are unions); it stays doubted
+while the refusal of its day is remembered. `start_answer` resets
+`last_not_cached`; `search_provider` copies it to
+`SearchResult.not_cached` (`provider_not_cached`, str or None), the
+session keeps it on `SearchRecord.not_cached` (saved only when set).
+
 ## Rate Limits and Quotas
 
 `ratelimit.py` tracks provider rate limits and quotas **persistently
@@ -184,6 +208,19 @@ appears while such a search runs.
   anonymous lookup at 1.11 s). Daily quotas
   bucket on the UTC calendar day and self-correct via the provider's
   own rejection if the guess is wrong.
+- Refusals (#453, `sec:ratelimit-refusals`): `record_limit_hit` keeps
+  `state["refusals"]`, `[time, reason]` pairs, the latest of each UTC
+  day for the last `REFUSALS_KEPT` (32) days, for an `exhausted_daily`
+  rejection or with `refusal=True` (`record_response`'s 429); not for
+  IEEE's `OVER_QPS` (slow down only). They outlive the cooldown.
+  `quota_doubt(at=None)` -> reason or None: the latest refusal on the
+  UTC day of `at` ("daily quota exhausted (IEEE) at 15:05 UTC"), else,
+  when `at` is today, the reason of a quota `_availability` that says
+  no (e.g. "daily quota spent (200/200 requests)"). No STATE_VERSION
+  bump (absent list = no refusals); `providers limits --reset` clears
+  it. Intended cost: one transient IEEE 429 doubts all that UTC day's
+  zeros (one request per doubted cached zero per run that day; ends
+  with the day).
 - `search_provider()` (`scholar.py`, behind `Search.execute` and
   `rq`) pre-checks `check_available()` and **skips** a blocked
   provider with one `logger.warning`; its `SearchResult` has no papers
@@ -265,11 +302,20 @@ appears while such a search runs.
   citing, references, citation report, `_get_uid_for_doi`) goes through
   `WebOfScienceProvider._get`; Scopus has no extended methods and all its
   requests already go through `ScopusProvider._get`. IEEE, HAL and WoS
-  probes are counted too, and `pdf.resolve_doi_s2` uses the `s2` limiter.
+  probes are counted too. `pdf.resolve_doi_s2` sends through the
+  registered `s2` provider's `request_paper(paper_id, fields)` (#454),
+  a public wrapper of `_request` that caches nothing and leaves
+  `last_lookup_error` alone (the TUI's enrichment thread reads it), so
+  it carries the key by `_sends_key(S2_LOOKUP)` and is paced at the
+  rate of what it sends (before, a bare `acquire()` paced its keyless
+  request at the keyed rate). Its `except` catches only `RateLimited`
+  and `requests.RequestException`, so a stand-in without
+  `request_paper` fails loudly.
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
-  (used by `_request`, so search, DOI lookup, citations/references and
-  the 403 fallback) retries 429/500/502/503/504 and connection errors
-  up to `MAX_RETRIES`, each attempt through `_acquire()`, backing off
+  (used by `_request`, so search, DOI lookup, citations/references,
+  the PDF lookup and the 403 fallback) retries 429/500/502/503/504
+  and connection errors up to `MAX_RETRIES`, each attempt through
+  `_acquire()`, backing off
   `RETRY_BACKOFF * 2**attempt` (at least `Retry-After`) via
   `ratelimit._sleep`. Like DBLP it records no mid-loop 429; when the
   retries run out (or `Retry-After` exceeds `MAX_RETRY_WAIT`) `_pause`
