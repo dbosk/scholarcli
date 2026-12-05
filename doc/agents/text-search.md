@@ -122,6 +122,23 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json.
   Exit 0 if a record is listed, 1 if none (or no session).
+- **Recorded data** (`tests/data/textsearch/`, cited by identifier in
+  textsearch.nw `sec:textsearch-recorded`): `checkpoints.tsv` (real
+  checkpoint lines, name TAB line) and six trimmed excerpts of real
+  cached texts (title lines without authors/affiliations/emails, then
+  the lines around the model names, passages after form feeds that are
+  NOT page breaks): five studies of #440 that must be matched by the
+  name group, 2610.37888 that must be absent. The test simulates the
+  page structure (parts on pages of their own, filler pages up to the
+  full text's pages and average characters a page) and says so; each
+  excerpt alone must be unusable.
+- **Acceptance run** (orchestrator, 2026-12-05, on b46fa5f, read-only
+  copy of a full-text session of 11,809 records, its name group): 354
+  screened → 165 matched, 0 absent, 189 unknown (188 no-pdf), all 16
+  keeps matched; 11,455 pending → 985 matched, 1 absent (2610.37888),
+  10,469 unknown (10,466 no-pdf), 11 s. Only 24 usable full texts: the
+  PDFs were never fetched (~25 cached texts for the session's DOIs), so
+  the `cached_pdf_for` gap is not the main limit.
 - **Timing** (synthetic, this machine, 2026-12-05): 2,000 records with
   3-page texts, 80 % with a PDF: 8.9 s for a selective name query (`-L`),
   19 s for a common word; 300 records with 10-page texts: 3.4 s and
