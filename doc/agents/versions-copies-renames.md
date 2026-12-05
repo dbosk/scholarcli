@@ -28,7 +28,27 @@ DOI is kept in `Paper.published_versions`
    is deliberately avoided.
 
 Identity change on adoption is handled by `notes.migrate_paper_id`
-(notes + decision stores), announced by `scholar enrich`
+(notes + decision stores; a decision record already under the new id
+wins). A note under both ids is never dropped (#328): `join_notes`
+keeps the kept note's text byte for byte and appends to it as text
+(never re-rendered: `_split_note_segments` keeps only the last of a
+repeated field and folds indented lines). The old note's prose goes
+below `From <old id>:`, unless the kept PROSE holds it as whole lines
+(idempotent). Each old block is appended as written unless the kept
+note has one for the same CLAIM: same text (trailing whitespace
+aside, header and key included) is skipped, a different one is a
+`NoteJoinConflict`, as is a moved note holding one claim in two
+different blocks; claim-less blocks are skipped when the same, else
+appended. `_note_parts` finds each part's raw text by parsing every
+prefix (the parser is online); `_merge_prov` is not used. On a
+conflict the old note stays under its old id. One WARNING either way
+(naming both ids, and the reason for a conflict). `migrate_paper_id`
+returns a `NoteMove`: MOVED (also nothing to move), JOINED,
+KEPT_APART, LEFT (lock refused, the only false one); the TUI notifies
+on JOINED and KEPT_APART (`notes_move_message`).
+`reconcile_copies` still skips a pair with two notes and
+`move_stranded_notes` still leaves an old note when the new id has
+one. The move is announced by `scholar enrich`
 ("Adopted preprint <doi> ..."), and reconciled at session append in
 `review.py` (both directions: returning published version folds into the
 adopted entry; a later-arriving adoption upgrades an existing published
