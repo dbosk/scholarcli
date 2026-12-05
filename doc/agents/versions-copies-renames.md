@@ -320,7 +320,8 @@ they would be in `decision_lookup` and catch the returned paper); the
 baseline keys decisions by occurrence when taken (`decision_keys`:
 paper id, then `id#2`, `id#3` in session order; one decision per id =
 plain ids; `decision_ids` maps key → paper id; paper states stay by
-id, the registry gives copies one `Paper`). Places move, so each
+id, the load gives copies of one work one `Paper`, see Copies on
+reload below). Places move, so each
 decision carries its key (`ReviewDecision.baseline_key`, not saved,
 `compare=False`, kept by `replace`), set by `assign_baseline_keys` at
 load, after a save and for a built baseline of a session that loaded
@@ -357,3 +358,27 @@ the stored paper unmerged and notes the newcomer in
 `ReviewDecision.same_id_copies` (`{"year", "venue", "provider"}`,
 saved only when non-empty, unioned by the concurrent merge), which
 `sessions show` lists as a conflicting copy naming both years.
+
+**Copies on reload** (#482, review.nw `sec:copies-on-reload`):
+`read_session_file` reads all of a file's papers first and
+`united_copies` makes the copies of one work under one id one `Paper`:
+the first copy in file order keeps its values, its empty fields are
+filled from later copies (`paper_merged_from(first, later, None)`, the
+save's no-baseline rule: Crossref notices and version links united,
+the Unpaywall pair whole). Before, the registry's get-or-create gave
+every copy the first copy's object, so a pending copy whose abstract
+the lookup filled (a new object, `decision.paper = enriched_paper`)
+after a bare decided copy lost it on reload. A copy that is not
+`plausibly_same_work` with the union so far (a namesake years away)
+keeps its own file paper, unregistered (before it got the first
+work's, and the next save overwrote its own); the id's baseline is
+the first work's merged copy (`stored`). Same in the save's re-read
+(`use_registry=False`), so the file's view of an id is the union
+there too. Fixed in the load, not the registry (shared objects; no
+notion of namesakes) nor the save (files already written keep copies
+apart). Known limits: where two copies hold different non-empty
+values, the first wins (as before; the other is in the `.bak` after the
+next save), e.g. a doubtful abstract on the first copy over a
+replacement on the later one; a paper the registry already held before
+the load (another session of the same process) is not filled from the
+file (as before; the save's merge fills it).
