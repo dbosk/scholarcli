@@ -85,7 +85,7 @@ the check command) parse with `_prov_bib_library`: the `@` of every
 line beginning with `%` is read as a space (same line count), since
 bibtexparser knows no `%` comments and read `@smith (2019)` in a QUOTE
 as an entry (key 2019) and `@misc{zz, here}` in a CLAIM as a failed
-one, cutting the block. `--cited-from` still parses the raw text.
+one, cutting the block. `--cited-from` (`_cited_bib_papers`) parses with it too (#364).
 
 **`scholar prov check FILE.bib ... [--quotes] [--metadata]
 [--allow-unbacked] [-f table|json]`** (#346, cli.nw `sec:prov-check`):
@@ -275,6 +275,16 @@ preamble-only, so a fragment can only instruct), `refsection`, the two
 report body builders (`build_review_provenance_latex`,
 `build_review_decisions_latex`) and the audit table
 (`build_audit_table_latex` / `generate_audit_table`).
+
+Dashes (#333, `review.nw` `sec:unicode-dashes`): `LATEX_UNICODE_PUNCTUATION`
+maps U+2010, U+2011, U+FE63, U+FF0D and U+2043 to `-`, U+2012 to `--`,
+U+2015 and U+FE58 to `---`, U+2E3A and U+2E3B to two and three em
+dashes (U+2212 was mapped already, in `LATEX_MATH_SYMBOLS`). Both
+escapers share the table, and a mapped character is not flagged as
+beyond T1, so it is no longer dropped (it joined the words around it).
+Ingest (`clean_metadata_text`) is deliberately unchanged: the DOI-less
+hash id is built from the cleaned title (#120 is the precedent for an
+id change). `TestUnicodeDashes` covers every character and compiles one.
 
 Text in other scripts (#220, `review.nw` `sec:non-latin-text`): every
 run of letters/digits pdflatex cannot set in T1 (Cyrillic, CJK, Arabic,
