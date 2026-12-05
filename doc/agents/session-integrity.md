@@ -97,7 +97,8 @@ context (#107). `review.save_session` now:
   built, paper new here) → nothing taken, gaps filled, ours wins
   (Crossref notices united, above).
   `read_session_file` takes the baseline from the file's copy
-  (`as_stored`), not from the registry's held object, else the
+  (`as_stored`, the copies of one work merged, #482), not from the
+  registry's held object, else the
   file's older values would overwrite ours; the save's re-read passes
   `record_baseline=False` (it never needs one). Cost on an
   11,162-paper session copy: ~5 MB, load ~+10%. Nothing is taken or
