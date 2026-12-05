@@ -110,9 +110,21 @@ note under the id it knows; `has_note`/`get_note` find it only when old
 = legacy hash and new = DOI. **The lookup is read-only (#473):** `get_note`
 returns a note under the legacy hash id re-keyed to the DOI id and moves nothing;
 `save_note` writes the DOI id (keeping the legacy `created_at`) and leaves the
-legacy entry; `delete_note` deletes only the paper's own id (an emptied editor
-over a legacy note leaves it). Two notes may result; reconcile/`migrate_paper_id`
-join them with the other sessions asked. Tests `TestLegacyHashNoteIsReadOnly`. Not resolved at lookup/save (the stale
+legacy entry, recording the version it started from in `PaperNote.based_on`
+(`{legacy id: legacy updated_at ISO}`, written only when non-empty; older code
+ignores it); `delete_note` deletes only the paper's own id. Then the
+legacy note and the DOI note both show in `notes list` until `sessions reconcile`
+joins them: `load_made_from()` -> `stranded_notes(..., made_from)` makes
+the action "join" and `_move_records` drops the old note ("all its text is in
+the note") when `made_from(kept, old_id, old)` (the old `updated_at` is
+unchanged), so an edit is not joined back; an old note edited since
+is joined as before; another session holding the id still means "shared".
+Only `sessions reconcile` (`move_stranded_notes`) checks other sessions;
+`migrate_paper_id` does not (some direct callers do not either). An empty
+save over a legacy note, or over a DOI note made from one, raises
+`NoteNotDeleted` from `edit_note_in_editor` (the TUI notifies "stored under
+<id> (another id) and was not deleted"; there is no `notes edit` command).
+Tests `TestLegacyHashNoteIsReadOnly`, `TestEditedLegacyNote`. Not resolved at lookup/save (the stale
 writer has no rename record; notes are shared by all sessions and a
 hash id may be another work's elsewhere). `stranded_notes(session,
 notes)` (`notes` = `load_note_texts()`, id -> text) gives `(old, new,

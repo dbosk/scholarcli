@@ -155,16 +155,20 @@ class PaperNote:
     note: str
     created_at: datetime
     updated_at: datetime
+    based_on: dict[str, str] = field(default_factory=dict)
     
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
-        return {
+        data = {
             "paper_id": self.paper_id,
             "title": self.title,
             "note": self.note,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
+        if self.based_on:
+            data["based_on"] = dict(self.based_on)
+        return data
     
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PaperNote":
@@ -175,6 +179,7 @@ class PaperNote:
             note=data["note"],
             created_at=datetime.fromisoformat(data["created_at"]),
             updated_at=datetime.fromisoformat(data["updated_at"]),
+            based_on=dict(data.get("based_on") or {}),
         )
 
 
@@ -841,18 +846,14 @@ def _holding_notes_lock(function):
     Raises `NotesNotLocked`, before `function` runs, if the lock is not
     taken within `NOTES_LOCK_TIMEOUT` seconds or cannot be opened.
     """
-    return _with_notes_lock(function, wait=True)
-
-
-def _with_notes_lock(function, wait: bool):
     @functools.wraps(function)
     def locked(*args, **kwargs):
         try:
             with file_lock(
                 get_data_dir() / NOTES_FILE,
-                timeout=NOTES_LOCK_TIMEOUT if wait else 0,
+                timeout=NOTES_LOCK_TIMEOUT,
                 required=True,
-                notice_after=NOTES_LOCK_NOTICE if wait else None,
+                notice_after=NOTES_LOCK_NOTICE,
             ):
                 return function(*args, **kwargs)
         except LockNotTaken as error:
@@ -1055,10 +1056,13 @@ DOI-less paper with the same title and first-author surname.  Moving it
 on a read took it from that session, and a read that writes freezes the
 TUI's main thread behind another process's lock too (it is called
 whenever a paper's details are shown).  Carrying a note from an old id
-to a new one is [[migrate_paper_id]]'s and [[sessions reconcile]]'s
-work, which check whether another session holds the old id and leave
-the note in place if one does (the rule of \#443, in
-\cref{sec:notes-migrate-paper-id}); a read has no session to ask.
+to a new one is the work of [[sessions reconcile]]
+([[move_stranded_notes]] in the review chapter), which checks whether
+another session holds the old id and leaves the note in place if one
+does (the rule of \#443); a read has no session to ask.
+([[migrate_paper_id]], which that command calls, does not check: some
+of its direct callers move records without asking either, which is a
+separate matter.)
 
 <<paper notes functions>>=
 def get_note(paper: Any) -> PaperNote | None:
@@ -1108,16 +1112,31 @@ def _note_under(paper: Any, paper_id: str, note: PaperNote) -> PaperNote:
 [[save_note]] and [[delete_note]] leave the legacy entry alone for the
 same reason.  [[save_note]] writes the new text under the paper's own
 id, with the [[created_at]] of the legacy note the editor showed, and
-the legacy entry stays where it is.  The two notes that result lose
-nothing and take nothing from another session; [[migrate_paper_id]]
-and [[sessions reconcile]] join them, with the other sessions asked.
+the legacy entry stays where it is.  Until [[sessions reconcile]]
+joins them, [[notes list]] shows two rows, the legacy note and the
+paper's own.  The two notes lose nothing and take nothing from another
+session, but the reconcile would join them with the legacy text back
+in, so the revised note says which version of the legacy note it was
+made from: [[based_on]] maps the legacy id to the [[updated_at]] that
+note had (as ISO text, so that an older version of the program, which
+reads a note by its known keys, ignores the entry).  When the reconcile
+finds the legacy note unchanged since, and no other session holds its
+id, the legacy note is dropped, as one whose text is all in the note
+already.  The legacy note's [[created_at]] cannot serve as the marker:
+it is the same whether or not the other session edited its note in
+between, and dropping then would lose that edit.  A legacy note changed
+after the paper's note was made from it is joined as before.
 The alternative, carrying the note over in [[save_note]] when no
 session holds the legacy id, would make the notes module read every
 session, and the review module that holds the check
 ([[ids_held_elsewhere]]) imports this one; a note kept twice is the
-cheaper mistake.  [[delete_note]] deletes only the paper's own id, so
-emptying the editor over a legacy note leaves it, and [[get_note]] and
-[[has_note]] go on showing it.
+cheaper mistake.  [[delete_note]] deletes only the paper's own id.
+So emptying the editor over a legacy note leaves it, and when the
+paper's own note was made from a legacy note and is then emptied, the
+paper's note is deleted and [[get_note]] shows the legacy note again.
+Both leave a note the user asked to delete, so [[edit_note_in_editor]]
+raises [[NoteNotDeleted]] after an empty save when a note is still
+found, and the TUI says where it is stored.
 
 <<paper notes functions>>=
 @_holding_notes_lock
@@ -1139,14 +1158,15 @@ def save_note(paper: Any, note_text: str) -> PaperNote:
 
     existing = notes.get(paper_id)
 
-    # The note [[get_note]] showed under the legacy hash id is the
-    # starting point, but that entry is left where it is (see below).
+    based_on = dict(existing.based_on) if existing is not None else {}
     if existing is None and getattr(paper, "doi", None):
         legacy_id = legacy_hash_paper_id(
             getattr(paper, "title", ""),
             getattr(paper, "authors", []) or [],
         )
         existing = notes.get(legacy_id)
+        if existing is not None:
+            based_on = {legacy_id: existing.updated_at.isoformat()}
 
     if existing is not None:
         notes[paper_id] = PaperNote(
@@ -1155,6 +1175,7 @@ def save_note(paper: Any, note_text: str) -> PaperNote:
             note=note_text,
             created_at=existing.created_at,
             updated_at=now,
+            based_on=based_on,
         )
     else:
         notes[paper_id] = PaperNote(
@@ -1236,6 +1257,30 @@ def load_note_texts() -> dict[str, str]:
     Raises `NotesFileError` if the notes file cannot be read.
     """
     return {paper_id: note.note for paper_id, note in _load_all_notes().items()}
+
+
+def made_from(kept: PaperNote, old_id: str, old: PaperNote) -> bool:
+    """Whether `kept` was made from `old`, which has not changed since.
+
+    `save_note` records the version of the legacy note it started from
+    in `based_on`; the two agree while the legacy note is untouched.
+    """
+    return kept.based_on.get(old_id) == old.updated_at.isoformat()
+
+
+def load_made_from() -> set[tuple[str, str]]:
+    """The `(old id, new id)` pairs whose new note was made from the old
+    one, unchanged since (`made_from`): the old note is all in the new.
+
+    Raises `NotesFileError` if the notes file cannot be read.
+    """
+    notes = _load_all_notes()
+    return {
+        (old_id, new_id)
+        for new_id, kept in notes.items()
+        for old_id in kept.based_on
+        if old_id in notes and made_from(kept, old_id, notes[old_id])
+    }
 
 
 def has_note(paper: Any) -> bool:
@@ -1470,8 +1515,41 @@ class TestLegacyHashNoteIsReadOnly:
         bare, with_doi, notes_file = held_elsewhere
         before = notes_file.read_bytes()
         monkeypatch.setattr("click.edit", lambda text, **kw: "# only header\n")
-        assert edit_note_in_editor(with_doi) is None
+        with pytest.raises(NoteNotDeleted, match=get_paper_id(bare)):
+            edit_note_in_editor(with_doi)
         assert notes_file.read_bytes() == before
+
+    def test_emptying_a_note_made_from_it_shows_the_legacy_one(
+        self, held_elsewhere, monkeypatch
+    ):
+        bare, with_doi, notes_file = held_elsewhere
+        save_note(with_doi, "My own text.")
+        monkeypatch.setattr("click.edit", lambda text, **kw: "")
+        with pytest.raises(NoteNotDeleted, match="not deleted"):
+            edit_note_in_editor(with_doi)
+        data = json.loads(notes_file.read_text(encoding="utf-8"))
+        assert list(data) == [get_paper_id(bare)]
+
+    def test_an_emptied_own_note_raises_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+        paper = Paper(title="Own", authors=["A B"], doi="10.1/own")
+        save_note(paper, "Mine.")
+        monkeypatch.setattr("click.edit", lambda text, **kw: "")
+        assert edit_note_in_editor(paper) is None
+        assert get_note(paper) is None
+
+    def test_based_on_survives_a_round_trip_and_old_files_load(
+        self, held_elsewhere
+    ):
+        bare, with_doi, notes_file = held_elsewhere
+        save_note(with_doi, "My own text.")
+        invalidate_notes_cache()
+        data = json.loads(notes_file.read_text(encoding="utf-8"))
+        assert data[get_paper_id(with_doi)]["based_on"] == {
+            get_paper_id(bare): data[get_paper_id(bare)]["updated_at"]}
+        assert "based_on" not in data[get_paper_id(bare)]
+        assert get_note(with_doi).based_on == \
+            data[get_paper_id(with_doi)]["based_on"]
 @
 
 <<test functions>>=
@@ -2129,7 +2207,10 @@ join.
 
 <<join the moved note into the kept one>>=
 try:
-    joined = join_notes(kept_note.note, moved_note.note, old_id)
+    if made_from(kept_note, old_id, moved_note):
+        joined = kept_note.note
+    else:
+        joined = join_notes(kept_note.note, moved_note.note, old_id)
 except NoteJoinConflict as conflict:
     note_move = NoteMove.KEPT_APART
     logger.warning(
@@ -2998,6 +3079,26 @@ To edit notes, we open the user's preferred editor (from [[VISUAL]] or
 this automatically and provides a good cross-platform experience.
 
 <<editor integration>>=
+class NoteNotDeleted(Exception):
+    """An empty save left a note: the one shown is under another id.
+
+    `stored_under` is the id the note that is still shown is stored
+    under (the paper's legacy hash id). Nothing is lost: the note was
+    not deleted, and a note under the paper's own id, if there was one,
+    was.
+    """
+
+    def __init__(self, paper: Any):
+        self.stored_under = legacy_hash_paper_id(
+            getattr(paper, "title", ""),
+            getattr(paper, "authors", []) or [],
+        )
+        super().__init__(
+            f"The note shown is stored under {self.stored_under} "
+            "(another id) and was not deleted."
+        )
+
+
 def edit_note_in_editor(paper: Any) -> str | None:
     """
     Open the user's editor to edit a note for a paper.
@@ -3011,6 +3112,10 @@ def edit_note_in_editor(paper: Any) -> str | None:
     
     Returns:
         The edited note text, or None if editing was cancelled.
+
+    Raises:
+        NoteNotDeleted: an empty save left a note still shown for the
+            paper, one stored under another id.
     """
     existing = get_note(paper)
     initial_content = existing.note if existing else ""
@@ -3042,9 +3147,12 @@ def edit_note_in_editor(paper: Any) -> str | None:
     result = "\n".join(content_lines).strip()
     
     if not result:
-        # Empty content - don't save (or delete existing)
+        # Empty content: delete the paper's own note, if any.
         if existing:
             delete_note(paper)
+            remaining = get_note(paper)
+            if remaining is not None:
+                raise NoteNotDeleted(paper)
         return None
     
     try:
