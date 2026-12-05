@@ -88,15 +88,20 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   and rejected: an invented related paper passed. The first author's
   surname was rejected for short titles: a related paper by the same
   author has it too. Reasons and messages: `UNKNOWN_REASONS`.
-- **Verdict** (`grep_record` → `GrepRecord`): per group and field
-  matched/absent/unknown; coverage complete when the full text is
-  searched and usable or every searched field is known (a usable full
-  text covers a missing abstract). Group: matched in some field, else
-  absent if complete, else unknown. Record: absent if any group absent,
-  matched if all matched, else unknown. Count = places of the group's
-  terms in the fields where it holds. Note `not-in-fulltext` when a
-  group is in title/abstract but absent from a usable full text (the
-  reverse is the normal case and is not noted).
+- **Verdict** (`grep_record` → `GrepRecord`): a group's expression is
+  evaluated over the known fields TOGETHER (`group_holds_in`; a term is
+  found if it is in any of them), since the review found the false
+  absent of per-field evaluation (`"GPT-4" evaluation`, GPT-4 in the
+  title, evaluation in the abstract). Per field: `matched` (holds
+  alone), `partial` (holds only with other fields, some terms here),
+  `absent`, `unknown`. Coverage complete when the full text is searched
+  and usable or every searched field is known (a usable full text
+  covers a missing abstract). Group: matched if it holds, else absent if
+  complete, else unknown. Record: absent if any group absent, matched if
+  all matched, else unknown. Count = places of the group's terms in the
+  known fields when it holds. Note `not-in-fulltext` when a group holds
+  in title+abstract but not in a usable full text alone (the reverse is
+  the normal case and is not noted).
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
