@@ -293,7 +293,9 @@ provider sets `last_retries`. `Search.execute` (and `rq`) read them via
 the search output (`# Results: failed (...)` in CSV, the table, JSON),
 `sessions show` ("Queries by provider:") and the report's provider table
 show "failed". The keyed REST providers (S2/WoS/IEEE) set the generic
-`SEARCH_CUT_SHORT` in the `cacheable=False` branch; DBLP, Scopus,
+`SEARCH_CUT_SHORT` in the `cacheable=False` branch (WoS/IEEE: the
+reason of a short answer instead, see "Short answers of the other
+providers"); DBLP, Scopus,
 OpenAlex (+ source-pinned), HAL and arXiv set specific reasons. A new
 provider should do the same.
 
@@ -412,11 +414,60 @@ met on that page: not cached, since the results within the limit can
 differ when asked again). Zero works with such a
 reason = recorded as failed (search records have no shortfall flag).
 Tests: `TestOpenAlexPagingToTheEnd` (loopback, invented works, 10,300
-by cursor, 10,000 + the recorded 400 by page number). Other providers
-that report a total and end on an empty page without comparing it
-(WoS Starter/Expanded, IEEE, Scopus, HAL; S2 bulk checks only its
-safety cap) were left as they are. A refused request that reaches scholar as an `HTTPError`
-records `HTTP <code>: <message>` from the JSON body (`message`, else
+by cursor, 10,000 + the recorded 400 by page number).
+
+**Short answers of the other providers (#429, providers.nw
+`sec:short-answers`).** The count rule is shared:
+`short_answer_reason(works, limit, total, cap=None)` (None = whole:
+distinct works >= min(limit, total), or no int total; else "the pages
+ended at k of min(limit,total) works[: cap]"). The LIMIT is compared
+with distinct works too (review of the first version: WoS Starter gave
+75 papers of 50 works for `-l 75` and cached it as whole), so a
+limited OpenAlex answer with a repeat is now short as well.
+`DistinctWorks` counts by the service's id (None/"" one each). OpenAlex
+uses both (its timeout reason still wins). WoS Starter (`uid`) and
+Expanded (`UID` via `wos_record_key`), IEEE (`article_number`), Scopus
+(`eid`), HAL (`docid`, HAL's documented unique key, added to
+`HAL_FIELDS`; not `halId_s`) apply it to pages that ended without a
+failure: not cached, reason in `last_error` (WoS/IEEE via
+`_short_answer`, which `search()` records instead of
+`SEARCH_CUT_SHORT`; HAL raises `PagesCutShort`/`PagingIncomplete` like
+OpenAlex). WoS sets `_tier_failure` for DOI lookups worded "Web of
+Science reported N record(s) but sent k". IEEE appends
+"; IEEE's daily quota is in doubt: <quota_doubt>" (`doubtful_zero`) on
+a day of refusals. WoS Starter asks every page with ONE size,
+`min(WOS_STARTER_PAGE=50, limit)`, and trims the last page to the
+limit: the API numbers pages (`page` of `limit` records), so a smaller
+last page began earlier and repeated records. The other providers page
+by offset and were checked: no such pattern. WoS/IEEE read the total
+before the empty-page `break` (an empty first page announces its
+total). WoS tiers compare with their own `answer_total`, not
+`last_total` (lookups do not reset it). Documented paging caps (read
+2026-12-05), each a `PagingCap(int)` (service, unit; `.words()` gives
+"<service>'s paging cap of N <unit>; narrow the query or give
+--limit"), announced with the first total (`first_total_known(cap=...)`,
+`cli.large_total_notice` says "fetching the first N (<service>'s paging
+cap; narrow the query to fetch the rest, or give --limit N to take
+fewer)") and named in the reason: WoS Expanded `firstRecord` <= 100,000
+(swagger; `wos_paging_cap()`, the page before is cut so exactly 100,000
+records are reached); Scopus "5000 item total result limit without
+cursor pagination" (dev.elsevier.com/api_key_settings.html; the wadl
+only says "system-level default"; `scopus_paging_cap()`,
+`SCOPUS_PAGING_CAP`, last count cut to the cap). Capped answers are not
+cached (the cache keeps no reason). No cap stated for WoS Starter
+(`page`), IEEE (`start_record` note "maximum results is 200" = page
+size) or HAL (`rows` <= 10000, no `start` bound): none assumed. Tests:
+`TestShortAnswerReason`, `TestWosShortAnswers` (Expanded on the
+recorded citing pages; Starter's page numbering by a small fake),
+`TestIEEEShortAnswers`, `TestScopusShortAnswers`,
+`TestHALShortAnswers`, cli `test_a_paging_cap_names_the_service_and_no_key`.
+`strict_replies` fails inside `requests.get` and providers swallow it:
+assert call counts / `last_error`, never rely on it to fail a test. S2
+bulk still checks only its safety cap.
+
+
+**OpenAlex refusals (continued from "Paging to the end").** A refused
+request that reaches scholar as an `HTTPError` records `HTTP <code>: <message>` from the JSON body (`message`, else
 `error`; `openalex_error_message`, shortened to
 `OPENALEX_REASON_MAX_CHARS` = 120), or `HTTP <code>` without one, plus
 `; no API key: set OPENALEX_API_KEY` when keyless and the refusal is a
