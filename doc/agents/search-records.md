@@ -378,7 +378,9 @@ only"; `scholar syntax` has a "Default Search Fields" table):
   full text). The filter form `title_and_abstract.search` is deprecated
   in OpenAlex's docs. `_base_query(query, filters)` is the seam;
   subclasses must pass `filters` on. Boolean queries work (checked live
-  2026-11-18 via `meta.x_query.oql`). OpenAlex lacks abstracts for many
+  2026-11-18 via `meta.x_query.oql`). A query with a wildcard sends
+  `search.title_and_abstract.exact` (#412, providers.md "OpenAlex: a
+  wildcard goes to the exact search"). OpenAlex lacks abstracts for many
   works (its docs: >60% of 2022 works have one, ~45% pre-2000), so this
   is not the same search as in WoS/Scopus.
 - Scopus: query wrapped as `TITLE-ABS-KEY(...)` unless it already has a
@@ -413,7 +415,11 @@ the merge joins). JSON `link` is `recorded`, `inferred` (no links, but
 the provider ran exactly one search in the session) or `missing` (no
 command; printed under `Not reproducible:` with `candidate_queries`,
 never with the `FOUND-VIA:` token; an ambiguous old link is `missing`
-with the records of its query and provider as candidates). Old sessions get links when their
+with the records of its query and provider as candidates). The
+command carries no `via`: an OpenAlex record made before #412 by the
+stemmed search for a query with a `*`/`?` re-runs as the exact search
+(another count; providers.md "OpenAlex: a wildcard goes to the exact
+search"). Old sessions get links when their
 searches are re-run with `-n` (cache hits cost nothing). Never fall back
 to `search_record_for(provider)`: with several queries on a provider it
 returns the latest search, which is how #128 named wrong queries.

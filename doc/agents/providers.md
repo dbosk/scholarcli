@@ -140,6 +140,58 @@ preprintsorg, iacr. Groups are aliases, not registered providers, so
 they never appear in `providers list/check` and provenance stays
 per-server. TechRxiv is a known gap: no API and not in OpenAlex.
 
+## OpenAlex: a wildcard goes to the exact search (#412)
+
+providers.nw `sec:openalex-exact` (OpenAlex's page
+help.openalex.org/api/searching, "Last updated December 1, 2026", read
+2026-12-04: `search.exact`, and each scoped parameter has an `.exact`
+form). `OpenAlexProvider._exact_search(query)` decides once, from
+query.nw's `openalex_needs_exact` (lazy import: query imports
+providers): True for ANY `*` or `?` in the text (the user's rule
+"switch to exact when * or ? are present", applied literally since
+the fix round: the recordings of 2026-12-05 showed the exact search
+answering `A* search heuristics`, `covid-19* vaccine uptake`, `why?
+privacy`, which an earlier narrowing had kept stemmed);
+`EXACT_FOR_WILDCARDS = True` (the semantic provider sets False). `_base_query` appends `OPENALEX_EXACT_SUFFIX` (`.exact`) to
+`search` / `search.title_and_abstract` (dict-built builder; plain
+`search` keeps `Works().search()`, which mocked tests expect); the
+pinned preprint servers and `search_finds_doi` inherit it. `search()`
+sets `last_via = OPENALEX_VIA_EXACT` ("exact search, unstemmed", None
+otherwise), so records print `openalex (via exact search, unstemmed)`
+and JSON has `via`; logs `OPENALEX_EXACT_NOTICE` through scholar.nw's
+`notice_once(logger, key, msg, *args)`: once per query inside
+`Search.execute` (which runs its loop in `notices_once_per_run()`, a
+ContextVar; `-p preprints` gives one line, not seven), every time
+outside it (also from the cache): "the query has a * or ?, so it goes
+to OpenAlex's exact search, which stems none of its words: Q"; the
+cache key gets `OPENALEX_VIA_EXACT` appended (an
+old stemmed answer of the same query is not served). Cost: the exact
+search stems none of the words (recorded oql `("phishing" AND
+privac*)`, each term `fulltext.search.exact`). Recorded 2026-12-04,
+keyless, one work, `RECORDED_OPENALEX_EXACT` (trimmed; meta `page: 1`
+replaces the cursor because keyless paging is by page number): all
+five answered (`privac* AND phishing` both parameters, `"smart* phone"
+AND privacy`, the four words, `"smart* phone"`). Recorded 2026-12-05,
+keyless, page 1 of one work by page number: stemmed and exact both
+answered `A* search heuristics` (344789/333074, star dropped),
+`covid-19* vaccine uptake` (89063/78805, star dropped although the
+page says covid-19* is rejected), `why? privacy` (975807/974388, ?
+dropped); exact `A* search privac*` (872630, `"A" AND privac* AND
+"search"`). The four exact answers are in `RECORDED_OPENALEX_EXACT`,
+the stemmed `why? privacy` is `RECORDED_OPENALEX_STEMMED_WHY` (an old
+record). No exact-search refusal has been recorded; the page's (< 3
+characters before a wildcard) would be a failed search with OpenAlex's
+message like any 400 (tested with the hand-made `OPENALEX_EXACT_400`).
+A record made before #412 by the stemmed search for a query that now
+switches has no `via`, but `prov found-via` prints the same command,
+which now runs the exact search (another count); same record key, so
+the new record replaces it. The report's search table shows no `via`
+(as for S2; #450). Tests: `TestOpenAlexExactSearch` (loopback replay,
+parameter, pinned server, semantic, cache key, notice per search and
+once per query across servers, exact-search refusal, record and
+found-via line, old stemmed record, integration drift test), query.nw
+`TestOpenAlexNeedsExact`, scholar.nw `TestNoticeOnce`.
+
 ## Semantic Search Check (#136)
 
 A keyword search's record cannot show what it missed; a search by
@@ -641,7 +693,8 @@ filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
 `TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint (changed once: OpenAlex's Notes, #393). OpenAlex's
+`syntax` and the lint (changed twice: OpenAlex's Notes, #393; its
+Wildcards cell `✓ * ? (exact)` and wildcards note, #412). OpenAlex's
 facts (help.openalex.org/api/searching, "Last updated December 1,
 2026", read 2026-12-02): precedence NOT > AND > OR (shown, not used by
 the reader: Scopus's tips page states OR > AND > AND NOT, change
@@ -649,32 +702,37 @@ announced for 2026), words side by side one AND group also beside OR
 (`side_by_side`), a minus sign does not exclude a word (`minus`),
 stemmed + stop words, kept only in a short quoted phrase of a title or
 abstract search (the page's list names `title_and_abstract.search`, not
-the parameter scholar sends; `search.exact` unstemmed, never sent by
-scholar), `wildcards`: `*`/`?` as wildcards need `search.exact`, the
-stemmed search answers 400 (recorded 2026-12-02 for `search` and
-`search.title_and_abstract`: the search is recorded FAILED with
-OpenAlex's message "Wildcards (* or ?) require exact (no-stem)
-search...", providers.nw `TestOpenAlexWildcardRefusal`; also
-`"smart* phone" AND privacy` (400 "do not work inside this quoted
-phrase") and `educat* technolog* school* teacher*` (400, wildcard),
-`TestOpenAlexWildcardRecordings`). Not every `*`/`?` is a wildcard: the
+the parameter scholar sends; `search.exact` unstemmed), `wildcards`:
+`*`/`?` as wildcards need `search.exact`; the stemmed search answered
+400 on 2026-12-02 (`privac* AND phishing` by `search` and
+`search.title_and_abstract`, `"smart* phone" AND privacy`, `educat*
+technolog* school* teacher*`; quoted in providers.nw "A wildcard.",
+their replay tests retired by #412), so such a query now goes to the
+exact search (section "OpenAlex: a wildcard goes to the exact search"
+above). Not every `*`/`?` is a wildcard: the
 lint reads each by the page's rules (query.nw `sec:openalex-wildcards`,
-`openalex_rule`/`OPENALEX_RULES`, registered as
-`PROVIDER_CHECKS["openalex"]`): wildcard (refused), punctuation (a `*`
+`openalex_rule`/`OPENALEX_RULES`, `openalex_wildcard_places`,
+registered as `PROVIDER_CHECKS["openalex"]`): wildcard ("is a wildcard,
+so scholar sends the search to OpenAlex's exact search, which stems
+none of its words: <rule>"; since the exact-search recordings of
+2026-12-04 also a quoted phrase, alone or beside words, and a `*`
+ending a word of 4+ words; fewer than 3 characters adds "so the exact
+search may refuse it too"), punctuation (a `*`
 at a word's start, after < 3 characters or doubled, in 2+ words without
-AND/OR/NOT; the finding says "OpenAlex's page calls ... punctuation",
-since no record shows it), question mark / lone `*` (no finding), or
-unsettled ("may be read as a wildcard", never "refused": a `*` ending
-a word of 4+ words, which the page calls punctuation but the
-four-word recording refused; a quoted phrase that is the whole search,
-for which the phrase recording's message suggests another answer; a
-`*` after < 3 characters of the last part of a hyphenated or slashed
-term in a plain search, where the page's punctuation rule meets
-"covid-19* is rejected"; a leading or doubled `*` where `*` stays a
-wildcard; a `*` inside a word of 4+ words; a leading `?`; counts that
-differ when hyphenated terms are split). Words are counted between spaces, without
+AND/OR/NOT, and since 2026-12-05 a `*` after < 3 characters of the last
+part of a hyphenated or slashed term there, `covid-19*`; "OpenAlex's
+page calls ... punctuation there, not truncation, but scholar still
+sends the search to OpenAlex's exact search, ..."), question mark /
+lone `*` ("is not a wildcard, but scholar still sends ..."; every
+reading has a finding now, since every one switches), or unsettled
+("may be read as a wildcard, so scholar sends ... exact search": a
+leading or doubled `*` where `*` stays a wildcard; a `*` inside a word
+of 4+ words; a leading `?`; counts that differ when hyphenated terms
+are split). `openalex_needs_exact(text)`: any `*`/`?` in the text
+(readable or not). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
-The Wildcards cell stays ✗. Not in the row: OpenAlex's `~N`
+The pinned-preprint providers switch too but get no lint rows
+(`PROVIDER_CHECKS` has only `openalex`; #449). Not in the row: OpenAlex's `~N`
 (proximity/edits). `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
