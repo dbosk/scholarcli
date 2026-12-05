@@ -85,7 +85,7 @@ the check command) parse with `_prov_bib_library`: the `@` of every
 line beginning with `%` is read as a space (same line count), since
 bibtexparser knows no `%` comments and read `@smith (2019)` in a QUOTE
 as an entry (key 2019) and `@misc{zz, here}` in a CLAIM as a failed
-one, cutting the block. `--cited-from` still parses the raw text.
+one, cutting the block. `--cited-from` (`_cited_bib_papers`) parses with it too (#364).
 
 **`scholar prov check FILE.bib ... [--quotes] [--metadata]
 [--allow-unbacked] [-f table|json]`** (#346, cli.nw `sec:prov-check`):
