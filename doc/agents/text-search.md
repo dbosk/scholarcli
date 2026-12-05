@@ -19,9 +19,14 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   colon), proximity, an unescaped `?`, a `*` inside a word or after a
   symbol, an empty term. **Escape:** backslash makes the next character
   literal (`A\*`, `why\?`, `\+`); `C++` needs none. A quoted `*` is
-  still a wildcard (Scopus/WoS truncate in phrases; #457 needs local and
-  provider readings to agree). `*` ending a word = prefix;
-  `short_wildcards()` (< 3 characters, e.g. `A*`) → warning on stderr.
+  still a wildcard (one rule, the backslash; the old claim that
+  Scopus/WoS truncate in phrases was unbacked and is dropped). `*`
+  ending a word = prefix; `short_wildcards()` (a one-token term, < 3
+  characters, e.g. `A*`) → warning on stderr. A wildcard on < 3
+  characters that more of its term follows (`"A* search"`) is refused
+  (exit 2, hint `A\*`): it could never match a text with the star, a
+  silent false absent. A short wildcard at a term's end (`gpt-4*`,
+  `"Opus 5*"`) is allowed.
 - **Normalisation** (`normalise` → `NormalText(original, text,
   offsets)`): per character cluster NFKC + casefold (ASCII runs:
   `lower()`, fast path), then soft hyphen (+ following white space) and
