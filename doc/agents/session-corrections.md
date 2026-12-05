@@ -366,7 +366,9 @@ never retried: retire it.
 (`run_search_again(..., refresh=True)`), so the service is asked past
 the cache and the record gets `from_cache` false and a new
 `searched_at`; failures run in the same retry still read the cache. A
-cell with hits is never selected. The last line then ends with
+cell with hits is never selected, nor a zero of a ranked provider or
+a merged record (never run anyway). The last line, also the one after
+a refused save, then ends with
 `zeros_tally`: " Zero-hit searches: S stayed zero, F now have hits."
 ("has" for 1), counted from the re-runs' answers (outcome answered or
 kept); a zero whose re-run failed counts under "failed again". The
@@ -374,7 +376,11 @@ empty-selection line says "failed or found nothing" with `--zeros`.
 The dry run's label and `sessions show`'s hits carry
 `marked_outcome_label` (cli.nw): `zero_hits_mark` (review.nw) appends
 "(from cache, 2026-12-04)" / "(from cache, fetch date unknown)" or
-"(not cached: <reason>)" to a zero without error (not merged);
+"(not cached: <reason>)" to a zero without error (not merged); for a
+fresh zero of a registered daily-quota provider `zero_quota_doubt`
+asks `limiter.quota_doubt(fetched_at or searched_at)` and the mark is
+"(quota refused that day: <reason>)" (the issue's case: zero at 14:05,
+refusal at 15:05);
 `sessions show -f json` adds `not_cached` when set.
 
 Together these let scripted/agent-driven systematic reviews produce the same
