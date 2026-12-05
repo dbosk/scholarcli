@@ -272,6 +272,27 @@ prints `print_abstract_gap(updated, session, "decided",
 pending=False)`. Tests: `TestClassifyNeedsALookup` (llm_review.nw),
 `TestClassifyLeavesUnreadRecords`, `TestRqCountsMissingAbstracts`
 (cli.nw).
+**Copies of one paper (#477, llm_review.nw `sec:classify-copies`).**
+Pending decisions under one paper id (one DOI found by two providers)
+are one paper to the classifier: the selection is grouped by
+`copies_by_paper_id` (ids in order of first copy) and only the first
+pending copy of each id is a candidate, so a paper takes one place in
+the batch and in `-n` and one entry in the prompt. What the run's
+lookups fill (the replaced `Paper`, `abstract_lookup`) is given to the
+other pending copies by `share_what_was_filled(copies, shown)` before
+`after_lookups` (so the save before the model has it on every copy).
+`apply_llm_decisions` gives each answer, with the whole record and a
+list of tags of its own, to EVERY pending decision under its id and
+returns them all; decided copies are passed by. Before, it used a map
+id -> last decision: the first copy stayed pending, and a pending copy
+followed by a decided one was never decided. `llm classify` prints
+"Classified N papers" counting paper ids (as the "Left of the
+list/tier/sample" line does), not decisions; `rq`'s "Labeled by LLM:"
+still counts decisions. The second screen builds its groups with the
+same two functions (it already showed the first copy and screened
+every copy). Tests: `TestClassifyTakesCopiesTogether` (llm_review.nw),
+`TestClassifyIds.test_copies_of_a_listed_paper_take_one_place`
+(cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,
@@ -353,8 +374,8 @@ moved five places, `paper_id` stays last): empty when unset,
   `decision_state`/`human_record_of` and the saved JSON); with
   enrichment on (as in an ordinary run) a missing abstract may be filled
   and saved, and every copy under the paper's id gets the filled
-  `Paper` (the lookup record, `abstract_lookup`, only the copy
-  shown). Selection (`second_screen_candidates`): `all` every decided
+  `Paper` and the lookup record, `abstract_lookup`
+  (`share_what_was_filled`). Selection (`second_screen_candidates`): `all` every decided
   paper,
   `machine` = `is_unreviewed_machine`, `--sample` = a band's
   `sample_id` (that band) or a banded draw's group id (`sample_group`,
