@@ -46,9 +46,9 @@ conflict the old note stays under its old id. One WARNING either way
 returns a `NoteMove`: MOVED (also nothing to move), JOINED,
 KEPT_APART, LEFT (lock refused, the only false one); the TUI notifies
 on JOINED and KEPT_APART (`notes_move_message`).
-`reconcile_copies` still skips a pair with two notes and
-`move_stranded_notes` still leaves an old note when the new id has
-one. The move is announced by `scholar enrich`
+`reconcile_copies` still skips a pair with two notes;
+`move_stranded_notes` joins an old note into the new id's since #443
+(KEPT_APART leaves it, uncounted, still listed). The move is announced by `scholar enrich`
 ("Adopted preprint <doi> ..."), and reconciled at session append in
 `review.py` (both directions: returning published version folds into the
 adopted entry; a later-arriving adoption upgrades an existing published
@@ -85,10 +85,20 @@ inner `save_session` takes it again), loads fresh, folds every
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
 notes), saves, and only then moves notes: `move_stranded_notes` moves
-every tombstoned id's note whose new id has none and whose old id the
-session no longer holds (a copy kept apart keeps its note), so a re-run
-repairs a failed note write or a note a stale process saved under the
-old id.
+(or joins, #443) every `stranded_notes` pair: a tombstoned or renamed
+id with a note whose old id the session no longer holds (a copy kept
+apart keeps its note), so a re-run repairs a failed note write or a
+note a stale process saved under the old id. **Notes under old ids**
+(#443, review.nw after `move_stranded_notes`): a stale process writes a
+note under the id it knows; `has_note`/`get_note` find it only when old
+= legacy hash and new = DOI. Not resolved at lookup/save (the stale
+writer has no rename record; notes are shared by all sessions and a
+hash id may be another work's elsewhere): `sessions show` prints
+"Notes under old ids: N — run scholar sessions reconcile S" and JSON
+`stranded_notes` [[old, new], ...] (key only when non-empty; notes file
+read only for sessions with `folded`/`renamed`; unreadable → main's
+one-line NotesFileError, exit 1). Tests `TestStrandedNotes`,
+`TestShowStrandedNotes`.
 `--dry-run` runs `reconcile_copies` in memory without saving, so it
 lists exactly what a real run folds. Each fold leaves a tombstone in `ReviewSession.folded` (`{old_id: new_id}`,
 the DOI-less id always the old one; saved as `"folded"` only when
@@ -242,7 +252,8 @@ tags/source: not folded, merging tags is a judgement) and
 `possible_copies` (DOI-less decisions sharing an `audit_work_key` with a
 DOI decision but in none of those lists) are shown by `sessions show`
 (lines; foldable and possible copies counted, ids in JSON) and counted
-in the report. The pairs are DOI-less/DOI copy pairs plus two decided
+in the report (`stranded_notes` only by `sessions show`, see Notes
+under old ids above). The pairs are DOI-less/DOI copy pairs plus two decided
 decisions under one id whose `decision_state` differs (`same_id_pairs`,
 any id, DOI too; #215: a store re-run can leave them, see review-sessions.md);
 conflicting if statuses differ, else alike; same state or a pending
