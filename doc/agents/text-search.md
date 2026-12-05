@@ -126,7 +126,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   id, doi, title, status, verdict, groups (number, outcome, count,
   fields), unknown, notes, passages (field, place, page, text, groups),
   passages_total, fulltext (usable, reason, message, sha256,
-  characters, pages); `summary` (records, matched, absent, unknown,
+  characters, pages, pdf: {source doi-import | unpaywall-link |
+  pdf-url, path, sha256} or null without a PDF; `pdf_description`
+  labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json.
   Exit 0 if a record is listed, 1 if none (or no session).
