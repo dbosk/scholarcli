@@ -44,12 +44,12 @@ prefix (the parser is online); `_merge_prov` is not used. On a
 conflict the old note stays under its old id. One WARNING either way
 (naming both ids, and the reason for a conflict). `migrate_paper_id`
 returns a `NoteMove`: MOVED (also nothing to move), JOINED,
-KEPT_APART, LEFT (lock refused, the only false one); the TUI notifies
-on JOINED and KEPT_APART (`notes_move_message`).
+KEPT_APART, LEFT (lock refused, the only false one), and SHARED, which
+only `move_stranded_notes` gives (another session holds the old id;
+true); the TUI notifies on JOINED and KEPT_APART (`notes_move_message`).
 `reconcile_copies` still skips a pair with two notes;
-`move_stranded_notes` COPIES (since #443's fix round; never moves)
-an old note to the new id, joining it into a note there
-(`migrate_paper_id(..., keep_old_note=True)`). The move is announced by `scholar enrich`
+`move_stranded_notes` moves (or joins) an old note to the new id,
+except when another session holds the old id. The move is announced by `scholar enrich`
 ("Adopted preprint <doi> ..."), and reconciled at session append in
 `review.py` (both directions: returning published version folds into the
 adopted entry; a later-arriving adoption upgrades an existing published
@@ -85,11 +85,25 @@ inner `save_session` takes it again), loads fresh, folds every
 -- pending, untagged, human, no confidence or `LLM_AUDIT_FIELDS` -- into
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
-notes), saves, and only then copies notes: `move_stranded_notes`
-copies (or joins) every `stranded_notes` entry to the new id, the old id
-KEEPS its note (notes are shared by all sessions; another session may
-hold the old id: reviewer's case s1 holds D with a note, s2 renamed D ->
-P; a move left s1's `get_note(D)` None). A re-run repairs a failed note
+notes), saves, and only then moves notes: `move_stranded_notes`
+moves (or joins, `migrate_paper_id`) every `stranded_notes` entry to the
+new id, except action "shared": another saved session holds the old id
+as a decision's paper id (`ids_held_elsewhere`), and then the note AND
+the search-decision records stay under the old id (outcome
+`NoteMove.SHARED`). Copying instead (f2fefcd) was unsound and removed
+(no `keep_old_note`): `get_note`/`has_note`/`delete_note` fall back to a
+DOI paper's legacy hash id (= the old id in the usual fold), so a
+deleted note came back from the copy and was then moved on read; an
+edit made the old note listed and re-joined on every reconcile; `notes
+list` showed two entries. `ids_held_elsewhere(session, ids)`: one pass
+over the other `*.json` session files (own file skipped); when all ids
+are DOI ids, a file whose bytes contain no `_mention_needles` text is
+not parsed; a hash id parses every file (`read_session_file(...,
+use_registry=False, record_baseline=False)`); an unreadable file →
+WARNING naming it, every id counts as held. Run only when
+`stranded_notes` found something (reconcile AND show). Measured on 20
+synthetic sessions x 2000 decisions (77 MB): 0.10 s (DOI, unmentioned),
+0.16 s (DOI, held), 1.4 s (hash id; JSON parse alone 0.45 s). A re-run repairs a failed note
 write or a note a stale process saved under the old id. **Notes under old ids**
 (#443, review.nw after `move_stranded_notes`): a stale process writes a
 note under the id it knows; `has_note`/`get_note` find it only when old
@@ -99,18 +113,21 @@ hash id may be another work's elsewhere). `stranded_notes(session,
 notes)` (`notes` = `load_note_texts()`, id -> text) gives `(old, new,
 action)`: old has a note, no decision holds old, `current_paper_id`
 leads it to a HELD new id (a dead-end chain is not listed); action
-"copy" (new has no note), "join", "by hand" (`NoteJoinConflict`); a
-note whose text the new note already holds (`join_notes` adds nothing)
-is NOT listed, so a copied note drops off the list. Rejected rule:
-skip ids other sessions hold (would read every session file at every
-reconcile and show). `sessions show`: "Notes under old ids: N — run
-scholar sessions reconcile S" (copy/join), "Notes under old ids to join
-by hand: M (scholar notes)"; JSON `stranded_notes` [{old_id, new_id,
+"shared" (another session holds old; checked last, wins), else "move"
+(new has no note), "join" (also when the join adds nothing: the
+reconcile then drops the old note, one entry per work), "by hand"
+(`NoteJoinConflict`). The `old_id in held` guard is load-bearing:
+`current_paper_id` leads a held id to itself. `sessions show`: "Notes
+under old ids: N — run scholar sessions reconcile S" (move/join), "Notes
+under old ids to join by hand: M (scholar notes)", "Notes under old ids
+that another session still holds: K (join by hand: scholar notes)" (no
+reconcile hint; stays listed by design); JSON `stranded_notes` [{old_id, new_id,
 action}] only when non-empty; notes read only for sessions with
 `folded`/`renamed`; unreadable notes file → one stderr line "Notes
 under old ids not checked: ...", exit 0. `sessions reconcile` prints
-"Notes under old ids: X copied, Y joined, Z kept apart" (+ "(join those
-by hand: scholar notes)", + ", N left for the next run (notes locked)")
+"Notes under old ids: X moved, Y joined, Z kept apart" (+ "(join those
+by hand: scholar notes)", + ", K left (shared)", + ", N left for the
+next run (notes locked)")
 from `reconcile_session(..., note_moves=list)`. Tests
 `TestStrandedNotes`, `TestShowStrandedNotes`.
 `--dry-run` runs `reconcile_copies` in memory without saving, so it
