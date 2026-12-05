@@ -303,21 +303,32 @@ moved five places, `paper_id` stays last): empty when unset,
   `sec:paper-id-lists`).** `llm classify S --ids FILE|-` classifies only
   the papers the ids name, e.g. `scholar sessions grep S Q -l | scholar
   llm classify S --ids -`. `read_paper_ids` (`PaperIdList`: ids,
-  blank, repeated): split at NULs if the text holds one, else at `\n`;
-  each entry stripped; a final separator starts no entry; no `-0`
-  option needed. `listed_decisions(session, ids, decided=False)`
-  (`ListedPapers`: decisions in session order, taken, not_in_session,
-  other_status) follows folds/renames/version links via
+  blank, repeated): a leading U+FEFF dropped; split at NULs if the
+  text holds one, else at `\n`; a final separator starts no entry; no
+  `-0` option needed. Each entry via `listed_paper_id`: cut at the
+  first tab (so `grep --with-title` lines work), stripped, `hash:`
+  lower-cased, anything else `doi:` + `Paper._normalize_doi` (so
+  `DOI:`, capitals, resolver links, bare DOIs match `Paper.id`).
+  `listed_decisions(session, ids, decided=False)` (`ListedPapers`:
+  decisions in session order, taken, not_in_session, other_status,
+  papers, followed) follows folds/renames/version links via
   `review.drawn_decisions`, as `--tier-sample`. One line before the run
   (`paper_ids_line`): `--ids: N id(s) read (B blank line(s) and R
-  repeated id(s) skipped): P pending, U not in the session, D decided
-  (left out).` Unknown and ineligible ids are counted, not refused;
-  nothing to take, or an empty list, exits 1; unreadable/non-UTF-8 file
-  exits 1 (one line). `-n` still caps the run (rerun to work through).
-  With `--second-screen` the list is the third selection beside
-  `--over`/`--sample` (`second_screen_candidates(..., ids=)`,
-  `second_screen_with_llm(..., ids=)`): decided papers only, pending
-  counted and left out. Exit 2 with `--top`, `--min-providers`,
+  repeated id(s) skipped): T pending (P paper(s)), U not in the
+  session, D decided (left out)[; K id(s) followed to the id the
+  session holds now].` Unknown and ineligible ids are counted, not
+  refused; nothing to take, or an empty list, exits 1;
+  unreadable/non-UTF-8 file exits 1 (one line; llm classify's
+  convention, grep's 2 is for sessions grep). `-n` still caps the run;
+  a run that leaves papers of its selection pending ends with `Left of
+  the list|tier|sample: N pending paper(s); run again to continue.`
+  (`<<say what the selection left>>`, paper ids, also for `--top`/
+  `--min-providers` and `--tier-sample`). With `--second-screen` the
+  list is the third selection beside `--over`/`--sample`
+  (`second_screen_candidates(..., ids=)`, `second_screen_with_llm(...,
+  ids=)`): decided papers only, pending and unknown ids counted on the
+  line and left out (`not_in_session` stays 0, so no "sampled paper(s)
+  are not in this session" line). Exit 2 with `--top`, `--min-providers`,
   `--tier-sample`, `--over`/`--sample`, or an empty name.
 - **First tier (#302, cli.nw `sec:llm-classify-tier`).** `llm classify
   S --top K --min-providers N` classifies only the pending papers of

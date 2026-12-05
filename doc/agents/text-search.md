@@ -120,7 +120,8 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   parentheses. Default: matched records with passages, then a summary
   line (stdout). `-l`, `-L`, `--unknown`: the bare id, one per line, as
   `grep -l` (#471; the `id<TAB>title` lines of #460 are gone from the
-  default); `--with-title`: `id<TAB>title`, `--unknown`:
+  default), each id once (copies under one id; copies with different
+  verdicts may put one id in two listings); `--with-title`: `id<TAB>title`, `--unknown`:
   `id<TAB>reason message<TAB>title`; `-0`: NUL after each id/line
   instead of a newline (ids hold colons). **Reason of an unknown
   record** (fetch a PDF, `--extract`, or read the paper): per record
