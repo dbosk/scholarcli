@@ -33,12 +33,25 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   joined line-end hyphen), `OPEN` (space, slash, ...). Any gap may stand
   between a term's tokens (Opus 4.8 = Opus-4.8 = opus-4-8 = opus4.8). A
   `BREAK` is read both ways: a gap, or a join a term token is spelled
-  across (`re-\nleased`). Boundaries: no match starts/ends inside a
-  glued word (o1 not in co1d/5o1, gpt-4 not in gpt-4o), no number cut at
-  a `JOIN` (Opus 5 not in Opus 5.5, Opus 4 not in opus-4-8; `"4.8"` IS
-  found in opus-4-8); a prefix takes the rest of the word and of a
-  number (`Opus 5*` marks Opus 5.5). gpt-4 is found in gpt-4-turbo (a
-  choice).
+  across (`re-\nleased`). Boundaries: each end is a whole token, as
+  `rg -w` (o1 not in co1d or o10), and nothing more: GPT-4 IS found in
+  gpt-4o and gpt-4-0613, Opus 5 in Opus 5.5, Llama 2 in Llama-2-7b-chat.
+  **Generic on purpose** (user, 2026-12-05): the first version refused
+  matches cut at a number or a glued word, and the review found false
+  absents from it (M1: Llama 2 absent in Llama-2-7b-chat, GPT-4 in
+  gpt-4-0613). Do not add model-name rules back; precision is the
+  caller's `-E` regex. A prefix takes the rest of its glued word
+  (`gpt*` marks gpt4o). Tested on the real checkpoint lines in
+  `tests/data/textsearch/checkpoints.tsv`.
+- **Regex groups** (`-E/--regex`, `GrepPattern`, `pattern_term`,
+  `pattern_spans`): one group each, after the query's groups, AND-ed;
+  may stand alone or beside a query, never OR-ed inside a word group.
+  Python `re`, IGNORECASE, on `NormalText.text` (NFKC, casefolded, soft
+  hyphens gone; line-end hyphens and U+FFFE kept), spans mapped back
+  with `original_span`, empty matches skipped. Bad pattern: exit 2 with
+  re's message. Example: `opus[ _.-]?5(?![._-]?\d)` (Opus 5, not 5.5);
+  a narrow regex turns matches into absents. `--json` begin groups carry
+  `kind` (`words` or `regex`).
 - **Prefilter** (`FieldText.may_contain`): the term's letters/digits in
   a row (split after each prefix) must be in the text with all
   non-word characters removed (`squashed`), and its symbols in the text;
@@ -76,6 +89,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   body, references (last heading line "References"/"Bibliography"/...,
   up to an appendix heading; none → body). Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
+  [-E REGEX]...
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
   -L|--absent | --unknown] [-c] [-C N] [-m N (10)] [--json]
   [--extract]`. `-e` groups are AND-ed, each in parentheses. Default:
