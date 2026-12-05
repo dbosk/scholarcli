@@ -28,7 +28,18 @@ DOI is kept in `Paper.published_versions`
    is deliberately avoided.
 
 Identity change on adoption is handled by `notes.migrate_paper_id`
-(notes + decision stores), announced by `scholar enrich`
+(notes + decision stores; a decision record already under the new id
+wins). A note under both ids is never dropped (#328): `join_notes`
+appends the old note's personal prose below `From <old id>:` (not
+again if the kept note holds it: idempotent) and merges the
+provenance blocks by CLAIM with cli's `_merge_prov` (imported inside
+the function; the kept note's block wins its place). If one claim is
+recorded with different fields (`NoteJoinConflict`), the old note
+stays under its old id. Both cases log one WARNING naming both ids
+(the claim, for a conflict); the result is True either way.
+`reconcile_copies` still skips a pair with two notes and
+`move_stranded_notes` still leaves an old note when the new id has
+one. The move is announced by `scholar enrich`
 ("Adopted preprint <doi> ..."), and reconciled at session append in
 `review.py` (both directions: returning published version folds into the
 adopted entry; a later-arriving adoption upgrades an existing published
