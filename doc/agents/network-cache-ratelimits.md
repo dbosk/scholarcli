@@ -302,11 +302,20 @@ appears while such a search runs.
   citing, references, citation report, `_get_uid_for_doi`) goes through
   `WebOfScienceProvider._get`; Scopus has no extended methods and all its
   requests already go through `ScopusProvider._get`. IEEE, HAL and WoS
-  probes are counted too, and `pdf.resolve_doi_s2` uses the `s2` limiter.
+  probes are counted too. `pdf.resolve_doi_s2` sends through the
+  registered `s2` provider's `request_paper(paper_id, fields)` (#454),
+  a public wrapper of `_request` that caches nothing and leaves
+  `last_lookup_error` alone (the TUI's enrichment thread reads it), so
+  it carries the key by `_sends_key(S2_LOOKUP)` and is paced at the
+  rate of what it sends (before, a bare `acquire()` paced its keyless
+  request at the keyed rate). Its `except` catches only `RateLimited`
+  and `requests.RequestException`, so a stand-in without
+  `request_paper` fails loudly.
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
-  (used by `_request`, so search, DOI lookup, citations/references and
-  the 403 fallback) retries 429/500/502/503/504 and connection errors
-  up to `MAX_RETRIES`, each attempt through `_acquire()`, backing off
+  (used by `_request`, so search, DOI lookup, citations/references,
+  the PDF lookup and the 403 fallback) retries 429/500/502/503/504
+  and connection errors up to `MAX_RETRIES`, each attempt through
+  `_acquire()`, backing off
   `RETRY_BACKOFF * 2**attempt` (at least `Retry-After`) via
   `ratelimit._sleep`. Like DBLP it records no mid-loop 429; when the
   retries run out (or `Retry-After` exceeds `MAX_RETRY_WAIT`) `_pause`
