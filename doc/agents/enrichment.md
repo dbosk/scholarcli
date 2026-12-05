@@ -95,6 +95,22 @@ and caches under whichever delivered.
   objects `source, path|null, status OK|ERROR, error|null[, text]`
   (`fetch_object`), printed at the end. Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
+  **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
+  `fetch_pdf` calls `judge_fetched_text` = `textsearch.judge_full_text(
+  text, None)` (the SAME function `sessions grep` uses; imported lazily,
+  textsearch imports pdf). No title is known, so a text that passes the
+  length checks comes back as `no-title`, read as "plausible, title not
+  checked"; any other reason (`empty`, `too-short`, `short-document`) is
+  `PDFFetch.text_suspect`. `text_summary`: "N pages, M characters: NOT
+  usable as the work's text (reason; ...)" or "...; long enough for a
+  whole work, title not checked". A suspect text is a warning: file and
+  text stay cached, the row's status stays `OK`, the row gets a last
+  column (the summary, or `-`), stderr names the source and counts, the
+  exit status is 3 when nothing failed (1 still wins). JSON objects add
+  `text_check` and `text_usable`. Not done: a way to mark a cached file
+  as "not the article" (nothing in `pdf path`/`import`/`clear` does it);
+  a `--title` for the title check; a script/language detector (the
+  length checks catch a one-page abstract in any language).
 - **Text** (`--text`): `write_pdf_text(pdf)` → `<hash>.txt`
   (`pdf_text_path`), PDFium via `extract_pdf_pages` (not `pdftotext`,
   which the old skill script ran: not a dependency), `\r\n`/`\r` → `\n`,
