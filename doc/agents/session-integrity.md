@@ -234,6 +234,39 @@ context (#107). `review.save_session` now:
 - **writes atomically**: `utils.atomic_write_text` (temp file in the
   same directory, fsync, `os.replace`), keeping the previous file as
   `<name>.json.bak` (one generation).
+- **refuses an unreadable or newer file** (#495 phase 1, review.nw
+  `sec:session-format`): the save's re-read raising `SessionFileError`
+  (cannot be opened; not JSON, an empty file included; not an object;
+  a required key `query`/`providers`/`timestamp`/`decisions` missing;
+  a bad value: non-ISO time, unknown status, bad `format`) is refused
+  like a refused lock: `refused_save` keeps the session
+  (`.json.unsaved-*`), `SessionNotSaved(cause="unreadable")`, file byte
+  for byte, exit 1, line "... cannot be read (<reason>) ...; inspect
+  the file or restore it from <name>.json.bak, then merge it in with:
+  scholar sessions recover <kept>". It used to replace the file (the
+  unreadable bytes survived one save in the `.bak`). A missing file is
+  created as before. **Format marker**: every save writes
+  `"format": SESSION_FORMAT` (= 1, first key); no key = 1;
+  `file_format_of` rejects a non-int, `True`, < 1 (unreadable).
+  `ReviewSession._file_format` (not persisted). Re-read format >
+  `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a
+  newer scholar (format N), which this version cannot save ...; upgrade
+  scholar, then merge it in with: ..."). Reading loads warn once per
+  file and process (`warn_about_newer_format`, only with
+  `record_baseline`); `sessions recover` into such a file is refused
+  (kept file stays). Appends check before they search:
+  `check_append_target(name, query)` (`append_target_file` = the file
+  `load_own_session` would load, via `continues_unnamed_session`;
+  reads only the JSON) in `search -n`/`--review` and in `rq` after the
+  question is known, before the model writes queries; raises
+  `SessionFormatTooNew` (a `SessionFileError`; `exit_on_unreadable_session`
+  prints it with "Nothing was saved.") or `SessionFileError`;
+  `create_review_session` raises `SessionFormatTooNew` too.
+  `save_llm_decisions`: a refused first save → answers applied
+  unchecked, its kept file removed, kept again with the answers. Pre-
+  phase-1 versions do not check (they drop new keys on save): install
+  phase 1 everywhere before format 2. Notes and stores have no marker.
+  Tests `TestSessionFormat`, `test_a_newer_session_stops_the_search_first`.
 - **saves to the file it loaded** (#181): `read_session_file` sets
   `ReviewSession._loaded_from` (not persisted; `create_review_session`
   carries it over only when `appends_to_loaded_file`: both identities
@@ -334,7 +367,9 @@ papers; run again to continue` and exits 130.
 `load_session(..., strict=True)` raises `SessionFileError` for a file
 that exists but does not parse. `create_review_session` uses it, so
 `search -n`/`--review`/`rq` stop with one line instead of rebuilding over
-the file. Read-only callers still get `None` plus a warning.
+the file (since #495 phase 1 before they search, `check_append_target`).
+Read-only callers still get `None` plus a warning; a save refuses the
+file (see "refuses an unreadable or newer file" above).
 Notes (`paper_notes.json`) and per-query decision files follow the same
 rules (#114). A file that exists but does not parse raises
 `notes.NotesFileError` instead of reading as empty, which used to make
