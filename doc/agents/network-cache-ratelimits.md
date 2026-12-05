@@ -218,7 +218,9 @@ appears while such a search runs.
   when `at` is today, the reason of a quota `_availability` that says
   no (e.g. "daily quota spent (200/200 requests)"). No STATE_VERSION
   bump (absent list = no refusals); `providers limits --reset` clears
-  it.
+  it. Intended cost: one transient IEEE 429 doubts all that UTC day's
+  zeros (one request per doubted cached zero per run that day; ends
+  with the day).
 - `search_provider()` (`scholar.py`, behind `Search.execute` and
   `rq`) pre-checks `check_available()` and **skips** a blocked
   provider with one `logger.warning`; its `SearchResult` has no papers
