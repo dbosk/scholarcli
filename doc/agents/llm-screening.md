@@ -272,27 +272,6 @@ prints `print_abstract_gap(updated, session, "decided",
 pending=False)`. Tests: `TestClassifyNeedsALookup` (llm_review.nw),
 `TestClassifyLeavesUnreadRecords`, `TestRqCountsMissingAbstracts`
 (cli.nw).
-**Copies of one paper (#477, llm_review.nw `sec:classify-copies`).**
-Pending decisions under one paper id (one DOI found by two providers)
-are one paper to the classifier: the selection is grouped by
-`copies_by_paper_id` (ids in order of first copy) and only the first
-pending copy of each id is a candidate, so a paper takes one place in
-the batch and in `-n` and one entry in the prompt. What the run's
-lookups fill (the replaced `Paper`, `abstract_lookup`) is given to the
-other pending copies by `share_what_was_filled(copies, shown)` before
-`after_lookups` (so the save before the model has it on every copy).
-`apply_llm_decisions` gives each answer, with the whole record and a
-list of tags of its own, to EVERY pending decision under its id and
-returns them all; decided copies are passed by. Before, it used a map
-id -> last decision: the first copy stayed pending, and a pending copy
-followed by a decided one was never decided. `llm classify` prints
-"Classified N papers" counting paper ids (as the "Left of the
-list/tier/sample" line does), not decisions; `rq`'s "Labeled by LLM:"
-still counts decisions. The second screen builds its groups with the
-same two functions (it already showed the first copy and screened
-every copy). Tests: `TestClassifyTakesCopiesTogether` (llm_review.nw),
-`TestClassifyIds.test_copies_of_a_listed_paper_take_one_place`
-(cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
 moved five places, `paper_id` stays last): empty when unset,
@@ -539,3 +518,38 @@ are pruned on each write (`prune_kept_answers`, its own guard; the file
 just written is spared by path and counts as one of the 20). Tests:
 `TestKeptWithheldAnswers` (llm_review.nw), `TestKeptAnswersInTheTally`
 (cli.nw).
+
+### Copies of one paper (#477)
+
+llm_review.nw `sec:classify-copies`. Pending decisions under one paper
+id (one DOI found by two providers) are one paper to the classifier.
+The candidates (the session's pending decisions, or `candidates=`)
+choose the ids and their order, grouped by `copies_by_paper_id`; the
+first pending candidate of each id is the copy shown, so a paper takes
+one place in the batch and in `-n` and one entry in the prompt. Each
+id's group (`pending_copies`) holds every PENDING decision of the
+session under it, also when the candidates hold one copy per id
+(`--top`/`--min-providers` pass `review.pending_papers`, first copy of
+each id). `before_lookups(copies)` notes each first copy's `Paper` and
+`abstract_lookup`; `share_what_was_filled(copies, shown)` gives the
+other copies only what was replaced since (`is not`), before
+`after_lookups`, so the save ahead of the model holds it on every copy
+and an older record of the first copy never overwrites a copy's own
+(the first version of #477, and #417's second screen, gave any record
+the first held). An unfilled paper is not shared (a loaded session's
+copies share one `Paper` through the registry anyway; copies built in
+memory may not). `apply_llm_decisions` gives each answer, with the
+whole record and a list of tags of its own, to EVERY pending decision
+under its id and returns them all; decided copies are passed by.
+Before: a map id -> last decision, so the first answer decided the last
+copy, the second was passed by and the first copy stayed pending; a
+pending copy followed by a decided one was never decided. `llm
+classify`'s "Classified N papers" and `rq`'s "Labeled by LLM: N" count
+paper ids, as "Left of the list/tier/sample" does (an `rq` session
+holds no copies: a DOI two of its providers find is one decision). The
+second screen groups with the same functions (it already showed the
+first copy and screened every copy). Tests:
+`TestClassifyTakesCopiesTogether`, `TestSecondScreen` (copy methods),
+`TestClassifyLooksFurther` (copy methods) in llm_review.nw;
+`TestClassifyIds.test_copies_of_a_listed_paper_take_one_place` in
+cli.nw.
