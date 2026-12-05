@@ -17,6 +17,7 @@ SRC_TEX+=	../src/scholar/review.tex
 SRC_TEX+=	../src/scholar/llm_review.tex
 SRC_TEX+=	../src/scholar/agreement.tex
 SRC_TEX+=	../src/scholar/query.tex
+SRC_TEX+=	../src/scholar/textsearch.tex
 SRC_TEX+=	../src/scholar/cli.tex
 SRC_TEX+=	../src/scholar/tui.tex
 SRC_TEX+=	../src/scholar/tutorials/first-search.tex
