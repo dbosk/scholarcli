@@ -115,11 +115,26 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]...
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
-  -L|--absent | --unknown] [-c] [-C N] [-m N (10)] [--json]
-  [--extract]`. `-e` groups are AND-ed, each in parentheses. Default:
-  matched records with passages, then a summary line (stdout). `-l`,
-  `-L`: `id<TAB>title`; `--unknown`: `id<TAB>reason<TAB>title`; `-c`:
-  `id<TAB>count per group...<TAB>title`; their summary on stderr.
+  -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
+  [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
+  parentheses. Default: matched records with passages, then a summary
+  line (stdout). `-l`, `-L`, `--unknown`: the bare id, one per line, as
+  `grep -l` (#471; the `id<TAB>title` lines of #460 are gone from the
+  default); `--with-title`: `id<TAB>title`, `--unknown`:
+  `id<TAB>reason message<TAB>title`; `-0`: NUL after each id/line
+  instead of a newline (ids hold colons). **Reason of an unknown
+  record** (fetch a PDF, `--extract`, or read the paper): per record
+  and field in `--json`'s `unknown` list (`field`, `reason` code,
+  `message` beginning with `UNKNOWN_REASONS[reason]`), e.g.
+  `scholar sessions grep S Q --unknown --json`, and on
+  `scholar sessions grep S Q --unknown --with-title`; the stderr
+  summary counts reasons only. `--with-title`/`-0` need -l/-L/--unknown
+  and go with neither -c nor --json (exit 2). No terminal-dependent
+  default (rg's `name:line` when piped was rejected: passages span
+  sentences, `id:...` cannot be split at colons, piping to a pager
+  would change the view). `-l` pipes into `llm classify S --ids -`
+  (llm-screening.md). `-c`: `id<TAB>count per group...<TAB>title`;
+  the summary of -c and the listings on stderr.
   `--json`: JSON Lines `begin` (session, query, groups with normalised
   terms, fields, statuses, context, max_count, extract,
   scholar_version), `record` per record (all, or the listed verdict):
@@ -130,7 +145,8 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   pdf-url, path, sha256} or null without a PDF; `pdf_description`
   labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
-  `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json.
+  `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
+  `--with-title`/`-0` without a listing or with -c/--json.
   Exit 0 if a record is listed, 1 if none, 2 on a usage error or a
   missing or unreadable session (as grep/rg for an unopenable file;
   `exit_on_unreadable_session(error, status=2)`).

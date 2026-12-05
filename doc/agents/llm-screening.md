@@ -299,6 +299,26 @@ moved five places, `paper_id` stays last): empty when unset,
   in screen-sheets-tiers.md); `sessions tier-sample S --report` gives
   the bearing rate with the same `modified_wilson_interval`, withheld
   while the draw is not fully screened.
+- **A list of ids (#471, cli.nw `sec:llm-classify-ids`, llm_review.nw
+  `sec:paper-id-lists`).** `llm classify S --ids FILE|-` classifies only
+  the papers the ids name, e.g. `scholar sessions grep S Q -l | scholar
+  llm classify S --ids -`. `read_paper_ids` (`PaperIdList`: ids,
+  blank, repeated): split at NULs if the text holds one, else at `\n`;
+  each entry stripped; a final separator starts no entry; no `-0`
+  option needed. `listed_decisions(session, ids, decided=False)`
+  (`ListedPapers`: decisions in session order, taken, not_in_session,
+  other_status) follows folds/renames/version links via
+  `review.drawn_decisions`, as `--tier-sample`. One line before the run
+  (`paper_ids_line`): `--ids: N id(s) read (B blank line(s) and R
+  repeated id(s) skipped): P pending, U not in the session, D decided
+  (left out).` Unknown and ineligible ids are counted, not refused;
+  nothing to take, or an empty list, exits 1; unreadable/non-UTF-8 file
+  exits 1 (one line). `-n` still caps the run (rerun to work through).
+  With `--second-screen` the list is the third selection beside
+  `--over`/`--sample` (`second_screen_candidates(..., ids=)`,
+  `second_screen_with_llm(..., ids=)`): decided papers only, pending
+  counted and left out. Exit 2 with `--top`, `--min-providers`,
+  `--tier-sample`, `--over`/`--sample`, or an empty name.
 - **First tier (#302, cli.nw `sec:llm-classify-tier`).** `llm classify
   S --top K --min-providers N` classifies only the pending papers of
   `screening_tier` (either condition), printing `tier_lines`; passed as
