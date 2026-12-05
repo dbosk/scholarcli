@@ -595,9 +595,11 @@ judged by the session in memory.
   `REVIEWED_BY_A_HUMAN`), or either is in no union and `may_be_copies`
   (in doubt, hold back: an ambiguous copy beside a hand-decided work, or
   a hand verdict on an ambiguous copy); and when its `paper_id_chain`
-  (folded/renamed) leads to an id with a hand verdict it may be a copy
-  of (a reset/screened copy left under an old id; else every run paid
-  for an answer and dropped it). A namesake decided by hand (another
+  (folded/renamed) leads to an id with a hand verdict that
+  `plausibly_same_work` (NOT `may_be_copies`, True for any two papers
+  under a doi: id, which held a namesake renamed to a DOI back for
+  good) (a reset/screened copy left under an old id; else every run
+  paid for an answer and dropped it). A namesake decided by hand (another
   union) holds nothing back; an LLM/agent-decided copy holds nothing
   back (#477). `llm classify` prints once, before the model: "N
   paper(s) has/have a copy decided by hand and another pending: left
