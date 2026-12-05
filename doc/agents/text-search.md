@@ -70,13 +70,24 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   `MIN_CHARACTERS_PER_PAGE` = 500 non-space characters per page on
   average, lines on more than half the pages (≥ 3 pages; digits evened)
   not counted, so download stamps and running heads do not count
-  (`too-short`); a stored title (`no-title`); the title in the first
-  `TITLE_PAGES` = 3 pages as a chain of consecutive title words, each ≤
-  `TITLE_GAP` = 2 text words after the previous, ≥ `TITLE_SHARE` = 0.75
-  of its words and ≥ `TITLE_MIN_WORDS` = 4 (or all), HTML tags
-  stripped, line-end hyphens read joined and split (`title-not-found`).
-  Skipping title words was tried and rejected: an invented related
-  paper passed. Reasons and messages: `UNKNOWN_REASONS`.
+  (`too-short`; the six recorded real texts have 2,801–6,829 characters
+  a page with white space, about 2,400+ without); ≥ `MIN_DOCUMENT_PAGES`
+  = 2 pages and ≥ `MIN_DOCUMENT_CHARACTERS` = 3,000 counted characters
+  (`short-document`: a preview, a cover sheet, a truncated text; the
+  review found a 1-page 752-character text judged usable); a stored
+  title (`no-title`); the title in the first `TITLE_PAGES` = 3 pages,
+  cut at the FIRST `REFERENCES_HEADING` in them (a related paper's
+  reference list on page 3 passed before): a title of > 4 words as a
+  chain of consecutive title words, each ≤ `TITLE_GAP` = 2 text words
+  after the previous, ≥ `TITLE_SHARE` = 0.75 of its words and ≥ 4; a
+  title of ≤ `TITLE_MIN_WORDS` = 4 words on lines of their own (the
+  words of one or a few consecutive lines are exactly the title's)
+  among the first `TITLE_TOP_LINES` = 20 non-blank lines of page 1
+  (`title_on_own_lines`); HTML tags stripped, line-end hyphens read
+  joined and split (`title-not-found`). Skipping title words was tried
+  and rejected: an invented related paper passed. The first author's
+  surname was rejected for short titles: a related paper by the same
+  author has it too. Reasons and messages: `UNKNOWN_REASONS`.
 - **Verdict** (`grep_record` → `GrepRecord`): per group and field
   matched/absent/unknown; coverage complete when the full text is
   searched and usable or every searched field is known (a usable full
