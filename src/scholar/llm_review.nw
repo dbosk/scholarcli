@@ -119,12 +119,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from collections.abc import Callable
+from pathlib import Path
 import hashlib
 import json
 import logging
+import os
 import re
 
-from scholar.cache import load_cache, register_cache
+from scholar.cache import get_cache_dir, load_cache, register_cache
 from scholar.review import (
     ReviewSession, ReviewDecision, DecisionStatus, ReviewSource
 )
@@ -259,6 +261,9 @@ class LLMBatchResult:
             lookup; they stay pending (see `classify_papers_with_llm`)
         title_lookups: Papers the run looked up by title in OpenAlex
             before it asked the model (see `fill_missing_abstracts`)
+        answers_file: Where the raw answers of the run were kept
+            because papers were withheld, else `None` (see
+            `keep_withheld_answers`)
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -274,6 +279,7 @@ class LLMBatchResult:
     output_reported: int = 0
     unread: list[str] = field(default_factory=list)
     title_lookups: int = 0
+    answers_file: Path | None = None
 @
 
 
@@ -2435,7 +2441,17 @@ def classify_papers_with_llm(
             excluded_tags=NOTE_TAGS, category_tags=categories,
         )
 
-    decisions = parse(requests.ask(model, prompt), to_classify)
+    first_text = requests.ask(model, prompt)
+    try:
+        decisions = parse(first_text, to_classify)
+    except ValueError as error:
+        kept = keep_withheld_answers(
+            session, model.model_id, [], first_text, None,
+            "the first answer could not be read", str(error),
+        )
+        if kept is None:
+            raise
+        raise ValueError(f"{error} (raw answer kept in {kept})") from error
     <<ask again, in one request, about the unusable answers>>
     <<withhold the decisions that cannot be applied>>
 
@@ -2452,6 +2468,7 @@ def classify_papers_with_llm(
         withheld=withheld,
         unread=left_unread,
         title_lookups=title_tally.made - made_before,
+        answers_file=answers_file,
         passages={
             decision.paper.id: [quote.text for quote in quotes]
             for decision, quotes in zip(to_classify, paper_quotes or [])
@@ -3989,6 +4006,8 @@ came of it.
 
 <<ask again, in one request, about the unusable answers>>=
 retried: list[str] = []
+retry_text: str | None = None
+failure = ""
 needing = [i for i, d in enumerate(decisions) if _needs_retry(d, allowed)]
 if needing:
     logger.warning(
@@ -4002,14 +4021,13 @@ if needing:
         again, [paper_quotes[i] for i in shown] if paper_quotes else None,
     ) + _retry_reminder(allowed, categories)
     answers = []
-    failure = ""
     try:
-        text = requests.ask(model, retry_prompt)
+        retry_text = requests.ask(model, retry_prompt)
     except Exception as error:
         failure = f"retry request failed: {retry_failure_reason(error)}"
     else:
         try:
-            answers = parse(text, again)
+            answers = parse(retry_text, again)
         except ValueError as error:
             failure = f"retry unreadable: {error}"
     if failure:
@@ -4157,6 +4175,11 @@ if withheld:
         "category that fits the decision, after the retry",
         len(withheld),
     )
+    answers_file = keep_withheld_answers(
+        session, model.model_id, withheld, first_text, retry_text, failure,
+    )
+else:
+    answers_file = None
 @
 
 Let's check the three shapes from the issue in one batch. The session
@@ -4851,7 +4874,8 @@ class TitleAnsweringModel:
   `answers` maps a title to its answers, the n-th used the n-th time
   the paper is asked about (the last one again after that); `None`
   leaves the paper out, a string is sent as the whole response.
-  `shown` lists, per prompt, the titles it showed.  `usage` is the
+  `shown` lists, per prompt, the titles it showed, `texts` the text
+  of each response.  `usage` is the
   (input, output) pair each response reports, `None` for an empty
   `Usage`, or a function returning what `usage()` returns; the calls
   numbered in `fail_on` (1 = the first) raise `failure`, by default a
@@ -4868,6 +4892,7 @@ class TitleAnsweringModel:
     self.prompts = []
     self.shown = []
     self.asked = {}
+    self.texts = []
 
   def prompt(self, prompt):
     import re
@@ -4897,6 +4922,7 @@ class TitleAnsweringModel:
         answers.append({"paper_index": int(index), **answer})
     else:
       text = json.dumps({"classifications": answers})
+    self.texts.append(text)
     if callable(self.usage):
       return SimpleNamespace(text=lambda: text, usage=self.usage)
     usage = (Usage(input=self.usage[0], output=self.usage[1])
@@ -5247,6 +5273,423 @@ def test_a_retry_under_candidates_asks_only_candidates(self,
                          ["Beta Stacks", "Delta Heaps"]]
   assert result.retried == self._ids(session, "Beta Stacks",
                                      "Delta Heaps")
+@
+
+\subsection{Keeping the answers of a withheld batch}
+\label{sec:keep-withheld-answers}
+
+A withheld paper is the case someone has to understand: is the prompt
+unclear for this model, the vocabulary too large, the parser too
+strict?  The run kept only the outcome, the paper's problem, and the
+answer itself was gone, so the only way to find out was to send the
+prompt again and hope that the model failed the same way
+(\url{https://github.com/dbosk/scholarcli/issues/422}; the issue saw a
+local model withhold a whole batch of ten twice, and later a hosted
+model leave ten of ten without a category on the first attempt).  Now,
+when a run withholds any paper, [[keep_withheld_answers]] writes the
+raw text of the batch's answer and of the retry's, as the model sent
+them, to one file, and the run's closing tally names the path
+([[kept_answers_line]]).  A run that withholds nothing writes nothing.
+The second screen of [[scholar llm classify]] and [[scholar rq]] go
+through [[classify_papers_with_llm]] too, so they keep their answers
+the same way.  One run sends one batch (the first [[count]] papers of
+its selection), so the run's time names the batch.
+
+The file lives in the cache directory, under [[withheld-answers]],
+and not in the session.  A session is saved, merged, exported and
+shared; an answer can be tens of kilobytes (the issue's second run
+classified 473 papers in one request), and nothing reads it back, so
+it has no place in a file that every command loads.  The cache
+directory is where scholar already keeps what can be thrown away.
+The answers may echo the abstracts of the papers, so the files stay
+local: the directory is made for its owner alone (mode 0700, also when it
+already existed with another mode), each
+file is created with mode 0600 and [[O_EXCL]] (a file is never
+overwritten, and two runs in the same second get names that differ in
+a counter), and the path is the only thing printed, never the text.
+[[atomic_write_text]], which writes the other local files, gives a new
+file the mode the umask allows, so it could not make the file private;
+the file is written once and read by a person, so the atomic rename it
+offers is not needed either.  A failure to write it (a full disk, a
+directory that cannot be made) is a warning and the run goes on: the
+answers help to understand a run, and the run's decisions must not be
+lost for them: nothing [[keep_withheld_answers]] does raises into the
+run.  The text is written with [[backslashreplace]], so that a lone
+surrogate in the model's text (a JSON \verb|"\ud83d"|, which cannot be
+encoded as UTF-8) comes out as an escape instead of an error, and
+pruning has its own guard, so that a file that cannot be pruned never
+hides the file that was written.  An answer that cannot be parsed at
+all is the case the issue asks about first (is the parser too
+strict?), so it is kept the same way before the error ends the run as
+before: the error's message then ends with the path.  There is no
+retry in that case, and the file says so.
+
+The name has the session's name (the characters outside letters,
+digits, hyphen and underscore replaced, as for the session names of
+[[scholar rq]]), the run's time in UTC and the counter.  The file says
+which papers were withheld and why, then the first answer, then the
+retry's answer, or why there is none.
+
+A model that cannot follow the prompt withholds in every run, and
+that is exactly the run that is repeated, so the files must not pile
+up.  [[KEPT_ANSWER_FILES]] is 20: about as many runs as one reads
+through when comparing a prompt or a model, and the space is bounded
+by that many answers instead of by the age of the cache.  When a file
+is written, the oldest ones, by modification time and then by name,
+are removed until 20 are left.  The file just written is excluded from
+pruning by its path and counts as one of the 20, since modification
+times can tie on a coarse clock and the name order would then decide.
+
+<<llm review llm interaction>>=
+ANSWERS_DIRECTORY = "withheld-answers"
+KEPT_ANSWER_FILES = 20
+
+
+def keep_withheld_answers(
+    session: ReviewSession,
+    model_id: str,
+    withheld: list[LLMDecision],
+    first_text: str,
+    retry_text: str | None,
+    failure: str = "",
+    unreadable: str = "",
+) -> Path | None:
+    """Keep the raw answers of a run that withheld papers (or whose
+    first answer could not be read: `unreadable` is the parser's error)
+    in a private file in the cache directory; return its path, or `None`
+    when it could not be written. The text may quote abstracts: it is
+    never printed. Nothing it does raises into the run."""
+    try:
+        path = _write_kept_answers(
+            session, model_id, withheld, first_text, retry_text, failure,
+            unreadable,
+        )
+    except Exception as error:
+        logger.warning(
+            "Could not keep the raw answers of the withheld papers: %s",
+            error,
+        )
+        return None
+    try:
+        prune_kept_answers(path.parent, spare=path)
+    except Exception as error:
+        logger.warning("Could not prune the kept raw answers: %s", error)
+    return path
+
+
+def _write_kept_answers(
+    session, model_id, withheld, first_text, retry_text, failure,
+    unreadable,
+) -> Path:
+    now = datetime.now(timezone.utc)
+    lines = [
+        "Raw answers of a classifier run that withheld papers.",
+        f"session: {session.name or '(unnamed)'}",
+        f"model: {model_id}",
+        f"time: {now.isoformat(timespec='seconds')}",
+        f"withheld: {len(withheld)}",
+    ]
+    lines += [f"  {d.paper_id}: {d.problem}" for d in withheld]
+    if unreadable:
+        lines.append(f"the first answer could not be read: {unreadable}")
+    lines += ["", "=== first answer ===", first_text, ""]
+    lines.append("=== retry answer ===")
+    if retry_text is None:
+        lines.append(f"(none: {failure or 'no retry'})")
+    else:
+        lines.append(retry_text)
+        if failure:
+            lines.append(f"(unusable: {failure})")
+    label = "".join(
+        c if c.isalnum() or c in "-_" else "_"
+        for c in (session.name or "unnamed")
+    )[:60]
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    directory = get_cache_dir() / ANSWERS_DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
+    directory.chmod(0o700)
+    counter = 0
+    while True:
+        counter += 1
+        path = directory / f"{label}-{stamp}-{counter:03d}.txt"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        break
+    with os.fdopen(
+        fd, "w", encoding="utf-8", errors="backslashreplace"
+    ) as out:
+        out.write("\n".join(lines) + "\n")
+    return path
+
+
+def prune_kept_answers(
+    directory: Path, keep: int | None = None, spare: Path | None = None
+) -> None:
+    """Remove the oldest answer files of `directory` beyond `keep`
+    (`KEPT_ANSWER_FILES` by default); the newest are kept. `spare`, the
+    file just written, is never removed and counts as one of the kept.
+    A file that vanishes meanwhile (another run pruning) is skipped."""
+    keep = KEPT_ANSWER_FILES if keep is None else keep
+    aged = []
+    for path in directory.glob("*.txt"):
+        if spare is not None and path == spare:
+            continue
+        try:
+            aged.append(((path.stat().st_mtime_ns, path.name), path))
+        except OSError:
+            continue
+    aged.sort(key=lambda pair: pair[0])
+    room = keep - (1 if spare is not None else 0)
+    for _, old in aged[: max(len(aged) - max(room, 0), 0)]:
+        old.unlink(missing_ok=True)
+
+
+def kept_answers_line(batch: LLMBatchResult) -> str:
+    """Name the file with the raw answers of a run, or return `""`."""
+    if not batch.answers_file:
+        return ""
+    return (
+        f"Raw answers of the withheld papers kept in {batch.answers_file} "
+        "(local only; they may quote abstracts)"
+    )
+@
+
+Let's check it with the stand-in model of \cref{sec:classifier-run-cost},
+which now also records the text of each response.  A batch whose
+second paper is unusable on both attempts leaves one file with both
+answers, mode 0600 in a directory of mode 0700 inside the cache
+directory, named by the session; a clean batch leaves nothing; a
+retry that fails leaves the first answer and says so; and the oldest
+files go when there are more than the limit.
+
+<<test functions>>=
+class TestKeptWithheldAnswers:
+  """The raw answers of a withheld batch are kept, privately and bounded
+  (#422)."""
+
+  MAYBE = TestRetryOnlyTheUnusable.MAYBE
+
+  def _run(self, monkeypatch, answers, **model_options):
+    helper = TestRetryOnlyTheUnusable()
+    model = TitleAnsweringModel(answers, **model_options).install(
+        monkeypatch)
+    session = helper._session()
+    session.name = "my session/1"
+    result = classify_papers_with_llm(
+      session, model_id="stub-model", enrich_missing=False,
+      require_examples=False, vocabulary=helper.VOCABULARY,
+    )
+    return model, result
+
+  def test_a_withheld_batch_keeps_both_answers(self, monkeypatch):
+    from scholar.cache import get_cache_dir
+
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    assert len(result.withheld) == 1
+    path = result.answers_file
+    assert path.parent == get_cache_dir() / "withheld-answers"
+    assert path.name.startswith("my_session_1-")
+    text = path.read_text(encoding="utf-8")
+    assert len(model.texts) == 2
+    first, retry = model.texts
+    assert first in text and retry in text
+    assert text.index(first) < text.index("=== retry answer ===") \
+      < text.index(retry)
+    assert "model: stub-model" in text and "session: my session/1" in text
+
+  def test_the_file_is_private(self, monkeypatch):
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    path = result.answers_file
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+  def test_the_tally_names_the_file_and_not_its_text(self, monkeypatch):
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    line = kept_answers_line(result)
+    assert str(result.answers_file) in line
+    assert model.texts[0] not in line and "On Beta" not in line
+
+  def test_a_clean_batch_writes_nothing(self, monkeypatch):
+    from scholar.cache import get_cache_dir
+
+    model, result = self._run(monkeypatch, {})
+    assert result.withheld == [] and result.answers_file is None
+    assert kept_answers_line(result) == ""
+    assert not (get_cache_dir() / "withheld-answers").exists()
+
+  def test_a_failed_retry_keeps_the_first_answer(self, monkeypatch):
+    model, result = self._run(
+      monkeypatch, {"Beta Stacks": [self.MAYBE]}, fail_on=(2,))
+    text = result.answers_file.read_text(encoding="utf-8")
+    assert model.texts[0] in text
+    assert "(none: retry request failed:" in text
+    assert "SECRET-KEY" not in text
+
+  def test_two_runs_in_one_second_keep_two_files(self, monkeypatch):
+    first = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})[1]
+    second = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})[1]
+    assert first.answers_file != second.answers_file
+    assert first.answers_file.exists() and second.answers_file.exists()
+
+  def test_only_the_newest_files_are_kept(self, tmp_path):
+    import os
+
+    folder = tmp_path / "answers"
+    folder.mkdir()
+    for n in range(5):
+      old = folder / f"s-{n}.txt"
+      old.write_text("x")
+      os.utime(old, (1000 + n, 1000 + n))
+    prune_kept_answers(folder, keep=3)
+    assert sorted(p.name for p in folder.iterdir()) == [
+      "s-2.txt", "s-3.txt", "s-4.txt"]
+
+  def test_the_limit_applies_to_runs(self, monkeypatch):
+    import os
+    import scholar.llm_review as llm_review
+
+    monkeypatch.setattr(llm_review, "KEPT_ANSWER_FILES", 2)
+    kept = []
+    for n in range(3):
+      path = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})[
+        1].answers_file
+      kept.append(path)
+      os.utime(path, (2000 + n, 2000 + n))
+    assert [p.exists() for p in kept] == [False, True, True]
+
+  def test_an_unwritable_directory_does_not_lose_the_run(
+      self, monkeypatch):
+    import os
+    import scholar.llm_review as llm_review
+
+    def refuse(*_args, **_kwargs):
+      raise PermissionError("denied")
+
+    class OsWithoutOpen:
+      """The module's `os`, except that a file cannot be opened."""
+      open = staticmethod(refuse)
+
+      def __getattr__(self, name):
+        return getattr(os, name)
+
+    monkeypatch.setattr(llm_review, "os", OsWithoutOpen())
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    assert result.answers_file is None
+    assert len(result.withheld) == 1 and len(result.decisions) == 4
+
+  def test_a_lone_surrogate_does_not_lose_the_run(self, monkeypatch):
+    from types import SimpleNamespace
+    helper = TestRetryOnlyTheUnusable()
+    model = TitleAnsweringModel({"Beta Stacks": [self.MAYBE]}).install(
+        monkeypatch)
+    plain = model.prompt
+
+    def with_surrogate(prompt):
+      reply = plain(prompt)
+      text = reply.text() + "\n\ud83d"
+      return SimpleNamespace(text=lambda: text, usage=reply.usage)
+
+    monkeypatch.setattr(model, "prompt", with_surrogate)
+    session = helper._session()
+    result = classify_papers_with_llm(
+      session, model_id="stub-model", enrich_missing=False,
+      require_examples=False, vocabulary=helper.VOCABULARY,
+    )
+    assert len(result.decisions) == 4 and len(result.withheld) == 1
+    kept = result.answers_file.read_text(encoding="utf-8")
+    assert "\\ud83d" in kept
+
+  def test_a_failing_keeper_does_not_lose_the_run(self, monkeypatch):
+    import scholar.llm_review as llm_review
+
+    def explode(*_args, **_kwargs):
+      raise ValueError("surprise")
+
+    monkeypatch.setattr(llm_review, "_write_kept_answers", explode)
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    assert result.answers_file is None
+    assert len(result.withheld) == 1 and len(result.decisions) == 4
+
+  def test_a_prune_that_fails_does_not_hide_the_file(self, monkeypatch):
+    import scholar.llm_review as llm_review
+
+    def vanish(*_args, **_kwargs):
+      raise FileNotFoundError("gone")
+
+    monkeypatch.setattr(llm_review, "prune_kept_answers", vanish)
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    assert result.answers_file is not None
+    assert result.answers_file.exists()
+
+  def test_pruning_skips_a_file_that_vanishes(self, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    tmp_path = tmp_path / "answers"
+    tmp_path.mkdir()
+
+    for n in range(4):
+      old = tmp_path / f"s-{n}.txt"
+      old.write_text("x")
+      os.utime(old, (1000 + n, 1000 + n))
+    real = Path.stat
+
+    def stat(self, *args, **kwargs):
+      if self.name == "s-1.txt":
+        raise FileNotFoundError(self.name)
+      return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    prune_kept_answers(tmp_path, keep=2)
+    monkeypatch.undo()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+      "s-1.txt", "s-2.txt", "s-3.txt"]
+
+  def test_the_file_just_written_is_never_pruned(self, tmp_path):
+    import os
+
+    tmp_path = tmp_path / "answers"
+    tmp_path.mkdir()
+
+    names = ["a.txt", "b.txt", "c.txt"]
+    for name in names:
+      (tmp_path / name).write_text("x")
+      os.utime(tmp_path / name, (1000, 1000))
+    prune_kept_answers(tmp_path, keep=1, spare=tmp_path / "a.txt")
+    assert [p.name for p in tmp_path.iterdir()] == ["a.txt"]
+
+  def test_an_existing_directory_is_made_private(self, monkeypatch):
+    from scholar.cache import get_cache_dir
+
+    folder = get_cache_dir() / "withheld-answers"
+    folder.mkdir(parents=True, mode=0o755, exist_ok=True)
+    folder.chmod(0o755)
+    model, result = self._run(monkeypatch, {"Beta Stacks": [self.MAYBE]})
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+  def test_an_unreadable_retry_is_marked(self, monkeypatch):
+    model, result = self._run(
+      monkeypatch, {"Beta Stacks": [self.MAYBE, "No JSON here."]})
+    text = result.answers_file.read_text(encoding="utf-8")
+    assert "No JSON here." in text
+    assert "(unusable: retry unreadable: No JSON found" in text
+
+  def test_an_unparseable_first_answer_is_kept(self, monkeypatch):
+    import pytest
+
+    with pytest.raises(ValueError, match="No JSON found") as raised:
+      self._run(monkeypatch, {"Beta Stacks": ["Sorry, I cannot."]})
+    message = str(raised.value)
+    assert "raw answer kept in " in message
+    from pathlib import Path
+    path = Path(message.split("raw answer kept in ")[1].rstrip(")"))
+    text = path.read_text(encoding="utf-8")
+    assert "Sorry, I cannot." in text
+    assert "the first answer could not be read: No JSON found" in text
+    assert "(none: the first answer could not be read)" in text
+    assert path.stat().st_mode & 0o777 == 0o600
 @
 
 \subsection{Gathering Full-text Support}
