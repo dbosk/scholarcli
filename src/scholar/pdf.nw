@@ -119,7 +119,6 @@ import requests
 
 from scholar import network
 from scholar.cache import get_cache_dir
-from scholar.ratelimit import get_limiter, limiter_for
 from scholar.unpaywall import resolve_pdf_url
 from scholar.utils import (
     atomic_write_text,
@@ -622,16 +621,73 @@ def resolve_doi_unpaywall(
 
 Semantic Scholar also provides PDF links for many papers. We query their
 API using the DOI.
-That is a request against the same API as the [[s2]] search provider, so
-it goes through the provider's rate limiter (\cref{ch:ratelimit}): it is
-paced with the searches and enrichment lookups, counted in
-[[scholar providers limits]], and refused---quietly, the limiter has
-said why---while a remembered cooldown lasts.
-We take the limiter from the registered provider rather than by name,
-so that it carries the provider's declared rate even when no search has
-run in this process yet.
-For the same reason the URL comes from the provider module's
-[[s2_paper_url]], which percent-encodes the DOI
+That is a request against the same API as the [[s2]] search provider,
+and the provider already knows how to send one: its [[_request]]
+(\cref{sec:semantic-scholar} in the providers module) decides whether
+the key goes with it, paces and counts it on the shared limiter at the
+rate of the request it sends, retries a 429 or a 5xx, drops a rejected
+key and pauses Semantic Scholar when the retries run out.
+So the PDF lookup sends its request through the registered provider's
+[[_request]] rather than making one of its own.
+
+This module used to make its own: it took the provider's limiter,
+called [[acquire]] with no rate, and sent the request without
+[[S2_API_KEY]] (\url{https://github.com/dbosk/scholar/issues/454}).
+Since the provider names the rate of each request it sends
+(\cref{sec:s2-throttled-key}), a bare [[acquire]] paces at whichever
+rate was declared last: with a key set, the keyed rate of 0.9 requests
+per second, for a request without the key, more than twice the
+anonymous rate of one request every three seconds.
+There were two ways out.
+One was to keep the request anonymous and pass the provider's
+anonymous rate, [[LIMITS]], to [[acquire]].
+That spends the anonymous allowance, which Semantic Scholar shares
+among all clients without a key and throttles under load, while the
+user has a key whose rate is \enquote{cumulative across all endpoints},
+in the words of the email that approves it (\cref{sec:semantic-scholar}):
+the PDF lookup is entitled to it like the searches and the enrichment
+lookups.
+The other, the one taken, is to send the key by the provider's own
+rule.
+A lookup carries the key unless it is missing, was rejected (403) or is
+throttled for paper lookups, and the request then goes at the rate of
+what it sends: keyed with the key, three seconds apart without it.
+Copying that rule here would make two places that decide it, and the
+copy would also have to repeat the anonymous retry of a throttled key
+and the 403 fallback, so we reuse the request path itself.
+
+We do not call the provider's public [[get_paper_by_doi]], although its
+fields include [[openAccessPdf]] and its [[Paper]] keeps the URL as
+[[pdf_url]].
+It records the outcome of each lookup on the provider, in
+[[last_lookup_error]], which the enrichment reads after its own call;
+the terminal interface enriches in a thread of its own, so a PDF lookup
+in between could reset what the enrichment is about to read.
+[[_request]] keeps no state about the call but the key's, which is
+meant to be shared, and [[last_retries]], which only a search reads.
+It also asks for the one field we need, so the answer stays small.
+
+The request changes in two smaller ways as well.
+It waits up to 30~seconds for an answer, the provider's timeout, where
+this module used to wait 10.
+And a 429 or a 5xx is retried, with the provider's back-off, rather
+than taken as a failure at once: the PDF lookup now waits for
+Semantic Scholar as every other lookup does, and a server that keeps
+refusing pauses Semantic Scholar for them all.
+The limiter's refusal while a cooldown lasts is a [[RateLimited]], and
+a connection that keeps failing is re-raised after its retries; both
+end in the [[except]] below, as any failure of this step does, and the
+next source is tried.
+
+We take the provider from the registry rather than building one, so
+that the lookup shares the key's state with the searches and lookups
+of the same run: a key the server rejected for one of them is not sent
+again here.
+Importing the providers module registers it, so the registry lacks it
+only if someone removed it; then there is no Semantic Scholar to ask,
+and the step yields nothing.
+The URL comes from the provider module's [[s2_paper_url]], which
+percent-encodes the DOI
 (\cref{sec:s2-paper-path} in the providers module).
 This module used to fill in a template of its own,
 [[.../paper/DOI:{doi}]], so a DOI holding a [[#]] asked about whatever
@@ -644,77 +700,166 @@ def resolve_doi_s2(
 ) -> str | None:
     """
     Resolve a DOI to a PDF URL using Semantic Scholar.
-    
+
+    The request goes through the registered `s2` provider, so it carries
+    `S2_API_KEY` when the provider would send it and is paced at the
+    rate of what it sends.
+
     Args:
         doi: The DOI to resolve.
         progress_callback: Optional callback for status messages.
-    
+
     Returns:
         PDF URL if found, None otherwise.
     """
     logger.debug("Resolving DOI via Semantic Scholar: %s", doi)
     if progress_callback:
         progress_callback(f"Checking Semantic Scholar for {doi}...")
-    
-    try:
-        from scholar.providers import s2_paper_url
 
-        limiter = _s2_limiter()
-        limiter.acquire()
-        url = s2_paper_url(f"DOI:{doi}")
-        response = network.get(
-            url,
-            params={"fields": "openAccessPdf"},
-            timeout=10,
+    try:
+        from scholar.providers import get_provider, s2_paper_url
+
+        provider = get_provider("s2")
+        if provider is None:
+            logger.debug("No Semantic Scholar provider is registered")
+            return None
+        response = provider._request(
+            s2_paper_url(f"DOI:{doi}"), {"fields": "openAccessPdf"}
         )
-        limiter.record_response(response)
 
         if response.status_code != 200:
-            logger.debug("Semantic Scholar returned status %d for DOI %s", 
+            logger.debug("Semantic Scholar returned status %d for DOI %s",
                         response.status_code, doi)
             return None
-        
+
         data = response.json()
         oa_pdf = data.get("openAccessPdf")
         if oa_pdf and oa_pdf.get("url"):
             logger.debug("Found PDF URL via Semantic Scholar")
             return oa_pdf["url"]
-        
+
         logger.debug("No PDF URL found in Semantic Scholar response for DOI %s", doi)
         return None
-        
+
     except Exception as e:
         logger.debug("Semantic Scholar request failed for DOI %s: %s", doi, e)
         return None
-
-
-def _s2_limiter():
-    """Return the Semantic Scholar provider's shared rate limiter."""
-    from scholar.providers import get_provider
-
-    provider = get_provider("s2")
-    if provider is None:
-        return get_limiter("s2")
-    return limiter_for(provider)
 @
 
 Let's verify that the lookup is counted on the provider's limiter and
 that a cooldown stops it before any request is sent.
+The [[request_targets]] fixture (\cref{sec:request-targets} in the
+cache module) stands in for Semantic Scholar and answers with a 404.
+The second DOI differs from the first only so that the test does not
+depend on whether a miss is remembered.
 
 <<test functions>>=
-def test_resolve_doi_s2_passes_the_s2_limiter():
-    """The PDF lookup is an s2 request like any other."""
-    from scholar.ratelimit import get_limiter
+def test_resolve_doi_s2_passes_the_s2_limiter(request_targets):
+  """The PDF lookup is an s2 request like any other."""
+  from scholar.ratelimit import get_limiter
 
-    response = Mock(status_code=404, headers={})
-    with patch("scholar.pdf.requests.get", return_value=response):
-        assert resolve_doi_s2("10.1234/test") is None
-    assert get_limiter("s2").status().day_count == 1
+  request_targets.serve("api.semanticscholar.org")
+  assert resolve_doi_s2("10.1234/test") is None
+  assert len(request_targets.targets) == 1
+  assert get_limiter("s2").status().day_count == 1
 
-    get_limiter("s2").record_limit_hit(reason="rate limited (HTTP 429)")
-    with patch("scholar.pdf.requests.get") as get:
-        assert resolve_doi_s2("10.1234/test") is None
-    get.assert_not_called()
+  get_limiter("s2").record_limit_hit(reason="rate limited (HTTP 429)")
+  assert resolve_doi_s2("10.1234/other") is None
+  assert len(request_targets.targets) == 1
+@
+
+The point of the change is the key and the pace, so the next tests
+check both where they show: on the request as it leaves.
+They register a provider with a key, as [[S2_API_KEY]] would at import,
+and record the [[x-api-key]] header of each request and the limiter's
+clock at the moment it is sent.
+The clock is simulated, as in the throttled-key tests of the providers
+module, so that the gap between two requests is exactly the wait the
+limiter chose and the test takes no time.
+The answer is a recorded one: Semantic Scholar's reply to
+[[DOI:10.1371/journal.pone.0000308]] with [[fields=openAccessPdf]],
+fetched anonymously on 5~December 2026.
+With the key in force, two lookups go with the key, at the keyed rate.
+With the key throttled for paper lookups---by the provider's own
+method, which [[_send]] calls when a keyed lookup drew a 429 and the
+same request was answered without the key---they go without it and
+three seconds apart, although the rate the provider declared last, at
+construction, is the keyed one: that gap is the one the old code got
+wrong.
+
+<<test functions>>=
+S2_OPEN_ACCESS_PDF_RECORDING = (
+  '{"paperId": "e93d035dc12252576b9e23a1e72b5f7cf465a5ed", '
+  '"openAccessPdf": {"url": '
+  '"https://www.nature.com/articles/npre.2007.361.1.pdf", '
+  '"status": "GOLD", "license": "CCBY"}}'
+)
+
+
+class TestS2PdfLookupSendsTheKey:
+  """The PDF lookup carries the key by the provider's rule (#454)."""
+
+  DOIS = ("10.1371/journal.pone.0000308", "10.1371/journal.pone.0000309")
+  PDF_URL = "https://www.nature.com/articles/npre.2007.361.1.pdf"
+
+  @pytest.fixture
+  def sent(self, request_targets, monkeypatch):
+    """Serve S2 and keep `(x-api-key, clock)` of each request sent."""
+    import requests.adapters
+
+    from scholar import ratelimit
+
+    now = [ratelimit._now()]
+    monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+    monkeypatch.setattr(
+      ratelimit, "_sleep",
+      lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    request_targets.serve("api.semanticscholar.org")
+    for doi in self.DOIS:
+      request_targets.answer(
+        f"/graph/v1/paper/DOI:{doi}", S2_OPEN_ACCESS_PDF_RECORDING
+      )
+    requests_sent = []
+    served_send = requests.adapters.HTTPAdapter.send
+
+    def send(adapter, request, **kwargs):
+      requests_sent.append((request.headers.get("x-api-key"), now[0]))
+      return served_send(adapter, request, **kwargs)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return requests_sent
+
+  @pytest.fixture
+  def provider(self, monkeypatch):
+    """A registered s2 provider with a key, as S2_API_KEY gives."""
+    from scholar.providers import PROVIDERS, SemanticScholarProvider
+
+    keyed = SemanticScholarProvider(api_key="test-key")
+    monkeypatch.setitem(PROVIDERS, "s2", keyed)
+    return keyed
+
+  def look_up_both(self):
+    assert [resolve_doi_s2(doi) for doi in self.DOIS] == [self.PDF_URL] * 2
+
+  def test_with_the_key_at_the_keyed_rate(self, sent, provider):
+    self.look_up_both()
+    [(first_key, first), (second_key, second)] = sent
+    assert (first_key, second_key) == ("test-key", "test-key")
+    assert second - first == pytest.approx(
+      1 / provider.KEYED_LIMITS.per_second, abs=1e-6
+    )
+
+  def test_throttled_without_the_key_three_seconds_apart(
+      self, sent, provider):
+    from scholar.providers import S2_LOOKUP
+
+    provider._mark_key_throttled(S2_LOOKUP)
+    assert provider._limiter.limits == provider.KEYED_LIMITS
+    self.look_up_both()
+    [(first_key, first), (second_key, second)] = sent
+    assert (first_key, second_key) == (None, None)
+    assert second - first == pytest.approx(3.0, abs=1e-6)
 @
 
 \subsection{DOI Redirect Resolution}
@@ -971,6 +1116,12 @@ def resolve_doi_to_pdf(
 
 \subsection{Testing DOI resolution}
 
+The Semantic Scholar step sends its request through the provider's
+session, which a patch of [[requests.get]] does not reach, so the tests
+that get as far as that step serve it, and the publisher's resolver,
+from the [[request_targets]] stand-in, with the recorded answer of the
+previous section where a PDF must be found.
+
 <<test functions>>=
 class TestDOIResolution:
     """Tests for DOI resolution functions."""
@@ -1017,50 +1168,42 @@ class TestDOIResolution:
         mock_resolve.assert_called_once_with("10.1234/test")
         assert url == "https://example.com/paper.pdf"
 
-    def test_resolve_doi_s2(self, monkeypatch):
+    def test_resolve_doi_s2(self, request_targets):
         """Semantic Scholar resolution finds PDF URL."""
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "openAccessPdf": {"url": "https://arxiv.org/pdf/2301.00001.pdf"}
-        }
-        
-        with patch("scholar.pdf.requests.get", return_value=mock_response):
-            url = resolve_doi_s2("10.1234/test")
-        
-        assert url == "https://arxiv.org/pdf/2301.00001.pdf"
-
-    def test_resolve_doi_to_pdf_tries_sources(self):
-        """Combined resolution falls through from Unpaywall to S2."""
-        mock_response_success = Mock()
-        mock_response_success.status_code = 200
-        mock_response_success.json.return_value = {
-            "openAccessPdf": {"url": "https://example.com/paper.pdf"}
-        }
-
-        with patch("scholar.pdf.resolve_pdf_url", return_value=None), patch(
-            "scholar.pdf.requests.get", return_value=mock_response_success
-        ):
-            url = resolve_doi_to_pdf("10.1234/test")
-
-        assert url == "https://example.com/paper.pdf"
-
-    def test_resolve_doi_to_pdf_no_pdf_raises(self):
-        """Raises error when no PDF found."""
-        import requests as real_requests
-
-        mock_response = Mock()
-        mock_response.status_code = 404
-        mock_response.raise_for_status.side_effect = (
-            real_requests.exceptions.HTTPError(response=mock_response)
+        doi = "10.1371/journal.pone.0000308"
+        request_targets.serve("api.semanticscholar.org")
+        request_targets.answer(
+            f"/graph/v1/paper/DOI:{doi}", S2_OPEN_ACCESS_PDF_RECORDING
         )
 
-        with patch("scholar.pdf.resolve_pdf_url", return_value=None), patch(
-            "scholar.pdf.requests.get", return_value=mock_response
-        ):
+        url = resolve_doi_s2(doi)
+
+        assert url == "https://www.nature.com/articles/npre.2007.361.1.pdf"
+
+    def test_resolve_doi_to_pdf_tries_sources(self, request_targets):
+        """Combined resolution falls through from Unpaywall to S2."""
+        doi = "10.1371/journal.pone.0000308"
+        request_targets.serve("api.semanticscholar.org")
+        request_targets.answer(
+            f"/graph/v1/paper/DOI:{doi}", S2_OPEN_ACCESS_PDF_RECORDING
+        )
+
+        with patch("scholar.pdf.resolve_pdf_url", return_value=None):
+            url = resolve_doi_to_pdf(doi)
+
+        assert url == "https://www.nature.com/articles/npre.2007.361.1.pdf"
+
+    def test_resolve_doi_to_pdf_no_pdf_raises(self, request_targets):
+        """Raises error when no PDF found."""
+        request_targets.serve("api.semanticscholar.org", "doi.org")
+
+        with patch("scholar.pdf.resolve_pdf_url", return_value=None):
             with pytest.raises(PDFDownloadError) as exc_info:
                 resolve_doi_to_pdf("10.1234/no-pdf")
 
+        assert request_targets.paths() == [
+            "/graph/v1/paper/DOI:10.1234/no-pdf", "/10.1234/no-pdf",
+        ]
         assert "Could not find open access PDF" in str(exc_info.value)
 @
 
