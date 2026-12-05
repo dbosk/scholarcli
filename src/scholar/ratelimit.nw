@@ -807,24 +807,41 @@ of the lock, sleeps, and reads the record again.
 \Cref{sec:ratelimit-taking-turns} explains why the lock is not held
 across the sleep and why the record must be read again after it.
 
+[[acquire]] returns the stamp of the request before this one, the one
+it paced against, or [[None]] when it knows of none.
+Every caller but one ignores it.
+Semantic Scholar's provider asks it whether a 429 can be explained by
+our own pace (\cref{sec:s2-throttled-key}): it needs to know how long
+before this request we last sent one, from any thread or process.
+Only [[acquire]] can say that reliably, since it reads the record
+under the lock in the same step as it stamps the new request; a caller
+that read the record itself before calling would miss a request
+another thread stamped in between.
+
 <<rate limiter methods>>=
-def acquire(self, cost: int = 1) -> None:
+def acquire(
+    self, cost: int = 1, limits: Limits | None = None
+) -> float | None:
     """Gate one imminent HTTP request.
 
     Sleeps as needed to respect the declared request rate; raises
     `RateLimited` if the request must not be made at all.  Counts the
     request against the daily budget and persists the count
-    immediately.
+    immediately.  Given `limits`, declares them first, under the lock,
+    so that this request is paced at them.  Returns the stamp of the previous
+    request (from any thread or process), or None if there is none.
     """
     waited_for = None
     while True:
         with self._exclusive():
+            if limits is not None:
+                self.limits = limits
             state = load_state(self.name)
             <<refuse while unavailable>>
             last, wait = self._pacing_wait(state)
             if wait <= 0 or last == waited_for:
                 <<count and stamp the request>>
-                return
+                return last or None
         _sleep(wait)
         waited_for = last
 @
@@ -959,6 +976,13 @@ class TestAcquire:
         clock["now"] += 24 * 3600
         limiter.acquire()
         assert load_state("ieee")["day_count"] == 1
+
+    def test_returns_the_previous_stamp(self, clock):
+        """The stamp paced against, from this or another limiter."""
+        assert RateLimiter("ieee").acquire() is None
+        first = load_state("ieee")["last_request"]
+        clock["now"] += 5.0
+        assert RateLimiter("ieee").acquire() == first
 @
 
 \subsection{Taking turns}
@@ -1453,16 +1477,31 @@ A class attribute fits a provider with one allowance.
 Semantic Scholar has two: one request per second with a key, one every
 three seconds without---and a key the server rejects mid-session turns
 the first into the second (\cref{sec:semantic-scholar}).
-Such a provider assigns [[limiter.limits]] itself, immediately before
-each [[acquire()]].
-No method is needed for that: [[acquire]], [[check_available]] and
-[[status]] all read the attribute afresh on every call, so the new value
-governs the very next request, and [[Limits]] being frozen means a
-declaration can only be replaced whole, never half-edited.
+Such a provider declares the limits of each request as it asks for it:
+[[acquire(limits=...)]] assigns [[limiter.limits]] and then paces.
+[[acquire]], [[check_available]] and [[status]] all read the attribute
+afresh on every call, so the new value governs the very next request,
+and [[Limits]] being frozen means a declaration can only be replaced
+whole, never half-edited.
 The assignment goes to the shared limiter, which is why it must be
 repeated per request rather than done once: [[get_limiter]] honours
 [[limits]] only on creation, and another provider object in the same
 quota group may have declared something else since.
+
+The assignment happens inside [[acquire]], under the limiter's lock,
+and again on each turn of its loop, because Semantic Scholar's two
+rates can be in force at once.
+Once its key is throttled for paper lookups, lookups go at the
+anonymous rate while searches still go at the keyed one
+(\cref{sec:s2-throttled-key}), and in one process they may run in two
+threads.
+Assigned before the call, outside the lock, a lookup's declaration
+could be replaced by a search's between the assignment and the pacing,
+or while the lookup slept in [[acquire]] and before it read the record
+again; the lookup would then go one keyed interval after the request
+before it instead of three seconds.
+Inside the lock the declaration and the decision it governs are one
+step.
 
 <<test functions>>=
 class TestRedeclaredLimits:
@@ -1474,6 +1513,13 @@ class TestRedeclaredLimits:
         limiter.limits = Limits(per_second=1 / 3)
         limiter.acquire()
         assert clock["sleeps"] == [pytest.approx(3.0)]
+
+    def test_limits_given_to_acquire_govern_it(self, clock):
+        limiter = get_limiter("s2", Limits(per_second=1.0))
+        limiter.acquire()
+        limiter.acquire(limits=Limits(per_second=1 / 3))
+        assert clock["sleeps"] == [pytest.approx(3.0)]
+        assert limiter.limits == Limits(per_second=1 / 3)
 
     def test_get_limiter_keeps_the_first_declaration(self, clock):
         first = get_limiter("s2", Limits(per_second=1.0))

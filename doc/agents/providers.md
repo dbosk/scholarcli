@@ -30,12 +30,58 @@ only). A refused search has `last_via` None and `_routed` reset, so
 `applied_filters` reports no `--in` for it.
 A page refused with 429 after the retries (`_page_refused`) logs the
 sign-up hint ("Get a free API key ... set S2_API_KEY") only without a
-key; with a key that was sent (`self.api_key` and not
-`self._key_rejected`, as `_build_headers`) it logs "s2: Rate limited
+key; with a key that was sent (`_sends_key(S2_SEARCH)`, the test
+`_send` uses) it logs "s2: Rate limited
 (429) although S2_API_KEY is set: the key's quota was exceeded."; after
 a 403 marked the key rejected (requests go without it) it logs "s2:
 Rate limited (429) without a key: S2_API_KEY was rejected (403)
-earlier in this run; check or replace it." (#396, `TestS2KeyHint`).
+earlier in this run; check or replace it."; while searches go without
+a throttled key, "... a search got HTTP 429 with S2_API_KEY and was
+answered without it, so searches go without the key for a while."
+(#396, #441, `TestS2KeyHint`).
+
+**A key throttled for one kind of request (#441,** providers.nw
+`sec:s2-throttled-key`): S2 answered a valid key 429 on DOI lookups and
+citations (anonymous-pool body, `x-amzn-ErrorType:
+TooManyRequestsException`, no `Retry-After`) while search with the key
+and the same citations without it got 200 (2026-12-04, recorded in the
+tests as `S2_THROTTLED_429`). `_send` retries a keyed 429 once without
+the key when it names no `Retry-After`, follows a quiet spell (no
+request from any thread/process in `QUIET_INTERVALS` = 2 keyed
+intervals, 2.2 s; `RateLimiter.acquire()` returns the previous stamp)
+and answers the first or the last attempt (the last is quiet after
+the 8 s back-off only if no other thread/process sent meanwhile);
+once per call, not counted in `MAX_RETRIES` but in `last_retries`. If
+the anonymous answer is taken (`s2_answered`: not 429/401/403/5xx),
+`_mark_key_throttled(kind)` logs one WARNING per kind and process
+("s2: paper lookups: HTTP 429 with S2_API_KEY, answered without it;
+sending paper lookups without the key, at the anonymous rate, and
+trying the key again in 10 minutes": what was seen, no cause) and that
+kind goes without the key at `LIMITS` for `KEY_THROTTLE_EXPIRY`
+(600 s; `_key_throttled` maps kind -> `ratelimit._now()` of the mark,
+per provider object, not persisted). After it the next request of that
+kind carries the key under the same rule: answered, keyed again;
+suspicious 429 and anonymous answer, the mark is renewed (INFO line, no
+second warning). Ten minutes: trying the key costs one request in 200
+(anonymous rate; the 429 follows a quiet spell), at worst 3 keyed
+retries and 14 s in 600 (or the pause, with other threads sending, as
+for the first refusal). Else back-off/retries/pause as before (one
+request more). Kinds (`s2_request_kind`): `S2_SEARCH`
+(relevance, bulk, snippet search URLs) and `S2_LOOKUP` (everything
+naming a paper, the batch included). `_sends_key(kind)` drives the
+headers, the rate (`_current_limits(kind)`, `_acquire(keyed)`) and
+the hint. The 403 fallback in `_request` tests instead what `_send`
+returns with the response, whether that response answered a request
+with the key: a 403 to a request sent without it (a throttled kind, or
+the anonymous retry of a keyed 429) never marks the key rejected
+(`_sends_key` would still say yes after a 429 and an anonymous 403). Tests: `TestS2ThrottledKey` (loopback, a
+simulated clock `s2_clock` for the quiet spell);
+`test_spent_retries_pause_every_path` now expects `MAX_RETRIES + 2`
+arrivals (its first 429 hits a fresh provider). Lookups without the key
+and keyed searches may run in two threads: `_acquire` passes the rate
+to `RateLimiter.acquire(limits=...)`, which declares it under the lock
+(see network-cache-ratelimits.md), checked on real stamps by
+`test_anonymous_lookups_keep_their_pace_beside_keyed_searches`.
 `scholar.applied_filters(provider, query, filters, limit)` passes the
 limit to a provider method that names a `limit` parameter (S2's does,
 and recomputes the endpoint from query and limit), so a search skipped
@@ -449,6 +495,14 @@ Atom probe does not. Since Sep 2026
 dblp.org and both mirrors (uni-trier, dagstuhl) serve an Anubis anti-bot
 HTML page with HTTP 200 to API clients; no header or mirror helps (#94),
 so `providers check` fails for dblp and DBLP searches record `failed`.
+S2's probe (#441): with a key and a search answer of ok it also looks up
+`S2_CHECK_DOI` (10.18653/v1/N18-3011, S2's own paper, `fields=title`)
+with the key (`_check_lookup`); a 429 there is `rate limited` "search
+answers with S2_API_KEY, but a paper lookup with it got HTTP 429: the
+key may be throttled for lookups ..." (not a failure, exit 0) and is
+NOT passed to `record_response` (it would pause all of S2, persistently,
+for a minute); other refusals read "paper lookup: <classifier message>".
+Without a key, one request as before (`TestS2CheckProbesALookup`).
 
 ## DBLP Query Sanitization
 
