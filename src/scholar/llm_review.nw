@@ -119,7 +119,7 @@ the user wants to use OpenAI, Anthropic, local models, or other providers.
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 import hashlib
 import json
@@ -6214,6 +6214,7 @@ def truncate_reason(reasoning: str) -> str | None:
 def apply_llm_decisions(
     session: ReviewSession,
     batch_result: LLMBatchResult,
+    leave: Collection[str] = (),
 ) -> list[ReviewDecision]:
     """
     Apply LLM decisions to session, marking as LLM_UNREVIEWED.
@@ -6224,6 +6225,8 @@ def apply_llm_decisions(
     Args:
         session: The review session to update
         batch_result: Results from LLM classification
+        leave: Paper ids whose answers are passed by: another process
+            decided them during the run (`save_llm_decisions`)
 
     Returns:
         List of ReviewDecision objects that were updated, in session
@@ -6235,6 +6238,12 @@ def apply_llm_decisions(
     logger.info(f"Applying LLM decisions for {len(batch_result.decisions)} papers")
 
     for llm_decision in batch_result.decisions:
+        if llm_decision.paper_id in leave:
+            logger.info(
+                f"Paper {llm_decision.paper_id} was decided by another "
+                "process during the run, left as it is"
+            )
+            continue
         if llm_decision.paper_id not in copies:
             logger.warning(
                 f"Paper {llm_decision.paper_id} not in session, skipping"
@@ -6518,6 +6527,369 @@ def test_the_copies_of_a_tier_share_the_lookup(self, monkeypatch):
   assert second.paper.abstract == "Filled by s2."
   assert second.abstract_lookup == first.abstract_lookup
   assert second.abstract_lookup is not None
+@
+
+\subsection{Answers that come after a hand verdict}
+\label{sec:classify-decided-meanwhile}
+
+The model takes seconds or minutes to answer, and the session file is
+not locked meanwhile: its lock is held for one save at a time
+(\cref{sec:session-lock} in the review module).  A person may decide
+one of the batch's papers in that time, in the TUI or with
+[[sessions decide]].  The command then used to apply the answers and
+save, and the save's merge keeps the saving process's change of a
+decision that both processes changed, logging the other's: the rule
+that keeps a long run's work.  Here that rule replaced the human's
+verdict with the model's, on every copy of the paper since the copies
+are decided together (\cref{sec:classify-copies};
+\url{https://github.com/dbosk/scholarcli/issues/483}).
+[[apply_llm_decisions]] judged a copy pending by the session in memory,
+which had last met the file at the save before the model, and that
+save is made only when something was looked up.
+
+So [[save_llm_decisions]] applies the answers under the file's lock,
+against the file as it is then.  It takes the lock, reads the file,
+passes by the answers for the papers decided there meanwhile, applies
+the rest and saves, and only then lets the lock go.  No process can
+save in between, since every session save takes this lock, and the
+lock is re-entrant within a process: [[save_session]] takes the same
+[[FileLock]] object again ([[file_lock]] keeps one per path), as it
+does when [[reconcile_session]] saves under the lock it holds.
+[[save_session]] is looked up in the review module when the function
+runs, as the command looked it up before, so that a test of the
+command that replaces it there replaces it here too.
+
+The other way, to change the merge so that a human decision made on
+disk during the run wins over a model decision of the run, was not
+taken.  The merge cannot tell when the file's decision was made
+without a new record of when the run began, the count of papers left
+would have to come out of the save, and the decisions the command
+reports as classified would hold verdicts the file does not.  Read
+under the lock, the file is what the save will merge with, so nothing
+in [[save_session]] changes, nor the merge of any other command.
+
+A paper is decided meanwhile when a decision of it that is pending
+here has a decided copy in the file.  The file's copies are paired
+with ours by [[pair_with_file]], the pairing of the merge, so the copy
+found decided is the one the save then merges with ours; ours is left
+as loaded, and the merge takes the file's value of a decision this
+process did not change.  Every copy of such a paper is left, also one
+still pending in the file: [[sessions decide]] decides all copies of an
+id, but the TUI may decide one, and giving the others the model's
+verdict would leave the copies of one work decided apart, which
+[[sessions decide]] refuses to do without [[--all-copies]]
+(\url{https://github.com/dbosk/scholarcli/issues/228}).  A copy decided
+before the run is another matter: it was known when the batch was
+chosen, and the pending copies of its paper get the answer as before.
+
+When the lock cannot be taken, the answers are applied without the
+check and the save is refused as [[save_session]] refuses one
+([[refused_save]]): the session is kept beside the file, so that the
+answers, which were paid for, are not lost.  [[sessions recover]]
+saves the kept file with the ordinary merge.  The cost is one more
+read of the file per run, under the lock (the save reads it again).
+
+The second screen ([[--second-screen]]) keeps its plain save.  It
+changes no decision but adds screenings, and the merge takes the
+file's value of a decision this process did not change and unites the
+screenings of both, so a hand verdict and another screener's verdict
+saved during its model call both stay (tested below).
+
+<<llm review decision application>>=
+def decided_meanwhile(session: ReviewSession) -> set[str]:
+    """The ids of the papers decided in the session's file but pending here.
+
+    A paper counts when one of its decisions is pending in `session`
+    and the file's copy paired with it (as the save's merge pairs
+    them) is decided: another process decided it since `session` last
+    met the file. Hold the file's lock (`session_lock`) around this
+    and the save that follows. A missing or unreadable file decides
+    nothing.
+    """
+    path = session_file_path(session)
+    if not path.exists():
+        return set()
+    try:
+        on_disk = read_session_file(
+            path, use_registry=False, record_baseline=False
+        )
+    except SessionFileError:
+        return set()
+    paired, _ = pair_with_file(session, on_disk)
+    return {
+        get_paper_id(decision.paper)
+        for decision in session.decisions
+        if decision.status == DecisionStatus.PENDING
+        and id(decision) in paired
+        and paired[id(decision)].status != DecisionStatus.PENDING
+    }
+
+
+def save_llm_decisions(
+    session: ReviewSession,
+    batch_result: LLMBatchResult,
+) -> tuple[list[ReviewDecision], set[str]]:
+    """Apply the answers and save, leaving papers decided meanwhile.
+
+    Under the session file's lock: the papers another process decided
+    since `session` last met the file (`decided_meanwhile`) are
+    passed by, the other answers applied (`apply_llm_decisions`) and
+    the session saved (`save_session`).
+
+    Returns:
+        The decisions updated, and the ids of the answered papers that
+        were left because they had been decided meanwhile.
+
+    Raises:
+        SessionNotSaved: The lock could not be taken; the answers were
+            applied without the check and the session kept beside the
+            file (`refused_save`).
+    """
+    from scholar.review import save_session
+
+    path = session_file_path(session)
+    with ExitStack() as held:
+        try:
+            held.enter_context(session_lock(path))
+        except (LockNotTaken, KeyboardInterrupt) as error:
+            apply_llm_decisions(session, batch_result)
+            raise refused_save(session, path, error) from error
+        answered = {answer.paper_id for answer in batch_result.decisions}
+        left = decided_meanwhile(session) & answered
+        updated = apply_llm_decisions(session, batch_result, leave=left)
+        save_session(session)
+    return updated, left
+<<llm review imports>>=
+from contextlib import ExitStack
+
+from scholar.review import (
+    SessionFileError, pair_with_file, read_session_file, refused_save,
+    session_file_path, session_lock,
+)
+from scholar.utils import LockNotTaken
+@
+
+Let's verify it with a real session file and a stand-in model whose
+answer first lets another process decide by hand: a second session
+object read from the same file, as another process holds one, that
+decides and saves through [[save_session]].  The session holds a paper
+found once, a paper found twice (two copies under one DOI) and a paper
+nobody touches.  The hand verdict on the first paper stands in the
+file, the paper is named as left, and the other two papers are
+classified as before.
+
+<<test functions>>=
+class TestAnswersAfterAHandVerdict:
+  """A verdict saved by another process during the model call stands
+  (#483)."""
+
+  <<hand verdict meanwhile test methods>>
+<<hand verdict meanwhile test methods>>=
+PREFIX = "10.5555/meanwhile-"
+
+@classmethod
+def _loaded_session(cls, tmp_path, monkeypatch):
+  from scholar.review import load_session, save_session
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def copy(provider, title, key):
+    return ReviewDecision(
+      paper=Paper(title=title, authors=["Ada Lovelace"],
+                  doi=cls.PREFIX + key, abstract="Read me."),
+      provider=provider)
+
+  save_session(ReviewSession(
+    query="q", providers=["openalex", "s2"], name="meanwhile",
+    timestamp=datetime(2026, 12, 5), research_context="Does it hold?",
+    decisions=[copy("openalex", "Found once", "once"),
+               copy("openalex", "Found twice", "twice"),
+               copy("s2", "Found twice", "twice"),
+               copy("openalex", "Left to the model", "model")]))
+  return load_session("meanwhile")
+
+@classmethod
+def _decide_by_hand(cls, path, key, copies=None):
+  """Decide the copies of `key` in the file at `path`, as another
+  process does."""
+  from scholar.review import (
+    read_session_file, record_human_decision, save_session,
+  )
+
+  other = read_session_file(path, use_registry=False)
+  chosen = [d for d in other.decisions if d.paper.doi == cls.PREFIX + key]
+  for decision in chosen[:copies]:
+    decision.status = DecisionStatus.KEPT
+    decision.tags = ["by-hand"]
+    decision.source = ReviewSource.HUMAN
+    record_human_decision(decision, "decide", by="a reviewer")
+  save_session(other)
+
+@staticmethod
+def _model_deciding_meanwhile(monkeypatch, meanwhile):
+  """A stand-in whose first answer comes after `meanwhile()` ran."""
+
+  class DecidingMeanwhile(TitleAnsweringModel):
+    def prompt(self, prompt):
+      if not self.prompts:
+        meanwhile()
+      return super().prompt(prompt)
+
+  model = DecidingMeanwhile({
+    title: [{"decision": "discarded", "tags": ["off"],
+             "confidence": 0.75, "reasoning": "Not about it."}]
+    for title in ("Found once", "Found twice", "Left to the model")
+  })
+  model.install(monkeypatch)
+  return model
+
+def _run(self, tmp_path, monkeypatch, meanwhile):
+  from scholar.review import session_file_path
+
+  session = self._loaded_session(tmp_path, monkeypatch)
+  path = session_file_path(session)
+  self._model_deciding_meanwhile(monkeypatch, lambda: meanwhile(path))
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False, allow_new_tags=True,
+  )
+  return session, path, save_llm_decisions(session, result)
+
+@classmethod
+def _stored(cls, path):
+  """(key, provider) -> (status, source, tags) in the file."""
+  from scholar.review import read_session_file
+
+  return {
+    (d.paper.doi.removeprefix(cls.PREFIX), d.provider):
+      (d.status.value, d.source.value if d.source else None, d.tags)
+    for d in read_session_file(path, use_registry=False).decisions
+  }
+
+def test_a_hand_verdict_on_one_copy_stands(self, tmp_path, monkeypatch):
+  _, path, (updated, left) = self._run(
+    tmp_path, monkeypatch, lambda path: self._decide_by_hand(path, "once"))
+  model = ("discarded", "llm", ["off"])
+  assert self._stored(path) == {
+    ("once", "openalex"): ("kept", "human", ["by-hand"]),
+    ("twice", "openalex"): model,
+    ("twice", "s2"): model,
+    ("model", "openalex"): model,
+  }
+  assert left == {"doi:" + self.PREFIX + "once"}
+  assert [d.paper.doi.removeprefix(self.PREFIX) for d in updated] \
+    == ["twice", "twice", "model"]
+@
+
+Both copies of the paper found twice, decided by hand as
+[[sessions decide]] decides an id, stay as the human left them.  When
+the other process decides one of the two copies, as the TUI may, the
+other copy is left pending rather than given the model's verdict, so
+the two copies of the work are not decided apart.  The test asks only
+that one copy holds the hand verdict and the other is pending: the
+save's merge pairs the copies of one id by their state first, so the
+verdict made on one copy may come to lie on the other.
+
+<<hand verdict meanwhile test methods>>=
+def test_a_hand_verdict_on_two_copies_stands(self, tmp_path, monkeypatch):
+  _, path, (updated, left) = self._run(
+    tmp_path, monkeypatch,
+    lambda path: self._decide_by_hand(path, "twice"))
+  stored = self._stored(path)
+  assert stored[("twice", "openalex")] == stored[("twice", "s2")] \
+    == ("kept", "human", ["by-hand"])
+  assert stored[("once", "openalex")] == stored[("model", "openalex")] \
+    == ("discarded", "llm", ["off"])
+  assert left == {"doi:" + self.PREFIX + "twice"}
+  assert len(updated) == 2
+
+def test_one_copy_decided_by_hand_leaves_the_paper(self, tmp_path,
+                                                    monkeypatch):
+  _, path, (_, left) = self._run(
+    tmp_path, monkeypatch,
+    lambda path: self._decide_by_hand(path, "twice", copies=1))
+  stored = self._stored(path)
+  assert sorted([stored[("twice", "openalex")],
+                 stored[("twice", "s2")]]) == [
+    ("kept", "human", ["by-hand"]), ("pending", "human", [])]
+  assert left == {"doi:" + self.PREFIX + "twice"}
+@
+
+A run that nobody disturbs classifies every paper and leaves none, and
+a session that has no file yet (as one built in code) is classified
+and saved: there is nothing in a file to be decided.
+
+<<hand verdict meanwhile test methods>>=
+def test_an_undisturbed_run_classifies_all(self, tmp_path, monkeypatch):
+  _, path, (updated, left) = self._run(
+    tmp_path, monkeypatch, lambda path: None)
+  assert {status for status, _, _ in self._stored(path).values()} \
+    == {"discarded"}
+  assert (len(updated), left) == (4, set())
+
+def test_a_session_without_a_file_is_saved(self, tmp_path, monkeypatch):
+  from scholar.review import session_file_path
+
+  session = self._loaded_session(tmp_path, monkeypatch)
+  path = session_file_path(session)
+  path.unlink()
+  self._model_deciding_meanwhile(monkeypatch, lambda: None)
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False, allow_new_tags=True,
+  )
+  updated, left = save_llm_decisions(session, result)
+  assert (len(updated), left) == (4, set())
+  assert len(self._stored(path)) == 4
+@
+
+The second screen keeps its plain save, and that is enough.  During
+its model call another process decides one of the screened papers by
+hand and records another screener's verdict on the other; after the
+save the hand verdict stands, and each paper holds the other
+screener's screening as well as the model's.
+
+<<hand verdict meanwhile test methods>>=
+def test_the_second_screen_keeps_what_came_meanwhile(self, tmp_path,
+                                                      monkeypatch):
+  from scholar.review import (
+    load_session, new_screening, read_session_file, record_human_decision,
+    record_screening, save_session, session_file_path,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  save_session(TestSecondScreen._session(TestSecondScreen()))
+  session = load_session("second")
+  path = session_file_path(session)
+
+  def meanwhile():
+    other = read_session_file(path, use_registry=False)
+    machine, confirmed = other.decisions[:2]
+    machine.status = DecisionStatus.KEPT
+    machine.tags = ["supports-claim"]
+    machine.source = ReviewSource.LLM_REVIEWED
+    record_human_decision(machine, "tui", by="a reviewer")
+    record_screening(confirmed, new_screening(
+      kind="human", status="discarded", tags=["off-topic-false-hit"],
+      recorded_at="2026-12-05T10:00:00+00:00", name="second reader"))
+    save_session(other)
+
+  model = self._model_deciding_meanwhile(monkeypatch, meanwhile)
+  model.answers = {
+    title: [{"decision": "kept", "tags": ["adjacent-subtopic"],
+             "confidence": 0.6, "reasoning": "Background only."}]
+    for title in ("Compiler Course Design", "Recursion as Loops")}
+  second_screen_with_llm(session, over="all", count=2,
+                         model_id="stub-model", enrich_missing=False)
+  save_session(session)
+  machine, confirmed = read_session_file(
+    path, use_registry=False).decisions[:2]
+  assert (machine.status, machine.source, machine.human_by) == (
+    DecisionStatus.KEPT, ReviewSource.LLM_REVIEWED, "a reviewer")
+  assert ("screen", "stub-model") in {
+    (s["origin"], s.get("name")) for s in machine.screenings}
+  assert {("screen", "stub-model"), ("screen", "second reader")} <= {
+    (s["origin"], s.get("name")) for s in confirmed.screenings}
 @
 
 \subsection{Marking Decisions as Reviewed}
