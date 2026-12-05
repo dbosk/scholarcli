@@ -157,7 +157,20 @@ them and `sessions reconcile` folds them (no `foldable_copy` guard:
 a year guard would split true adoption copies, as the adopted paper
 carries the preprint's year; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then moves a stale
-note; a sample naming the old id is repointed by that save). A paper a
+note; a sample naming the old id is repointed by that save).
+**A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
+into F, F renamed to G. `folded_copy_targets` gives each decision under
+a folded id its target via `fold_target_id` (the fold chain's end if
+held, as before; else `current_paper_id` from that end, kind
+"chained"). `apply_tombstones` judges a chained copy by the fold rule
+(unscreened only; decided-alike stays) plus the rename's own-baseline-key
+condition, because the append follows only `folded` and keeps a paper a
+search brings back under O as a new pending decision (would otherwise
+be dropped into G with no `plausibly_same_work` guard).
+`folded_then_renamed_pairs` joins `_renamed_pairs_apart`, so a kept
+chained copy is listed and reconcile folds it (tombstone O -> G); before,
+with G a preprint (no DOI pair) the pair was kept and listed nowhere.
+Tests `TestFoldThenRename` (in-process loads). A paper a
 later search brings back under an adoption's old hash id (the append
 does not follow `renamed`; homonym ids cannot come back, numbers are
 stripped on input) is kept by the save, pending, and folded by
