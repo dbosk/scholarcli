@@ -59,6 +59,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/agreement.nw` | Literate source for agreement and conflicts |
 | `src/scholar/query.py` | Query structure reader and lint (#379) |
 | `src/scholar/query.nw` | Literate source for the query reader and lint |
+| `src/scholar/textsearch.py` | Local text search of a session's records (#446) |
+| `src/scholar/textsearch.nw` | Literate source for the local text search |
 | `src/scholar/cli.py` | CLI commands and output formatters |
 | `src/scholar/cli.nw` | Literate programming source for CLI |
 | `src/scholar/tutorials/*.nw` | Literate sources of the interactive tutorials (tangle to `*.md`, weave to chapters) |
@@ -139,6 +141,7 @@ In `doc/agents/`.
 | `exports-latex.md` | `bibtex+prov` and `scholar prov`, `search -f csv`, `--spreadsheet-safe`, the LaTeX escapers, cite keys, `.bib` field values, the report, the audit table and `--cited-from` | Provenance Round-Trip; `search -f csv` rows (#300); Spreadsheet-safe CSV (`--spreadsheet-safe`, #285); LaTeX Output: Standalone, Fragment, Audit Table |
 | `llm-screening.md` | `llm_review.nw`: the prompt and its pinned version, vocabulary and categories, the retry and run tally, the audit fields, `llm sample`, second screens, unknown models | Classifier Vocabulary; LLM Screening Record and Review Samples (Samples, Second screen, First tier) |
 | `cli-and-documentation.md` | `cli.nw`'s lazy `snowball`/`tuxedo` loading, `scholar tutorial` and its lessons, the part "The methods behind the defaults" and `doc/bibliography.bib` | Snowball and Tuxedo Subcommands (lazy); Interactive Tutorials (`scholar tutorial`); The methods part of the documentation (#310, #311) |
+| `text-search.md` | `textsearch.nw` and `sessions grep`: the query (escapes, refusals), normalisation, tokens and word boundaries, when a full text may say "absent", verdicts, passages, `--json` | Local text search: `scholar sessions grep` (#446, part A) |
 
 ## Testing
 
