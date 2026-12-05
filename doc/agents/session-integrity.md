@@ -439,3 +439,10 @@ caveats), the undo is the guard.
 decisions and no context (`needs_check` in the JSON). The paper registry
 is process-global, so tests that load sessions should use unique DOIs or
 `isolated_registry()`.
+
+`sessions export -o` names a directory when it ends in a separator or
+names an existing directory (#338): the files go inside it as
+`DIR/<session name>.<ext>`. A missing directory is not created (the
+export fails before moving anything). The staged and the reported
+paths both derive from the one `output` base, so the "Exported:" lines
+name what was written.
