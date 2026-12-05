@@ -142,6 +142,30 @@ The keyed REST providers cache manually (search wrapper +
 `@cachedmethod`, so a rate-limited or errored empty result is never
 frozen into the persistent cache.
 
+**Doubtful zeros** (#453, providers.nw `sec:doubtful-zeros`). Every
+provider's `search()` asks `serve_from_cache(provider, key)` before
+answering from its cache (S2, OpenAlex and the source-pinned ones,
+DBLP, WoS, IEEE, arXiv, HAL, Scopus's two keys; not S2's snippet
+search nor `openalex-semantic`, which are ranked and never retried).
+It is False when the key is absent, inside `refreshing_cache()` (a
+ContextVar context manager: no search answers from the cache, fresh
+answers are cached as usual; `sessions retry --zeros` uses it), or
+for a doubtful cached zero. A provider with a declared daily quota
+(`has_daily_quota`: `LIMITS.daily`; only IEEE today) gets two rules:
+`cache_answer` does not store an empty answer when
+`limiter.quota_doubt()` gives a reason (sets `last_not_cached`, logs
+"<name>: zero not cached: <reason>"; the answer is still a zero, not a
+failure), and a cached empty answer whose fetch day (from the side
+entry's `fetched_at`) has a remembered refusal is not served
+(`doubtful_cached_zero`; warning "cached zero not used, asking
+again"). An entry without `fetched_at` is served as before. Keying on
+the refusals alone would have reached S2 (many 429s a day). A doubted
+zero is not removed from the file (saves are unions); it stays doubted
+while the refusal of its day is remembered. `start_answer` resets
+`last_not_cached`; `search_provider` copies it to
+`SearchResult.not_cached` (`provider_not_cached`, str or None), the
+session keeps it on `SearchRecord.not_cached` (saved only when set).
+
 ## Rate Limits and Quotas
 
 `ratelimit.py` tracks provider rate limits and quotas **persistently
@@ -184,6 +208,17 @@ appears while such a search runs.
   anonymous lookup at 1.11 s). Daily quotas
   bucket on the UTC calendar day and self-correct via the provider's
   own rejection if the guess is wrong.
+- Refusals (#453, `sec:ratelimit-refusals`): `record_limit_hit` keeps
+  `state["refusals"]`, `[time, reason]` pairs, the latest of each UTC
+  day for the last `REFUSALS_KEPT` (32) days, for an `exhausted_daily`
+  rejection or with `refusal=True` (`record_response`'s 429); not for
+  IEEE's `OVER_QPS` (slow down only). They outlive the cooldown.
+  `quota_doubt(at=None)` -> reason or None: the latest refusal on the
+  UTC day of `at` ("daily quota exhausted (IEEE) at 15:05 UTC"), else,
+  when `at` is today, the reason of a quota `_availability` that says
+  no (e.g. "daily quota spent (200/200 requests)"). No STATE_VERSION
+  bump (absent list = no refusals); `providers limits --reset` clears
+  it.
 - `search_provider()` (`scholar.py`, behind `Search.execute` and
   `rq`) pre-checks `check_available()` and **skips** a blocked
   provider with one `logger.warning`; its `SearchResult` has no papers

@@ -338,6 +338,7 @@ def start_answer(provider) -> None:
     provider.last_from_cache = False
     provider.last_fetched_at = None
     provider.last_order = getattr(provider, "ANSWER_ORDER", None)
+    provider.last_not_cached = None
 
 
 def answer_from_cache(provider, key):
@@ -358,7 +359,18 @@ def fetching_now(provider) -> None:
 
 
 def cache_answer(provider, key, papers) -> None:
-    """Cache `papers` at `key` with when they were fetched and the total."""
+    """Cache `papers` at `key` with when they were fetched and the total.
+
+    An empty answer of a provider with a daily quota is not cached when
+    the quota gives reason to doubt it (`doubtful_zero`); the provider's
+    `last_not_cached` then says why.
+    """
+    if not papers:
+        doubt = doubtful_zero(provider)
+        if doubt:
+            provider.last_not_cached = doubt
+            logger.warning("%s: zero not cached: %s", provider.name, doubt)
+            return
     provider._cache[key] = papers
     remember_fetch(
         provider._cache, key,
@@ -366,6 +378,136 @@ def cache_answer(provider, key, papers) -> None:
         total=getattr(provider, "last_total", None),
         total_estimated=getattr(provider, "last_total_estimated", False),
     )
+@
+
+\subsection{Doubtful zeros, and asking past the cache}
+\label{sec:doubtful-zeros}
+
+A zero is cached like any other answer, and served on every later run
+of the search.  That is right for a real zero and wrong for a zero
+that a provider gave because its daily quota was running out: on
+2026-12-04 IEEE Xplore answered a query with one record and an hour
+later with none, while a query with a known match was refused for the
+spent quota, and the next day's run of the same searches was served
+the zeros from the cache
+(\url{https://github.com/dbosk/scholarcli/issues/453}).  Whether IEEE
+really answers with an empty page near the end of its quota is not
+proven; the sequence suggests it.  Three things follow.
+
+\paragraph{A doubtful zero is not cached.}
+[[cache_answer]] does not store an empty answer of a provider with a
+daily quota ([[Limits.daily]]) when its limiter gives a reason to doubt
+it ([[quota_doubt]], \cref{sec:ratelimit-refusals} in the rate-limit
+chapter): the quota was refused on the same day, or is spent now.  The
+answer is still returned and recorded as zero hits, not as a failure:
+it may be a real zero, and a failure would read \enquote{failed} in
+every view.  The provider says why in [[last_not_cached]], which the
+search result and the session record keep, and a warning says it
+during the search: \enquote{ieee: zero not cached: daily quota
+exhausted (IEEE) at 15:05 UTC}.  The next run asks again, and its
+answer is cached once the doubt is gone.
+
+The rule is keyed on a declared daily quota, and of the bundled
+providers only IEEE declares one (200 requests a day,
+\cref{sec:ieee-rate-limits}).  The others either declare only a rate,
+or learn their budget from the service's headers (Scopus, OpenAlex);
+for them a 429 throttles without spending a day, and there is no
+observation of an empty answer near the end of their budgets.  A
+provider that declares a daily quota later gets the rule without a
+change here.  Keying it on the refusals alone would have reached
+Semantic Scholar too, whose 429s say \enquote{slow down} many times a
+day: none of its zeros would have been cached on such a day.
+
+\paragraph{A doubtful zero in the cache is asked again.}
+The refusal may come after the zero, as it did on 2026-12-04, when the
+zero has been cached already, possibly by another process.  So a
+cached empty answer of such a provider is served only when no refusal
+of its fetch day is known ([[doubtful_cached_zero]]); otherwise the
+search asks the service again, and what it answers is cached or not by
+the rule above.  An answer cached before fetch dates were kept has no
+date to compare, and is served as before.
+
+\paragraph{Asking past the cache.}
+A zero cached before this rule, or one that is simply worth checking,
+can be asked again with [[sessions retry --zeros]]
+(\cref{sec:sessions-retry} in the command-line chapter), which runs
+each zero-hit search inside [[refreshing_cache]].  While it is active,
+no search answers from the cache; the fresh answer is cached as usual.
+A [[contextvars.ContextVar]] carries it, as the total listener does
+(\cref{sec:first-total}), so that it ends with the block however the
+block ends.  Clearing the provider's whole cache, the only way before,
+also threw away every answer that was not in doubt.
+
+[[serve_from_cache]] is the one question every provider's [[search]]
+asks before answering from its cache: is the answer there, is no
+refresh under way, and is it not a doubtful zero.
+
+<<provider protocol>>=
+_REFRESHING_CACHE: contextvars.ContextVar = contextvars.ContextVar(
+    "scholar_refreshing_cache", default=False
+)
+
+
+@contextlib.contextmanager
+def refreshing_cache():
+    """Make every search inside the block ask its service, not its cache.
+
+    The fresh answers are cached as usual.
+    """
+    token = _REFRESHING_CACHE.set(True)
+    try:
+        yield
+    finally:
+        _REFRESHING_CACHE.reset(token)
+
+
+def serve_from_cache(provider, key) -> bool:
+    """Whether `provider` should answer from its cache at `key`.
+
+    Not when the answer is not cached, inside `refreshing_cache`, or
+    when it is a doubtful zero (`doubtful_cached_zero`).
+    """
+    if key not in provider._cache or _REFRESHING_CACHE.get():
+        return False
+    doubt = doubtful_cached_zero(provider, key)
+    if doubt:
+        logger.warning(
+            "%s: cached zero not used, asking again: %s",
+            provider.name, doubt,
+        )
+        return False
+    return True
+
+
+def has_daily_quota(provider) -> bool:
+    """Whether `provider` declares a daily quota in its `LIMITS`."""
+    return bool(getattr(getattr(provider, "LIMITS", None), "daily", None))
+
+
+def doubtful_zero(provider) -> str | None:
+    """Why an empty answer `provider` gives now may be its quota's doing.
+
+    None for a provider without a daily quota, or without a reason.
+    """
+    if not has_daily_quota(provider):
+        return None
+    return limiter_for(provider).quota_doubt()
+
+
+def doubtful_cached_zero(provider, key) -> str | None:
+    """Why the empty answer cached at `key` may be the quota's doing.
+
+    None when the answer has papers, the provider has no daily quota,
+    the fetch date is unknown, or no refusal of that day is known.
+    """
+    if provider._cache.get(key) or not has_daily_quota(provider):
+        return None
+    fetched_at = fetch_meta(provider._cache, key).get("fetched_at")
+    try:
+        at = datetime.datetime.fromisoformat(fetched_at).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return limiter_for(provider).quota_doubt(at)
 @
 
 \subsection{Hearing of the total while paging}
@@ -4503,7 +4645,7 @@ def search(
     cache_key = (query, limit, filters.cache_key() if filters else "")
     if bulk:
         cache_key += (S2_VIA_BULK,)
-    if cache_key in self._cache:
+    if serve_from_cache(self, cache_key):
         papers = answer_from_cache(self, cache_key)
     else:
         fetching_now(self)
@@ -7531,7 +7673,7 @@ class OpenAlexProvider:
             limit,
             filters.cache_key() if filters else "",
         ) + ((OPENALEX_VIA_EXACT,) if exact else ())
-        if cache_key in self._cache:
+        if serve_from_cache(self, cache_key):
             return answer_from_cache(self, cache_key)
         fetching_now(self)
         try:
@@ -13216,7 +13358,7 @@ def search(
     start_answer(self)
     sanitized = self._sanitize_query(query)
     cache_key = (query, limit, filters.cache_key() if filters else "")
-    if cache_key in self._cache:
+    if serve_from_cache(self, cache_key):
         papers = answer_from_cache(self, cache_key)
         self._warn_if_overconstrained(sanitized, papers)
         return papers
@@ -14844,7 +14986,7 @@ def search(
     cache_key = (
         query, limit, filters.cache_key() if filters else "", WOS_ORDER_KEY
     ) + self._grouping_key(query, filters)
-    if cache_key in self._cache:
+    if serve_from_cache(self, cache_key):
         return answer_from_cache(self, cache_key)
     fetching_now(self)
     papers, cacheable = self._search_uncached(query, limit, filters)
@@ -18701,6 +18843,10 @@ afternoon would poison every query attempted during it.
 The uncached worker reports whether its answer is trustworthy, and only
 those answers are stored; a search cut short by [[RateLimited]] or any
 error returns its partial papers uncached.
+An empty answer that came while the day's quota was being refused or
+spent is not trusted either, though nothing failed: [[cache_answer]]
+leaves it out of the cache, and a cached one of such a day is asked
+again (\cref{sec:doubtful-zeros}).
 
 <<ieee search methods>>=
 def search(
@@ -18719,7 +18865,7 @@ def search(
     self.last_total = None
     start_answer(self)
     cache_key = (query, limit, filters.cache_key() if filters else "")
-    if cache_key in self._cache:
+    if serve_from_cache(self, cache_key):
         return answer_from_cache(self, cache_key)
     fetching_now(self)
     papers, cacheable = self._search_uncached(query, limit, filters)
@@ -19817,8 +19963,137 @@ class TestIEEERateLimits:
         with patch("requests.get", return_value=doi_response):
             paper = provider.get_paper_by_doi("10.1109/X.2024.1")
         assert paper is not None
+@
 
+IEEE is the provider with a daily quota, so it is where the doubtful
+zeros of \cref{sec:doubtful-zeros} are tested: a zero after a refusal
+of the same day, or from the request that spent the day, is not cached
+and says why; the same zero with only a refusal of the day before is
+cached, as before; a zero cached before a refusal of its day is asked
+again the next day; and [[refreshing_cache]] asks past an answer with
+hits.  The answers are built in the shape of the tests above: the
+repository holds no recorded IEEE answer, and no test may ask IEEE
+itself.  Both clocks are stopped, the limiter's ([[ratelimit._now]])
+and the fetch time's ([[utc_now_iso]]), so that the day of a refusal
+and the day of a fetch are compared as the test says.
 
+<<test functions>>=
+class TestIEEEDoubtfulZeros:
+    """A zero near the end of IEEE's daily quota is not cached (#453)."""
+
+    START = "2026-12-04T15:05:00+00:00"
+    ONE = [{"title": "Paper", "authors": {"authors": []}}]
+    TWO = ONE + [{"title": "Other paper", "authors": {"authors": []}}]
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        """Stop the limiter's clock and the fetch time at START."""
+        import datetime
+        import scholar.providers as providers_module
+
+        state = {
+            "now": datetime.datetime.fromisoformat(self.START).timestamp()
+        }
+        monkeypatch.setattr(ratelimit, "_now", lambda: state["now"])
+        monkeypatch.setattr(
+            providers_module, "utc_now_iso",
+            lambda: datetime.datetime.fromtimestamp(
+                state["now"], datetime.timezone.utc
+            ).isoformat(),
+        )
+        return state
+
+    @staticmethod
+    def _answer(articles):
+        """A 200 answer holding `articles`."""
+        response = Mock()
+        response.status_code = 200
+        response.headers = {}
+        response.json.return_value = {
+            "total_records": len(articles), "articles": articles,
+        }
+        response.raise_for_status = Mock()
+        return response
+
+    def test_a_zero_after_a_refusal_of_the_day_is_not_cached(
+        self, clock, caplog
+    ):
+        provider = IEEEXploreProvider(api_key="test_key")
+        clock["now"] -= 3600
+        provider._limiter.record_limit_hit(
+            retry_after=60.0, reason="rate limited (HTTP 429)",
+            refusal=True,
+        )
+        clock["now"] += 3600
+        with patch("requests.get", return_value=self._answer([])) as get:
+            with caplog.at_level(logging.WARNING):
+                assert provider.search("q", limit=1) == []
+            assert provider.last_not_cached == (
+                "rate limited (HTTP 429) at 14:05 UTC"
+            )
+            assert provider.last_error is None
+            assert "ieee: zero not cached: rate limited" in caplog.text
+            provider.search("q", limit=1)
+        assert get.call_count == 2
+        assert not provider.last_from_cache
+
+    def test_the_same_zero_without_a_refusal_that_day_is_cached(
+        self, clock
+    ):
+        provider = IEEEXploreProvider(api_key="test_key")
+        clock["now"] -= 86400
+        provider._limiter.record_limit_hit(
+            reason="daily quota exhausted (IEEE)", exhausted_daily=True
+        )
+        clock["now"] += 86400
+        with patch("requests.get", return_value=self._answer([])) as get:
+            assert provider.search("q", limit=1) == []
+            assert provider.last_not_cached is None
+            assert provider.search("q", limit=1) == []
+        assert get.call_count == 1
+        assert provider.last_from_cache
+
+    def test_the_request_that_spends_the_day(self, clock):
+        provider = IEEEXploreProvider(api_key="test_key")
+        state = ratelimit.load_state("ieee")
+        state["day_count"] = 199
+        ratelimit.save_state("ieee", state)
+        with patch("requests.get", return_value=self._answer([])):
+            assert provider.search("q", limit=1) == []
+        assert provider.last_not_cached == (
+            "daily quota spent (200/200 requests)"
+        )
+        assert ("q", 1, "") not in provider._cache
+
+    def test_a_refusal_after_the_zero_reopens_it(self, clock):
+        provider = IEEEXploreProvider(api_key="test_key")
+        with patch("requests.get", return_value=self._answer([])):
+            assert provider.search("q", limit=1) == []
+        assert ("q", 1, "") in provider._cache
+        clock["now"] += 60
+        provider._limiter.record_limit_hit(
+            reason="daily quota exhausted (IEEE)", exhausted_daily=True
+        )
+        clock["now"] += 18 * 3600  # 09:06 UTC the next day
+        answer = self._answer(self.ONE)
+        with patch("requests.get", return_value=answer) as get:
+            papers = provider.search("q", limit=1)
+        assert get.call_count == 1 and len(papers) == 1
+        assert not provider.last_from_cache
+        assert len(provider._cache[("q", 1, "")]) == 1
+
+    def test_refreshing_cache_asks_past_an_answer_with_hits(self, clock):
+        provider = IEEEXploreProvider(api_key="test_key")
+        with patch("requests.get", return_value=self._answer(self.ONE)):
+            provider.search("q", limit=5)
+        answer = self._answer(self.TWO)
+        with patch("requests.get", return_value=answer) as get:
+            with refreshing_cache():
+                assert len(provider.search("q", limit=5)) == 2
+            assert len(provider.search("q", limit=5)) == 2
+        assert get.call_count == 1
+        assert provider.last_from_cache
+<<test functions>>=
 class TestIEEEXploreIntegration:
     """Integration test for the IEEE Xplore provider."""
 
@@ -20038,7 +20313,7 @@ class ArxivProvider:
         start_answer(self)
         # Check cache first
         cache_key = (query, limit, filters.cache_key() if filters else "")
-        if cache_key in self._cache:
+        if serve_from_cache(self, cache_key):
             logger.debug(f"arxiv: Cache hit for '{query}'")
             return answer_from_cache(self, cache_key)
         fetching_now(self)
@@ -21899,7 +22174,7 @@ def search(
     self.last_total = None
     start_answer(self)
     cache_key = (query, limit, filters.cache_key() if filters else "")
-    if cache_key in self._cache:
+    if serve_from_cache(self, cache_key):
         return answer_from_cache(self, cache_key)
 
     fetching_now(self)
@@ -23083,9 +23358,11 @@ logger.info(
     "On the institution's network or with SCOPUS_INST_TOKEN it is."
 )
 <<return cached scopus results the view allows>>=
-if self.view_mode != "standard" and complete_key in self._cache:
+if (self.view_mode != "standard"
+        and serve_from_cache(self, complete_key)):
     return answer_from_cache(self, complete_key)
-if standard_key in self._cache and not self._complete_confirmed():
+if (serve_from_cache(self, standard_key)
+        and not self._complete_confirmed()):
     <<warn once that the cached standard view may be outdated>>
     return answer_from_cache(self, standard_key)
 @
