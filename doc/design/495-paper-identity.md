@@ -482,6 +482,26 @@ The merge already carries a per-decision key (`baseline_key`). So:
   format 2). The token, not the format, is what makes the join hold.
   The kept file of a refused save holds its session's issue, and says
   format 1 for a session read in format 1.
+
+  Note (2026-12-06, after the third review): an issue names one
+  meaning of the ids, so a merge that changes that meaning for other
+  holders must issue anew. The merge that keeps our ids over a format-1
+  file does: it pairs by paper id, and a stale copy under an old id can
+  keep the id that another holder of our issue has on the renamed
+  decision (cases s9, s2, s12: that holder's save then joined the two
+  and failed for good). It now writes a new issue (`reissued-`). Two
+  copies of different ids are filled as versions (`merge_version_of`),
+  never by `merge_with`, so no pairing can strand a verdict. The
+  merge's accounting of gone copies asks `plausibly_same_work` of the
+  decision that answers for the entry, so a namesake under a
+  renamed-away hash id is added, not dropped (cases s1, s3, s10).
+  The cost of the reissue: every other holder of the old issue then
+  merges by paper id, as before identities, and meets the old limits.
+  Random seed 153 (300 runs) shows one: such a holder's save leaves its
+  decided copy under the old id beside the renamed decision, and a
+  later rename by a process that read the rewritten file takes the
+  stale copy for a change made elsewhere, so an older verdict replaces
+  a newer one. Open.
 - `folded` and `renamed` stay and are still written. They are matching
   maps: step 1 of the append routes a result by `folded`, key to
   decision, and the retired decisions of old tombstones have no

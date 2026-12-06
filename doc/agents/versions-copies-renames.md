@@ -333,7 +333,13 @@ requires `plausibly_same_work`: a 2008 namesake appended under the
 renamed-away hash id was folded into the 2021 work, a bug older than
 identities; cost: a copy whose year is >1 from the adopted preprint's
 stays a pending decision of its own; the append still does not route
-by `renamed`, design 4.4; survivor takes the target's paper;
+by `renamed`, design 4.4. The merge's twin (third review, s1/s3/s10):
+in `pair_with_file` a file copy accounts for a gone baseline entry only
+if `fits` (`plausibly_same_work` with the decision of ours that still
+answers for the entry), so a namesake under the old id is added, not
+given to the renamed decision and dropped; and `paper_filled_from`
+merges two copies of different ids with `merge_version_of`, never
+`merge_with`; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
@@ -462,8 +468,12 @@ reload below). Places move, so each
 decision carries its key (`ReviewDecision.baseline_key`, not saved,
 `compare=False`, kept by `replace`), set by `assign_baseline_keys` at
 load, after a save and for a built baseline of a session that loaded
-nothing; `base_key_of(d, base)` = that key while `decision_ids[key]`
-is still d's paper id, else the paper id (decisions made since,
+nothing; `base_key_of(d, base)` = that key when it is a decision id
+the baseline holds (first: a merge without the join gives d the file's
+id, which can name another decision in our baseline; seed 89, third
+review, `test_s89_...`), else d's id when the baseline holds it, else
+that key while `decision_ids[key]` is still d's paper id, else the
+paper id (decisions made since,
 renamed ones, a fold's survivor, which so meets the DOI copy's
 baseline as before). The merge pairs via `pair_with_file` per paper
 id: first our keyed copies with a free file copy in their loaded state
