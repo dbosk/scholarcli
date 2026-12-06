@@ -6244,6 +6244,53 @@ cached; a paper is known by its [[paperId]], or by its title when
 Semantic Scholar has no id for it, as for a reference it could not
 match.
 
+\paragraph{Page size}
+A fetch for every work asks for pages of [[S2_RELATED_PAGE_MAX]] (1000)
+works, the largest the description of both endpoints allows: [[limit]] \enquote{Must be <= 1000}
+(\url{https://api.semanticscholar.org/graph/v1/swagger.json}, read
+2026-12-06).
+A paper with 2,500 citations then takes three requests, not
+twenty-five, which counts at one request a second.
+The description gives no rule on [[offset]] together with [[limit]]
+for these two endpoints, so none is assumed.
+A [[limit]] up to 1000 is asked for as it is, in one page, and a
+larger one in pages of 1000.
+The cache key holds the caller's [[limit]], not the page size, so
+entries written when the pages were 100 stay valid: the same works
+come back for the same key.
+
+The cache key holds the caller's [[limit]], not the page size, so an
+entry written when pages were 100 is found again by the same call.
+That holds for the limits the callers use, [[None]] (the commands that
+follow citations) and 100; a call with a limit between 101 and 1000
+did ask pages of 100 before and now asks one page, and gets the same
+works under the same key.
+
+The 400 error of these endpoints has several documented causes, given
+in the [[error]] string of its body: unrecognized or unsupported
+fields, unacceptable query parameters, \enquote{Response would exceed
+maximum size....} (\enquote{when the response exceeds 10 MB}, with the
+suggestion to use [[limit]] and [[offset]]) and a custom message.
+Only the size message is cured by a smaller page, so the fetch falls
+back only when the [[error]] of the 400 says so: [[s2_size_refusal]]
+reads the message in lower case and asks for \enquote{exceed} and
+\enquote{maximum size}, not the whole sentence, since the
+documentation ends it with four dots that stand for text it does not
+give.
+A body that is not JSON, has no [[error]] or says anything else is a
+failure as before, after one request.
+A refused request brought no page, so it does not count toward
+[[CHAIN_PAGE_CAP]].
+The last page asks for no more than the [[limit]] leaves
+([[asked]]), so the answer never holds more than was asked for, and
+a page is short when it holds fewer works than were asked for in it.
+No answer recorded for these endpoints carries the abstracts that the
+fetch asks for, so the size of a page of 1000 is not measured here.
+The only recorded items (the recommendations of 2026-12-06, with title,
+year, publication date and external ids) are about 250 to 310 bytes
+each, which makes a page of 1000 of them about 0.3~MB; the abstracts
+add to that by an amount not recorded.
+
 The 404 is the one answer that is neither: it is definite, but
 \enquote{0 citations} would say that the paper is uncited, when
 Semantic Scholar only does not know it.
@@ -6256,7 +6303,21 @@ A list cached by an earlier version for a 404 is empty and still reads
 as 0, but only where the cache is read: a command that follows
 citations does not read it (\cref{sec:chain-answers}).
 
+<<semantic scholar helpers>>=
+def s2_size_refusal(response) -> bool:
+    """Tell whether a 400 from Semantic Scholar says the answer
+    would be too large."""
+    try:
+        message = response.json().get("error")
+    except Exception:
+        return False
+    if not isinstance(message, str):
+        return False
+    message = message.lower()
+    return "exceed" in message and "maximum size" in message
 <<constants>>=
+S2_RELATED_PAGE_DEFAULT = 100   # the API's default limit, our small page
+S2_RELATED_PAGE_MAX = 1000      # "Must be <= 1000" (swagger)
 S2_RELATED_NOT_FOUND = "paper not found in Semantic Scholar (HTTP 404)"
 <<semantic scholar get citations and references>>=
 def get_paper_citations(
@@ -6356,7 +6417,11 @@ def _fetch_related_pages(
     """
     all_papers: list[Paper] = []
     offset = 0
-    page_size = 100 if limit is None else min(limit, 100)
+    page_size = (
+        S2_RELATED_PAGE_MAX
+        if limit is None
+        else min(limit, S2_RELATED_PAGE_MAX)
+    )
     seen: set[str] = set()
     pages = 0
 
@@ -6366,12 +6431,16 @@ def _fetch_related_pages(
                 self.last_related_error = chain_page_cap_reason()
                 return all_papers, False
             pages += 1
+            asked = (
+                page_size if limit is None
+                else min(page_size, limit - len(all_papers))
+            )
             url = s2_paper_url(paper_id, relation)
             response = self._request(
                 url,
                 {
                     "fields": "title,authors,year,abstract,venue,externalIds,url,openAccessPdf,fieldsOfStudy",
-                    "limit": page_size,
+                    "limit": asked,
                     "offset": offset,
                 },
             )
@@ -6395,6 +6464,22 @@ def _fetch_related_pages(
                 self.last_related_error = network.http_status_reason(403)
                 return all_papers, False
 
+            if (
+                response.status_code == 400
+                and asked > S2_RELATED_PAGE_DEFAULT
+                and s2_size_refusal(response)
+            ):
+                # An answer over 10 MB: ask this page again, and the
+                # rest, in smaller pages.  The refused request brought
+                # no page, so it does not count toward the cap.
+                logger.warning(
+                    "s2: %s page of %d too large; retrying with %d",
+                    relation, asked, S2_RELATED_PAGE_DEFAULT,
+                )
+                page_size = S2_RELATED_PAGE_DEFAULT
+                pages -= 1
+                continue
+
             response.raise_for_status()
             data = response.json()
 
@@ -6417,10 +6502,10 @@ def _fetch_related_pages(
                     continue
                 all_papers.append(self._convert_paper(paper_data))
 
-            if len(items) < page_size:
+            if len(items) < asked:
                 break
 
-            offset += page_size
+            offset += asked
 
     except RateLimited as e:
         # The limiter already logged the reason once
@@ -6513,21 +6598,21 @@ class TestS2ChainOutcome:
   def test_no_limit_pages_to_a_short_page(self):
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=[
-      self._page(100), self._page(1, 100),
+      self._page(1000), self._page(1, 1000),
     ]) as get:
       answer = chain_answer(provider, "10.1/many", "citations")
     assert get.call_count == 2
-    assert (len(answer.papers), answer.error) == (101, None)
+    assert (len(answer.papers), answer.error) == (1001, None)
 
   def test_a_failed_second_page_is_incomplete(self, monkeypatch):
     monkeypatch.setattr(SemanticScholarProvider, "MAX_RETRIES", 0)
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=[
-      self._page(100), related_response(500),
+      self._page(1000), related_response(500),
     ]):
       answer = chain_answer(provider, "10.1/cut", "citations")
-    assert len(answer.papers) == 100 and answer.error
-    assert answer.label().startswith("100, incomplete (")
+    assert len(answer.papers) == 1000 and answer.error
+    assert answer.label().startswith("1000, incomplete (")
 
   def test_an_unknown_paper_is_not_found_and_not_cached(self):
     provider = SemanticScholarProvider(api_key=None)
@@ -6604,10 +6689,10 @@ class TestS2ChainPaging:
   def test_a_repeated_page_stops(self):
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=strict_replies(
-      s2_citing_page(100), s2_citing_page(100),
+      s2_citing_page(1000), s2_citing_page(1000),
     )):
       answer = chain_answer(provider, "10.1/loop", "citations")
-    assert (len(answer.papers), answer.error) == (100, CHAIN_REPEATED_PAGE)
+    assert (len(answer.papers), answer.error) == (1000, CHAIN_REPEATED_PAGE)
 
   def test_the_cap_of_pages_stops(self, monkeypatch):
     import scholar.providers as providers_module
@@ -6615,12 +6700,148 @@ class TestS2ChainPaging:
     monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=strict_replies(
-      s2_citing_page(100), s2_citing_page(100, 100),
+      s2_citing_page(1000), s2_citing_page(1000, 1000),
     )):
       answer = chain_answer(provider, "10.1/many", "citations")
-    assert len(answer.papers) == 200
-    assert answer.label() == ("200, incomplete (stopped after 2 pages, the "
+    assert len(answer.papers) == 2000
+    assert answer.label() == ("2000, incomplete (stopped after 2 pages, the "
                               "most asked for)")
+@
+
+Let's verify the page size.
+Each case answers with the pages the fetch should ask for and records
+the [[limit]] and [[offset]] of every request.
+Without a limit, 2,500 works take three requests of 1000; a limit
+of 50 or of 250 takes one request of that size (a page of 100 was
+the old size, so 250 would have taken three); a limit of 2,500
+asks pages of 1000 and stops at the limit.
+A key written when pages were 100 (the key holds the limit only) still
+answers without a request.
+A 400 that says the answer would be too large (10 MB) is asked again
+in pages of 100 from the same offset; any other 400, and a 400 on a
+page of 100, is a failure after one request.
+
+<<test functions>>=
+class TestS2RelatedPageSize:
+  """Pages of 1000 for long fetches, the limit itself for short ones."""
+
+  @staticmethod
+  def run(limit, total):
+    provider = SemanticScholarProvider(api_key=None)
+    asked = []
+
+    def get(url, params=None, **kwargs):
+      asked.append((params["limit"], params["offset"]))
+      count = max(0, min(params["limit"], total - params["offset"]))
+      return s2_citing_page(count, params["offset"])
+
+    with patch.object(provider._session, "get", side_effect=get):
+      papers = provider.get_paper_citations("10.1/pages", limit)
+    return papers, asked
+
+  def test_no_limit_asks_pages_of_1000(self):
+    papers, asked = self.run(None, 2500)
+    assert asked == [(1000, 0), (1000, 1000), (1000, 2000)]
+    assert len(papers) == 2500
+
+  def test_a_small_limit_is_one_request_of_that_size(self):
+    papers, asked = self.run(50, 2500)
+    assert asked == [(50, 0)] and len(papers) == 50
+
+  def test_a_limit_up_to_1000_is_one_request_of_that_size(self):
+    papers, asked = self.run(250, 2500)
+    assert asked == [(250, 0)] and len(papers) == 250
+
+  def test_a_large_limit_asks_pages_of_1000(self):
+    papers, asked = self.run(2500, 9000)
+    assert asked == [(1000, 0), (1000, 1000), (500, 2000)]
+    assert len(papers) == 2500
+
+  def test_a_key_written_before_still_hits(self):
+    provider = SemanticScholarProvider(api_key=None)
+    provider._cache[("citations", "DOI:10.1/old", None)] = [
+      Paper(title="Cached with pages of 100", authors=[])]
+    with patch.object(provider._session, "get",
+                      side_effect=strict_replies()) as get:
+      read = provider.get_paper_citations("10.1/old", None)
+    assert [p.title for p in read] == ["Cached with pages of 100"]
+    assert get.call_count == 0
+
+  SIZE = {"error": "Response would exceed maximum size. Use limit."}
+
+  def run_with(self, limit, replies):
+    """Run a fetch with `replies` in turn; return what was asked."""
+    provider = SemanticScholarProvider(api_key=None)
+    asked = []
+    queue = list(replies)
+
+    def get(url, params=None, **kwargs):
+      asked.append((params["limit"], params["offset"]))
+      return queue.pop(0)
+
+    with patch.object(provider._session, "get", side_effect=get):
+      papers = provider.get_paper_citations("10.1/big", limit)
+    return provider, papers, asked
+
+  def test_a_size_refusal_falls_back_to_100(self):
+    provider, papers, asked = self.run_with(None, [
+      related_response(400, self.SIZE), s2_citing_page(100),
+      s2_citing_page(5, 100)])
+    assert asked == [(1000, 0), (100, 0), (100, 100)]
+    assert len(papers) == 105 and provider.last_related_error is None
+
+  def test_a_size_refusal_on_the_second_page_keeps_the_offset(self):
+    provider, papers, asked = self.run_with(None, [
+      s2_citing_page(1000), related_response(400, self.SIZE),
+      s2_citing_page(100, 1000), s2_citing_page(0, 1100)])
+    assert asked == [(1000, 0), (1000, 1000), (100, 1000), (100, 1100)]
+    assert len(papers) == 1100
+
+  def test_a_fallback_at_limit_250_returns_250(self):
+    provider, papers, asked = self.run_with(250, [
+      related_response(400, self.SIZE), s2_citing_page(100),
+      s2_citing_page(100, 100), s2_citing_page(50, 200)])
+    assert asked == [(250, 0), (100, 0), (100, 100), (50, 200)]
+    assert len(papers) == 250
+
+  def test_a_refused_request_is_no_page_of_the_cap(self, monkeypatch):
+    import scholar.providers as providers_module
+
+    monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
+    provider, papers, asked = self.run_with(None, [
+      related_response(400, self.SIZE), s2_citing_page(100),
+      s2_citing_page(100, 100)])
+    assert asked == [(1000, 0), (100, 0), (100, 100)]
+    assert "stopped after 2 pages" in provider.last_related_error
+
+  def test_a_last_page_with_untitled_works_asks_on(self):
+    """Untitled works are left out, so a page full against what was
+    asked (5 of the last 5) may leave the limit unmet; it is short only
+    against what was asked, not against the 1000 of a full page."""
+    untitled = related_response(200, {"data": [
+      {"citingPaper": {"title": f"Last {i}"}} for i in range(3)
+    ] + [{"citingPaper": {"title": ""}}] * 2})
+    provider, papers, asked = self.run_with(1005, [
+      s2_citing_page(1000), untitled, s2_citing_page(2, 1005)])
+    assert asked == [(1000, 0), (5, 1000), (2, 1005)]
+    assert len(papers) == 1005
+
+  def test_a_400_for_a_page_of_100_is_one_failed_request(self):
+    provider, papers, asked = self.run_with(None, [
+      related_response(400, self.SIZE)] * 2)
+    assert asked == [(1000, 0), (100, 0)]
+    assert papers == [] and provider.last_related_error
+    assert "400" in provider.last_related_error
+
+  @pytest.mark.parametrize("body", [
+    {"error": "Unrecognized or unsupported fields: [bad]"},
+    {"error": 7}, {}, None], ids=["other-message", "not-text", "no-error",
+                                  "no-body"])
+  def test_another_400_makes_one_request(self, body):
+    provider, papers, asked = self.run_with(None, [
+      related_response(400, body)])
+    assert asked == [(1000, 0)]
+    assert papers == [] and "400" in provider.last_related_error
 @
 
 Let's verify that a DOI full of characters with a meaning in a URL

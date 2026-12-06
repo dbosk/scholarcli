@@ -537,7 +537,16 @@ TUI and enrich, read as before). The command calls `start_chain_run`
 first (OpenAlex `forget_chain_sources`). Every paging loop stops as
 incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 `CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
-`limit=None` pages to a short page; a 404 reads as
+`limit=None` pages to a short page, in pages of 1000
+(`S2_RELATED_PAGE_MAX`, swagger "Must be <= 1000", #499; a limit
+below 1000 is its own page; a 400 whose JSON `error` says "exceed" and
+"maximum size" (swagger Error400: "Response would exceed maximum
+size....", `s2_size_refusal`) on a page above 100 is asked again in
+pages of 100, any other 400 is one failed request, and a refused
+request is no page of `CHAIN_PAGE_CAP`; the last page asks only what
+the limit leaves; cache keys hold the limit, so entries for the limits
+None and 100 hit as before; size of a 1000-page with abstracts
+not recorded); a 404 reads as
 `S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
 [] = 0). WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
 2026-12-02: `/citing` and `/references` page by `count` 0-100 and
