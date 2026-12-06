@@ -339,7 +339,16 @@ if `fits` (`plausibly_same_work` with the decision of ours that still
 answers for the entry), so a namesake under the old id is added, not
 given to the renamed decision and dropped; and `paper_filled_from`
 merges two copies of different ids with `merge_version_of`, never
-`merge_with`; survivor takes the target's paper;
+`merge_with`. In an ours-kept merge (format-1 file), a rename moves the
+identity (`sec:rename-moves-the-identity`): where the file's `renamed`
+(`renamed_in_file`) leads a decision of ours to a decision the merge
+adds from the file, the target takes our id and our stale copy a free
+ordinal (s9/s2/s12). No work check there and no keeper preference for
+the moved id: the join's check refuses a wrong move at every other
+holder, and no named case needs them. The join's agreement
+check (`identities_agree`, session-integrity.md) reads both sides'
+`renamed`: chains from a DOI, or two renames from one id where the
+years agree; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded

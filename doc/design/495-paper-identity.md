@@ -483,25 +483,32 @@ The merge already carries a per-decision key (`baseline_key`). So:
   The kept file of a refused save holds its session's issue, and says
   format 1 for a session read in format 1.
 
-  Note (2026-12-06, after the third review): an issue names one
-  meaning of the ids, so a merge that changes that meaning for other
-  holders must issue anew. The merge that keeps our ids over a format-1
-  file does: it pairs by paper id, and a stale copy under an old id can
-  keep the id that another holder of our issue has on the renamed
-  decision (cases s9, s2, s12: that holder's save then joined the two
-  and failed for good). It now writes a new issue (`reissued-`). Two
-  copies of different ids are filled as versions (`merge_version_of`),
-  never by `merge_with`, so no pairing can strand a verdict. The
-  merge's accounting of gone copies asks `plausibly_same_work` of the
-  decision that answers for the entry, so a namesake under a
-  renamed-away hash id is added, not dropped (cases s1, s3, s10).
-  The cost of the reissue: every other holder of the old issue then
-  merges by paper id, as before identities, and meets the old limits.
-  Random seed 153 (300 runs) shows one: such a holder's save leaves its
-  decided copy under the old id beside the renamed decision, and a
-  later rename by a process that read the rewritten file takes the
-  stale copy for a change made elsewhere, so an older verdict replaces
-  a newer one. Open.
+  Note (2026-12-06, after the third review): a stored identity is a
+  claim, and the join accepts it only where the papers agree: one DOI,
+  a rename chain from the DOI of one to the other (either side's
+  `renamed`, so a preprint renamed to its published version pairs),
+  two renames from one paper id to papers whose years agree within
+  `SAME_WORK_YEAR_SLACK` (two processes gave one paper two DOIs), or
+  `plausibly_same_work`. One hash id, or a chain from one alone, is no
+  agreement: it names namesakes too, which the year tells apart. A pair that fails is unpaired on
+  both sides and falls back to the paper-id passes per decision (a
+  debug line, no warning). Why at the point of use: after a format-1
+  rewrite the file cannot recover the ids. The derivation numbers the
+  copies of one paper id in file order, while the stored ids were
+  numbered as the copies came, so a rewrite can swap two namesakes'
+  ids (random seeds 35 and 88), and an ours-kept merge writes the
+  swapped ids back under the shared issue. One meaning the ours-kept
+  merge keeps: an identity follows a rename the file records to the
+  rename's target, and our stale copy gets a free ordinal (cases s9,
+  s2, s12: the other holder's save joined its renamed decision with
+  our stale copy and failed for good). A first fix that wrote a new
+  issue at that merge (never released) lost a newer verdict (seed 153:
+  other holders were forced to pair by paper id); it was dropped. As
+  backstops: two copies of different ids are filled as versions
+  (`merge_version_of`, never `merge_with`); the merge's accounting of
+  gone copies asks `plausibly_same_work` of the decision that answers
+  for the entry (cases s1, s3, s10); `base_key_of` prefers a baseline
+  key that is an identity the baseline holds (seed 89).
 - `folded` and `renamed` stay and are still written. They are matching
   maps: step 1 of the append routes a result by `folded`, key to
   decision, and the retired decisions of old tombstones have no

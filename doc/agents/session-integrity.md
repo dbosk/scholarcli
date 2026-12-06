@@ -100,17 +100,21 @@ context (#107). `review.save_session` now:
   for a load that derives ids (format 1, or format 2 without the key,
   which reads as format 1; none exist outside tests); carried by
   `create_review_session`; a merge that does not keep ours takes the
-  file's; a merge that keeps ours over a format-1 file writes a new
-  issue `reissued-...` (it pairs by paper id, so a stale copy under an
-  old id can end up holding the identity another holder of the old
-  issue has on the renamed decision; third review, s9/s2/s12: that
-  holder's save then joined the two and failed for good). Cost, open:
-  the other holders then pair by paper id too; random seed 153 loses a
-  newer verdict to a stale copy that way (design 4.3 note). It catches ids issued again after a format-1 interlude (a
+  file's; a merge that keeps ours over a format-1 file keeps our issue
+  (a new issue there, tried in the third review, lost seed 153's
+  verdict). The join checks each identity pair (`identities_agree`):
+  one DOI, a rename chain from a DOI (either side's `renamed`), two
+  renames from one paper id with `years_agree` (two DOIs given one
+  paper, `test_a_target_renamed_again_still_leads_to_one`), or
+  `plausibly_same_work`; one hash id is no agreement (namesakes; a
+  format-1 rewrite derives ids by file order and can swap two
+  namesakes', seeds 35/88). A refused pair is unpaired on both sides,
+  goes to the paper-id passes with its baseline key (`refused` keeps
+  the key in `base_keys_by_id`, s88b), debug log only. It catches ids issued again after a format-1 interlude (a
   phase 2 reader re-derives and saves format 2; an earlier reader's
   ids differ; second review, random case 82): mismatch → old passes,
   file's ids and issue, warning "holds decision identities issued
-  anew ..." when the file's issue is `derived-`/`reissued-`, else
+  anew ..." when the file's issue is `derived-`, else
   "... issued apart from this process's (two sessions of one name were
   made separately)". Without the join everything goes
   to the old passes; a pair keeps our id when ours are stored and the
