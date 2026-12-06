@@ -87,20 +87,43 @@ context (#107). `review.save_session` now:
   `assign_decision_ids` at load and at the start of every save, before
   the lock), stored, never recomputed, kept by renames. The merge
   (`pair_with_file`) first joins ours and the file's by `decision_id`,
-  whatever paper ids they hold now: a decision renamed on one side is
+  whatever paper ids they hold now, but only when both sides' ids are
+  stored (`stores_identities`: `_file_format >= 2` for the file on
+  disk and for ours, which is the format it was read in, carried by
+  `create_review_session` on an append, set to 2 by every save; a
+  kept file of format 1 recovers as format 1). Ids re-derived from a
+  format-1 file are not joined: after a rename a namesake under the
+  old hash id derives the renamed work's id (review of phase 2: crash
+  or verdict on the wrong decision). Without the join everything goes
+  to the old passes; a pair keeps our id when ours are stored and the
+  file's derived (`ours_kept`, file's retirements ignored too), else
+  takes the file's; duplicates after the merge are renumbered (the
+  file's keeps it unless `ours_kept` and ours was loaded/saved here).
+  In the join a decision renamed on one side is
   one decision (`paper_of_a_pair`: neither/both to one id → three-way;
-  ours → file fills gaps; theirs → three-way `one_work`; two different
-  ids → the `unite_renames` winner, DOI over hash, else ours). A
+  ours → file fills gaps; theirs → three-way `one_work` when the
+  baseline has its paper; two different ids, or no baseline paper (a
+  decision new here, whose file copy another process renamed) → the
+  version merge, DOI over hash, else ours; before, the latter crashed
+  in `merge_with`). A
   never-saved decision of ours under an identity the file holds for
-  another work (`plausibly_same_work` false: concurrent namesakes) or
-  retired is renumbered (next free ordinal; never the file's, never a
+  another work (`plausibly_same_work` false: concurrent namesakes)
+  first joins a file decision of its work under its paper id (not
+  settled, not held or loaded by us); else it, or one under a retired
+  identity, is renumbered (next free ordinal; never the file's, never a
   saved one). A saved one the file retired goes to the tombstones. A
   file decision whose identity our baseline holds and we do not is
   gone here (folded/dropped; a changed one with a warning). Only what
   the join leaves goes to the old passes by paper id (state, then
-  place; by place two decisions with identities only if
+  place; in both, two decisions with identities only if
   `plausibly_same_work`); a decision paired there or by
-  `pair_renamed_file_copies` takes the file's identity. A file
+  `pair_renamed_file_copies` takes the file's identity (above). Paired
+  decisions unite their providers (`united_providers`). A decision
+  added here (no baseline state, session with a baseline) that gives
+  no verdict counts as unchanged: the file copy's verdict is taken. A
+  merge that raises is a refused save (`SessionMergeFailed`, cause
+  `merge-failed`: kept file, file unchanged, exit 1, "a fault in
+  scholar", report it; traceback at debug). A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
   (`unite_dropped_copy`, retired into it). Both-changed warning:
@@ -108,8 +131,15 @@ context (#107). `review.save_session` now:
   [name] [at time]; keeping this process's decision (S T) by ..."
   (`decider_words`, `renamed_paper_label`). The old passes (#228,
   `pair_renamed_file_copies` for renamed copies, #428) remain for
-  decisions without a matching identity (a kept baseline from before,
-  a file rewritten by an older version).
+  decisions without a matching identity and for every decision when a
+  side's ids are derived (a kept baseline from before, a file
+  rewritten by an older version). `yield_to_hand_verdicts` pairs too
+  and puts our ids back afterwards. Tests `TestADecisionAddedHere`,
+  `TestAMergeThatFails`, the review cases in `TestDecisionIdentities`,
+  and `TestIdentitiesAtRandom` (seed 495, 300 runs of three processes
+  through real saves, with format-1 rewrites; checks no failed save,
+  unique ids, no work lost, no verdict lost; fails on the code before
+  the review's fixes).
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
@@ -330,7 +360,9 @@ context (#107). `review.save_session` now:
   writes format 2. A stored identity that is invalid or repeats an
   earlier one is replaced, with a warning naming the file. A save of a
   process that read format 2 over a file an older version rewrote
-  warns ("was saved by an older scholar since this process read it").
+  warns ("was saved by an older scholar since this process read it
+  ..., this save pairs the decisions by paper id ... and writes this
+  process's identities back").
   Notes and stores have no marker.
   Tests `TestSessionFormat`, `test_a_newer_session_stops_the_search_first`,
   `TestNewerSessionIsRefusedFirst`.

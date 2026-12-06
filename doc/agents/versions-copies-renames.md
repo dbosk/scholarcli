@@ -241,7 +241,12 @@ its baseline state (decided or not: the reconcile chose the surviving
 verdict; links/histories are united by `unite_dropped_copy`, so
 "unchanged" on the decision state alone loses nothing), no note lost,
 survivor held; else stays beside, listed (`same_id_pairs` when both
-decided and differ). This removes #494 (a stale save after the
+decided and differ under one id; between a DOI-less and a DOI copy,
+`conflicting_copies` when the statuses differ and `alike_copies` when
+only the tags do: `test_copies_decided_alike_and_a_stale_process`, in
+both save orders, also pins that the relaxed rule is needed for two
+decided copies). `retire_decision` clears the survivor's own entry (a
+fold back). This removes #494 (a stale save after the
 reconcile wrote the decided copy back beside its tombstone). Tests
 `TestSessionCopies` (in-process, four expectations changed openly:
 `test_a_stale_decided_copy_stays_one_decision`,

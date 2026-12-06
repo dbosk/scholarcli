@@ -443,6 +443,22 @@ The merge already carries a per-decision key (`baseline_key`). So:
   kept files, files an old version wrote) go through the existing
   passes. Those passes retire once every file carries ids. This
   removes #489 for decisions with ids.
+
+  Note (2026-12-06, after the review of the phase 2 code): ids that
+  the loader re-derives for a file an old version wrote are not the
+  stored ids in general, so they must not be joined. A re-derived id
+  equals the stored one only when no paper under its key was renamed:
+  after a rename the decision derives another id, and a namesake added
+  under the renamed paper's old key derives the id the renamed
+  decision had. Joined on that id, the save crashed (two papers that
+  cannot be merged) or gave a verdict to the wrong decision. The join
+  therefore runs only when both sides' ids are stored ones (the file
+  is format 2 or later, and our session was read from or saved to
+  such a file); otherwise every decision goes through the existing
+  passes, and a decision paired there keeps the id of the side whose
+  ids were stored. The claim in section 6 (phase 2 tests) that a
+  downgrade save followed by a phase 2 load re-derives the same ids
+  holds only for decisions without such renames and namesakes.
 - `folded` and `renamed` stay and are still written. They are matching
   maps: step 1 of the append routes a result by `folded`, key to
   decision, and the retired decisions of old tombstones have no
@@ -728,7 +744,8 @@ Do not put more fields into the id.
    add: two processes adding one paper give one decision; two
    concurrent namesakes keep both works and both verdicts; a downgrade
    save followed by a phase 2 load re-derives the same ids for
-   unrenamed decisions.
+   unrenamed decisions (only when no namesake was added under a
+   renamed paper's old key: see the note of 2026-12-06 in section 4.3).
 3. **Phase 3** (later): consumers and CLI.
    - `decided_meanwhile` compares decision states per decision id
      before and after the merge, and follows `retired_decisions` one
