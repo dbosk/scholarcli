@@ -82,17 +82,35 @@ and caches under whichever delivered.
   request), else `get_pdf` (same DOI resolution, import first, route as
   open/quote); `PDFDownloadError` → `one_line` (lines joined by "; "),
   `OSError` → its strerror. No viewer. **Session ids** (#509, pdf.nw
-  `sec:pdf-fetch-ids`, cli.nw "Session ids"): a source is read by
-  `fetch_request(source, session=None)` → `FetchRequest(source, target,
-  error)` (the row names `source`, as given; `fetch_pdfs` takes str or
-  `FetchRequest`). `doi:` (any case) → the DOI by
-  `Paper._normalize_doi`, no session needed; `hash:` without `--session`
-  → error row saying to pass it; with `--session S` (loaded `reading=True`)
-  each `doi:`/`hash:` id goes through `review.drawn_decisions` (folds,
-  renames) and the record is fetched by `doi`, else `pdf_url`, else
-  `url`; not held / nothing to fetch by → error row, never a skip.
-  `--ids FILE|-` adds ids read by `read_paper_ids` (as `llm classify
-  --ids`); stdin lines are cut at the first tab (`--with-title`).
+  `sec:pdf-fetch-ids`/`-lookup`, cli.nw "Session ids"): sources are read
+  by `fetch_requests(sources, session=None)` → `FetchRequest(source,
+  target, error)`; the row names `source` exactly as written (case,
+  repeats, `HASH:`), blank lines get no row; `fetch_pdfs` takes str or
+  `FetchRequest`, `fetch_pdf` also a `Paper` (named by its id). `doi:`
+  (any case) → the DOI by `Paper._normalize_doi`, no session needed;
+  `hash:` without `--session` → error row saying to pass it. With
+  `--session S` (`reading=True`) all `doi:`/`hash:` sources go through
+  ONE `review.drawn_decisions` call (it indexes every decision; one call
+  per id was minutes on big sessions); the record is fetched as
+  `get_pdf(Paper)` does (cache keys, `pdf_url`, then the DOI without
+  the `pdf_url` again) when it has a DOI or `pdf_url`, else by its
+  `url` as a string; not held / nothing to fetch by → error row, never a
+  skip. `--ids FILE|-` adds entries from `llm_review.list_entries` (BOM,
+  NUL or line lists, title after a tab cut), kept raw, repeats kept, URLs
+  untouched (`llm classify --ids` uses `read_paper_ids` over the same
+  entries: normalised, deduplicated); `read_ids_source` opens the file
+  for both. An `--ids` list with no entry and no arguments exits 1 and
+  never reads stdin; with neither, stdin lines are read the same way
+  (`#` lines skipped). **Findability** (the loop `sessions grep
+  --unknown | pdf fetch --session`, then grep again): `cached_pdf_for(doi,
+  url, page_url)` reads the record's `url` last (textsearch passes
+  `paper.url`), and `download_doi_pdf` files every candidate's download
+  under the DOI key too (`file_under_doi`: hard link, else copy; kept if a
+  usable file is there; the returned path is the DOI's, so `--text`
+  writes the text grep reads). No import record, so `pdf clear` deletes
+  it; `pdf_description` calls it `doi-import` like an import (the
+  label follows the key; a record-based `doi-download` broke tests that
+  make imports without a record). Tested by fetch-then-grep over five kinds of record.
   **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
   `fetch_pdfs(sources, text=, progress_callback=)`, a generator of
