@@ -228,8 +228,20 @@ An [[LLMBatchResult]] collects all decisions from one run of the
 classifier, along with metadata about the model and timing, and what
 the run cost: the requests it made, the papers it asked about a second
 time and the tokens the model reported (\cref{sec:classifier-run-cost}).
+The papers the model's provider refused to judge
+(\cref{sec:classify-refusals}) travel in it as [[RefusedPaper]]s,
+apart from the withheld ones: the model gave no answer for them, so
+there is nothing to keep and nothing to mend in a retry.
 
 <<llm review data structures>>=
+@dataclass
+class RefusedPaper:
+    """A paper the model's provider refused to judge, even alone."""
+
+    paper_id: str
+    category: str | None = None
+
+
 @dataclass
 class LLMBatchResult:
     """
@@ -269,6 +281,10 @@ class LLMBatchResult:
             id it could show, the copy shown first, which
             `apply_llm_decisions` decides (see `copies_by_paper_id`);
             empty for a run given its papers
+        refused: The papers the model's provider refused to judge,
+            even alone; they get no decision (see
+            `ask_halving_refusals`)
+        refusals: How many of the requests were refused
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -287,6 +303,8 @@ class LLMBatchResult:
     answers_file: Path | None = None
     copies: dict[str, list] = field(default_factory=dict, repr=False,
                                     compare=False)
+    refused: list[RefusedPaper] = field(default_factory=list)
+    refusals: int = 0
 @
 
 
@@ -2260,6 +2278,7 @@ def classify_papers_with_llm(
     title_lookups: TitleLookupTally | None = None,
     unread_further: list[str] | None = None,
     after_lookups: Callable[[int], None] | None = None,
+    retry_refused: bool = False,
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -2271,7 +2290,8 @@ def classify_papers_with_llm(
     3. Optionally enriches papers lacking abstracts
     4. Optionally extracts full-text supporting passages
     5. Constructs a prompt with examples and papers to classify
-    6. Invokes the LLM and parses the response
+    6. Invokes the LLM and parses the response, halving a request
+       the model's provider refuses down to the papers it refuses
     7. Asks again, in one request, about the papers whose first answer
        was unusable; the others keep their first answer
 
@@ -2323,6 +2343,9 @@ def classify_papers_with_llm(
         after_lookups: Called with the number of papers looked up,
             after the lookups and before the model is asked, when there
             were any and the run is not a dry run (to save them).
+        retry_refused: Also take the pending papers the model's
+            provider refused to judge before (`refused_by_classifier`),
+            which are left out by default.
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -2445,17 +2468,7 @@ def classify_papers_with_llm(
             excluded_tags=NOTE_TAGS, category_tags=categories,
         )
 
-    first_text = requests.ask(model, prompt)
-    try:
-        decisions = parse(first_text, to_classify)
-    except ValueError as error:
-        kept = keep_withheld_answers(
-            session, model.model_id, [], first_text, None,
-            "the first answer could not be read", str(error),
-        )
-        if kept is None:
-            raise
-        raise ValueError(f"{error} (raw answer kept in {kept})") from error
+    <<ask about the batch, halving what the model refuses>>
     <<ask again, in one request, about the unusable answers>>
     <<withhold the decisions that cannot be applied>>
 
@@ -2470,6 +2483,8 @@ def classify_papers_with_llm(
         input_reported=requests.input_reported,
         output_reported=requests.output_reported,
         withheld=withheld,
+        refused=refused,
+        refusals=refusals,
         unread=left_unread,
         title_lookups=title_tally.made - made_before,
         answers_file=answers_file,
@@ -2589,7 +2604,10 @@ pending decision of an id ([[pending_papers]], or the session's order).
 The groups go with the result ([[LLMBatchResult.copies]]), and
 [[apply_llm_decisions]] decides the copies grouped for the prompt
 rather than grouping again after the lookups, which can change a
-paper's fields and so its group.
+paper's fields and so its group.  Two kinds of pending paper are not
+candidates at all: one of which a copy was decided by hand (below), and
+one the provider refused to judge before, unless [[retry_refused]]
+asks for it again (\cref{sec:decision-application}).
 
 <<take the pending copies of each paper together>>=
 from scholar.notes import get_paper_id
@@ -2598,7 +2616,8 @@ held_back = {id(d) for d in held_back_decisions(session, candidates)}
 chosen_copies = copies_by_paper_id(
     [d for d in (session.decisions if candidates is None else candidates)
      if d.status == DecisionStatus.PENDING
-     and id(d) not in held_back],
+     and id(d) not in held_back
+     and (retry_refused or not refused_by_classifier(d))],
     session.decisions,
 )
 selected = [held[0] for held in chosen_copies.values()]
@@ -5166,15 +5185,22 @@ class RequestTally:
         """Send `prompt` to `model`, count it, and return the text."""
         self.count += 1
         response = model.prompt(prompt)
-        text = response.text()
-        tokens_in, tokens_out = response_usage(response)
+        try:
+            text = response.text()
+        except Exception:
+            self._add(*usage_left_by_failure(response))
+            raise
+        self._add(*response_usage(response))
+        return text
+
+    def _add(self, tokens_in: int | None, tokens_out: int | None) -> None:
+        """Add one request's reported tokens to the sums."""
         if tokens_in is not None:
             self.input_reported += 1
             self.input_tokens = (self.input_tokens or 0) + tokens_in
         if tokens_out is not None:
             self.output_reported += 1
             self.output_tokens = (self.output_tokens or 0) + tokens_out
-        return text
 @
 
 The line names the batch and the retry apart, with the number of
@@ -5198,10 +5224,15 @@ def run_cost_line(
     """One line on the requests, withheld papers and tokens of a run."""
     again = len(batch.retried)
     requests = "Requests: 1 batch"
+    if batch.refusals:
+        <<say how the refused batch was split>>
     if again:
         requests += f" + 1 retry of {again} paper" + ("" if again == 1
                                                       else "s")
     parts = [requests, f"{withheld_as}: {len(batch.withheld)}"]
+    if batch.refused:
+        parts.append(f"refused, not judged by the model: "
+                     f"{len(batch.refused)}")
     if batch.unread:
         parts.append("not sent (no abstract, no completed lookup): "
                      f"{len(batch.unread)}")
@@ -5255,16 +5286,21 @@ class TitleAnsweringModel:
   (input, output) pair each response reports, `None` for an empty
   `Usage`, or a function returning what `usage()` returns; the calls
   numbered in `fail_on` (1 = the first) raise `failure`, by default a
-  refused connection.
+  refused connection.  A prompt showing any title in `refuse` is
+  refused as llm-anthropic refuses it (see `refusing_response`), and
+  so is every prompt from the `refuse_from`-th on.
   """
 
   model_id = "stub-model"
 
-  def __init__(self, answers, usage=(100, 10), fail_on=(), failure=None):
+  def __init__(self, answers, usage=(100, 10), fail_on=(), failure=None,
+               refuse=(), refuse_from=None):
     self.answers = answers
     self.usage = usage
     self.fail_on = fail_on
     self.failure = failure
+    self.refuse = set(refuse)
+    self.refuse_from = refuse_from
     self.prompts = []
     self.shown = []
     self.asked = {}
@@ -5283,6 +5319,10 @@ class TitleAnsweringModel:
     answers = []
     papers = re.findall(r"\[Paper (\d+)\]\nTitle: (.*)", prompt)
     self.shown.append([title for _, title in papers])
+    if (self.refuse & {title for _, title in papers}
+        or (self.refuse_from and len(self.prompts) >= self.refuse_from)):
+      self.texts.append(None)
+      return refusing_response(self.usage)
     for index, title in papers:
       attempt = self.asked.get(title, 0)
       self.asked[title] = attempt + 1
@@ -5649,6 +5689,603 @@ def test_a_retry_under_candidates_asks_only_candidates(self,
                          ["Beta Stacks", "Delta Heaps"]]
   assert result.retried == self._ids(session, "Beta Stacks",
                                      "Delta Heaps")
+@
+
+\subsection{When the provider refuses a request}
+\label{sec:classify-refusals}
+
+A provider may decline a request instead of answering it.  A run of
+[[llm classify]] over 988 records about insecure code, in batches of
+50, met that on its first batch
+(\url{https://github.com/dbosk/scholarcli/issues/510}): the Anthropic
+API stopped with the refusal category [[cyber]], since the abstracts
+describe attacks and exploits.  The plugin [[llm-anthropic]] (read in
+version~0.31, [[llm_anthropic.py]]) turns a response whose
+[[stop_reason]] is [[refusal]] into the exception [[ClaudeRefusal]], a
+subclass of the [[llm]] package's [[ModelError]] that keeps the API's
+[[stop_details]] and reads its [[category]] and [[explanation]] from
+them.  The exception left [[classify_papers_with_llm]] as any failing
+first request does: the command ended with a traceback, nothing was
+decided, and a second run with the same papers took the same fifty and
+was refused again.  The same records, run again in batches of ten,
+were all classified, none refused: what was refused was the request,
+not each paper in it.
+
+So a refused request is split in two halves, each asked on its own,
+and a refused half is split again, down to single papers.  The papers
+of the halves that are answered are classified as in any batch; a
+paper refused even alone is \emph{refused}: it gets no decision, the
+run lists it, and its decision keeps a record of the refusal
+(\cref{sec:llm-refusal} in the review module).  Halving rather than
+asking about each paper alone keeps the cost low when few papers are
+refused: each level of halving adds two requests, so a batch of $n$
+papers with one paper refused alone costs at most
+$1 + 2\lceil\log_2 n\rceil$ requests, thirteen for fifty, where one
+request per paper would cost fifty-one.  The worst case is every paper
+refused alone: the halving then asks about every part of a full binary
+tree with $n$ leaves, $2n - 1$ requests, ninety-nine for a batch of
+fifty, each repeating the prompt's fixed parts (the instructions, the
+examples and the research context), so a heavily refused batch costs
+about twice its size in requests and far more than twice its input
+tokens.  The help of [[llm classify]] says so.  The parts are asked in
+the batch's order, the first half and its halves before the second half,
+so that the decisions keep the order of the batch.
+
+Each part's prompt is the batch's, with only the part's papers (and
+their full-text passages): [[prompt_for]] builds it, before the
+request, so that a fault in building it is no refusal; the whole
+batch's prompt is the one already built.
+
+Only a refusal is split.  Any other exception of the first request
+still ends the run, as it always has (\cref{sec:retry-one-paper}):
+nothing is answered yet, and a missing key or a service that is down
+fails every request alike.  After a refusal, though, the run has paid
+for the answers of the parts asked so far, and ending it would lose
+them and the refusals found, so that the next run would repeat the
+whole halving.  So a later part whose request fails in another way is
+treated as a failed retry is: its papers are withheld, with the reason
+worded by [[retry_failure_reason]] (no key is quoted), and the halving
+goes on with the other parts.  Being withheld, those papers are asked
+again in the run's one retry, which a passing failure does not
+prevent; if the retry fails too, they stay pending.  That one retry
+asks about every withheld paper in one request, so one paper can make
+it fail for the others.  When a part failed for a passing reason, its
+papers have not been tried one at a time, and one of them may be a
+paper the provider refuses; the retry is then refused as a whole
+(\cref{sec:retry-one-paper}), and the papers whose answer it could
+have mended stay withheld as well.  Nothing is lost: they stay
+pending, and the next run asks about them again.  This keeps the
+answers and the refusals with no new path: the withheld papers are
+listed, their raw answers kept and the rest applied, as for any
+withheld paper.  Keeping the answers and ending the run anyway would
+have needed a save from inside the classifier, which leaves saving to
+its callers.
+
+<<llm review llm interaction>>=
+def ask_halving_refusals(
+    ask: Callable[[str], str],
+    prompt_of: Callable[[list[int]], str],
+    count: int,
+) -> tuple[
+    list[tuple[list[int], str]],
+    list[tuple[int, str | None]],
+    list[tuple[list[int], str]],
+    int,
+]:
+    """Ask about `count` papers, halving every part the model refuses.
+
+    `prompt_of` builds the prompt for a part (positions in the batch)
+    and `ask` sends it. Returns the parts answered with their texts,
+    in batch order; the positions refused even alone, with the
+    refusal's category; the parts whose request failed otherwise
+    after a refusal, with the reason (`retry_failure_reason`); and
+    the number of refused requests. An exception of the first request
+    that is no refusal (`is_refusal`) is raised. No paper is no
+    request.
+    """
+    answered: list[tuple[list[int], str]] = []
+    refused: list[tuple[int, str | None]] = []
+    failed: list[tuple[list[int], str]] = []
+    refusals = 0
+    parts = [list(range(count))] if count else []
+    while parts:
+        part = parts.pop(0)
+        part_prompt = prompt_of(part)
+        try:
+            text = ask(part_prompt)
+        except Exception as error:
+            if not is_refusal(error):
+                if not refusals:
+                    raise
+                failed.append((part, retry_failure_reason(error)))
+                continue
+            refusals += 1
+            if len(part) == 1:
+                refused.append((part[0], refusal_category(error)))
+            else:
+                middle = len(part) // 2
+                parts[:0] = [part[:middle], part[middle:]]
+            continue
+        answered.append((part, text))
+    return answered, refused, failed, refusals
+@
+
+A refusal is told without importing [[llm-anthropic]]: the plugin is
+one of several, a user may not have it, and scholar would then fail
+to import for want of a plugin it does not need.  It is an exception
+of the [[llm]] package's [[ModelError]] class that carries
+[[stop_details]], the name the Anthropic API gives the refusal's
+details and the attribute [[ClaudeRefusal]] keeps.  The class name
+alone would be the narrower test, but it is the plugin's choice and
+could change while the attribute, the API's word, stays; and the base
+class keeps out an exception of another library that happens to have
+an attribute of that name.  Every other [[ModelError]], such as the
+package's own [[NeedsKeyException]] for a missing key, keeps today's
+behaviour: it ends the run.  The category is kept only when it is a
+string, since it is printed and stored; the explanation is neither,
+as it is the provider's prose.
+
+<<llm review llm interaction>>=
+def is_refusal(error: BaseException) -> bool:
+    """Tell whether `error` is a provider's refusal of a request.
+
+    That is an `llm.ModelError` with the API's `stop_details`, as
+    llm-anthropic's `ClaudeRefusal` is; the plugin is not imported.
+    """
+    try:
+        from llm import ModelError
+    except ImportError:
+        return False
+    return isinstance(error, ModelError) and hasattr(error, "stop_details")
+
+
+def refusal_category(error: BaseException) -> str | None:
+    """The category a refusal names, or `None` when it names none."""
+    category = getattr(error, "category", None)
+    return category if isinstance(category, str) and category else None
+@
+
+In [[classify_papers_with_llm]] the batch is asked through
+[[ask_halving_refusals]], and each answered part is read against its
+own papers.  The batch's answer, when it cannot be read, ends the
+run as it always has, with the answer kept.  A part's unreadable
+answer, after a refusal, withholds the part's papers instead, for the
+reason a failed part does (above): the answers already paid for are
+kept, and the retry asks about those papers again.  The withheld
+decisions carry no verdict, only the problem, and they are put among
+the others in the batch's order.  The answers of all parts together
+are the run's first answer, which [[keep_withheld_answers]] keeps when
+papers are withheld.  The retry
+that follows (\cref{sec:retry-one-paper}) asks only about papers that
+were answered, so a refused paper is never in it.  A retry request
+that is refused is a failed retry like any other: its papers were
+answered once, unusably, so they are withheld, with the reason
+[[retry request failed: ClaudeRefusal]].
+
+<<ask about the batch, halving what the model refuses>>=
+from scholar.notes import get_paper_id
+
+
+def prompt_of_part(part: list[int]) -> str:
+    if len(part) == len(to_classify):
+        return prompt
+    return prompt_for(
+        [to_classify[i] for i in part],
+        [paper_quotes[i] for i in part] if paper_quotes else None,
+    )
+
+
+answered, refused_at, failed_parts, refusals = ask_halving_refusals(
+    lambda text: requests.ask(model, text), prompt_of_part,
+    len(to_classify),
+)
+if refusals:
+    logger.warning(
+        "%d request(s) refused by the model's provider; %d paper(s) "
+        "refused even alone are left pending", refusals, len(refused_at),
+    )
+refused = [RefusedPaper(get_paper_id(to_classify[i].paper), category)
+           for i, category in refused_at]
+first_text = "\n\n".join(text for _, text in answered)
+
+
+def withheld_part(part: list[int], problem: str) -> list[LLMDecision]:
+    return [LLMDecision(get_paper_id(to_classify[i].paper), "", [], None,
+                        "", answer_problem=problem) for i in part]
+
+
+by_part: list[tuple[int, list[LLMDecision]]] = [
+    (part[0], withheld_part(part, f"request failed: {reason}"))
+    for part, reason in failed_parts
+]
+for part, part_text in answered:
+    try:
+        by_part.append(
+            (part[0], parse(part_text, [to_classify[i] for i in part])))
+    except ValueError as error:
+        if refusals:
+            by_part.append(
+                (part[0], withheld_part(part, f"answer unreadable: {error}")))
+            continue
+        kept = keep_withheld_answers(
+            session, model.model_id, [], part_text, None,
+            "the first answer could not be read", str(error),
+        )
+        if kept is None:
+            raise
+        raise ValueError(f"{error} (raw answer kept in {kept})") from error
+decisions: list[LLMDecision] = [
+    decision for _, part_decisions in sorted(by_part, key=lambda p: p[0])
+    for decision in part_decisions
+]
+@
+
+A refused request costs tokens all the same: [[llm-anthropic]] records
+the response's usage ([[set_usage]]) before it raises
+([[raise_if_refused]] is called after it).  [[RequestTally.ask]]
+cannot read it through [[usage()]], though: in the [[llm]] package
+(version~0.38) [[usage()]] first completes the response, and a response
+that raised is not complete, so [[usage()]] would send the request
+once more (the test below shows it, with the package's own classes).
+So after a failed request the tally reads the counts the plugin left
+on the response, [[input_tokens]] and [[output_tokens]], which
+[[set_usage]] sets; a stand-in or a response that failed before any
+usage was recorded has none, and nothing is counted.
+
+<<llm review llm interaction>>=
+def usage_left_by_failure(response) -> tuple[int | None, int | None]:
+    """The tokens a failed response recorded before it raised, if any.
+
+    Read from the attributes `set_usage` sets, never through `usage()`,
+    which would send the request again.
+    """
+    return (token_count(getattr(response, "input_tokens", None)),
+            token_count(getattr(response, "output_tokens", None)))
+@
+
+The run's line ([[run_cost_line]], \cref{sec:classifier-run-cost})
+says what the halving cost: how many requests the batch took and how
+many of them were refused, before the retry, and, beside the papers
+left pending, how many papers the model did not judge.  A batch that is
+not refused reads as before.  The batch's requests are the run's
+requests less the retry, which is sent exactly when some paper is asked
+again.
+
+<<say how the refused batch was split>>=
+asked = batch.requests - (1 if again else 0)
+if asked == 1:
+    requests += ", refused"
+else:
+    requests += (f" split into {asked} requests after {batch.refusals} "
+                 + ("refusal" if batch.refusals == 1 else "refusals"))
+@
+
+Let's check the halving with the stand-in that answers each paper by
+its title ([[TitleAnsweringModel]]), refusing every request that shows
+a given title.  The refusal is the plugin's own [[ClaudeRefusal]],
+built from the category and the first sentence of the explanation of
+the refusal reported in the issue, and raised when the response's text
+is read, where the [[llm]] package raises a plugin's exception (a
+response runs its request lazily); the tests are skipped where the
+plugin is not installed.  The refused response reports its tokens as
+[[set_usage]] leaves them, and its [[usage()]] fails the test, since
+the real one would send the request again.
+
+<<test functions>>=
+CYBER_REFUSAL = {"category": "cyber",
+                 "explanation": "Cyber safeguards flagged this message."}
+
+
+def refusing_response(usage=(100, 10)):
+  """A response refused as llm-anthropic's are: `text()` raises."""
+  from types import SimpleNamespace
+  from llm_anthropic import ClaudeRefusal
+
+  def text():
+    raise ClaudeRefusal(dict(CYBER_REFUSAL))
+
+  def usage_again():
+    raise AssertionError("usage() would send the refused request again")
+
+  tokens = usage if isinstance(usage, tuple) else (None, None)
+  return SimpleNamespace(text=text, usage=usage_again,
+                         input_tokens=tokens[0], output_tokens=tokens[1])
+
+
+class TestClassifierRefusals:
+  """A refused request is halved down to the papers refused (#510)."""
+
+  <<classifier refusal test methods>>
+
+<<classifier refusal test methods>>=
+TITLES = TestRetryOnlyTheUnusable.TITLES
+
+def _run(self, monkeypatch, refuse, answers=None, session=None,
+         **options):
+  pytest.importorskip("llm_anthropic")
+  model = TitleAnsweringModel(answers or {},
+                              refuse=refuse).install(monkeypatch)
+  session = session or TestRetryOnlyTheUnusable()._session()
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY, **options,
+  )
+  return session, model, result
+
+def _id(self, session, title):
+  from scholar.notes import get_paper_id
+
+  return next(get_paper_id(d.paper) for d in session.decisions
+              if d.paper.title == title)
+@
+
+In a batch of five, every request that shows the third paper is
+refused.  The batch is refused, its first half (two papers) answered,
+its second half (three) refused, and of that half the third paper is
+refused alone and the other two answered: five requests, three of them
+refused.  The four answered papers are classified, the refused one has
+no decision, and the line counts the requests, the refusals and the
+refused paper, with the tokens of every request.
+
+<<classifier refusal test methods>>=
+def test_a_refused_batch_is_halved_down_to_the_paper(self, monkeypatch):
+  session, model, result = self._run(monkeypatch, {"Gamma Queues"})
+  alpha, beta, gamma, delta, epsilon = self.TITLES
+  assert model.shown == [
+    list(self.TITLES), [alpha, beta], [gamma, delta, epsilon], [gamma],
+    [delta, epsilon],
+  ]
+  assert [d.paper_id for d in result.decisions] == [
+    self._id(session, title) for title in (alpha, beta, delta, epsilon)
+  ]
+  assert result.refused == [
+    RefusedPaper(self._id(session, gamma), "cyber")]
+  assert (result.requests, result.refusals, result.withheld) == (5, 3, [])
+  assert run_cost_line(result) == (
+    "Requests: 1 batch split into 5 requests after 3 refusals; left "
+    "pending: 0; refused, not judged by the model: 1; tokens: 500 in, "
+    "50 out")
+@
+
+The halves of a part are asked with the batch's prompt, only with
+their papers: the fixed parts and the instructions are the batch's.
+A batch of one refused paper is one request and no decision; two
+refused papers in different halves are both isolated, each half being
+halved on its own; and a batch the
+provider does not refuse is one request with nothing refused, as
+before.
+
+<<classifier refusal test methods>>=
+def test_a_half_has_the_batch_prompt_with_its_papers(self, monkeypatch):
+  session, model, result = self._run(monkeypatch, {"Gamma Queues"})
+  first, half = model.prompts[0], model.prompts[1]
+  assert half.split("## Papers to Classify")[0] \
+    == first.split("## Papers to Classify")[0]
+  assert half.split("## Instructions")[1] \
+    == first.split("## Instructions")[1]
+  assert "Title: Alpha Loops" in half and "Gamma Queues" not in half
+
+def test_a_refused_paper_alone(self, monkeypatch):
+  session, model, result = self._run(monkeypatch, {"Alpha Loops"},
+                                     count=1)
+  assert model.shown == [["Alpha Loops"]]
+  assert result.decisions == [] and result.withheld == []
+  assert result.refused == [
+    RefusedPaper(self._id(session, "Alpha Loops"), "cyber")]
+  assert run_cost_line(result) == (
+    "Requests: 1 batch, refused; left pending: 0; refused, not judged "
+    "by the model: 1; tokens: 100 in, 10 out")
+
+def test_two_refused_papers_are_both_found(self, monkeypatch):
+  session, model, result = self._run(
+    monkeypatch, {"Alpha Loops", "Epsilon Trees"})
+  assert [refused.paper_id for refused in result.refused] == [
+    self._id(session, "Alpha Loops"), self._id(session, "Epsilon Trees")]
+  alpha, beta, gamma, delta, epsilon = self.TITLES
+  assert model.shown == [
+    list(self.TITLES), [alpha, beta], [alpha], [beta],
+    [gamma, delta, epsilon], [gamma], [delta, epsilon], [delta], [epsilon],
+  ]
+  assert (len(result.decisions), result.requests, result.refusals) \
+    == (3, 9, 6)
+
+def test_nothing_refused_is_one_request(self, monkeypatch):
+  session, model, result = self._run(monkeypatch, set())
+  assert len(model.prompts) == 1
+  assert (result.refused, result.refusals, len(result.decisions)) \
+    == ([], 0, 5)
+  assert run_cost_line(result) == ("Requests: 1 batch; left pending: 0; "
+                                   "tokens: 100 in, 10 out")
+@
+
+A paper whose answer in a half is unusable is asked again in the one
+retry, which holds no refused paper; and an error of a request that is
+no refusal still ends the run: here a [[ModelError]] of another kind,
+the [[llm]] package's own [[NeedsKeyException]] (a refused connection
+is tested with the retry, \cref{sec:classifier-run-cost}).
+
+<<classifier refusal test methods>>=
+def test_the_retry_holds_no_refused_paper(self, monkeypatch):
+  maybe = TestRetryOnlyTheUnusable.MAYBE
+  session, model, result = self._run(
+    monkeypatch, {"Gamma Queues"},
+    answers={"Delta Heaps": [maybe, {"decision": "kept", "tags": ["t"],
+                                     "confidence": 0.7,
+                                     "reasoning": "Fits."}]})
+  assert model.shown[-1] == ["Delta Heaps"]
+  assert result.retried == [self._id(session, "Delta Heaps")]
+  assert len(result.decisions) == 4 and result.withheld == []
+  assert run_cost_line(result).startswith(
+    "Requests: 1 batch split into 5 requests after 3 refusals + 1 retry "
+    "of 1 paper; left pending: 0; refused, not judged by the model: 1; ")
+
+def test_another_model_error_ends_the_run(self, monkeypatch):
+  import llm
+
+  model = TitleAnsweringModel(
+    {}, fail_on=(1,), failure=llm.NeedsKeyException("No key found"),
+  ).install(monkeypatch)
+  with pytest.raises(llm.NeedsKeyException):
+    classify_papers_with_llm(
+      TestRetryOnlyTheUnusable()._session(), model_id="stub-model",
+      enrich_missing=False, require_examples=False)
+  assert len(model.prompts) == 1
+@
+
+The tally's reading of a refused request is checked against the
+[[llm]] package itself: a model of the package's own [[Model]] class
+records its usage and raises the plugin's refusal, as
+[[llm-anthropic]] does.  The tally counts the request and its tokens
+and lets the refusal through, and the model ran once; reading
+[[usage()]] after that runs it again, which is why the tally does not.
+
+<<classifier refusal test methods>>=
+def test_a_refused_request_is_counted_once_with_its_tokens(self):
+  import llm
+
+  ClaudeRefusal = pytest.importorskip("llm_anthropic").ClaudeRefusal
+
+  class Refusing(llm.Model):
+    model_id = "refusing"
+    can_stream = False
+
+    def __init__(self):
+      self.runs = 0
+
+    def execute(self, prompt, stream, response, conversation):
+      self.runs += 1
+      response.set_usage(input=1234, output=0)
+      raise ClaudeRefusal(dict(CYBER_REFUSAL))
+      yield ""
+
+  model = Refusing()
+  tally = RequestTally()
+  with pytest.raises(ClaudeRefusal) as refused:
+    tally.ask(model, "Classify these papers.")
+  assert is_refusal(refused.value)
+  assert refusal_category(refused.value) == "cyber"
+  assert model.runs == 1
+  assert (tally.count, tally.input_tokens, tally.output_tokens) \
+    == (1, 1234, 0)
+  response = model.prompt("Classify these papers.")
+  with pytest.raises(ClaudeRefusal):
+    response.text()
+  with pytest.raises(ClaudeRefusal):
+    response.usage()
+  assert model.runs == 3
+
+def test_no_paper_is_no_request(self):
+  asked = []
+  assert ask_halving_refusals(asked.append, lambda part: "prompt", 0) \
+    == ([], [], [], 0)
+  assert asked == []
+
+def test_what_is_no_refusal(self):
+  import llm
+
+  assert not is_refusal(llm.ModelError("plain"))
+  assert not is_refusal(llm.NeedsKeyException("no key"))
+  assert not is_refusal(RuntimeError("stop_details"))
+
+  class NotAModelError(Exception):
+    stop_details = {"category": "cyber"}
+
+  assert not is_refusal(NotAModelError())
+@
+
+A retry that the provider refuses is a failed retry
+(\cref{sec:retry-one-paper}): the paper asked again was answered once,
+unusably, so it is withheld, with the refusal named by its class, and
+counted as no refused paper.  Here the stand-in refuses from its second
+prompt on.
+
+<<classifier refusal test methods>>=
+def test_a_refused_retry_withholds_its_papers(self, monkeypatch):
+  pytest.importorskip("llm_anthropic")
+  model = TitleAnsweringModel(
+    {"Beta Stacks": [TestRetryOnlyTheUnusable.MAYBE]}, refuse_from=2,
+  ).install(monkeypatch)
+  result = classify_papers_with_llm(
+    TestRetryOnlyTheUnusable()._session(), model_id="stub-model",
+    enrich_missing=False, require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
+  assert model.shown[1] == ["Beta Stacks"]
+  assert [d.problem for d in result.withheld] == [
+    "invalid decision 'maybe'; retry request failed: ClaudeRefusal"]
+  assert (result.refused, result.refusals, len(result.decisions)) \
+    == ([], 0, 4)
+  assert run_cost_line(result).startswith(
+    "Requests: 1 batch + 1 retry of 1 paper; left pending: 1; tokens: ")
+@
+
+After a refusal, a request may fail in another way, or a part's answer
+may not be read.  The answers the run has already paid for are kept:
+the papers of that part are withheld, as the papers of a failed retry
+are, and asked again in the run's one retry.  In the first test the
+second half fails with a refused connection; asked again, its papers
+include the refused one, so the retry is refused and they stay
+withheld, while the first half's papers are classified.  In the second
+the first half's answer holds no JSON; the retry mends it.
+
+<<classifier refusal test methods>>=
+def test_a_failure_after_a_refusal_keeps_the_answers(self, monkeypatch):
+  pytest.importorskip("llm_anthropic")
+  model = TitleAnsweringModel({}, refuse={"Gamma Queues"},
+                              fail_on=(3,)).install(monkeypatch)
+  session = TestRetryOnlyTheUnusable()._session()
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
+  alpha, beta, gamma, delta, epsilon = self.TITLES
+  assert model.shown == [list(self.TITLES), [alpha, beta],
+                         [gamma, delta, epsilon]]
+  assert [d.paper_id for d in result.decisions] == [
+    self._id(session, alpha), self._id(session, beta)]
+  failed = "request failed: connection failed (ConnectionError)"
+  assert [(d.paper_id, d.problem) for d in result.withheld] == [
+    (self._id(session, title),
+     f"{failed}; retry request failed: ClaudeRefusal")
+    for title in (gamma, delta, epsilon)
+  ]
+  assert "SECRET" not in result.withheld[0].problem
+  assert run_cost_line(result).startswith(
+    "Requests: 1 batch split into 3 requests after 1 refusal + 1 retry "
+    "of 3 papers; left pending: 3; ")
+
+def test_an_unreadable_part_is_asked_again(self, monkeypatch):
+  fine = {"decision": "kept", "tags": ["t"], "confidence": 0.8,
+          "reasoning": "Fine."}
+  session, model, result = self._run(
+    monkeypatch, {"Gamma Queues"},
+    answers={"Alpha Loops": ["No JSON here.", fine]})
+  assert model.shown[-1] == ["Alpha Loops", "Beta Stacks"]
+  assert len(result.decisions) == 4 and result.withheld == []
+  assert result.retried == [self._id(session, "Alpha Loops"),
+                            self._id(session, "Beta Stacks")]
+@
+
+The withheld papers keep the batch's order whichever way their part
+failed: here the first half's answer is unreadable and the second
+half's request fails, and the retry, which shows the refused paper
+again, is refused, so all five are listed, in the order of the batch.
+
+<<classifier refusal test methods>>=
+def test_withheld_parts_keep_the_batch_order(self, monkeypatch):
+  pytest.importorskip("llm_anthropic")
+  TitleAnsweringModel({"Alpha Loops": ["No JSON here."]},
+                      refuse={"Gamma Queues"},
+                      fail_on=(3,)).install(monkeypatch)
+  session = TestRetryOnlyTheUnusable()._session()
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
+  assert [d.paper_id for d in result.withheld] == [
+    self._id(session, title) for title in self.TITLES]
+  assert result.withheld[0].problem.startswith("answer unreadable: ")
+  assert result.withheld[2].problem.startswith("request failed: ")
 @
 
 \subsection{Keeping the answers of a withheld batch}
@@ -6528,8 +7165,229 @@ def apply_llm_decisions(
 
         updated.extend(pending)
 
+    <<record the refusals on the copies shown>>
     logger.info(f"Applied LLM decisions to {len(updated)} papers")
     return updated
+@
+
+A paper the provider refused to judge (\cref{sec:classify-refusals})
+gets no verdict, but its copies that were shown, the same copies an
+answer would have decided, keep the record of the refusal
+([[llm_refusal]], \cref{sec:llm-refusal} in the review module): the
+batch's time and model and the category the provider named.  A copy
+decided meanwhile, by another process, gets none, as it would get no
+answer; the paper was not left pending by the refusal.  The decisions
+so marked are not among those returned, which are the papers
+classified.
+
+<<record the refusals on the copies shown>>=
+for refusal in batch_result.refused:
+    for decision in copies.get(refusal.paper_id, []):
+        if (in_session.get(id(decision)) is decision
+                and decision.status == DecisionStatus.PENDING):
+            decision.llm_refusal = {
+                "at": batch_result.timestamp,
+                "model": batch_result.model_id,
+                "category": refusal.category,
+            }
+@
+
+A paper refused once would be refused again: the next run takes the
+pending papers in the session's order, the refused paper first among
+them, and pays for the halving down to it once more, on every run.  A
+loop of runs over a list of ids, which stops when nothing is left,
+would never stop.  So a run leaves out, by default, the papers whose
+refusal is recorded and that no model has judged since
+([[refused_by_classifier]]), and [[retry_refused]] ([[llm classify
+--retry-refused]]) sends them again, to the same model or another.
+Leaving them out by default rather than asking again costs nothing
+that a user did not choose: the record says which papers they are,
+[[llm classify]] counts them before it asks, and the user can send
+them to another model or screen them by hand.  The rule does not
+depend on the model: the run chooses its papers before it looks the
+model up (a dry run never looks it up, \cref{sec:classify-papers-with-llm}),
+so it cannot ask which model refused.
+
+The paper was judged after the refusal when a model's verdict came
+after it, in one of three ways.  The decision records a classifier
+verdict made at or after the refusal: the two times are the batch
+times of the runs, written alike (UTC, ISO 8601, to the second), so
+they compare as strings.  Or the decision is now an LLM's verdict
+([[llm]] or [[llm_reviewed]]) without such a time, as a verdict relayed
+with [[sessions decide --source llm]] and no reason is: a refusal is
+recorded only on a pending decision, so a verdict the decision holds
+now came after it.  The other choice, giving such a relayed verdict
+the time it was recorded, would invent the one field of the
+classifier's record (\cref{sec:llm-audit-fields} in the review module)
+that is never filled with a guess.  Or a reset
+(\cref{sec:reset-decision} in the review module) has set the paper
+back to pending since such a verdict: the reset clears the verdict's
+fields and keeps them in its history, so the history is read too, the
+verdict's own time when its trace has one, else the reset's time when
+it reset an LLM's verdict.  Without that, a reset brought the refusal
+back, and the paper was left out of the next run and counted as never
+judged.  A verdict by a person or an agent leaves the paper refused by
+the classifier, which is what a report needs to say.
+
+<<llm review decision application>>=
+def refused_by_classifier(decision: ReviewDecision) -> bool:
+    """Whether the classifier's provider refused `decision`'s paper
+    and no classifier verdict was recorded since."""
+    refusal = decision.llm_refusal
+    if not isinstance(refusal, dict):
+        return False
+    at = str(refusal.get("at") or "")
+    judged = decision.llm_decided_at
+    if judged and str(judged) >= at:
+        return False
+    if decision.is_decided and source_value(decision) in LLM_SOURCES:
+        return False
+    for reset in decision.resets:
+        trace = reset.get("trace") or {}
+        if trace.get("llm_decided_at"):
+            if str(trace["llm_decided_at"]) >= at:
+                return False
+        elif (reset.get("source") in LLM_SOURCES
+              and str(reset.get("at") or "") >= at):
+            return False
+    return True
+@
+
+Let's check the record and the rule with the batch of five whose third
+paper is refused (\cref{sec:classify-refusals}), the third paper held
+twice, as two providers' copies under one DOI.  Applying the run
+decides the other four, gives both copies of the refused paper the
+record and leaves them pending; a copy another process decided in the
+meantime gets no record.
+
+<<test functions>>=
+class TestRefusedPapersStayOut:
+  """A refusal is recorded and keeps the paper out of later runs."""
+
+  <<refused papers stay out test methods>>
+
+<<refused papers stay out test methods>>=
+def _session(self):
+  from dataclasses import replace
+
+  session = TestRetryOnlyTheUnusable()._session()
+  gamma = session.decisions[2]
+  session.decisions.insert(3, replace(gamma, provider="q"))
+  return session
+
+def _run(self, monkeypatch, session, refuse=("Gamma Queues",),
+         **options):
+  pytest.importorskip("llm_anthropic")
+  TitleAnsweringModel({}, refuse=refuse).install(monkeypatch)
+  return classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY, **options,
+  )
+
+def test_the_refusal_is_recorded_on_the_copies_shown(self, monkeypatch):
+  session = self._session()
+  result = self._run(monkeypatch, session)
+  updated = apply_llm_decisions(session, result)
+  assert len(updated) == 4
+  gammas = [d for d in session.decisions
+            if d.paper.title == "Gamma Queues"]
+  assert len(gammas) == 2
+  for gamma in gammas:
+    assert gamma.status == DecisionStatus.PENDING
+    assert gamma.llm_refusal == {"at": result.timestamp,
+                                 "model": "stub-model",
+                                 "category": "cyber"}
+    assert gamma.llm_model is None and refused_by_classifier(gamma)
+  assert all(d.llm_refusal is None for d in session.decisions
+             if d.paper.title != "Gamma Queues")
+
+def test_a_copy_decided_meanwhile_gets_no_record(self, monkeypatch):
+  session = self._session()
+  result = self._run(monkeypatch, session)
+  session.decisions[2].status = DecisionStatus.KEPT
+  apply_llm_decisions(session, result)
+  assert session.decisions[2].llm_refusal is None
+  assert session.decisions[3].llm_refusal is not None
+@
+
+A second run leaves the refused paper out, so a session whose only
+pending paper was refused has nothing to classify; with
+[[retry_refused]] it is sent again, alone, and a classifier verdict
+then ends the refusal while its record stays.  A refused paper decided
+by a person stays refused by the classifier.
+
+<<refused papers stay out test methods>>=
+def test_a_rerun_leaves_the_refused_paper_out(self, monkeypatch):
+  session = self._session()
+  apply_llm_decisions(session, self._run(monkeypatch, session))
+  with pytest.raises(ValueError, match="No pending papers"):
+    self._run(monkeypatch, session)
+
+def test_retry_refused_sends_it_again(self, monkeypatch):
+  import scholar.llm_review as llm_review
+
+  session = self._session()
+  first = self._run(monkeypatch, session)
+  apply_llm_decisions(session, first)
+  again = self._run(monkeypatch, session, refuse=(), retry_refused=True)
+  assert llm_review.llm.get_model().shown == [["Gamma Queues"]]
+  apply_llm_decisions(session, again)
+  gamma = session.decisions[2]
+  assert gamma.status == DecisionStatus.KEPT
+  assert gamma.llm_refusal["at"] == first.timestamp
+  assert not refused_by_classifier(gamma)
+
+def test_a_hand_verdict_leaves_it_refused(self):
+  decision = ReviewDecision(
+    paper=Paper(title="T", authors=["A"], doi="10.5555/refused-hand"),
+    provider="p", status=DecisionStatus.KEPT, tags=["t"],
+    llm_refusal={"at": "2026-12-06T10:00:00+00:00", "model": "m",
+                 "category": "cyber"},
+  )
+  assert refused_by_classifier(decision)
+  decision.llm_decided_at = "2026-12-05T10:00:00+00:00"
+  assert refused_by_classifier(decision)
+  decision.llm_decided_at = "2026-12-06T10:00:00+00:00"
+  assert not refused_by_classifier(decision)
+@
+
+A classifier verdict given after the refusal ends it also when a reset
+has set the paper back to pending since: the verdict is then kept in
+the reset's history, not in the decision's fields.  Here the refused
+paper is classified with [[retry_refused]] and the verdict reset.
+
+<<refused papers stay out test methods>>=
+def test_a_reset_does_not_bring_the_refusal_back(self, monkeypatch):
+  from scholar.review import reset_decision
+
+  session = self._session()
+  apply_llm_decisions(session, self._run(monkeypatch, session))
+  apply_llm_decisions(session, self._run(
+    monkeypatch, session, refuse=(), retry_refused=True))
+  gamma = session.decisions[2]
+  reset_decision(gamma, at="2026-12-31T10:00:00+00:00")
+  assert gamma.status == DecisionStatus.PENDING
+  assert gamma.llm_refusal is not None and gamma.llm_decided_at is None
+  assert not refused_by_classifier(gamma)
+  assert get_review_statistics(session)["refused"] == 0
+@
+
+A verdict relayed with [[sessions decide --source llm]] and no reason
+records no time ([[llm_decided_at]] stays unknown), but it is a model's
+verdict all the same, and the refusal was recorded while the paper was
+pending, so the verdict came after it.
+
+<<refused papers stay out test methods>>=
+def test_a_relayed_llm_verdict_without_a_time_ends_it(self):
+  decision = ReviewDecision(
+    paper=Paper(title="T", authors=["A"], doi="10.5555/refused-relayed"),
+    provider="p", status=DecisionStatus.KEPT, tags=["t"],
+    source=ReviewSource.LLM_UNREVIEWED,
+    llm_refusal={"at": "2026-12-06T10:00:00+00:00", "model": "m",
+                 "category": "cyber"},
+  )
+  assert not refused_by_classifier(decision)
 @
 
 
@@ -8346,7 +9204,12 @@ The agent's decisions are counted apart from the LLM's: [[scholar llm
 status]] is where a user checks what is still waiting for them, and an
 agent's proposals wait just as an LLM's do.  So do decisions of unknown
 source (\cref{sec:review-source}), which get their own count so that
-the rows still add up to the total.
+the rows still add up to the total.  The decisions whose paper the
+classifier's provider refused to judge, and that no classifier verdict
+has followed ([[refused_by_classifier]]), are counted beside the
+others, not among them: such a paper may be pending or decided by a
+person or an agent, and the count says how many the model did not judge
+(\cref{sec:classify-refusals}).
 
 <<llm review statistics>>=
 def get_review_statistics(session: ReviewSession) -> dict[str, int]:
@@ -8367,6 +9230,9 @@ def get_review_statistics(session: ReviewSession) -> dict[str, int]:
         - examples: Papers marked as training examples
         - pending: Papers not yet decided
         - total: Total papers in session
+        - refused: Decisions whose paper the classifier's provider
+          refused to judge, with no classifier verdict since (counted
+          beside the others, not among them)
     """
     stats = {
         "human": 0,
@@ -8378,6 +9244,8 @@ def get_review_statistics(session: ReviewSession) -> dict[str, int]:
         "examples": 0,
         "pending": 0,
         "total": len(session.decisions),
+        "refused": sum(1 for d in session.decisions
+                       if refused_by_classifier(d)),
     }
 
     for decision in session.decisions:
@@ -10843,6 +11711,44 @@ def llm_screening_sentence(session: ReviewSession) -> str | None:
             "recorded"
         )
     return text + "."
+@
+
+The records whose paper the classifier's provider refused to judge
+(\cref{sec:classify-refusals}) are named in a sentence of their own,
+after the sentence on the decisions: they are none of those decisions,
+and a reader who sees that an LLM screened the records would otherwise
+assume that it judged them all.  The sentence says that the model did
+not judge them, not that it did not see them: [[llm-anthropic]]
+documents that a refusal may come with part of an answer when the
+provider's classifier stops the response midway ([[raise_if_refused]],
+version~0.31), so the model may have read the records, and the run
+uses none of it.  It says how many, by the category the
+provider named, and how many are still pending; the others were
+decided by someone else, a person or an agent.
+
+<<llm review sampling>>=
+def refusal_sentence(session: ReviewSession) -> str | None:
+    """Say how many records the classifier's provider refused to judge."""
+    from collections import Counter
+
+    refused = [d for d in session.decisions if refused_by_classifier(d)]
+    if not refused:
+        return None
+    categories = Counter(d.llm_refusal.get("category") or "none named"
+                         for d in refused)
+    pending = sum(1 for d in refused if not d.is_decided)
+    decided = len(refused) - pending
+    return (
+        f"The model did not judge {len(refused)} "
+        f"record{'s' if len(refused) != 1 else ''}, as its provider "
+        "refused the requests (refusal category "
+        + ", ".join(f"{category}: {count}"
+                    for category, count in sorted(categories.items()))
+        + f"); {pending} of them "
+        f"{'is' if pending == 1 else 'are'} still pending and "
+        f"{decided} {'was' if decided == 1 else 'were'} decided "
+        "by others."
+    )
 
 
 def build_llm_screening_latex(
@@ -10858,6 +11764,9 @@ def build_llm_screening_latex(
     screening = llm_screening_sentence(session)
     if screening:
         sentences.append(screening)
+    refusals = refusal_sentence(session)
+    if refusals:
+        sentences.append(refusals)
     if session.llm_samples:
         pooled = pooled_sample_sessions([session], load=load)
         own_ids = {sample.sample_id for sample in session.llm_samples}
@@ -10876,6 +11785,46 @@ def build_llm_screening_latex(
         lines.extend([escape_latex(sentence), ""])
     <<add the paragraph on the double screen>>
     return lines
+@
+
+The count and the sentence, for a session with three refused records,
+one still pending and two decided by a person, besides a decision the
+classifier made after the provider had refused it once:
+
+<<test functions>>=
+def test_refusals_are_counted_and_reported():
+  at = "2026-12-06T10:00:00+00:00"
+  refusal = {"at": at, "model": "m", "category": "cyber"}
+  session = ReviewSession(query="q", providers=["p"],
+                          timestamp=datetime(2026, 12, 6), name="q")
+  session.decisions = [
+    ReviewDecision(
+      paper=Paper(title=f"R{i}", authors=["A"],
+                  doi=f"10.5555/refused-{i}"),
+      provider="p", status=status, tags=["t"] if i else [],
+      llm_refusal=dict(refusal),
+    )
+    for i, status in enumerate([DecisionStatus.PENDING,
+                                DecisionStatus.KEPT,
+                                DecisionStatus.DISCARDED])
+  ] + [ReviewDecision(
+    paper=Paper(title="Judged", authors=["A"], doi="10.5555/judged"),
+    provider="p", status=DecisionStatus.KEPT, tags=["t"],
+    source=ReviewSource.LLM_UNREVIEWED, llm_model="m",
+    llm_decided_at="2026-12-07T10:00:00+00:00", llm_refusal=dict(refusal),
+  )]
+  assert get_review_statistics(session)["refused"] == 3
+  assert refusal_sentence(session) == (
+    "The model did not judge 3 records, as its provider refused the "
+    "requests (refusal category cyber: 3); 1 of them is still pending "
+    "and 2 were decided by others.")
+  lines = build_llm_screening_latex(session)
+  assert lines[0] == r"\section{LLM screening}"
+  assert any(line.startswith("The model did not judge 3 records")
+             for line in lines)
+  session.decisions = session.decisions[3:]
+  assert refusal_sentence(session) is None
+  assert get_review_statistics(session)["refused"] == 0
 @
 
 When some records were screened a second time, the section ends with a
