@@ -81,7 +81,19 @@ and caches under whichever delivered.
   host → row error "neither a DOI nor an http or https URL", no
   request), else `get_pdf` (same DOI resolution, import first, route as
   open/quote); `PDFDownloadError` → `one_line` (lines joined by "; "),
-  `OSError` → its strerror. No viewer. **S2 in batches** (#500, pdf.nw
+  `OSError` → its strerror. No viewer. **Session ids** (#509, pdf.nw
+  `sec:pdf-fetch-ids`, cli.nw "Session ids"): a source is read by
+  `fetch_request(source, session=None)` → `FetchRequest(source, target,
+  error)` (the row names `source`, as given; `fetch_pdfs` takes str or
+  `FetchRequest`). `doi:` (any case) → the DOI by
+  `Paper._normalize_doi`, no session needed; `hash:` without `--session`
+  → error row saying to pass it; with `--session S` (loaded `reading=True`)
+  each `doi:`/`hash:` id goes through `review.drawn_decisions` (folds,
+  renames) and the record is fetched by `doi`, else `pdf_url`, else
+  `url`; not held / nothing to fetch by → error row, never a skip.
+  `--ids FILE|-` adds ids read by `read_paper_ids` (as `llm classify
+  --ids`); stdin lines are cut at the first tab (`--with-title`).
+  **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
   `fetch_pdfs(sources, text=, progress_callback=)`, a generator of
   `fetch_pdf` outcomes in order that makes one `S2PdfLookups` from the
