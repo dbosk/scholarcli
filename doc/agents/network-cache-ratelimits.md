@@ -333,7 +333,10 @@ appears while such a search runs.
   (#498): `_send(..., pause_on_failure=False)`, used by the paper
   batch only, logs spent 5xx/connection retries instead of pausing (a
   429 still pauses), so a batch too large to answer does not refuse the
-  single lookups that take over. Every retry
+  single lookups that take over. `failure_retries` (#500) replaces
+  `MAX_RETRIES` for a 5xx or a connection error (a 429 keeps
+  `MAX_RETRIES`); `fetch_paper_batches` passes 0, its retry being a
+  batch of half the size (providers.md "Halving"). Every retry
   adds to `last_retries`, which `search()` resets with `last_error`,
   so a page answered after a 500 shows "N after 1 retry". The
   offline tests in `TestS2OneRequestPerSecond` send to a

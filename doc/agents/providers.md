@@ -131,34 +131,54 @@ batch = one limiter request, `S2_LOOKUP` kind), at most `S2_BATCH_MAX`
 order, `None` = unknown id) or `(None, reason)` for a non-200, an
 answer that is not a list of `len(ids)` entries, `RateLimited` or an
 exception; caches nothing, leaves `last_lookup_error` alone. The
-snippet backend's `_identify`, `prefetch_dois` and the PDF module's
-`S2PdfLookups` (#500, `fields=openAccessPdf`, see enrichment.md
-"Fetch") use it. `prefetch_dois(dois)`
-fills the `("doi", doi)` cache of `get_paper_by_doi`, batches of
-`S2_DOI_BATCH_SIZE` (500) with `S2_DOI_FIELDS` (the single lookup's
+snippet backend's `_identify` uses it (500 at a time, the first failure
+ending it). `_post_paper_batch(ids, fields, failure_retries=None)` is
+its body and also returns how the batch ended: `answered`, `refused`
+(`RateLimited`), `throttled` (a 429 after the retries) or `failed`.
+**Halving (#500,** `sec:s2-batch-shrink`).
+`fetch_paper_batches(ids, fields) -> (answers, settled)` sends many
+ids in order, in windows of 500; a `failed` batch (5xx, timeout,
+connection error, 400, bad answer) is asked again as its first half,
+then the rest, one after the other (500 → 250 → 125, not a tree), an
+answered batch doubles the size again (up to 500); after
+`S2_BATCH_TRIES` = 3 failures in a row (or a failed batch of one id)
+the rest of that window is given up (settled, unanswered: single
+lookups) and the next window starts at 500. Batches are sent with
+`failure_retries=S2_BATCH_FAILURE_RETRIES` = 0 (`_send` retries no
+5xx/connection error at the same size; a 429 keeps `MAX_RETRIES`), so
+an outage costs 3 requests per 500 ids. `throttled` ends it (that
+batch settled, the rest unsent), `refused` ends it (that batch and the
+rest unsent). `answers` maps index → entry (None = unknown id); the
+first `settled` ids were sent or given up, the rest were not sent.
+Every attempt passes the limiter in `_send` (keyed ~1.1 s apart,
+anonymous 3 s; `test_the_halves_keep_the_pace`). Users: `prefetch_dois`
+and the PDF module's `S2PdfLookups` (#500, `fields=openAccessPdf`, see
+enrichment.md "Fetch"). `prefetch_dois(dois)`
+fills the `("doi", doi)` cache of `get_paper_by_doi` through
+`fetch_paper_batches` with `S2_DOI_FIELDS` (the single lookup's
 fields, now a constant): spellings grouped by `Paper._normalize_doi`,
 one id per group, `s2_doi_id` of the first spelling (resolver prefix
 off, case kept); a found paper is cached under every spelling, a
 `null` (recorded 2026-12-06: unknown DOI → `null` in its place, status
 200) as a miss only under spellings whose own GET would send exactly
-that id (`f"DOI:{doi}" == sent`). A failed batch caches nothing and
-ends the prefetch (no raise); the single lookups then run as before.
-No split on errors: the 10 MB answer cap ("Can only return up to
-10 MB of data at a time") leaves 20 KB/paper and the spec's only batch
-error is a 400 "Bad query parameters", so an oversized batch costs one
-request. The batch passes `pause_on_failure=False` to `_request`/`_send`:
+that id (`f"DOI:{doi}" == sent`). A failed batch caches nothing (no
+raise); its halves are asked, and what they cannot answer the single
+lookups do. The 10 MB answer cap ("Can only return up to
+10 MB of data at a time") leaves 20 KB/paper at 500, 80 KB at 125 (the
+floor), and the spec's only batch error is a 400 "Bad query
+parameters". The batch passes `pause_on_failure=False` to `_request`/`_send`:
 spent retries on a 5xx or a connection error/timeout pause nothing (the
 failure may be the batch's size; the singles retry and pause by
 themselves); a 429 still pauses. The prefetch sends only values that
 pass `looks_like_doi` (a bare resolver prefix never becomes `DOI:`),
-skips cached spellings (found or miss), stops at the first failed batch
-(later batches not sent), and skips an entry `_convert_paper` cannot
+skips cached spellings (found or miss), and skips an entry `_convert_paper` cannot
 read (no cache entry; its single lookup records the failure).
 `_identify` (snippet check, limit up to 1000) sends its corpus ids in
 batches of `S2_BATCH_MAX`, the first failure ending it with its reason.
 Tests: `TestS2DoiBatch` (`_replay_s2`, the 2026-12-06
 recording as `S2_DOI_BATCH_IDS`/`S2_DOI_BATCH_ANSWER`; a timeout is
-injected at the adapter), `test_snippet_works_are_identified_500_at_a_time`.
+injected at the adapter; the halving tests call
+`fetch_paper_batches` with `s2_clock`), `test_snippet_works_are_identified_500_at_a_time`.
 
 ## Preprint-Server Providers and Groups
 

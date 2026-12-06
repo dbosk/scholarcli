@@ -91,14 +91,18 @@ and caches under whichever delivered.
   default None = one GET per DOI as before; the TUI and `pdf
   open/quote` pass none). Lazy: the first DOI that reaches the S2 step
   sends itself and the next not-yet-asked DOIs, up to `S2_BATCH_MAX`
-  (500), via `fetch_paper_batch(["DOI:<doi>", ...], S2_PDF_FIELDS)`;
+  (500), via `fetch_paper_batches(["DOI:<doi>", ...], S2_PDF_FIELDS)`;
   so an imported/Unpaywall-served DOI costs no S2 request and the
   batches never exceed the old single count. Entry dict → link via
   `s2_open_access_url` (shared with the single); `null` → no link (as
   the single's 404); anything else → that DOI's single GET. A failed
-  batch (non-200, timeout, 429, bad answer) leaves its DOIs to single
-  GETs and stops further batches of the run; 5xx/timeout do not pause
-  S2 (`pause_on_failure=False`), a 429 does. Answers live in the run's
+  batch is halved by the provider (providers.md "Halving": 500, 250,
+  125, then that batch's rest to single GETs; the next lazy batch
+  starts at 500 again). DOIs settled by it are marked asked; DOIs it
+  did not send (the limiter refused: `RateLimited` during a cooldown)
+  stay unasked, so the next DOI retries the batch (no request while the
+  cooldown lasts; its singles are refused too, as before). A 429 does
+  not shrink and pauses S2; 5xx/timeout pause nothing. Answers live in the run's
   object only (not the provider cache, not across runs). Order of
   sources and error texts unchanged. Tests:
   `TestFetchPdfsAsksS2InBatches` (test_pdf, stand-in at
@@ -299,7 +303,9 @@ each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
 `SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
 providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
-per `POST /paper/batch`, and also caches misses (`null` answers).
+per `POST /paper/batch`, and also caches misses (`null` answers); a
+failed batch is halved (#500, providers.md "Halving") instead of
+ending the prefetch.
 `enrich_papers` calls `_prefetch_doi_lookups` before its loop: for
 each name of `DOI_PREFETCH_PROVIDERS` = (`s2`, `openalex`) in the
 provider order (the loop's order), it calls that provider's
