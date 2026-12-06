@@ -100,7 +100,12 @@ papers; the batch's unreadable answer ends the run as before (text
 kept), a part's unreadable answer after a refusal withholds the part
 ("answer unreadable: ..."). Withheld parts are put in batch order and
 asked again in the one retry. A refused retry is a failed retry ("retry
-request failed: ClaudeRefusal", withheld). Tally: after a failed `text()`,
+request failed: ClaudeRefusal", withheld); so a part withheld for a
+passing failure that holds a refusable paper gets the whole retry
+refused, and papers the retry could have mended stay withheld too
+(pending, nothing lost; splitting the retry is a separate issue).
+`ask_halving_refusals(..., 0)` sends no request, and `llm classify -n`
+and `rq --count` take `min=1` (typer exits 2 before any request). Tally: after a failed `text()`,
 `RequestTally.ask` reads `response.input_tokens/output_tokens`
 (`usage_left_by_failure`), NEVER `usage()`, which re-runs the request in
 llm 0.38 (tested with a real `llm.Model`). `run_cost_line`: "Requests: 1
@@ -130,8 +135,9 @@ again).") before the model, lists refused papers after the withheld
 ones (`print_refused_papers(..., remedy=, recorded=)`: "Not judged by
 the model, refused by its provider (N); later runs leave them out
 unless --retry-refused:" then "  Title (id: refused (cyber))"; a paper
-decided meanwhile, which gets no record, adds "; decided meanwhile by
-another process, nothing recorded"; `recorded_refusals(session,
+whose record is not the run's (decided meanwhile, so no record, or a
+newer refusal elsewhere won the merge) adds "; no record kept here
+(decided or refused meanwhile by another process)"; `recorded_refusals(session,
 batch)` = ids whose record has the batch's time), and "Left of the
 list" excludes them. `rq` prints the same left-out line and list,
 naming `scholar llm classify --retry-refused` (`RQ_RETRY_REFUSED`; rq
