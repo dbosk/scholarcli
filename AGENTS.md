@@ -144,7 +144,7 @@ In `doc/agents/`.
 | `exports-latex.md` | `bibtex+prov` and `scholar prov`, `search -f csv`, `--spreadsheet-safe`, the LaTeX escapers, cite keys, `.bib` field values, the report, the audit table and `--cited-from` | Provenance Round-Trip; `search -f csv` rows (#300); Spreadsheet-safe CSV (`--spreadsheet-safe`, #285); LaTeX Output: Standalone, Fragment, Audit Table |
 | `llm-screening.md` | `llm_review.nw`: the prompt and its pinned version, vocabulary and categories, the retry and run tally, provider refusals (halving, `llm_refusal`, `--retry-refused`), the audit fields, `llm sample`, second screens, unknown models | Classifier Vocabulary; LLM Screening Record and Review Samples (Samples, Second screen, First tier) |
 | `cli-and-documentation.md` | `cli.nw`'s lazy `snowball`/`tuxedo` loading, `scholar tutorial` and its lessons, the part "The methods behind the defaults" and `doc/bibliography.bib` | Snowball and Tuxedo Subcommands (lazy); Interactive Tutorials (`scholar tutorial`); The methods part of the documentation (#310, #311) |
-| `text-search.md` | `textsearch.nw` and `sessions grep`: the query (escapes, refusals), normalisation, tokens and word boundaries, when a full text may say "absent", verdicts, passages, `--json` | Local text search: `scholar sessions grep` (#446, part A) |
+| `text-search.md` | `textsearch.nw` and `sessions grep`: the query (escapes, refusals), normalisation, tokens and word boundaries, when a full text may say "absent", verdicts, passages, `--json`, the workflow of refining a full-text search locally | Local text search: `scholar sessions grep` (#446, part A); Refining a full-text search locally (#520) |
 
 ## Testing
 
