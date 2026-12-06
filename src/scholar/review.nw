@@ -10262,7 +10262,9 @@ last saved to, so that saving can tell this process's own changes
 apart from changes another process saved meanwhile
 (\cref{sec:session-integrity}).
 Nor is [[_loaded_from]], the file the session was read from, which is
-where it is saved again (\cref{sec:session-own-file}).
+where it is saved again (\cref{sec:session-own-file}), nor
+[[_file_format]], the format that file says it was written in
+(\cref{sec:session-format}).
 
 <<review data structures>>=
 @dataclass
@@ -10305,6 +10307,10 @@ class ReviewSession:
     # File the session was read from, saved back to (not persisted)
     _loaded_from: Path | None = field(
         default=None, repr=False, compare=False
+    )
+    # Format of the file it was read from (sec:session-format)
+    _file_format: int = field(
+        default=SESSION_FORMAT, repr=False, compare=False
     )
 
     def _invalidate_cache(self) -> None:
@@ -12053,6 +12059,11 @@ def create_review_session(
     # Load previous session (primary source - has complete decision data):
     # the file this session is saved to, never another session's
     previous_session = load_own_session(session_name, query)
+    if (previous_session is not None
+            and previous_session._file_format > SESSION_FORMAT):
+        raise SessionFormatTooNew(
+            previous_session._loaded_from, previous_session._file_format
+        )
     <<continue an unnamed session without a name>>
 
     # Build lookup for efficient merging
@@ -12132,8 +12143,7 @@ def create_review_session(
     <<restore papers not in current results>>
     
     # Convert search results to review decisions, merging with previous
-    with moving_records():
-        <<convert search results to decisions>>
+    <<convert search results to decisions>>
     <<point links at the records that replaced theirs>>
     supersede_merged_records(session)
     <<take the session as built as the baseline>>
@@ -13989,9 +13999,9 @@ direction needs its own guard:
   incoming paper itself carries the link: its [[published_versions]]
   DOI matches the existing decision, whose entry we upgrade to the
   preprint identity---preserving the decision status and tags, since
-  the work under review is unchanged---and re-key.  The persistent
-  note and decision stores are migrated the same way
-  ([[migrate_paper_id]], \cref{notes-module}).
+  the work under review is unchanged---and re-key.  The notes and
+  decision records stay under the published DOI, which the rename
+  record leads back from (\cref{sec:session-renames}).
 \end{description}
 
 \label{sec:review-surname-first}
@@ -14009,8 +14019,8 @@ from the other end: for each stored paper whose first author is surname
 first, we compute the id it \emph{would} have in the right order, and
 recognise the incoming paper by that.
 The entry then takes the incoming authors (and with them the new id),
-keeps its decision, and its note and decision records are migrated like
-those of an adopted preprint.
+keeps its decision, and is recorded as renamed, like an adopted
+preprint; its note and decision records stay under the old id.
 This needs no knowledge of Scopus: a stored name that ends in initials
 is surname first whoever supplied it, and the match is the same
 title-and-surname identity used everywhere else.
@@ -14221,7 +14231,6 @@ for result in results:
         renamed = renamed_lookup.pop(paper_id, None)
         if renamed is not None:
             old_id = get_paper_id(renamed.paper)
-            migrate_paper_id(old_id, paper_id)
             renamed.paper = replace(
                 renamed.paper, authors=paper.authors
             ).merge_with(paper)
@@ -14255,7 +14264,6 @@ for result in results:
             if replaced is not None:
                 break
         if replaced is not None:
-            migrate_paper_id(get_paper_id(replaced.paper), paper_id)
             replaced.paper = merge_version_of(paper, replaced.paper)
             decision_lookup[paper_id] = replaced
             provenance_lookup[old_id] = replaced
@@ -14477,9 +14485,16 @@ id only, so the record it finds is under that id, also when the
 rebuilt paper has a DOI.  The decision kept is the one the restore
 would have added ([[restored_decision]]), since it stays the record's.
 
-[[store_record_of]] is the lookup, both places of it: the record under
+[[store_record_of]] is the lookup, all places of it: the record under
 the paper's own id, else, for a paper with a DOI, the one under its
-legacy hash id, if it may be the paper's work.
+legacy hash id, if it may be the paper's work, else the one under the
+DOI of one of its recorded versions (an adopted preprint's published
+DOI, the keys of [[paper_keys]] in the notes chapter).  A version link
+names the same work, so that record needs no judging.  The store
+belongs to no session file, so it has no renames to follow; and
+nothing moves its records to a new id any more, so a record decided
+under a published DOI is found for the preprint adopted in its place
+only through the link.
 
 <<review session functions>>=
 def store_record_of(paper: Paper, store: Any) -> tuple[str | None, Any]:
@@ -14488,7 +14503,8 @@ def store_record_of(paper: Paper, store: Any) -> tuple[str | None, Any]:
     `store` is a `notes.SearchDecisions` or `None`.  The record under
     the paper's own id, else, for a paper with a DOI, the one under its
     legacy hash id when it is plausibly the same work, judged without
-    a DOI (a record under a hash id was decided without one).
+    a DOI (a record under a hash id was decided without one), else the
+    one under the DOI of a recorded version of the paper.
     `(None, None)` when there is none.
     """
     if store is None:
@@ -14497,16 +14513,18 @@ def store_record_of(paper: Paper, store: Any) -> tuple[str | None, Any]:
     record = store.decisions.get(paper_id)
     if record is not None:
         return paper_id, record
-    if not paper.doi:
-        return None, None
-    legacy_id = legacy_hash_paper_id(paper.title, paper.authors)
-    record = store.decisions.get(legacy_id)
-    if record is None:
-        return None, None
-    decided = replace(paper_from_decision_record(record), doi=None)
-    if not plausibly_same_work(paper, decided):
-        return None, None
-    return legacy_id, record
+    if paper.doi:
+        legacy_id = legacy_hash_paper_id(paper.title, paper.authors)
+        record = store.decisions.get(legacy_id)
+        if record is not None:
+            decided = replace(paper_from_decision_record(record), doi=None)
+            if plausibly_same_work(paper, decided):
+                return legacy_id, record
+    for version_id in version_link_dois(paper):
+        record = store.decisions.get(version_id)
+        if record is not None:
+            return version_id, record
+    return None, None
 @
 
 A record under a legacy hash id that a returned paper takes over must
@@ -14717,6 +14735,65 @@ class TestDecisionStoreKeepsStoredPaper:
     ))
     assert decision.paper.abstract is None
     assert decision.paper.year == 2014
+@
+
+A record decided under a published DOI is found for the preprint
+adopted in its place, since nothing moves the record to the preprint's
+id any more: the returned preprint takes the record's decision, the
+session holds no restored copy of the record beside it, and the store
+is byte for byte as it was.  That direction the append also meets
+through the restored record (an adopted preprint replaces its published
+version's decision, above); the other direction it meets only through
+[[store_record_of]]: a record decided under the preprint's DOI, and a
+search that returns the published version, which names the preprint as
+its version.  Without the lookup the session would hold the record
+restored under the preprint's id and the published version pending
+beside it.
+
+<<test functions>>=
+def test_a_store_record_is_found_through_a_version_link():
+  from scholar.notes import get_decisions_dir, get_query_hash
+  TestDecisionStoreKeepsStoredPaper._store(
+    f"doi:{TestDecisionStoreKeepsStoredPaper.DOI}", year=2014,
+    doi=TestDecisionStoreKeepsStoredPaper.DOI)
+  store_file = get_decisions_dir() / f"{get_query_hash('old query')}.json"
+  before = store_file.read_bytes()
+  from scholar.scholar import SearchResult, isolated_registry
+  preprint = Paper(
+    title="A Study", authors=["Ada Lovelace"], year=2013,
+    doi="10.48550/arXiv.1301.00002", sources=["arxiv"],
+    published_versions=[{"doi": TestDecisionStoreKeepsStoredPaper.DOI,
+                         "relation": "preprint-of"}],
+  )
+  with isolated_registry():
+    session = create_review_session([SearchResult(
+      query="old query", provider="arxiv", timestamp=datetime.now(),
+      papers=[preprint], limit=10)], "old query")
+  [decision] = session.decisions
+  assert decision.paper.doi == preprint.doi
+  assert decision.status == DecisionStatus.DISCARDED
+  assert decision.tags == ["off-topic"]
+  assert store_file.read_bytes() == before
+
+def test_a_preprint_record_is_found_for_the_published_version():
+  from scholar.scholar import SearchResult, isolated_registry
+  TestDecisionStoreKeepsStoredPaper._store(
+    "doi:10.48550/arxiv.1301.00003", year=2013,
+    doi="10.48550/arXiv.1301.00003")
+  published = Paper(
+    title="A Study", authors=["Ada Lovelace"], year=2014,
+    doi=TestDecisionStoreKeepsStoredPaper.DOI, sources=["s2"],
+    preprint_versions=[{"doi": "10.48550/arXiv.1301.00003",
+                        "relation": "has-preprint"}],
+  )
+  with isolated_registry():
+    session = create_review_session([SearchResult(
+      query="old query", provider="s2", timestamp=datetime.now(),
+      papers=[published], limit=10)], "old query")
+  [decision] = session.decisions
+  assert decision.paper.doi == published.doi
+  assert decision.status == DecisionStatus.DISCARDED
+  assert decision.tags == ["off-topic"]
 @
 
 A record can also rebuild to another id than the one it is stored
@@ -15170,7 +15247,7 @@ def is_same_id_namesake(paper: Paper, held: Paper) -> bool:
     )
 <<review imports>>=
 from scholar.scholar import doi_copy_index, doi_copy_of, foldable_copy
-from scholar.notes import NotesFileError, list_papers_with_notes
+from scholar.notes import NotesFileError, list_papers_with_notes, paper_keys
 @
 
 \paragraph{One work under two ids.}
@@ -15491,10 +15568,9 @@ notes step left undone: a note write that failed after the session was
 saved, or a note that a process which had loaded the session before the
 reconcile saved under the old id afterwards.  The renamed ids
 (\cref{sec:session-renames}) are read the same way, so a reconcile also
-moves the note of a paper renamed while another process held the notes
-lock: [[migrate_paper_id]] then
-moved nothing and said to run it (\cref{sec:notes-migrate-paper-id}
-in the notes chapter).
+moves the note of a renamed paper, which a rename leaves under the old
+id (since December 2026 nothing but this command moves a note,
+\cref{sec:notes-paper-keys} in the notes chapter).
 A note whose old id the session still holds stays where it is: that
 copy was kept apart (below), and its note belongs to it.
 
@@ -15503,18 +15579,18 @@ paper still knows the paper by its old id, and a note it writes goes
 there (\url{https://github.com/dbosk/scholarcli/issues/443}).  When
 the old id is the paper's title-and-author hash and the new one a DOI,
 [[has_note]] and [[get_note]] find the note all the same, under the
-paper's legacy hash id.  Otherwise nothing finds it, and nothing said
+paper's legacy hash id.  Otherwise nothing found it, and nothing said
 that it was there: a rename from one hash id to another (an append's
 repair of a homonym number or of a name written surname first), and
-an adoption for a paper that had a DOI already.  Two ways out were open: to resolve a note's id through
-the renames whenever a note is looked up or saved, or to list such
-notes and leave them to the reconcile.  The first cannot help the
-writer, which is the stale process: its session was loaded before the
-rename, so it has no record of it to resolve through.  At lookup it
-would need every reader of a note to pass the session's maps, while
-the notes are shared by all sessions, and in another session the old
-hash id can be another work's (\cref{sec:session-copies}).  So
-[[sessions show]] lists the notes left under old ids
+an adoption for a paper that had a DOI already.  The stale process
+cannot be helped at the write: its session was loaded before the
+rename, so it has no record of it.  But the reader can: since December
+2026 every lookup that has the session reads the ids the session
+held the paper under before ([[former_paper_ids]],
+\cref{sec:session-renames}), and so finds the note in this session,
+and in no other, where the old hash id can be another work's
+(\cref{sec:session-copies}).  The note is still a second entry for
+one work, so [[sessions show]] lists the notes left under old ids
 ([[stranded_notes]]), with the command that carries them over, and the
 reconcile carries them over.
 
@@ -15536,10 +15612,15 @@ only when another session holds the old id ([[ids_held_elsewhere]]).
 Then nothing is moved or copied, not even the records of the searches'
 decisions under that id ([[migrate_paper_id]] moves those with the
 note), which are the other session's as much as this one's.
-[[sessions show]] lists such a note on a line of its own that says
-why, without the command of the reconcile, which would leave it again;
-the user can join the two notes by hand.  It stays listed for as long
-as the other session holds the id.
+[[sessions show]] used to list such a note on a line of its own, with
+the advice to join the two notes by hand; following it took the note
+from the other session, the harm of
+\url{https://github.com/dbosk/scholarcli/issues/488}.  Since this
+session's lookups read the old id through its renames
+(\cref{sec:notes-paper-keys} in the notes chapter), the note is
+already this paper's here and the other's there, and nothing needs to
+be done: the overview says nothing of it, and only its JSON form lists
+it, as [[shared]].
 
 Whether another session holds an id is found in the other session
 files, which can hold thousands of decisions each.  They are read only
@@ -15652,7 +15733,9 @@ def reconcile_session(
     Raises:
         AmbiguousSessionError: `name` fits more than one session file.
     """
-    session = load_session_argument(name, strict=True)
+    session = load_session_argument(
+        name, strict=True, refuse_newer=not dry_run
+    )
     if session is None:
         raise FileNotFoundError(f"Session not found: {name}")
     if dry_run:
@@ -15660,7 +15743,9 @@ def reconcile_session(
     try:
         with session_lock(session_file_path(session),
                           hint=NOTHING_CHANGED_HINT):
-            session = read_session_file(session_file_path(session))
+            session = read_session_file(
+                session_file_path(session), refuse_newer=True
+            )
             folds = reconcile_copies(session)
             if folds:
                 save_session(session)
@@ -16090,6 +16175,112 @@ def test_a_chain_to_an_id_nobody_holds_is_not_listed(self):
   session.renamed[self.NEW.id] = "hash:nobody"
   session.decisions = []
   assert stranded_notes(session, self._noted()) == []
+  assert former_paper_ids(session) == {}
+@
+
+
+Since nothing moves a note any more on its own, the session's lookups
+find a note under an old id through the session's record of renames
+([[former_paper_ids]], [[paper_keys]] in the notes chapter): the stale
+process's note is the renamed paper's note in this session, and only
+there.  An id a decision of the session still holds is no former id:
+the copy kept apart under it owns the note.  A note saved for the
+paper since is written under its new id and names the old note in
+[[based_on]], and [[sessions reconcile]] then joins the two as one
+whose old text is all in the new note.
+
+<<stranded note test methods>>=
+def test_the_session_finds_the_note_under_the_old_id(self):
+  from scholar.notes import get_note, has_note, note_keys
+
+  session = self._stale_note()
+  paper = session.decisions[0].paper
+  assert former_paper_ids(session) == {self.NEW.id: [self.OLD.id]}
+  assert paper_keys(paper, session) == [self.NEW.id, self.OLD.id]
+  note = get_note(paper, session)
+  assert (note.paper_id, note.note) == (self.NEW.id, self.TEXT)
+  assert has_note(paper, session) and not has_note(paper)
+  assert get_note(paper) is None
+  assert note_keys(paper, session) == [self.OLD.id]
+  assert self._noted() == {self.OLD.id: self.TEXT}
+
+def test_a_held_old_id_is_no_former_id(self):
+  from scholar.notes import get_note
+
+  session = self._stale_note()
+  session.decisions.append(ReviewDecision(paper=self.OLD, provider="dblp",
+                                          status=DecisionStatus.DISCARDED))
+  assert former_paper_ids(session) == {}
+  assert get_note(session.decisions[0].paper, session) is None
+
+def test_a_note_saved_since_is_joined_by_the_reconcile(self):
+  from scholar.notes import load_made_from, save_note
+
+  session = self._stale_note()
+  saved = save_note(session.decisions[0].paper, "Revised.", session)
+  assert saved.paper_id == self.NEW.id
+  assert list(saved.based_on) == [self.OLD.id]
+  assert stranded_notes(session, self._noted(), load_made_from()) \
+    == [(self.OLD.id, self.NEW.id, "join")]
+  reconcile_session(self.NAME)
+  assert self._noted() == {self.NEW.id: "Revised."}
+@
+
+
+A key another decision of the session holds is that decision's, and
+its note is that paper's note, not this one's.  Two cases from the
+review of this change: a preprint whose recorded published version is
+another decision of the session (here a different work, as a wrong
+version link would make it), and a paper with a DOI beside a DOI-less
+paper of the same title and first author, another work, whose id is the
+DOI paper's legacy hash.  In both the note stays the other paper's: it
+is neither shown for this paper nor named in its [[based_on]], and an
+emptied editor deletes this paper's own note instead of finding the
+other one still there.  Without the session the lookup cannot know, and
+reads the key as before.
+
+<<test functions>>=
+class TestKeysAnotherDecisionHolds:
+  """A key another decision of the session holds is not this paper's."""
+
+  @staticmethod
+  def _session(*papers):
+    return ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 6),
+      decisions=[ReviewDecision(paper=p, provider="openalex")
+                 for p in papers])
+
+  @staticmethod
+  def _cases():
+    journal = Paper(title="A Journal Work", authors=["Ada Lovelace"],
+                    year=2022, doi="10.5555/journal")
+    linked = Paper(title="A Preprint", authors=["Bo Ek"], year=2021,
+                   doi="10.48550/linked-pre",
+                   published_versions=[{"doi": journal.doi,
+                                        "relation": "preprint-of"}])
+    bare = Paper(title="Same Title", authors=["Wei Wang"], year=1994)
+    with_doi = Paper(title="Same Title", authors=["Wei Wang"], year=2020,
+                     doi="10.5555/same-title")
+    return [(journal, linked), (bare, with_doi)]
+
+  @pytest.mark.parametrize("case", [0, 1], ids=["version DOI", "legacy hash"])
+  def test_the_other_paper_keeps_its_note(self, case, monkeypatch):
+    from scholar.notes import (
+      edit_note_in_editor, get_note, has_note, note_keys, save_note,
+    )
+    other, paper = self._cases()[case]
+    session = self._session(other, paper)
+    save_note(other, "About the other work.")
+    assert other.id in paper_keys(paper)
+    assert other.id not in paper_keys(paper, session)
+    assert get_note(paper, session) is None
+    assert not has_note(paper, session) and note_keys(paper, session) == []
+    saved = save_note(paper, "Mine.", session)
+    assert saved.based_on == {}
+    monkeypatch.setattr("click.edit", lambda text, **kw: "")
+    assert edit_note_in_editor(paper, session) is None
+    assert get_note(paper, session) is None
+    assert get_note(other, session).note == "About the other work."
 @
 
 \paragraph{Tombstones.}
@@ -16113,8 +16304,9 @@ drops what this process did not touch:
 \begin{description}
 \item[Untouched] The copy is unscreened, its state is what this
   process loaded (or, for a copy this process created, it is
-  unscreened all the same), it has no note, and the file no longer
-  holds it: the reconcile removed it there.  With copies of one work
+  unscreened all the same), it has no note that its target would not
+  show (below),
+  and the file no longer holds it: the reconcile removed it there.  With copies of one work
   under the folded-away id, each copy is judged apart, and a copy the
   file no longer holds is one the merge paired with no copy in the
   file (\cref{sec:copies-in-the-merge}), since the file can still hold
@@ -16124,13 +16316,17 @@ drops what this process did not touch:
   metadata filling gaps only ([[merge_version_of]]) as in a fold, so an
   abstract a stale process added to its copy is not lost.
 \item[Touched] This process decided it, tagged it, had an LLM classify
-  it, or gave it a note; or the copy was decided already when this
+  it, or gave it a note that its target would not show; or the copy was
+  decided already when this
   process loaded it; or the file still holds it, because it was kept
   apart before.  The copy stays apart, beside its target, whatever the
   target says.  A decided copy is never dropped by a save, even an
   unchanged one equal to its target: that would be a fold.  [[sessions show]] lists the pair as
   foldable or conflicting, and the next [[sessions reconcile]] settles
-  it from a fresh load under the lock.
+  it from a fresh load under the lock, though not every pair kept for
+  a note: one with a note under both ids is left, and a note under the
+  copy's legacy hash or a version's DOI goes out of view with the fold
+  (below).
 \end{description}
 It runs after the three-way merge of the decisions and the disk
 additions, so the target is the decision under the new id in the
@@ -16178,7 +16374,8 @@ def apply_tombstones(
     """Drop the untouched copies `session` holds under folded-away ids.
 
     A copy is untouched when it is unscreened, unchanged since it was
-    loaded (`base`), has no note and is no longer in the file (`paired`,
+    loaded (`base`), has no note its target would not show
+    (`copy_note_lost_on_drop`) and is no longer in the file (`paired`,
     from `pair_with_file`, has no file copy for it); its links and
     metadata go to the target. A stale copy under a renamed id
     (`renamed_copy_pairs`) is dropped by the same rule, except that a
@@ -16203,14 +16400,16 @@ def apply_tombstones(
         noted = {note.paper_id for note in list_papers_with_notes()}
     except NotesFileError:
         return
+    former = former_paper_ids(session)
     dropped: set[int] = set()
     for decision, target, kind in stale:
-        paper_id = get_paper_id(decision.paper)
         key = base_key_of(decision, base)
         untouched = (
             base_states.get(key, decision_state(decision))
             == decision_state(decision)
-            and paper_id not in noted
+            and not copy_note_lost_on_drop(
+                decision, target, noted, former, set(by_id)
+            )
             and id(decision) not in paired
         )
         if kind == "renamed":
@@ -16230,6 +16429,97 @@ def apply_tombstones(
             d for d in session.decisions if id(d) not in dropped
         ]
         session._invalidate_cache()
+@
+
+A note used to keep a copy whatever key it lay under.  Since nothing
+moves a note any more (\cref{sec:notes-paper-keys} in the notes
+chapter), a note written for the paper before it was renamed or folded
+stays under the copy's id, and that rule kept every stale copy of a
+noted paper: a process that had the session open while
+[[scholar enrich]] adopted a preprint wrote the published version back
+beside it at its next save (\url{https://github.com/dbosk/scholarcli/issues/495}).
+The rule that replaces it asks what dropping the copy would cost:
+whether every note of the copy would still be in view, from the
+target.  Once no decision holds the copy's id, that id leads to the
+target's through the renames and folds, so [[former_paper_ids]] gives
+the target the copy's id and every id that led to it, after the
+target's own id; the target reads its own keys ([[paper_keys]])
+besides.  But reading a key is not showing its note: [[get_note]]
+shows the first note it finds, so a note under the copy's id is out of
+view when the target has a note of its own, under its id or another
+key that comes first.  The copy is therefore noted when it has a note
+other than the one the target would show after the drop:
+\begin{itemize}
+\item a note the target would read but not show, as when both
+  processes wrote a note, the stale one on the copy and the other on
+  the target;
+\item a note under a key of the copy that the target does not read:
+  its legacy hash or a version's DOI, when the target has another title,
+  other authors or other versions;
+\item two notes of the copy, of which the target shows one.
+\end{itemize}
+A note of the copy that the target would show costs nothing: the copy
+is dropped, and the note is the target's.  The keys of both are taken
+as [[paper_keys]] gives them with the session's ids held, the copy's
+own id left out, so that the note of another decision of the session,
+under a key such as the copy's legacy hash (the id of a DOI-less work
+of the same title and first author), neither keeps the copy nor counts
+as one the target shows.
+
+A copy kept for its note stays apart and is listed as foldable or
+conflicting.  [[sessions reconcile]] does not settle every such pair.
+When the copy's id and the target's id both have a note, it leaves
+the pair as it is ([[reconcile_copies]] folds no pair with a note under
+both ids), and both notes stay in view, each with its paper.  When only
+the copy's id has one, it folds the pair and then moves or joins the
+note to the target's id ([[move_stranded_notes]]).  A note under the
+copy's legacy hash or a version's DOI is not settled: the fold leaves
+it where it is, and no lookup from the folded paper reads it any more
+(\url{https://github.com/dbosk/scholarcli/issues/502}).
+
+<<review session functions>>=
+def copy_note_lost_on_drop(
+    copy: ReviewDecision,
+    target: ReviewDecision | None,
+    noted: set[str],
+    former: dict[str, list[str]],
+    held: set[str],
+) -> bool:
+    """Whether dropping stale `copy` would put one of its notes out of
+    view: a note of the copy other than the one `target` would show.
+
+    `noted` holds the ids with a note, `former` is the session's
+    `former_paper_ids` and `held` the ids its decisions hold. Without a
+    target every note of the copy counts.
+    """
+    copy_id = get_paper_id(copy.paper)
+    others = held - {copy_id}
+    copy_notes = noted.intersection(
+        paper_keys(copy.paper, former=former, held=others)
+    )
+    if not copy_notes:
+        return False
+    if target is None:
+        return True
+    <<the note [[target]] would show once [[copy]] is dropped>>
+    return bool(copy_notes - {shown})
+@
+
+After the drop the copy's id and the ids that led to it are the
+target's former ids too, after those it had; the lookup then runs as
+[[get_note]] runs it, first key with a note first.
+
+<<the note [[target]] would show once [[copy]] is dropped>>=
+target_id = get_paper_id(target.paper)
+after = dict(former)
+after[target_id] = [
+    *former.get(target_id, ()), copy_id, *former.get(copy_id, ()),
+]
+shown = next(
+    (key for key in paper_keys(target.paper, former=after, held=others)
+     if key in noted),
+    None,
+)
 @
 
 <<unite the links of [[decision]] into [[target]]>>=
@@ -16290,12 +16580,17 @@ where the append now folds it into the adopted entry by its version
 link (above).  Folding is the business of [[sessions reconcile]]; a
 rename only follows a paper that is already one decision.
 
-The note and decision records follow a rename through
-[[migrate_paper_id]] (\cref{sec:notes-migrate-paper-id} in the notes
-chapter); an append's conversion is one [[moving_records]] batch, so
-with the notes lock held by another process it waits once, not once
-per rename, and one warning names the notes left for
-[[sessions reconcile]], which finds them through this record.
+The note and decision records do not follow a rename: they stay under
+the id they were written under, and a lookup finds them through this
+record ([[former_paper_ids]] below, [[paper_keys]] in the notes
+chapter, \cref{sec:notes-paper-keys}).  Until December 2026 every
+rename moved them ([[migrate_paper_id]]), and so took a note from every
+other session that still held the old id
+(\url{https://github.com/dbosk/scholarcli/issues/488}).  Notes are
+shared by all sessions, and only [[sessions reconcile]] asks the other
+sessions before it moves one ([[move_stranded_notes]],
+\cref{sec:session-copies}); it finds the notes left under old ids
+through this record.
 
 [[record_rename]] records one rename and repoints the stored ids at
 once; [[repoint_paper_ids]] does the repointing for both maps, for the
@@ -16427,6 +16722,39 @@ def repoint_paper_ids(session: ReviewSession) -> None:
         ]
 @
 
+\paragraph{The ids a paper had in a session.}
+The renames and folds are also where a note written before a change of
+id is found: a note stays under the id it was written under, and a
+lookup reads every key the paper has had ([[paper_keys]],
+\cref{sec:notes-paper-keys} in the notes chapter).  The session's part
+of those keys is the reverse of [[current_paper_id]]: every id that the
+maps lead to a held id, listed under that id.  It is built in one pass
+over the maps, with the decisions' ids computed once, because the TUI
+asks it for every paper in its list.  An id a decision holds is left
+out without a test of its own: [[current_paper_id]] gives a held id
+back as it is, so it never leads to another id, and that decision's
+note is its own.  A chain that ends at an id no decision holds is left out too, as
+[[stranded_notes]] leaves it: there is no paper to show its note for.
+
+<<review session functions>>=
+def former_paper_ids(session: ReviewSession) -> dict[str, list[str]]:
+    """The ids `session` held each of its papers under before.
+
+    Maps a held id to the ids that the renames and folds lead to it
+    (`current_paper_id`), in the order of the maps. An id a decision
+    still holds is no former id.
+    """
+    if not session.folded and not session.renamed:
+        return {}
+    held = {get_paper_id(d.paper) for d in session.decisions}
+    former: dict[str, list[str]] = {}
+    for old_id in {**session.renamed, **session.folded}:
+        new_id = current_paper_id(session, old_id, held)
+        if new_id != old_id and new_id in held:
+            former.setdefault(new_id, []).append(old_id)
+    return former
+@
+
 \paragraph{A stale copy of a renamed paper.}
 \label{sec:stale-renamed-copies}
 A process that loaded the session before another process renamed a
@@ -16441,13 +16769,14 @@ now treats a rename as it treats a fold.  [[apply_tombstones]] (above)
 also looks at every decision held under an id that [[renamed]] leads
 to another held id ([[renamed_copy_pairs]], below), and drops such a
 stale copy when this process left it as it loaded it: unchanged since
-the load, without a note, and no longer in the file.  Its search
+the load, without a note that its target would not show
+([[copy_note_lost_on_drop]]), and no longer in the file.  Its search
 links, provider, metadata and abstract records go to the target, as a
 dropped fold copy's do, and so do the two records a process can add to
 a decision without changing it: a second screener's screenings and the
-record of the last abstract lookup.  A save moves no note, so a copy
-with a note stays, as under a fold tombstone; the pair is then listed,
-and [[sessions reconcile]] folds it and moves the note to the new id
+record of the last abstract lookup.  A save moves no note, and a note
+under the old id does not keep the copy: the renamed paper reads it
+there.  [[sessions reconcile]] later moves it to the new id
 ([[move_stranded_notes]], which reads the renames).
 
 The rule differs from the fold's in two places.  First, a decided copy
@@ -17251,10 +17580,11 @@ def test_a_stale_copy_of_a_paper_decided_since_stays(self):
   self._listed_as_conflicting(session)
 @
 
-A note the stale process wrote under the old id keeps its copy too, as
-a note keeps a copy under a folded-away id: a save moves no note.  The
-two decisions agree, so the pair is foldable, and [[sessions reconcile]]
-folds it and moves the note to the new id ([[move_stranded_notes]]).
+A note the stale process wrote under the old id does not keep its
+copy: the renamed paper reads the old id through the session's rename,
+so the save drops the copy and the note is the new id's in the session
+(\cref{sec:session-renames}).  [[sessions reconcile]] then moves the
+note to the new id ([[move_stranded_notes]]).
 
 <<session rename test methods>>=
 NOTE = """
@@ -17262,17 +17592,17 @@ from scholar.notes import save_note
 save_note(session.decisions[0].paper, "Read the numbered copy.")
 """
 
-def test_a_stale_copy_with_a_note_is_left_to_reconcile(self):
+def test_a_stale_copy_with_a_note_is_dropped_and_the_note_read(self):
   import scholar.notes as notes
   from scholar.notes import get_note
   from scholar.scholar import isolated_registry
 
   _, held, session = self._race(self.DRAW, self.RENAME,
                                 stale_change=self.NOTE)
-  assert held == {self.OLD.id, self.NEW.id}
-  assert [(get_paper_id(a.paper), get_paper_id(b.paper))
-          for a, b in foldable_copies(session)] == [(self.OLD.id,
-                                                     self.NEW.id)]
+  assert held == {self.NEW.id}
+  notes.invalidate_notes_cache()
+  assert get_note(session.decisions[0].paper, session).note \
+    == "Read the numbered copy."
   reconcile_session(self.RACE)
   with isolated_registry():
     session = load_session(self.RACE)
@@ -17486,12 +17816,15 @@ def test_a_target_renamed_again_still_leads_to_one(self):
     assert current_paper_id(session, old_id) == last_doi.id
 @
 
-A note that the lock kept from following its paper is moved by
-[[sessions reconcile]]: the append renames the paper while another
-process holds the notes lock, so the note stays under the old id and
-the warning says to reconcile; once the lock is free, the reconcile
-copies it, because the session recorded the rename.  The lock is held by
-a real other process, as in the notes chapter's tests.
+An append's rename moves no note (\cref{sec:session-renames}): the
+note stays under the old id, the session finds it there through its
+record of the rename, and [[sessions reconcile]] moves it once it has
+asked the other sessions.  So the append no longer waits for the notes
+lock, which a move had to take.  The lock is held by a real other
+process, as in the notes chapter's tests, while the append renames
+three noted papers (DBLP homonym numbers): the append takes no wait,
+says nothing of notes, and leaves the notes file and the decision
+store byte for byte as they were.
 
 <<session rename test methods>>=
 @staticmethod
@@ -17521,104 +17854,274 @@ def _notes_lock_held_elsewhere():
     holder.stdin.close()
     holder.wait(10)
 
-def test_reconcile_moves_a_note_the_lock_kept_back(self, monkeypatch,
-                                                    caplog):
-  import scholar.notes as notes
-  from scholar import SearchResult
-  from scholar.notes import get_note, save_note
-  from scholar.scholar import isolated_registry
-
-  monkeypatch.setattr(notes, "NOTES_LOCK_TIMEOUT", 0.3)
-  save_session(ReviewSession(
-    query="q", providers=["dblp"], timestamp=datetime(2026, 11, 23),
-    name="note-race", decisions=[ReviewDecision(
-      paper=self.OLD, provider="dblp")],
-  ))
-  save_note(self.OLD, "Read the numbered copy.")
-  with self._notes_lock_held_elsewhere():
-    with isolated_registry():
-      save_session(create_review_session([SearchResult(
-        query="q", provider="dblp", timestamp="t", papers=[self.NEW])],
-        "q", "note-race"))
-  assert "scholar sessions reconcile" in caplog.text
-  notes.invalidate_notes_cache()
-  assert get_note(self.OLD).note == "Read the numbered copy."
-  assert get_note(self.NEW) is None
-  reconcile_session("note-race")
-  notes.invalidate_notes_cache()
-  assert get_note(self.NEW).note == "Read the numbered copy."
-  assert get_note(self.OLD) is None
-@
-
-An append that renames several papers while the lock is held waits
-once at most: a rename with nothing to move takes no lock, and after
-the first refusal the other moves are left at once and named in one
-warning.  Three DBLP homonym renames are appended with the lock held
-by another process and the wait cut to a second: with no note, no
-wait; with one note among them, one wait; with a note on each, still
-one wait and one warning naming the three pairs.
-
-<<session rename test methods>>=
 @staticmethod
 def _numbered(n):
   return (Paper(title=f"Numbered {n}", authors=["Wei Wang 0001"],
                 year=2021),
           Paper(title=f"Numbered {n}", authors=["Wei Wang"], year=2021))
 
-def _append_three_renames(self, name, noted, monkeypatch, caplog):
-  """Append the three renames with the lock held; return the time taken
-  and the warnings about moves left."""
+def test_an_append_rename_moves_no_note(self, monkeypatch, caplog):
   import time
   import scholar.notes as notes
   from scholar import SearchResult
-  from scholar.notes import save_note
+  from scholar.notes import (
+    NOTES_FILE, ReviewDecisionRecord, get_data_dir, get_decisions_dir,
+    get_note, save_note, save_search_decisions,
+  )
   from scholar.scholar import isolated_registry
 
   monkeypatch.setattr(notes, "NOTES_LOCK_TIMEOUT", 1.0)
   pairs = [self._numbered(n) for n in range(3)]
   save_session(ReviewSession(
     query="q", providers=["dblp"], timestamp=datetime(2026, 11, 23),
-    name=name, decisions=[ReviewDecision(paper=old, provider="dblp")
-                          for old, _ in pairs],
+    name="three-renames", decisions=[ReviewDecision(paper=old,
+                                                    provider="dblp")
+                                     for old, _ in pairs],
   ))
-  for old, _ in pairs[:noted]:
+  for old, _ in pairs:
     save_note(old, f"About {old.title}.")
+  save_search_decisions("elsewhere", {pairs[0][0].id: ReviewDecisionRecord(
+    status="kept", title=pairs[0][0].title)})
+  stores = [get_data_dir() / NOTES_FILE,
+            *get_decisions_dir().glob("*.json")]
+  before = [path.read_bytes() for path in stores]
   caplog.clear()
   with self._notes_lock_held_elsewhere():
     with isolated_registry():
       started = time.monotonic()
       session = create_review_session([SearchResult(
         query="q", provider="dblp", timestamp="t",
-        papers=[new for _, new in pairs])], "q", name)
+        papers=[new for _, new in pairs])], "q", "three-renames")
       took = time.monotonic() - started
   assert session.renamed == {old.id: new.id for old, new in pairs}
-  warnings = [r.getMessage() for r in caplog.records
-              if "were not moved" in r.getMessage()]
-  return took, warnings, pairs
-
-def test_renames_with_nothing_to_move_do_not_wait(self, monkeypatch,
-                                                  caplog):
-  took, warnings, _ = self._append_three_renames(
-    "three-none", 0, monkeypatch, caplog)
-  assert took < 0.8 and warnings == []
-
-def test_one_note_costs_one_wait(self, monkeypatch, caplog):
-  took, warnings, pairs = self._append_three_renames(
-    "three-one", 1, monkeypatch, caplog)
-  assert 1.0 <= took < 1.8
-  [warning] = warnings
-  assert pairs[0][0].id in warning and pairs[1][0].id not in warning
-
-def test_three_notes_cost_one_wait_and_one_warning(self, monkeypatch,
-                                                   caplog):
-  took, warnings, pairs = self._append_three_renames(
-    "three-all", 3, monkeypatch, caplog)
-  assert 1.0 <= took < 1.8
-  [warning] = warnings
-  assert "3 renamed paper(s)" in warning
+  assert took < 0.8
+  assert "note" not in caplog.text.lower()
+  assert [path.read_bytes() for path in stores] == before
+  notes.invalidate_notes_cache()
+  for (old, new), decision in zip(pairs, session.decisions):
+    assert decision.paper.id == new.id
+    assert get_note(decision.paper, session).note == f"About {old.title}."
+    assert get_note(decision.paper) is None
+  save_session(session)
+  reconcile_session("three-renames")
+  notes.invalidate_notes_cache()
   for old, new in pairs:
-    assert f"{old.id} -> {new.id}" in warning
-  assert "scholar sessions reconcile" in warning
+    assert get_note(new).note == f"About {old.title}."
+    assert get_note(old) is None
+@
+
+The append's other rename, a preprint that replaces the decision of the
+published version it names, moves nothing either: the session records
+the rename, the notes file and the decision store stay byte for byte as
+they were, and the note written under the published DOI is the
+preprint's in this session.
+
+<<session rename test methods>>=
+def test_an_adoption_at_append_moves_no_note(self):
+  import scholar.notes as notes
+  from scholar import SearchResult
+  from scholar.notes import (
+    NOTES_FILE, ReviewDecisionRecord, get_data_dir, get_decisions_dir,
+    get_note, save_note, save_search_decisions,
+  )
+  from scholar.scholar import isolated_registry
+
+  published = Paper(title="Versions in Records", authors=["Ada Lovelace"],
+                    year=2022, doi="10.5555/append-pub")
+  preprint = Paper(title="Versions in Records", authors=["Ada Lovelace"],
+                   year=2021, doi="10.48550/append-pre",
+                   published_versions=[{"doi": "10.5555/append-pub",
+                                        "relation": "preprint-of"}])
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 6),
+      name="append-adopt", decisions=[ReviewDecision(
+        paper=published, provider="openalex",
+        status=DecisionStatus.KEPT, tags=["ml"])]))
+  save_note(published, "Read the journal version.")
+  save_search_decisions("elsewhere", {published.id: ReviewDecisionRecord(
+    status="kept", title=published.title)})
+  stores = [get_data_dir() / NOTES_FILE,
+            *get_decisions_dir().glob("*.json")]
+  before = [path.read_bytes() for path in stores]
+  with isolated_registry():
+    session = create_review_session([SearchResult(
+      query="q", provider="arxiv", timestamp="t", papers=[preprint])],
+      "q", "append-adopt")
+  assert session.renamed == {published.id: preprint.id}
+  [decision] = session.decisions
+  assert decision.paper.id == preprint.id
+  assert decision.status == DecisionStatus.KEPT
+  assert [path.read_bytes() for path in stores] == before
+  notes.invalidate_notes_cache()
+  assert get_note(decision.paper, session).note \
+    == "Read the journal version."
+@
+
+A process that has the session open while [[scholar enrich]] adopts a
+preprint for a noted paper must not write the published version back
+beside the preprint when it saves.  The note stays under the published
+DOI, but the preprint reads it there (through the rename and the
+version link), so the stale copy's note is no reason to keep the copy:
+the save drops it, and the note is still the preprint's.
+
+<<session rename test methods>>=
+def test_an_adoption_of_a_noted_paper_leaves_no_stale_copy(self):
+  from dataclasses import replace
+  import scholar.notes as notes
+  from scholar.notes import get_note, save_note
+  from scholar.scholar import isolated_registry
+
+  published = Paper(title="Stale Versions", authors=["Ada Lovelace"],
+                    year=2022, doi="10.5555/stale-pub")
+  other = Paper(title="Another Work", authors=["Bo Ek"], year=2020,
+                doi="10.5555/stale-other")
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 6),
+      name="stale-adopt", decisions=[
+        ReviewDecision(paper=published, provider="openalex"),
+        ReviewDecision(paper=other, provider="openalex")]))
+  save_note(published, "Read the journal version.")
+  with isolated_registry():
+    stale = load_session("stale-adopt")
+  with isolated_registry():
+    adopting = load_session("stale-adopt")
+    adopted = adopting.decisions[0]
+    adopted.paper = replace(
+      adopted.paper, doi="10.48550/stale-pre",
+      published_versions=[{"doi": published.doi,
+                           "relation": "preprint-of"}])
+    record_rename(adopting, published.id, adopted.paper.id)
+    save_session(adopting)
+  with isolated_registry():
+    stale.decisions[1].tags = ["unrelated"]
+    save_session(stale)
+  with isolated_registry():
+    session = load_session("stale-adopt")
+  by_id = {d.paper.id: d for d in session.decisions}
+  assert set(by_id) == {"doi:10.48550/stale-pre", other.id}
+  assert by_id[other.id].tags == ["unrelated"]
+  notes.invalidate_notes_cache()
+  assert get_note(by_id["doi:10.48550/stale-pre"].paper, session).note \
+    == "Read the journal version."
+@
+
+The target reading a key is not enough: [[get_note]] shows the first
+note it finds, so a note under the copy's id is out of view when the
+target has a note of its own.  Here the adopting process writes a note
+on the preprint, and the stale process one on the published version
+before it saves: the copy stays, both notes are in view, and the pair
+is listed as foldable; the reconcile leaves it so, since both ids have
+a note.  And a note that is
+another decision's does not keep a copy either: the published
+version's legacy hash is the id of a DOI-less work of the same title
+and first author that the session holds as a paper of its own, with a
+note.
+
+<<session rename test methods>>=
+def _adopt_behind_a_stale_process(self, name, published, others=(),
+                                  adopting_note=None, stale_note=None):
+  """F adopts a preprint for `published` while S has the session open;
+  F may note the preprint, S may note `published`; S then saves a tag.
+  Return the saved session and the preprint's id."""
+  from dataclasses import replace
+  from scholar.notes import save_note
+  from scholar.scholar import isolated_registry
+
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 6),
+      name=name, decisions=[
+        ReviewDecision(paper=paper, provider="openalex")
+        for paper in (published, *others)]))
+  with isolated_registry():
+    stale = load_session(name)
+  with isolated_registry():
+    adopting = load_session(name)
+    adopted = adopting.decisions[0]
+    adopted.paper = replace(
+      adopted.paper, doi=f"10.48550/{name}-pre",
+      title=f"{published.title}, extended",
+      published_versions=[{"doi": published.doi,
+                           "relation": "preprint-of"}])
+    record_rename(adopting, published.id, adopted.paper.id)
+    save_session(adopting)
+    if adopting_note:
+      save_note(adopted.paper, adopting_note, adopting)
+  if stale_note:
+    save_note(stale.decisions[0].paper, stale_note)
+  with isolated_registry():
+    stale.decisions[-1].tags = ["unrelated"]
+    save_session(stale)
+  with isolated_registry():
+    return load_session(name), f"doi:10.48550/{name}-pre"
+
+def test_a_note_the_target_would_hide_keeps_the_copy(self):
+  import scholar.notes as notes
+  from scholar.notes import get_note
+
+  published = Paper(title="Hidden Notes", authors=["Ada Lovelace"],
+                    year=2022, doi="10.5555/hidden-pub")
+  other = Paper(title="Another Work", authors=["Bo Ek"], year=2020,
+                doi="10.5555/hidden-other")
+  session, preprint_id = self._adopt_behind_a_stale_process(
+    "hidden", published, [other], adopting_note="F note",
+    stale_note="S note")
+  by_id = {d.paper.id: d for d in session.decisions}
+  assert set(by_id) == {published.id, preprint_id, other.id}
+  notes.invalidate_notes_cache()
+  assert get_note(by_id[preprint_id].paper, session).note == "F note"
+  assert get_note(by_id[published.id].paper, session).note == "S note"
+  assert [(get_paper_id(a.paper), get_paper_id(b.paper))
+          for a, b in foldable_copies(session)] \
+    == [(published.id, preprint_id)]
+  assert reconcile_session("hidden") == []
+  notes.invalidate_notes_cache()
+  assert {n.paper_id: n.note for n in notes.list_papers_with_notes()} \
+    == {preprint_id: "F note", published.id: "S note"}
+
+def test_another_decisions_note_keeps_no_copy(self):
+  import scholar.notes as notes
+  from scholar.notes import get_note, save_note
+
+  published = Paper(title="Same Title", authors=["Wei Wang"], year=2022,
+                    doi="10.5555/b3-pub")
+  namesake = Paper(title="Same Title", authors=["Wei Wang"], year=1994)
+  save_note(namesake, "About the 1994 work.")
+  session, preprint_id = self._adopt_behind_a_stale_process(
+    "b3", published, [namesake])
+  assert {d.paper.id for d in session.decisions} \
+    == {preprint_id, namesake.id}
+  notes.invalidate_notes_cache()
+  [held] = [d for d in session.decisions if d.paper.id == namesake.id]
+  assert get_note(held.paper, session).note == "About the 1994 work."
+@
+
+The held ids count on the target's side too: the note the target would
+show is never another decision's.  Here the target's legacy hash is the
+id of a noted DOI-less work of the session, and the copy's one note is
+under a version DOI that the target reads after that hash.  The target
+shows the copy's note, so the copy may go.
+
+<<session rename test methods>>=
+def test_the_note_the_target_shows_is_never_another_decisions(self):
+  from scholar.review import copy_note_lost_on_drop
+
+  version = "10.5555/b4-version"
+  copy = ReviewDecision(provider="openalex", paper=Paper(
+    title="Old Title", authors=["Wei Wang"], year=2022,
+    doi="10.5555/b4-pub", preprint_versions=[{"doi": version}]))
+  target = ReviewDecision(provider="openalex", paper=Paper(
+    title="Same Title", authors=["Wei Wang"], year=2022,
+    doi="10.48550/b4-pre", published_versions=[{"doi": version}]))
+  namesake = Paper(title="Same Title", authors=["Wei Wang"], year=1994)
+  assert namesake.id in paper_keys(target.paper)
+  held = {copy.paper.id, target.paper.id, namesake.id}
+  noted = {f"doi:{version}", namesake.id}
+  assert not copy_note_lost_on_drop(copy, target, noted, {}, held)
+  assert copy_note_lost_on_drop(copy, target, noted | {copy.paper.id}, {},
+                                held)
 @
 
 \paragraph{What is left for the user.}
@@ -18254,8 +18757,8 @@ class TestSessionCopies:
     assert reconcile_session("copies") == []
     assert self._states() == expected
 
-  def test_a_noted_stale_copy_stays_until_reconciled(self):
-    from scholar.notes import save_note
+  def test_a_noted_stale_copy_is_dropped_and_its_note_read(self):
+    from scholar.notes import get_note, save_note
     pending, kept = (DecisionStatus.PENDING, []), (DecisionStatus.KEPT, ["ml"])
     bare, with_doi = self._two_copies(pending, kept)
     stale = load_session("copies")
@@ -18263,9 +18766,11 @@ class TestSessionCopies:
     save_note(bare, "written by the stale process")
     save_session(stale)
     session = load_session("copies")
-    assert len(session.decisions) == 2
-    assert len(foldable_copies(session)) == 1
-    assert len(reconcile_session("copies")) == 1
+    [decision] = session.decisions
+    assert decision.paper.id == "doi:10.1145/race"
+    assert get_note(decision.paper, session).note \
+      == "written by the stale process"
+    assert reconcile_session("copies") == []
     assert self._noted_ids() == {"doi:10.1145/race"}
 
   def test_a_copy_reset_by_the_stale_process_stays(self):
@@ -18282,14 +18787,21 @@ class TestSessionCopies:
     }
 
   def test_a_copy_the_file_still_holds_is_never_dropped(self):
+    from dataclasses import replace
     from scholar.notes import save_note, delete_note
     pending, kept = (DecisionStatus.PENDING, []), (DecisionStatus.KEPT, ["ml"])
     bare, with_doi = self._two_copies(pending, kept)
     stale = load_session("copies")
     reconcile_session("copies")
-    save_note(bare, "keeps the copy apart")
+    only_the_copy = Paper(title="A Work", authors=["Ada Lovelace"],
+                          doi="10.5555/only-the-copy")
+    for decision in stale.decisions:
+      if not decision.paper.doi:
+        decision.paper = replace(decision.paper, preprint_versions=[
+          {"doi": only_the_copy.doi, "relation": "has-preprint"}])
+    save_note(only_the_copy, "keeps the copy apart")
     save_session(stale)
-    delete_note(bare)
+    delete_note(only_the_copy)
     later = load_session("copies")
     later.research_context = "edited"
     save_session(later)
@@ -18775,7 +19287,8 @@ class TestCopiesOfStoreRecords:
     assert (decision.paper.id, decision.status) == (
       self.HASH, DecisionStatus.KEPT)
     with isolated_registry():
-      assert get_note(decision.paper).note == "read it"
+      assert get_note(decision.paper, session).note == "read it"
+      assert get_note(decision.paper) is None
 @
 
 Two decisions under one id must also outlast what comes after them
@@ -19344,10 +19857,10 @@ the first in name order.
 We copy the bytes on disk, not a serialisation of [[session]]: the file
 is what the user would restore, and it may hold more than this process
 loaded.
-The copy covers the session file only.
-Preprint adoption also rewrites the notes and the per-query decision
-stores ([[migrate_paper_id]]), so after restoring the session from a
-copy those stay keyed to the adopted ids.
+The copy covers the session file only, which is all a run changes:
+an adoption moves no note and no decision record
+(\cref{sec:session-renames}), so after restoring the session from a
+copy the notes are under the ids the restored session holds.
 The copy is made under the session's lock, so that no save is half done
 when we read.  It takes the lock as a save does ([[session_lock]],
 \cref{sec:session-lock}), not the plain one, although it never writes
@@ -19445,9 +19958,10 @@ def save_session(session: ReviewSession, *, backup: bool = True) -> Path:
     Raises:
         SessionNotSaved: The file's lock could not be taken (another
             process held it for `SESSION_LOCK_TIMEOUT` seconds, the lock
-            file cannot be opened, or the wait was interrupted); nothing
-            was written to the file, and the session is kept beside it
-            where the directory allows.
+            file cannot be opened, or the wait was interrupted), or the
+            file cannot be read or was written in a newer format
+            (`SESSION_FORMAT`); nothing was written to the file, and the
+            session is kept beside it where the directory allows.
     """
     session_path = session_file_path(session)
     logger.info("Saving session to %s", session_path)
@@ -19510,7 +20024,7 @@ def load_session(
 
 def read_session_file(
     session_path: Path, *, use_registry: bool = True,
-    record_baseline: bool = True,
+    record_baseline: bool = True, refuse_newer: bool = False,
 ) -> ReviewSession:
     """
     Read one session file, recording its state as the session's baseline.
@@ -19518,9 +20032,11 @@ def read_session_file(
     With `use_registry=False` the papers are the file's own, never the
     `Paper` objects this process already holds for the same ids. With
     `record_baseline=False` no baseline is recorded (the session is
-    read only to be merged, never saved).
+    read only to be merged, never saved). With `refuse_newer` a file
+    of a newer format is refused before its decisions are read.
 
     Raises:
+        SessionFormatTooNew: `refuse_newer` and the file is newer.
         SessionFileError: The file cannot be read or parsed.
     """
     try:
@@ -19534,6 +20050,9 @@ def read_session_file(
             name=data.get("name"),
             research_context=data.get("research_context"),
         )
+        <<read the file's format>>
+        if refuse_newer and session._file_format > SESSION_FORMAT:
+            raise SessionFormatTooNew(session_path, session._file_format)
         
         # Load search records with backward compatibility. Newest files store
         # full records; files from before filter persistence store only
@@ -19648,6 +20167,7 @@ def read_session_file(
     warn_about_malformed_screenings(session_path, session)
     warn_about_foreign_name(session_path, session)
     if record_baseline:
+        warn_about_newer_format(session_path, session)
         session._baseline = SessionBaseline.of(
             session, from_file=True, stored=stored
         )
@@ -20287,6 +20807,7 @@ def session_file_data(session: ReviewSession) -> dict:
     return data
 <<serialise the session>>=
 data = {
+    "format": SESSION_FORMAT,
     "query": session.query,
     "name": session.name,
     "providers": session.providers,
@@ -20707,6 +21228,43 @@ def test_a_tombstone_gives_the_target_the_copys_places(
   assert self._places(session) == {
     "Paper t": [("q", "dblp", 3), ("q", "openalex", 1)],
   }
+
+@pytest.mark.parametrize("title, noted_key, held", [
+  ("Paper n (extended)", None, 1),
+  ("Paper n (extended)", "copy", 1),
+  ("Paper n (extended)", "hash:former-495", 1),
+  ("Paper n (extended)", "copy's own hash", 2),
+  ("Paper n", "copy's own hash", 1),
+])
+def test_only_a_note_the_target_cannot_read_keeps_the_copy(
+  self, tmp_path, monkeypatch, title, noted_key, held,
+):
+  """A note keeps a stale copy only under a key its target will not
+  read once the copy is dropped (#495, phase 1): not under the copy's
+  id, an id that led to it, or a legacy hash the target shares (same
+  title), but under a legacy hash of another title."""
+  from scholar.notes import PaperNote, _save_all_notes
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  copy = Paper(title=title, authors=["Ada Lovelace"],
+               year=2021, doi="10.5555/place-n-copy")
+  bare = ReviewDecision(paper=copy, provider="dblp")
+  twin = ReviewDecision(paper=self._paper("n"), provider="openalex",
+                        status=DecisionStatus.KEPT, tags=["t"])
+  session = ReviewSession(query="q", providers=["openalex", "dblp"],
+                          timestamp=datetime(2026, 12, 5))
+  session.decisions = [bare, twin]
+  session.folded = {copy.id: get_paper_id(twin.paper)}
+  session.renamed = {"hash:former-495": copy.id}
+  key = {
+    "copy": copy.id,
+    "copy's own hash": legacy_hash_paper_id(copy.title, copy.authors),
+  }.get(noted_key, noted_key)
+  _save_all_notes({key: PaperNote(
+    paper_id=key, title="Paper n", note="Read it.",
+    created_at=datetime(2026, 12, 5), updated_at=datetime(2026, 12, 5),
+  )} if key else {})
+  apply_tombstones(session, None, {})
+  assert len(session.decisions) == held
 
 def test_united_links_keep_a_later_place_over_none(self):
   assert [
@@ -22934,9 +23492,11 @@ from scholar.scholar import get_registry
 @
 
 [[save_session]] reads the file just before writing.  When there is no
-file there is nothing to merge; when the file cannot be read we cannot
-merge either, and we say so, because the save is about to replace that
-file (its unreadable content survives in the [[.bak]]).
+file there is nothing to merge, and the save creates it.  When the file
+is there but cannot be read, or was written by a newer version of
+scholar, the save is refused (\cref{sec:session-format}): this
+process's session is kept beside the file and the file is left as it
+is.
 The file is read without the paper registry
 ([[use_registry=False]]): through it, [[Paper.from_dict]] would hand us
 the [[Paper]] objects this process already holds for the same ids, and
@@ -22957,10 +23517,8 @@ if session_path.exists():
             session_path, use_registry=False, record_baseline=False
         )
     except SessionFileError as error:
-        logger.warning(
-            "%s; replacing it, the unreadable version is kept as %s",
-            error, backup_path(session_path),
-        )
+        raise refused_save(session, session_path, error) from error
+    <<refuse to save over a file of a newer format>>
 if on_disk is not None:
     merge_concurrent_changes(session, on_disk)
 @
@@ -22968,6 +23526,413 @@ if on_disk is not None:
 The window that remains, between reading the file and replacing it, is
 milliseconds instead of hours, and [[save_session]] closes it by holding
 [[file_lock]] across both.
+
+\paragraph{A file the save cannot read, and a file of a newer format.}
+\label{sec:session-format}
+Until December 2026 a save that could not read the file replaced it,
+logging that the unreadable version was kept as the [[.bak]].  That
+kept it for one save only: the [[.bak]] holds one generation, so the
+next save of the session overwrote it with the file the first save had
+written, and whatever the unreadable file held was gone.  And the file
+that replaced it held only this process's session, without the
+decisions other processes had saved there.  A session file is replaced
+atomically, so no save of scholar leaves half a file; a file that does
+not read was damaged by something else, a hand edit, a synchronisation
+tool or a disk, and only its owner can say what is in it.  So the save
+is now refused, as when the lock is refused (\cref{sec:session-lock}):
+this process's session is kept beside the file, the file stays byte for
+byte as it was, the command exits with 1, and the one line says what to
+do: inspect the file or restore it from its [[.bak]], then merge the
+kept session in with [[scholar sessions recover]].
+
+A file is unreadable when [[read_session_file]] raises
+[[SessionFileError]] for it: it cannot be opened (its permissions); it
+is not JSON, an empty file among these; it is JSON but not an object;
+a key every session has is missing ([[query]], [[providers]],
+[[timestamp]], [[decisions]]); or a value is of a type or form the
+loader cannot take (a time that is not ISO 8601, a status that is no
+[[DecisionStatus]], a [[format]] that is no positive whole number,
+below).  A file that does not exist is not unreadable: the first save
+of a session creates it.  Keys the loader does not know are not an
+error; they are ignored, which is what the format below is about.
+
+The session files will change in ways an older version cannot follow:
+the second phase of
+\url{https://github.com/dbosk/scholarcli/issues/495} gives every
+decision an identity of its own.  An older version reads such a file,
+since the loader ignores the keys it does not know, and its next save
+writes the file without them, with nothing said.  So every file says
+which format it was written in, under the top-level key [[format]], and
+a version refuses to save over a file of a format newer than the
+newest it writes, [[SESSION_FORMAT]].  The refusal is the one above,
+with its own words: the file was written by a newer scholar, in format
+$N$; upgrade scholar, then recover the kept session.  A file without
+the key is of format~1, which is every file written before the key
+existed, and the next save writes the key.  Reading alone does not
+refuse it.  A command that only reads a session ([[sessions show]],
+[[sessions grep]], [[llm status]] and the others the command-line
+chapter opens with [[reading]], \cref{sec:cli-session-arguments})
+reads a newer file, with one warning per file and process, since what
+it shows leaves out whatever the newer format added.  A command that
+changes the session refuses the file as soon as the read has found
+its format ([[refuse_newer]] of [[read_session_file]]), before it
+spends anything (the same section); so does [[sessions reconcile]].  [[sessions list]] reads
+each file as plain JSON for its summary ([[list_sessions]]), not as a
+session, and lists a newer file without a warning; the warning comes
+when the session itself is opened.
+
+An append ([[search -n]], [[search --review]], [[rq]]) would be
+refused only when it saves, after its searches, so it checks the file
+it will load before it searches ([[check_append_target]]) and stops
+with the same message; the searches would have been for nothing.  The
+check reads the file's JSON, which also stops an append to a file that
+does not parse before its searches.  [[create_review_session]] checks
+again, for the callers that do not ask first (the TUI's own appends).
+[[sessions recover]] saves through [[save_session]], so it refuses a
+newer file too, and keeps the kept file.
+
+Versions before this one do not check, and a file of a newer format is
+not safe from them: they read it and drop what they do not know when
+they save it.  That is why this format marker comes before the format
+it guards: every installed copy of scholar should have it before files
+of format~2 exist.  The notes file and the decision stores are shared
+by every session and keep no format of their own: nothing planned
+changes them.
+
+<<review constants>>=
+SESSION_FORMAT = 1  # the newest session file format this version writes
+<<refuse to save over a file of a newer format>>=
+if on_disk._file_format > SESSION_FORMAT:
+    raise refused_save(
+        session, session_path,
+        SessionFormatTooNew(session_path, on_disk._file_format),
+    )
+@
+
+The refusal of a newer file is an error of its own, a
+[[SessionFileError]], so that every command that stops on an
+unreadable file before it changes anything (an append among them) stops
+on a newer one in the same way, with its own message.
+
+<<review session functions>>=
+class SessionFormatTooNew(SessionFileError):
+    """A session file of a format newer than `SESSION_FORMAT`."""
+
+    def __init__(self, path: Path, file_format: int):
+        self.path = path
+        self.file_format = file_format
+        self.cause = ValueError(f"format {file_format}")
+        Exception.__init__(
+            self,
+            f"{path} was written by a newer scholar (format {file_format}); "
+            "this version cannot save it. Upgrade scholar.",
+        )
+@
+
+The format is read with the rest of the file.  A [[format]] that is
+not a positive whole number was not written by any scholar, and the
+file is unreadable rather than taken for format~1; [[True]] is kept
+out by name, since Python counts it as the number 1.
+
+<<review session functions>>=
+def file_format_of(data: dict) -> int:
+    """The format a session file's JSON object `data` says it has.
+
+    1 when it says none. Raises `ValueError` for a value that is not a
+    positive whole number.
+    """
+    file_format = data.get("format", 1)
+    if (not isinstance(file_format, int) or isinstance(file_format, bool)
+            or file_format < 1):
+        raise ValueError(
+            f"its format {file_format!r} is not a positive whole number"
+        )
+    return file_format
+
+
+def session_file_format(path: Path) -> int:
+    """The format of the session file `path`, reading only its JSON.
+
+    Raises `SessionFileError` when it cannot be read, is no JSON object
+    or has no valid format.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("it is not a JSON object")
+        return file_format_of(data)
+    except (OSError, ValueError) as error:
+        raise SessionFileError(path, error) from error
+<<read the file's format>>=
+session._file_format = file_format_of(data)
+@
+
+The warning of a reading command comes once per file and process, as
+the warning about a stored name that maps elsewhere does
+([[warn_about_foreign_name]]), and only for a session read to be used:
+the save's re-read of a newer file is refused with a message of its
+own, and the reads of other sessions in [[ids_held_elsewhere]] show
+nothing of them.  A kept file ([[UNSAVED_MARK]] in its name) is no
+session to use either: the one command that reads it to use it,
+[[sessions recover]], refuses a newer one with its own message
+(below), so a warning would only say it twice.
+
+<<review session functions>>=
+_WARNED_NEWER_FORMATS: set[str] = set()
+
+
+def warn_about_newer_format(session_path: Path, session) -> None:
+    """Warn once that the file is of a format this version cannot save."""
+    key = str(session_path)
+    if (session._file_format <= SESSION_FORMAT
+            or key in _WARNED_NEWER_FORMATS
+            or UNSAVED_MARK in session_path.name):
+        return
+    _WARNED_NEWER_FORMATS.add(key)
+    logger.warning(
+        "%s was written by a newer scholar (format %d); this version "
+        "reads it, but cannot save it and may not show all of it. "
+        "Upgrade scholar.",
+        session_path, session._file_format,
+    )
+@
+
+The append's check finds the file the append will load as
+[[load_own_session]] finds it (\cref{sec:append-own-file}): the
+session's own file, or, for a named search whose name is its query and
+that has no file of its own, the unnamed session of the query.  It
+reads only that file's JSON, not its papers.
+
+<<review session functions>>=
+def append_target_file(name: str | None, query: str) -> Path | None:
+    """The existing file an append to session `name` (or `query`) loads.
+
+    None when the append starts a new file.
+    """
+    sessions_dir = _get_sessions_dir()
+    own = sessions_dir / own_session_file_name(name, query)
+    if own.exists():
+        return own
+    <<find the file the old lookup also tried>>
+    if continues_unnamed_session(name, query, own, other, stored):
+        return other
+    return None
+
+
+def check_append_target(name: str | None, query: str) -> None:
+    """Refuse, before any search, an append whose save would be refused.
+
+    Raises:
+        SessionFormatTooNew: the file was written in a newer format.
+        SessionFileError: the file cannot be read.
+    """
+    path = append_target_file(name, query)
+    if path is None:
+        return
+    file_format = session_file_format(path)
+    if file_format > SESSION_FORMAT:
+        raise SessionFormatTooNew(path, file_format)
+@
+
+Let's verify both refusals of the save, and that they lose nothing.  A
+file another process saved in format~2 after we loaded it: our save is
+refused, the file is byte for byte as it was, the kept file holds our
+change, and the error names the format and says to upgrade.  Recovering
+into it is refused as well and keeps the kept file.  An unreadable file
+(invalid JSON, an empty file, an object without the keys of a session):
+the save is refused in the same way; once the file is restored, the
+recovery merges the kept change into it.  A file without a format
+loads, and the next save writes [[format]]~1; a file that does not
+exist yet is created.  A reading load warns once per file; an append
+is refused before anything is searched, by the check and by
+[[create_review_session]].
+
+<<test functions>>=
+class TestSessionFormat:
+  """The format marker and the refused saves (#495, phase 1)."""
+
+  @staticmethod
+  def _saved(tmp_path, monkeypatch, name="fmt"):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(query="q", providers=["openalex"],
+                            timestamp=datetime(2026, 12, 5), name=name)
+    session.decisions = [
+      ReviewDecision(paper=Paper(title=f"Format {i}", authors=["A"],
+                                 doi=f"10.5555/format-{i}"),
+                     provider="openalex")
+      for i in range(2)
+    ]
+    return save_session(session)
+
+  @staticmethod
+  def _rewrite(path, **changes):
+    import json
+    data = json.loads(path.read_text())
+    data.update(changes)
+    path.write_text(json.dumps(data, indent=2))
+    return path.read_bytes()
+
+  def test_a_save_writes_the_format(self, tmp_path, monkeypatch):
+    import json
+    path = self._saved(tmp_path, monkeypatch)
+    assert json.loads(path.read_text())["format"] == SESSION_FORMAT == 1
+
+  def test_a_file_without_a_format_loads_and_gains_it(
+    self, tmp_path, monkeypatch
+  ):
+    import json
+    from scholar.scholar import isolated_registry
+    path = self._saved(tmp_path, monkeypatch)
+    data = json.loads(path.read_text())
+    del data["format"]
+    path.write_text(json.dumps(data))
+    with isolated_registry():
+      session = load_session("fmt")
+    assert session._file_format == 1 and len(session.decisions) == 2
+    session.decisions[0].status = DecisionStatus.KEPT
+    save_session(session)
+    assert json.loads(path.read_text())["format"] == 1
+
+  def test_a_new_file_is_created(self, tmp_path, monkeypatch):
+    path = self._saved(tmp_path, monkeypatch, name="brand-new")
+    assert path.name == "brand-new.json" and path.exists()
+
+  def test_a_newer_file_is_not_saved_over(self, tmp_path, monkeypatch):
+    import json
+    from scholar.scholar import isolated_registry
+    path = self._saved(tmp_path, monkeypatch)
+    with isolated_registry():
+      ours = load_session("fmt")
+    ours.decisions[0].status = DecisionStatus.KEPT
+    before = self._rewrite(path, format=2)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert path.read_bytes() == before
+    message = str(raised.value)
+    assert "format 2" in message and "upgrade scholar" in message.lower()
+    assert "\n" not in message and str(raised.value.unsaved) in message
+    kept = json.loads(raised.value.unsaved.read_text())
+    assert kept["decisions"][0]["status"] == "kept"
+    with isolated_registry(), pytest.raises(SessionNotSaved) as again:
+      recover_unsaved_session(raised.value.unsaved)
+    assert "format 2" in str(again.value)
+    assert again.value.unsaved == raised.value.unsaved
+    assert raised.value.unsaved.exists() and path.read_bytes() == before
+
+  @pytest.mark.parametrize("damaged", [
+    '{"query": "q", "decisions": [', "", "{}",
+  ], ids=["invalid JSON", "empty file", "no session keys"])
+  def test_an_unreadable_file_is_not_replaced(
+    self, tmp_path, monkeypatch, damaged
+  ):
+    from scholar.scholar import isolated_registry
+    path = self._saved(tmp_path, monkeypatch)
+    good = path.read_bytes()
+    with isolated_registry():
+      ours = load_session("fmt")
+    ours.decisions[1].status = DecisionStatus.DISCARDED
+    path.write_text(damaged)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert path.read_text() == damaged
+    message = str(raised.value)
+    assert "cannot be read" in message and "sessions recover" in message
+    assert "\n" not in message
+    unsaved = raised.value.unsaved
+    assert unsaved.exists()
+    path.write_bytes(good)
+    with isolated_registry():
+      assert recover_unsaved_session(unsaved) == path
+      saved = load_session("fmt")
+    assert [d.status for d in saved.decisions] == [
+      DecisionStatus.PENDING, DecisionStatus.DISCARDED]
+    assert not unsaved.exists()
+
+  def test_a_newer_kept_file_is_not_recovered(self, tmp_path, monkeypatch):
+    """A kept file a newer scholar wrote may hold what this version
+    would drop; recovering it into a format-1 file is refused."""
+    import json
+    from scholar.scholar import isolated_registry
+    path = self._saved(tmp_path, monkeypatch)
+    with isolated_registry():
+      ours = load_session("fmt")
+    ours.decisions[0].status = DecisionStatus.KEPT
+    good = path.read_bytes()
+    path.write_text("")
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    unsaved = raised.value.unsaved
+    path.write_bytes(good)
+    kept = self._rewrite(unsaved, format=2, retired_decisions={"x": "y"})
+    with isolated_registry(), pytest.raises(SessionFormatTooNew) as refused:
+      recover_unsaved_session(unsaved)
+    assert "format 2" in str(refused.value)
+    assert unsaved.read_bytes() == kept and path.read_bytes() == good
+    assert "format" in json.loads(path.read_text())
+
+  @pytest.mark.parametrize("with_backup", [False, True])
+  def test_the_way_out_of_an_unreadable_file(
+    self, tmp_path, monkeypatch, with_backup
+  ):
+    """The message names the .bak only when there is one, and the way
+    that always works: move the file aside, and the merge writes it
+    anew."""
+    from scholar.scholar import isolated_registry
+    from scholar.utils import backup_path
+    path = self._saved(tmp_path, monkeypatch)
+    if with_backup:
+      with isolated_registry():
+        save_session(load_session("fmt"))
+    assert backup_path(path).exists() == with_backup
+    with isolated_registry():
+      ours = load_session("fmt")
+    ours.decisions[1].status = DecisionStatus.DISCARDED
+    path.write_text("")
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    message = str(raised.value)
+    assert (str(backup_path(path)) in message) == with_backup
+    assert "repair the session file" in message
+    assert "move it out of the sessions directory" in message
+    path.rename(tmp_path / "fmt-aside.json")
+    with isolated_registry():
+      assert recover_unsaved_session(raised.value.unsaved) == path
+      saved = load_session("fmt")
+    assert [d.status for d in saved.decisions] == [
+      DecisionStatus.PENDING, DecisionStatus.DISCARDED]
+
+  @pytest.mark.parametrize("value", ["2", True, 0, None])
+  def test_a_format_that_is_no_positive_number_is_unreadable(
+    self, tmp_path, monkeypatch, value
+  ):
+    path = self._saved(tmp_path, monkeypatch)
+    self._rewrite(path, format=value)
+    with pytest.raises(SessionFileError, match="format"):
+      read_session_file(path)
+
+  def test_a_reading_load_warns_once(self, tmp_path, monkeypatch, caplog):
+    from scholar.scholar import isolated_registry
+    path = self._saved(tmp_path, monkeypatch)
+    self._rewrite(path, format=3)
+    with caplog.at_level("WARNING"), isolated_registry():
+      first = load_session("fmt")
+      load_session("fmt")
+    assert len(first.decisions) == 2
+    warnings = [r.message for r in caplog.records if "format 3" in r.message]
+    assert len(warnings) == 1 and "Upgrade scholar" in warnings[0]
+
+  def test_an_append_is_refused_before_it_searches(
+    self, tmp_path, monkeypatch
+  ):
+    path = self._saved(tmp_path, monkeypatch)
+    before = self._rewrite(path, format=2)
+    with pytest.raises(SessionFormatTooNew, match="format 2"):
+      check_append_target("fmt", "q")
+    with pytest.raises(SessionFormatTooNew, match="format 2"):
+      create_review_session([], "q", session_name="fmt")
+    assert path.read_bytes() == before
+    check_append_target("another", "q")
+@
 
 \paragraph{The cost of a save.}
 \label{sec:save-cost}
@@ -23208,26 +24173,65 @@ in, or that it could not be kept, or, for a command that had changed
 nothing yet, to run it again.  The path in the command is quoted for
 the shell, so that it can be pasted.  The cause decides the words and
 the exit status: [[held]] (another process holds the lock),
-[[lock-file]] (the lock file cannot be opened) or [[interrupted]].
+[[lock-file]] (the lock file cannot be opened) or [[interrupted]], and
+two causes that come after the lock is taken, when the save reads the
+file (\cref{sec:session-format}): [[unreadable]] and [[newer-format]].
+These two are no matter of waiting, so the kept file is to be merged in
+after the file is put right or scholar upgraded, and the words say that
+instead of when to retry ([[SAVE_MERGE_AFTER]]).  An unreadable file
+can be put right in three ways: repaired by hand, restored from its
+[[.bak]], or moved out of the sessions directory, after which the
+merge writes the file anew from the kept session, which holds every
+decision this process had loaded.  The [[.bak]] is named only when
+there is one: a session saved once has none, and a message that names
+a missing file sends the user looking for it.  Moving the file away
+always works, so it is always named, and the words say where to: out of
+the directory, since a file renamed beside it with a name that still
+ends in [[.json]] is a session file that cannot be read, and
+[[ids_held_elsewhere]] then takes every id as held by it.  The words
+name the session file and the kept file, since the message names both
+and an \enquote{it} could mean either.
 
 <<review constants>>=
 SAVE_REFUSALS = {
     "held": "is locked by another scholar process ({reason})",
     "lock-file": "cannot be locked ({reason}; check its permissions)",
     "interrupted": "was not locked: the wait for its lock was interrupted",
+    "unreadable": "cannot be read ({reason})",
+    "newer-format": (
+        "was written by a newer scholar ({reason}), which this version "
+        "cannot save"
+    ),
 }
 SAVE_RETRY_WHEN = {
     "held": "once the other scholar process has finished",
     "lock-file": "once its lock file can be opened",
     "interrupted": "once the other scholar process has finished",
+    "unreadable": "once the file can be read",
+    "newer-format": "with a newer scholar",
+}
+SAVE_MERGE_AFTER = {
+    "unreadable": (
+        "repair the session file, {restore}or move it out of the "
+        "sessions directory (the merge then writes it anew), then merge "
+        "the kept file in with"
+    ),
+    "newer-format": "upgrade scholar, then merge it in with",
 }
 <<review session functions>>=
+def restore_clause(session_path: Path) -> str:
+    """`restore it from <.bak>, ` when the session file has a .bak."""
+    backup = backup_path(session_path)
+    return f"restore it from {backup}, " if backup.exists() else ""
+
+
 class SessionNotSaved(Exception):
-    """A session could not be saved: its file's lock was not taken.
+    """A session could not be saved: its file's lock was not taken, or
+    the file cannot be read or was written in a newer format.
 
     `path` is the session file, left as it was; `unsaved` the file that
     holds this process's session instead (None if there is none);
-    `reason` why the lock was not taken; `cause` one of
+    `reason` why it was not saved; `cause` one of
     `SAVE_REFUSALS`; `keep_error` why no file could be kept, if one was
     tried and failed.
     """
@@ -23242,6 +24246,7 @@ class SessionNotSaved(Exception):
         self.cause = cause
         self.interrupted = cause == "interrupted"
         when = SAVE_RETRY_WHEN[cause]
+        merge = SAVE_MERGE_AFTER.get(cause, f"{when}, merge it in with")
         message = (
             f"Session file {path} "
             + SAVE_REFUSALS[cause].format(reason=reason)
@@ -23251,8 +24256,8 @@ class SessionNotSaved(Exception):
             message += (
                 f" This process's session is kept in {unsaved} (scholar "
                 "sessions recover --discard deletes it); "
-                f"{when}, merge it in with: scholar sessions recover "
-                f"{shlex.quote(str(unsaved))}"
+                + merge.format(restore=restore_clause(self.path))
+                + f": scholar sessions recover {shlex.quote(str(unsaved))}"
             )
         elif keep_error is not None:
             message += (
@@ -23278,6 +24283,12 @@ def save_refusal_cause(error: BaseException) -> tuple[str, str]:
     """The cause (a key of `SAVE_REFUSALS`) and reason of a refusal."""
     if isinstance(error, KeyboardInterrupt):
         return "interrupted", "interrupted while waiting for the lock"
+    if isinstance(error, SessionFormatTooNew):
+        return "newer-format", f"format {error.file_format}"
+    if isinstance(error, SessionFileError):
+        if isinstance(error.cause, KeyError):
+            return "unreadable", f"it has no {error.cause.args[0]!r}"
+        return "unreadable", str(error.cause)
     return ("held" if error.held else "lock-file"), error.reason
 
 
@@ -23292,7 +24303,8 @@ def refused_save(
 ) -> SessionNotSaved:
     """Keep `session` beside `session_path` where possible; return the
     `SessionNotSaved` to raise for `error` (a `LockNotTaken` or a
-    `KeyboardInterrupt` during the wait)."""
+    `KeyboardInterrupt` during the wait, or the `SessionFileError` of a
+    file the save cannot read or must not write)."""
     cause, reason = save_refusal_cause(error)
     directory = session_path.parent
     if not os.access(directory, os.W_OK):
@@ -23650,6 +24662,13 @@ Python's limit; that [[RecursionError]] is a refusal too, as are
 baseline keys that are not strings, so that no crafted file ends in a
 traceback.
 
+A kept file can be of a newer format than this version: a newer scholar
+wrote it after a refused save.  Merging it would read only what this
+version knows, write the file at format 1 without the rest, and delete
+the kept file, which held the rest.  So [[recover_unsaved_session]]
+refuses it ([[SessionFormatTooNew]]) and keeps it, for the newer
+scholar to recover.
+
 <<review session functions>>=
 def read_kept_file(path: Path) -> dict:
     """The JSON object of the kept file `path`.
@@ -23677,6 +24696,7 @@ def recover_unsaved_session(path: str | os.PathLike) -> Path:
 
     Raises:
         SessionFileError: `path` is not such a file, or cannot be read.
+        SessionFormatTooNew: a newer scholar wrote `path`; it is kept.
         SessionNotSaved: the lock was refused again; `path` is kept.
     """
     path = Path(path)
@@ -23684,6 +24704,8 @@ def recover_unsaved_session(path: str | os.PathLike) -> Path:
         path = _get_sessions_dir() / path
     <<read what the refused save kept in [[path]]>>
     session = read_session_file(path, record_baseline=False)
+    if session._file_format > SESSION_FORMAT:
+        raise SessionFormatTooNew(path, session._file_format)
     if len(keys) != len(session.decisions):
         raise SessionFileError(
             path, ValueError("its baseline keys do not fit its decisions")
@@ -26291,17 +27313,31 @@ stored = _stored_identity(other) if other_exists else None
 @
 
 <<continue the unnamed session of the query>>=
-if (
-    name
-    and stored is not None
-    and stored[0] is None
-    and not own.exists()
-    and own_session_file_name(None, stored[1]) == other.name
-    and own_session_file_name(None, query) == other.name
-):
+if continues_unnamed_session(name, query, own, other, stored):
     logger.info("Continuing %s, the unnamed session of the query %r",
                 other.name, query)
     return read_session_file(other)
+@
+
+The condition is a function of its own, since the check an append
+makes before it searches (\cref{sec:session-format}) must find the
+same file.
+
+<<review session functions>>=
+def continues_unnamed_session(
+    name: str | None, query: str, own: Path, other: Path,
+    stored: tuple[str | None, str | None] | None,
+) -> bool:
+    """Whether a session `name` with no file `own` continues `other`,
+    the unnamed session of `query` (`stored`: its name and query)."""
+    return bool(
+        name
+        and stored is not None
+        and stored[0] is None
+        and not own.exists()
+        and own_session_file_name(None, stored[1]) == other.name
+        and own_session_file_name(None, query) == other.name
+    )
 @
 
 <<point at the session file the append does not load>>=
@@ -27351,7 +28387,7 @@ instead of saying \enquote{not found}.
 
 <<review session functions>>=
 def load_session_argument(
-    argument: str, *, strict: bool = False
+    argument: str, *, strict: bool = False, refuse_newer: bool = False,
 ) -> ReviewSession | None:
     """Load the session a user-typed argument names (`resolve_session_argument`).
 
@@ -27360,15 +28396,17 @@ def load_session_argument(
     Raises:
         SessionArgumentError: The argument is refused, for example
             `AmbiguousSessionError` when it fits more than one file.
+        SessionFormatTooNew: `refuse_newer`, and the file is of a newer
+            format (strict or not: the file is readable).
     """
     path = resolve_session_argument(argument)
     if path is None:
         logger.debug("Session not found: %s", argument)
         return None
     try:
-        return read_session_file(path)
+        return read_session_file(path, refuse_newer=refuse_newer)
     except SessionFileError as error:
-        if strict:
+        if strict or isinstance(error, SessionFormatTooNew):
             raise
         logger.warning("%s", error)
         return None
@@ -28243,7 +29281,8 @@ class TestSessionFunctions:
     ):
         """A paper stored as `Wei Wang 0001` is recognised as `Wei Wang`.
 
-        Its decision and its note follow it to the new id.
+        Its decision follows it to the new id; its note stays under the
+        old id and is found through the session's record of the rename.
         """
         from scholar import isolated_registry
         from scholar.notes import get_note, save_note
@@ -28292,8 +29331,9 @@ class TestSessionFunctions:
             assert decision.paper.authors == ["Wei Wang", "Alice Smith"]
             assert get_paper_id(decision.paper) != get_paper_id(stored)
             assert decision.found_by == [("test query", "dblp", "")]
-            note = get_note(decision.paper)
+            note = get_note(decision.paper, merged)
             assert note is not None and "read it" in note.note
+            assert get_note(decision.paper) is None
 
     def test_numbered_names_from_the_cache_meet_the_plain_entry(
         self, tmp_path, monkeypatch
