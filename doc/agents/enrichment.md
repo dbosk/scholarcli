@@ -116,9 +116,14 @@ account of it.
   The fetch does NOT fetch by `url` (indexer landing pages, none a PDF):
   a record with neither DOI nor `pdf_url` is an error row telling to
   `scholar pdf import FILE --url URL`, which grep then finds.
-  `pdf_description` source: `doi-import` only with an import record at
-  the DOI key; `unpaywall-link`; `doi-download` (+ `via`: the candidate
-  that delivered, e.g. Semantic Scholar); else `pdf-url`. Tested by
+  `pdf_description` source: an import record decides first (`doi-import`
+  at the DOI key, `url-import` elsewhere); then `unpaywall-link`;
+  `doi-download` (+ `via`: the candidate that delivered, e.g. Semantic
+  Scholar); `doi-key` (unrecorded file at the DOI key); else `pdf-url`.
+  No `.doi.json` is written for a file that is an import; `clear`/`info`
+  treat a record whose file is gone or now an import as an orphan
+  (`orphaned_doi_records`, `info["orphaned_doi_records"]`);
+  `import_record_of` hashes a file once (`remembered_sha256`). Tested by
   fetch-then-grep over four kinds of record.
   **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
