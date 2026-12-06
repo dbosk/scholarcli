@@ -2928,6 +2928,7 @@ class SemanticScholarProvider:
     <<semantic scholar search method>>
     <<semantic scholar get paper by doi>>
     <<semantic scholar paper request>>
+    <<semantic scholar paper batch>>
     <<semantic scholar get citations and references>>
     <<convert semantic scholar paper>>
 @
@@ -6042,7 +6043,18 @@ This is useful for enriching papers that lack abstracts---if we have the DOI,
 we can look up the paper directly in Semantic Scholar to get its abstract.
 
 The API endpoint is [[https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}]].
-We request the same fields as the search API for consistency.
+We request the fields of the search ([[S2_SEARCH_FIELDS]]) except
+[[citationCount]] and [[publicationTypes]], as [[S2_DOI_FIELDS]]; the
+batch that prefetches many DOIs at once asks
+for the same fields (\cref{sec:s2-doi-batch}), so that a cached answer
+is the same whichever request brought it.
+
+<<semantic scholar constants>>=
+S2_DOI_FIELDS = (
+    "title,authors,year,abstract,venue,externalIds,url,openAccessPdf,"
+    "fieldsOfStudy"
+)
+@
 
 \label{sec:s2-paper-path}
 The DOI goes into the \emph{path} of that URL, and a DOI may hold any
@@ -6118,12 +6130,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
 
     try:
         url = s2_paper_url(f"DOI:{doi}")
-        response = self._request(
-            url,
-            {
-                "fields": "title,authors,year,abstract,venue,externalIds,url,openAccessPdf,fieldsOfStudy",
-            },
-        )
+        response = self._request(url, {"fields": S2_DOI_FIELDS})
 
         if response.status_code == 404:
             # Paper not found - cache the miss to avoid repeated lookups
@@ -6192,6 +6199,439 @@ def request_paper(self, paper_id: str, fields: str) -> requests.Response:
     are spent.
     """
     return self._request(s2_paper_url(paper_id), {"fields": fields})
+@
+
+\subsubsection{Many DOIs in one request}
+\label{sec:s2-doi-batch}
+
+[[scholar enrich]] asks the providers of [[ENRICHMENT_PROVIDERS]] for
+one DOI at a time (\cref{enrich-module}), and Semantic Scholar comes
+first, so enriching 300 papers sent 300 requests to
+[[GET /graph/v1/paper/DOI:...]]: some five and a half minutes at the
+keyed rate of 0.9 requests a second, and fifteen at the anonymous rate
+of one request every three seconds
+(\url{https://github.com/dbosk/scholarcli/issues/498}).
+Semantic Scholar's tutorial advises against that:
+\enquote{When requesting large quantities of data, use the bulk or
+batch versions whenever possible}
+(\url{https://www.semanticscholar.org/product/api%2Ftutorial}).
+The paper batch, [[POST /graph/v1/paper/batch]], answers many ids at
+once, and the snippet search already uses it
+(\cref{sec:s2-snippets}).
+Its description (\url{https://api.semanticscholar.org/graph/v1/swagger.json},
+read 6~December 2026) states two limits that matter here: it
+\enquote{Can only process 500 paper ids at a time} and \enquote{Can
+only return up to 10 MB of data at a time}.
+
+\paragraph{One helper for every batch.}
+[[fetch_paper_batch]] sends one batch: the ids in the JSON body, the
+fields as the query parameter (the description: \enquote{It is a query
+parameter, not to be submitted in the POST request's body}).
+It goes through [[_request]] like every other request, so the batch is
+paced, counted, retried and sent with or without the key by the same
+rules (\cref{sec:s2-retrying}), and one batch is one request to the
+limiter, whatever the number of ids in it.
+It answers with the list, one entry per id in the order asked, or with
+the reason the batch failed: a status other than 200, an answer that is
+not a list as long as the ids, the limiter's refusal or an exception.
+A list of another length cannot be matched to the ids it answers, so it
+counts as a failure, never as a partial answer.
+The helper caches nothing and leaves [[last_lookup_error]] alone, as
+[[request_paper]] does, so that the snippet search, the prefetch below
+and the PDF module
+(\url{https://github.com/dbosk/scholarcli/issues/500}) can each decide
+what an answer is worth to them.
+More than [[S2_BATCH_MAX]] ids is a programming error, not a failure
+of the batch, and raises.
+
+<<semantic scholar paper batch>>=
+def fetch_paper_batch(
+    self, ids: list[str], fields: str
+) -> tuple[list | None, str | None]:
+    """POST up to `S2_BATCH_MAX` paper ids to the paper batch.
+
+    `ids` are in the API's forms (`DOI:10.1/x`, `CorpusId:1`); `fields`
+    is sent as the query parameter.  Returns `(answer, None)`, where
+    `answer` has one entry per id, in the order of `ids`: the paper's
+    fields, or None for an id Semantic Scholar does not know.  Returns
+    `(None, reason)` when the batch failed.  Nothing is cached and
+    `last_lookup_error` is left alone.
+    """
+    if len(ids) > S2_BATCH_MAX:
+        raise ValueError(
+            f"{len(ids)} ids in one batch; at most {S2_BATCH_MAX}"
+        )
+    if not ids:
+        return [], None
+    try:
+        response = self._request(
+            S2_BATCH_URL, {"fields": fields}, {"ids": list(ids)}
+        )
+        if response.status_code != 200:
+            return None, f"HTTP {response.status_code}"
+        answer = response.json()
+    except RateLimited as e:
+        return None, str(e)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+    if not isinstance(answer, list) or len(answer) != len(ids):
+        return None, "unexpected answer"
+    return answer, None
+<<semantic scholar constants>>=
+S2_BATCH_MAX = 500   # "Can only process 500 paper ids at a time"
+@
+
+\paragraph{Prefetching the DOI lookups.}
+[[prefetch_dois]] uses the batch to \emph{fill the cache} that
+[[get_paper_by_doi]] reads, as OpenAlex's prefetch does
+(\cref{sec:openalex-doi-batch}).
+The enrichment loop stays as it is: it still asks provider after
+provider for one DOI at a time, and the Semantic Scholar step finds its
+answer in the cache.
+The prefetch asks for [[S2_DOI_FIELDS]], the fields of the single
+lookup, and stores each paper through [[_convert_paper]], so a cached
+answer reads the same whichever request brought it.
+The batch takes the ids of the single lookup (its description:
+\enquote{For a list of supported IDs reference the "Details about a
+paper" endpoint}), and a DOI travels as [[DOI:<doi>]] in both.
+
+A batch holds [[S2_DOI_BATCH_SIZE]] DOIs, the documented maximum of
+500.
+The other limit, 10~MB per answer, leaves 20~KB for each of 500
+papers.
+Of the fields asked, all but two are a few short strings: title, year,
+venue, URL, the external ids, the PDF link and the fields of study.
+The nine recorded papers of the bulk search above, which carry these
+fields and three more, take 572 to 727 bytes each as JSON with the
+abstract left out (their author names are placeholders).
+The two fields that can be long are the abstract and the list of
+authors, and together they would have to average about 19~KB over 500
+papers to reach the cap.
+Should a batch still exceed it, the description names no answer of its
+own for that (its only error answer for the batch is a 400,
+\enquote{Bad query parameters}), so we do not split batches on some
+error: whatever the answer, it is a failed batch, and the single
+lookups do the work as they did before this section.
+Guessing wrong therefore costs one request, never a wrong answer.
+
+\paragraph{Spellings.}
+The cache key of [[get_paper_by_doi]] is the DOI as the caller spelled
+it, and a session can hold one DOI in several spellings
+([[10.1/ABC]] and [[10.1/abc]], or one with a resolver prefix).
+The prefetch groups the spellings under [[Paper._normalize_doi]], the
+normalisation paper identity uses, sends each group once, and stores a
+paper found for it under every spelling of the group.
+The id it sends is [[s2_doi_id]] of the group's first spelling: the
+resolver prefix taken off, since the API's own examples write a DOI
+without one ([[DOI:10.18653/v1/N18-3011]]), and the case kept, since
+the recorded batch below was answered for a DOI with capitals
+([[DOI:10.18653/v1/N19-1423]]).
+
+\paragraph{An unknown DOI.}
+The batch answers an id it does not know with [[null]] in that id's
+place, and the request as a whole succeeds: a batch recorded on
+6~December 2026 asked for a known and an invented DOI and got the
+paper and [[null]], with status 200; the batch of the snippet search,
+recorded in November with corpus ids, did the same.
+The single lookup answers an unknown id with a 404 (its description:
+\enquote{Bad paper id}), which [[get_paper_by_doi]] caches as a miss.
+So a [[null]] is the batch's answer to the same question, and the
+prefetch caches it as a miss too, which saves the request the single
+lookup would make for it.
+Here Semantic Scholar's batch differs from OpenAlex's, whose prefetch
+caches no misses: OpenAlex answers a filter with the works that match
+it, so a DOI with nothing in that list is an absence, not an answer,
+whereas Semantic Scholar answers each id in a place of its own.
+There is one restriction.
+A miss answers the id that was sent, and a spelling that
+[[get_paper_by_doi]] would send differently (with a resolver prefix or
+other capitals) asks another question, whose answer we do not have.
+So a [[null]] is cached only under the spellings whose own lookup sends
+exactly the id the batch sent; the others are left to their single
+lookup.
+A paper found has no such problem: it is the work of that DOI, whatever
+the spelling.
+
+\paragraph{A failed batch.}
+Nothing is cached from a batch that failed, and the prefetch stops
+there and returns, without raising.
+The single lookups that follow then run for every DOI not yet cached
+and meet the same condition (a cooldown begun when the batch's retries
+ran out, an unreachable server), which they handle and record in
+[[last_lookup_error]] as they always have; after a refusal particular
+to the batch, they simply do its work.
+DOIs already in the cache are not sent.
+
+<<semantic scholar paper batch>>=
+def prefetch_dois(self, dois: Iterable[str]) -> int:
+    """Look up many DOIs in a few requests and cache the answers.
+
+    Afterwards `get_paper_by_doi` answers each prefetched DOI from the
+    cache: the paper under every spelling of its DOI, and a miss under
+    the spellings sent as they were.  DOIs already cached are skipped.
+    Stops quietly at the first failed batch, caching nothing from it.
+
+    Returns:
+        The number of cache entries written.
+    """
+    groups = self._uncached_doi_groups(dois)
+    keys = list(groups)
+    cached = 0
+    for start in range(0, len(keys), S2_DOI_BATCH_SIZE):
+        batch = keys[start:start + S2_DOI_BATCH_SIZE]
+        ids = [s2_doi_id(groups[key][0]) for key in batch]
+        answer, reason = self.fetch_paper_batch(ids, S2_DOI_FIELDS)
+        if answer is None:
+            logger.info(
+                "s2: DOI batch failed (%s); single lookups follow", reason
+            )
+            break
+        for key, sent, item in zip(batch, ids, answer):
+            cached += self._cache_batch_entry(groups[key], sent, item)
+    logger.info(
+        "s2: prefetched %d of %d DOIs", cached,
+        sum(len(group) for group in groups.values()),
+    )
+    return cached
+
+def _uncached_doi_groups(
+    self, dois: Iterable[str]
+) -> dict[str, list[str]]:
+    """Group the uncached DOIs by normalised DOI, in their first order."""
+    groups: dict[str, list[str]] = {}
+    for doi in dois:
+        if not doi or not doi.strip() or ("doi", doi) in self._cache:
+            continue
+        group = groups.setdefault(Paper._normalize_doi(doi), [])
+        if doi not in group:
+            group.append(doi)
+    return groups
+
+def _cache_batch_entry(
+    self, spellings: list[str], sent: str, item
+) -> int:
+    """Cache the batch's answer `item` to the id `sent` for `spellings`."""
+    if isinstance(item, dict):
+        paper = self._convert_paper(item)
+        for doi in spellings:
+            self._cache[("doi", doi)] = paper
+        return len(spellings)
+    if item is None:
+        asked = [doi for doi in spellings if f"DOI:{doi}" == sent]
+        for doi in asked:
+            self._cache[("doi", doi)] = None
+        return len(asked)
+    return 0
+<<semantic scholar constants>>=
+S2_DOI_BATCH_SIZE = S2_BATCH_MAX
+<<semantic scholar helpers>>=
+def s2_doi_id(doi: str) -> str:
+    """The batch id of `doi`: without a resolver prefix, case kept."""
+    text = doi.strip()
+    for prefix in DOI_RESOLVER_PREFIXES:
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return f"DOI:{text}"
+<<semantic scholar imports>>=
+from collections.abc import Iterable
+
+from scholar.scholar import DOI_RESOLVER_PREFIXES
+@
+
+The tests replay answers at the HTTP adapter ([[_replay_s2]],
+\cref{sec:s2-two-searches}), so the session, the retries of [[_send]]
+and the limiter run for real, and the requests that would have left
+are what the tests check.
+The batch answers come from recordings.
+The batch of 6~December 2026, made with the maintainer's key and
+approved by him, is a POST to [[S2_BATCH_URL]] with
+[[fields=title,year]] and two ids, the DOI of a known paper and an
+invented one; it was answered with status 200, the paper and [[null]].
+We keep it whole: the ids in [[S2_DOI_BATCH_IDS]] and the answer in
+[[S2_DOI_BATCH_ANSWER]].
+It asked for fewer fields than [[S2_DOI_FIELDS]]; the list and its
+[[null]] are what the tests need from it, and [[_convert_paper]] reads
+a paper without the other fields.
+Where a test needs many papers or all the fields, an entry of the list
+is a paper recorded from the bulk search (\cref{sec:s2-two-searches}),
+which asked for the same fields and two more ([[S2_SEARCH_FIELDS]]).
+The failures are injected: a 400 with the description's words, and a
+429 with the body Semantic Scholar sent on 4~December
+([[S2_THROTTLED_429]], \cref{sec:s2-throttled-key}); a 404 to a single
+lookup is read by its status only.
+
+<<test functions>>=
+S2_DOI_BATCH_IDS = [
+  "DOI:10.18653/v1/N19-1423",
+  "DOI:10.9999/no-such-doi-scholar-test",
+]
+S2_DOI_BATCH_ANSWER = [
+  {
+    "paperId": "df2b0e26d0599ce3e70df8a9da02e51594e0e992",
+    "title": "BERT: Pre-training of Deep Bidirectional Transformers "
+             "for Language Understanding",
+    "year": 2019,
+  },
+  None,
+]
+S2_KNOWN_DOI, S2_UNKNOWN_DOI = (
+  doi[len("DOI:"):] for doi in S2_DOI_BATCH_IDS
+)
+
+
+class TestS2DoiBatch:
+  """prefetch_dois fills the DOI cache from the paper batch (#498)."""
+
+  <<s2 doi batch test methods>>
+@
+
+First the recording itself: one request with both DOIs as the
+single lookup would name them, the paper cached for the one and a miss
+for the other, and neither lookup sends anything afterwards.
+A lookup that did send would find no answer left to replay and record
+a failure, so [[last_lookup_error]] stays [[None]] only if none was
+sent.
+
+<<s2 doi batch test methods>>=
+def test_known_and_unknown_from_the_recording(self, monkeypatch):
+  sent = _replay_s2(monkeypatch, [S2_DOI_BATCH_ANSWER])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI, S2_UNKNOWN_DOI]) == 2
+
+  [(url, params)] = sent
+  assert url == S2_BATCH_URL
+  assert params == {"fields": S2_DOI_FIELDS}
+  assert sent.bodies == [{"ids": S2_DOI_BATCH_IDS}]
+  paper = provider.get_paper_by_doi(S2_KNOWN_DOI)
+  assert (paper.title, paper.year) \
+    == (S2_DOI_BATCH_ANSWER[0]["title"], 2019)
+  assert provider.get_paper_by_doi(S2_UNKNOWN_DOI) is None
+  assert provider.last_lookup_error is None
+  assert len(sent) == 1
+@
+
+A batch holds at most 500 DOIs, and each batch is one request to the
+limiter: 501 DOIs take two, of 500 and of 1, and the limiter counts
+two.
+After them every DOI is answered from the cache, and a second prefetch
+of the same DOIs sends nothing.
+
+<<s2 doi batch test methods>>=
+def test_one_request_per_500_dois_then_cache_hits(self, monkeypatch):
+  recorded = S2_BULK_PAGE_1["data"][1]
+  dois = [f"10.5555/s2-batch-{i}" for i in range(501)]
+  sent = _replay_s2(monkeypatch, [[recorded] * 500, [None]])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois(dois) == 501
+
+  assert [len(body["ids"]) for body in sent.bodies] == [500, 1]
+  assert provider._limiter.status().day_count == 2
+  found = [provider.get_paper_by_doi(doi) for doi in dois]
+  assert all(paper is not None for paper in found[:500])
+  assert found[0].title == recorded["title"]
+  assert found[500] is None
+  assert provider.last_lookup_error is None
+  assert provider.prefetch_dois(dois) == 0
+  assert len(sent) == 2
+
+
+def test_more_than_500_ids_is_refused_before_sending(self, monkeypatch):
+  sent = _replay_s2(monkeypatch, [])
+  provider = SemanticScholarProvider(api_key=None)
+  with pytest.raises(ValueError):
+    provider.fetch_paper_batch(["DOI:10.1/x"] * 501, S2_DOI_FIELDS)
+  assert sent == []
+@
+
+Spellings of one DOI share one id, and the recording serves again: the
+known DOI comes in three spellings (as recorded, with a resolver prefix
+and in capitals) and the unknown one in two, the prefixed one first.
+The batch sends exactly the recorded ids, and every spelling of the
+known DOI is answered from the cache.
+The miss is cached only for the spelling sent as it was; the prefixed
+spelling asks its own question, with a request of its own.
+
+<<s2 doi batch test methods>>=
+def test_spellings_share_one_id(self, monkeypatch):
+  prefixed_unknown = f"https://doi.org/{S2_UNKNOWN_DOI}"
+  known = [S2_KNOWN_DOI, f"https://doi.org/{S2_KNOWN_DOI}",
+           S2_KNOWN_DOI.upper()]
+  sent = _replay_s2(monkeypatch, [
+    S2_DOI_BATCH_ANSWER, (404, {"error": "Not Found"}),
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois(
+    known + [prefixed_unknown, S2_UNKNOWN_DOI]
+  ) == 4
+
+  assert sent.bodies == [{"ids": S2_DOI_BATCH_IDS}]
+  for doi in known:
+    assert provider.get_paper_by_doi(doi).year == 2019
+  assert provider.get_paper_by_doi(S2_UNKNOWN_DOI) is None
+  assert len(sent) == 1
+  assert provider.get_paper_by_doi(prefixed_unknown) is None
+  assert [url for url, _ in sent] \
+    == [S2_BATCH_URL, s2_paper_url(f"DOI:{prefixed_unknown}")]
+@
+
+A failed batch caches nothing, and the single lookups run as before
+the batch existed: a 400, the batch's documented error, is followed by
+one request per DOI.
+An answer that does not hold one entry per id cannot be matched to the
+ids and caches nothing either.
+A 429 that outlasts the retries pauses Semantic Scholar
+(\cref{sec:s2-retrying}), so the single lookup that follows is refused
+before it sends anything and says why in [[last_lookup_error]].
+
+<<s2 doi batch test methods>>=
+def test_a_failed_batch_caches_nothing_and_the_singles_run(
+  self, monkeypatch
+):
+  sent = _replay_s2(monkeypatch, [
+    (400, {"error": "Bad query parameters"}),
+    S2_BULK_PAGE_1["data"][1], (404, {"error": "Not Found"}),
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI, S2_UNKNOWN_DOI]) == 0
+
+  assert ("doi", S2_KNOWN_DOI) not in provider._cache
+  assert ("doi", S2_UNKNOWN_DOI) not in provider._cache
+  assert provider.get_paper_by_doi(S2_KNOWN_DOI) is not None
+  assert provider.get_paper_by_doi(S2_UNKNOWN_DOI) is None
+  assert [url for url, _ in sent] == [
+    S2_BATCH_URL,
+    s2_paper_url(f"DOI:{S2_KNOWN_DOI}"),
+    s2_paper_url(f"DOI:{S2_UNKNOWN_DOI}"),
+  ]
+
+
+def test_an_answer_of_another_length_caches_nothing(self, monkeypatch):
+  _replay_s2(monkeypatch, [S2_DOI_BATCH_ANSWER[:1]])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI, S2_UNKNOWN_DOI]) == 0
+
+  assert ("doi", S2_KNOWN_DOI) not in provider._cache
+  assert ("doi", S2_UNKNOWN_DOI) not in provider._cache
+
+
+def test_a_refused_batch_surfaces_in_the_lookup(self, monkeypatch):
+  refusal = (429, json.loads(S2_THROTTLED_429[2]))
+  attempts = SemanticScholarProvider.MAX_RETRIES + 1
+  sent = _replay_s2(monkeypatch, [refusal] * attempts)
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI]) == 0
+
+  assert provider.get_paper_by_doi(S2_KNOWN_DOI) is None
+  assert "rate limited" in provider.last_lookup_error
+  assert ("doi", S2_KNOWN_DOI) not in provider._cache
+  assert len(sent) == attempts
 @
 
 \subsubsection{Citations and references}
@@ -6774,8 +7214,10 @@ The description says the batch \enquote{Can only process 500 paper ids
 at a time}; a check keeps at most fifty works.
 The recorded answer lists the papers in the order of the ids, with
 [[null]] for an id it does not know.
-The batch goes through [[_request]] like every other request, so it is
-paced and counted with the snippet search.
+The batch is sent by [[fetch_paper_batch]], the helper that the DOI
+prefetch uses too (\cref{sec:s2-doi-batch}); it goes through
+[[_request]] like every other request, so it is paced and counted with
+the snippet search.
 If it fails, the works keep what the snippets gave, the answer is not
 cached (so that the next run asks again), and [[last_note]] says that
 the works were matched by title and first author only;
@@ -6951,22 +7393,9 @@ def _identify(self, works: "RankedPapers"):
     ids = [str(i) for i in works.corpus_ids if i]
     if not ids:
         return works, True
-    reason = None
-    try:
-        response = self._request(
-            S2_BATCH_URL, {"fields": S2_BATCH_FIELDS},
-            {"ids": [f"CorpusId:{i}" for i in ids]},
-        )
-        if response.status_code != 200:
-            reason = f"HTTP {response.status_code}"
-        else:
-            answer = response.json()
-            if not isinstance(answer, list) or len(answer) != len(ids):
-                reason = "unexpected answer"
-    except RateLimited as e:
-        reason = str(e)
-    except Exception as e:
-        reason = f"{type(e).__name__}: {e}"
+    answer, reason = self.fetch_paper_batch(
+        [f"CorpusId:{i}" for i in ids], S2_BATCH_FIELDS
+    )
     if reason:
         self.last_note = (
             f"DOI and year lookup failed ({reason}); works matched by "

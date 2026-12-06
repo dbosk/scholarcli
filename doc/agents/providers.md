@@ -121,6 +121,33 @@ a newer or wider bulk re-run replaces a relevance record, as intended) → `sess
 (`scholar syntax` says so). Not verified live: what `-` does before a
 parenthesis or phrase.
 
+**DOI lookups in batches (#498,** providers.nw `sec:s2-doi-batch`).
+`fetch_paper_batch(ids, fields) -> (answer, reason)` is the one sender
+of `POST /graph/v1/paper/batch` (`S2_BATCH_URL`): ids in the JSON
+body, `fields` as query parameter, through `_request`/`_send` (one
+batch = one limiter request, `S2_LOOKUP` kind), at most `S2_BATCH_MAX`
+= 500 ids (more raises `ValueError`; the swagger: "Can only process
+500 paper ids at a time"). It returns the list (one entry per id, in
+order, `None` = unknown id) or `(None, reason)` for a non-200, an
+answer that is not a list of `len(ids)` entries, `RateLimited` or an
+exception; caches nothing, leaves `last_lookup_error` alone. The
+snippet backend's `_identify` and `prefetch_dois` use it; #500 (PDF
+lookups, `fields=openAccessPdf`) is meant to. `prefetch_dois(dois)`
+fills the `("doi", doi)` cache of `get_paper_by_doi`, batches of
+`S2_DOI_BATCH_SIZE` (500) with `S2_DOI_FIELDS` (the single lookup's
+fields, now a constant): spellings grouped by `Paper._normalize_doi`,
+one id per group, `s2_doi_id` of the first spelling (resolver prefix
+off, case kept); a found paper is cached under every spelling, a
+`null` (recorded 2026-12-06: unknown DOI → `null` in its place, status
+200) as a miss only under spellings whose own GET would send exactly
+that id (`f"DOI:{doi}" == sent`). A failed batch caches nothing and
+ends the prefetch (no raise); the single lookups then run as before.
+No split on errors: the 10 MB answer cap ("Can only return up to
+10 MB of data at a time") leaves 20 KB/paper and the spec's only batch
+error is a 400 "Bad query parameters", so an oversized batch costs one
+request. Tests: `TestS2DoiBatch` (`_replay_s2`, the 2026-12-06
+recording as `S2_DOI_BATCH_IDS`/`S2_DOI_BATCH_ANSWER`).
+
 ## Preprint-Server Providers and Groups
 
 The seven source-pinned providers exist because their servers have no
@@ -245,7 +272,7 @@ refusal sets `last_error` (else it would read as 0 works).
   `s2_snippet_works` to works (each once, at its best snippet, score
   kept) in a `RankedPapers`; snippets carry no DOI or year, so one
   `POST /paper/batch` (`CorpusId:` ids, `fields=externalIds,year`,
-  through `_request`/`_send`, which now take a `json_body`) fills them
+  through `fetch_paper_batch`, see "DOI lookups in batches") fills them
   in; if it fails, nothing is cached and `last_note` ("... matched by
   title and first author only") appears as `note` in the check's
   text/JSON/evidence (`check_note`). The 2000-character question limit

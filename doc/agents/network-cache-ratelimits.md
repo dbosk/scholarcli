@@ -312,8 +312,10 @@ appears while such a search runs.
   and `requests.RequestException`, so a stand-in without
   `request_paper` fails loudly.
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
-  (used by `_request`, so search, DOI lookup, citations/references,
-  the PDF lookup and the 403 fallback) retries 429/500/502/503/504
+  (used by `_request`, so search, DOI lookup, the paper batch
+  `fetch_paper_batch` (snippet ids, DOI prefetch: one batch is one
+  request), citations/references, the PDF lookup and the 403
+  fallback) retries 429/500/502/503/504
   and connection errors up to `MAX_RETRIES`, each attempt through
   `_acquire()`, backing off
   `RETRY_BACKOFF * 2**attempt` (at least `Retry-After`) via
