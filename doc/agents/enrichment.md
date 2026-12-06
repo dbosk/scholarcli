@@ -275,11 +275,31 @@ documented max 100 values). It caches a DOI only when exactly one work
 matches (never misses: the singleton lookup caches a real 404), keys by
 each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
-`enrich_papers` calls it before its loop when `openalex` is in the
-provider order, for the DOIs (or derived arXiv DOIs) of papers that
-`needs_enrichment`. S2 comes first in `ENRICHMENT_PROVIDERS` and is
-paced at 1 request / 3 s without a key, so
-`--enrich-providers openalex,s2,...` is the fast path.
+`SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
+providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
+per `POST /paper/batch`, and also caches misses (`null` answers).
+`enrich_papers` calls `_prefetch_doi_lookups` before its loop: for
+each name of `DOI_PREFETCH_PROVIDERS` = (`s2`, `openalex`) in the
+provider order (the loop's order), it calls that provider's
+`prefetch_dois` with the DOIs (or derived arXiv DOIs) of papers that
+`needs_enrichment` (a judged doubtful abstract counts as missing). A
+provider is prefetched for only when named there, not merely for
+having the method. So S2 first in `ENRICHMENT_PROVIDERS` no longer
+costs one request per paper: N papers cost ceil(N/500) S2 requests,
+and only papers S2 cannot fill reach the later providers
+(`TestEnrichPapersS2Batch`, the real provider at the HTTP adapter).
+`enrich_papers(prefetch_for=...)`: None batches the call's own papers;
+a list of `(paper, judge)` batches those instead; `[]` batches none.
+`scholar enrich` (chunks of `ENRICH_SAVE_EVERY` = 50) passes the whole
+selection with the first chunk and `[]` with the others, so a run of
+N DOIs costs ceil(N/500) S2 and ceil(N/50) OpenAlex batches however it
+is chunked (before: one S2 batch per chunk; OpenAlex would also be
+re-asked about the misses it does not cache).
+`test_one_s2_batch_for_the_whole_run` (test_cli): 120 papers, 3
+chunks, 1 POST, no GET, prefetch run once over 120. The CLI help of
+`--enrich-providers` no longer advises putting openalex first. Both
+prefetches skip an answer entry their converter cannot read (not
+cached; the single lookup records the failure).
 
 **DOI lookup outside enrich (#380).** `sessions add --doi` calls
 `enrich_paper(Paper(title="", authors=[], doi=D), fields=ENRICHABLE_FIELDS

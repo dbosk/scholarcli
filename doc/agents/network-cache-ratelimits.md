@@ -312,8 +312,10 @@ appears while such a search runs.
   and `requests.RequestException`, so a stand-in without
   `request_paper` fails loudly.
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
-  (used by `_request`, so search, DOI lookup, citations/references,
-  the PDF lookup and the 403 fallback) retries 429/500/502/503/504
+  (used by `_request`, so search, DOI lookup, the paper batch
+  `fetch_paper_batch` (snippet ids, DOI prefetch: one batch is one
+  request), citations/references, the PDF lookup and the 403
+  fallback) retries 429/500/502/503/504
   and connection errors up to `MAX_RETRIES`, each attempt through
   `_acquire()`, backing off
   `RETRY_BACKOFF * 2**attempt` (at least `Retry-After`) via
@@ -324,7 +326,11 @@ appears while such a search runs.
   providers.md "A key throttled for one kind of request");
   connection errors (incl. `SSLError`/`ProxyError`) that persist pause
   it for `CONNECTION_PAUSE` (60 s), so an unreachable S2 or a broken
-  proxy fails fast instead of 14 s of back-off per call. Every retry
+  proxy fails fast instead of 14 s of back-off per call. Exception
+  (#498): `_send(..., pause_on_failure=False)`, used by the paper
+  batch only, logs spent 5xx/connection retries instead of pausing (a
+  429 still pauses), so a batch too large to answer does not refuse the
+  single lookups that take over. Every retry
   adds to `last_retries`, which `search()` resets with `last_error`,
   so a page answered after a 500 shows "N after 1 retry". The
   offline tests in `TestS2OneRequestPerSecond` send to a
