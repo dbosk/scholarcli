@@ -327,9 +327,13 @@ unites links etc. as a fold drop plus `unite_screenings` and
 `later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
 (rename pairs that are not also DOI pairs), so `sessions show` lists
-them and `sessions reconcile` folds them (no `foldable_copy` guard:
-a year guard would split true adoption copies, as the adopted paper
-carries the preprint's year; survivor takes the target's paper;
+them and `sessions reconcile` folds them (no `foldable_copy` guard,
+but since the second review of #495 phase 2 `renamed_copy_pairs`
+requires `plausibly_same_work`: a 2008 namesake appended under the
+renamed-away hash id was folded into the 2021 work, a bug older than
+identities; cost: a copy whose year is >1 from the adopted preprint's
+stays a pending decision of its own; the append still does not route
+by `renamed`, design 4.4; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
@@ -353,10 +357,10 @@ Tests `TestFoldThenRename` (in-process loads). A paper a
 later search brings back under an adoption's old hash id (the append
 does not follow `renamed`; homonym ids cannot come back, numbers are
 stripped on input) is kept by the save, pending, and folded by
-reconcile too; known limit: a namesake of a distant year under that id,
-which `is_same_id_namesake` caught before the rename, is folded into
-the adopted decision (not fixed; test
-`test_a_paper_brought_back_is_kept_then_folded`). Why equal-or-unscreened
+reconcile too (test `test_a_paper_brought_back_is_kept_then_folded`);
+a namesake of a distant year under that id is no longer folded into
+the adopted decision (`plausibly_same_work` in `renamed_copy_pairs`,
+test `test_a_namesake_appended_under_a_renamed_id_stays`). Why equal-or-unscreened
 and not any untouched copy: when both processes decided the paper, the
 renaming process that saves last keeps its own verdict (with a
 warning, see the carry below), and a stale copy may then be the only

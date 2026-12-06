@@ -459,6 +459,29 @@ The merge already carries a per-decision key (`baseline_key`). So:
   ids were stored. The claim in section 6 (phase 2 tests) that a
   downgrade save followed by a phase 2 load re-derives the same ids
   holds only for decisions without such renames and namesakes.
+
+  Note (2026-12-06, after the second review of the phase 2 code):
+  "both sides' ids are stored" is not enough either. After a format-1
+  interlude the ids are issued again: a phase 2 process that reads the
+  rewritten file derives them, and its save stores them in format 2.
+  A process that read the file before the interlude holds the earlier
+  issue. Both sides then say format 2, the join ran, and it paired that
+  process's renamed work with the namesake that had derived the work's
+  old id (the save crashed; found by the random runs, case 82). So a
+  format-2 file also stores which issue of ids it holds,
+  `decision_ids_issued`, and the join runs only between two sides with
+  stored ids of one issue (`joins_by_identity`). A new session makes a
+  random issue. A load that derives ids names the issue by a digest of
+  the file's text, since derivation is a function of the file's
+  content and name: two processes that read one format-1 file derive
+  the same ids and the same issue, so they still join. A merge that
+  takes the file's ids takes its issue. On a mismatch the save pairs
+  by paper id, takes the file's ids and warns. An older version drops
+  the key with the ids, and a format-2 file without it is read as
+  format 1 (no such file exists outside tests: the key came with
+  format 2). The token, not the format, is what makes the join hold.
+  The kept file of a refused save holds its session's issue, and says
+  format 1 for a session read in format 1.
 - `folded` and `renamed` stay and are still written. They are matching
   maps: step 1 of the append routes a result by `folded`, key to
   decision, and the retired decisions of old tombstones have no

@@ -88,13 +88,23 @@ context (#107). `review.save_session` now:
   the lock), stored, never recomputed, kept by renames. The merge
   (`pair_with_file`) first joins ours and the file's by `decision_id`,
   whatever paper ids they hold now, but only when both sides' ids are
-  stored (`stores_identities`: `_file_format >= 2` for the file on
-  disk and for ours, which is the format it was read in, carried by
-  `create_review_session` on an append, set to 2 by every save; a
-  kept file of format 1 recovers as format 1). Ids re-derived from a
-  format-1 file are not joined: after a rename a namesake under the
-  old hash id derives the renamed work's id (review of phase 2: crash
-  or verdict on the wrong decision). Without the join everything goes
+  stored and of one issue (`joins_by_identity`: `stores_identities`,
+  `_file_format >= 2` for the file on disk and for ours, which is the
+  format it was read in, carried by `create_review_session` on an
+  append, set to 2 by every save; and equal `_ids_issued`). Ids
+  re-derived from a format-1 file are not joined: after a rename a
+  namesake under the old hash id derives the renamed work's id (review
+  of phase 2: crash or verdict on the wrong decision). The issue
+  (`decision_ids_issued` in format 2, `IDS_ISSUED_KEY`): random for a
+  new session (`new-...`), `derived-<sha256 of the file text>[:24]`
+  for a load that derives ids (format 1, or format 2 without the key,
+  which reads as format 1; none exist outside tests); carried by
+  `create_review_session`; a merge that does not keep ours takes the
+  file's. It catches ids issued again after a format-1 interlude (a
+  phase 2 reader re-derives and saves format 2; an earlier reader's
+  ids differ; second review, random case 82): mismatch → old passes,
+  file's ids and issue, warning "holds decision identities issued
+  anew ...". Without the join everything goes
   to the old passes; a pair keeps our id when ours are stored and the
   file's derived (`ours_kept`, file's retirements ignored too), else
   takes the file's; duplicates after the merge are renumbered (the
@@ -123,7 +133,19 @@ context (#107). `review.save_session` now:
   no verdict counts as unchanged: the file copy's verdict is taken. A
   merge that raises is a refused save (`SessionMergeFailed`, cause
   `merge-failed`: kept file, file unchanged, exit 1, "a fault in
-  scholar", report it; traceback at debug). A file
+  scholar", report it; traceback at debug). The session kept is the
+  one from before the merge: `session_restorer` notes the attributes
+  of the session, its decisions, their papers and the items of its
+  lists (containers copied one level) and puts them back when the
+  merge raises; until the second review the half-merged session was
+  kept and the file's values it held won as ours at recovery (a later
+  hand verdict lost). The merge must therefore replace, never change in
+  place, an item inside a container (the `previous` of an abstract
+  record is now set on a copy); checked by running the whole suite
+  with a merge-into-a-copy-and-restore probe (2,479 merges, the three
+  differences all from that record; after the fix 2,720 merges, none). A pending decision marked
+  `is_example` is not unscreened (`is_unscreened`), so it neither takes
+  the file's verdict as "added here" nor folds away. A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
   (`unite_dropped_copy`, retired into it). Both-changed warning:
@@ -192,7 +214,10 @@ context (#107). `review.save_session` now:
   line), and raises `SessionNotSaved(path, unsaved, reason, cause=
   held|lock-file|interrupted, keep_error=)`; `cli.main()` prints it as
   one unwrapped line, no traceback, exit 1 (130 when interrupted).
-  Kept file = `session_file_data(session)` + `UNSAVED_KEY`
+  Kept file = `session_file_data(session)` with `"format"` =
+  `min(_file_format, SESSION_FORMAT)` (a session read in format 1 is
+  kept as format 1, so its recovery pairs by paper id; it was 2 before
+  the second review, which trusted derived ids) + `UNSAVED_KEY`
   `"scholar_unsaved"`: `{"target": "<name>.json", "baseline":
   baseline_data(...) | null, "baseline_keys": [...]}`. The baseline is
   plain JSON (NO pickle: a pickled baseline ran code on recover, review
