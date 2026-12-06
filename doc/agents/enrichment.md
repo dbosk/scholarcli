@@ -6,7 +6,15 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 
 `pdf.py` caches PDFs in `<cache dir>/pdfs/<sha256(url)[:16]>.pdf`
 (`get_cached_pdf_path`); a DOI download resolves candidate URLs first
-and caches under whichever delivered.
+and caches under whichever delivered, and writes a record
+`<sha256(doi key)[:16]>.doi.json` (`record_doi_download`: file name,
+candidate name, URL; `doi_download_of` reads it) so the file is found
+by the DOI. No second file; `clear` deletes records whose file is gone
+(`orphaned_doi_records`). **An import always wins** in every lookup
+(`best_cached_pdf`: a readable file with an import record before any
+automatic download, whatever key), so a later `pdf import --url` /
+`--doi` is never hidden by a download and needs no `--replace` on
+account of it.
 - **Readable or absent** (pdf.nw `sec:pdf-import-check`): a cached file
   is used only if PDFium (the engine `extract_pdf_pages` uses) opens it
   and finds a page (`usable_cached_pdf` → `pdf_file_problem(path)`);
@@ -81,7 +89,43 @@ and caches under whichever delivered.
   host → row error "neither a DOI nor an http or https URL", no
   request), else `get_pdf` (same DOI resolution, import first, route as
   open/quote); `PDFDownloadError` → `one_line` (lines joined by "; "),
-  `OSError` → its strerror. No viewer. **S2 in batches** (#500, pdf.nw
+  `OSError` → its strerror. No viewer. **Session ids** (#509, pdf.nw
+  `sec:pdf-fetch-ids`/`-lookup`, cli.nw "Session ids"): sources are read
+  by `fetch_requests(sources, session=None)` → `FetchRequest(source,
+  target, error)`; the row names `source` exactly as written (case,
+  repeats, `HASH:`), blank lines get no row; `fetch_pdfs` takes str or
+  `FetchRequest`, `fetch_pdf` also a `Paper` (named by its id). `doi:`
+  (any case) → the DOI by `Paper._normalize_doi`, no session needed;
+  `hash:` without `--session` → error row saying to pass it. With
+  `--session S` (`reading=True`) all `doi:`/`hash:` sources go through
+  ONE `review.drawn_decisions` call (it indexes every decision; one call
+  per id was minutes on big sessions); the record is fetched as
+  `get_pdf(Paper)` does (cache keys, `pdf_url`, then the DOI without
+  the `pdf_url` again) when it has a DOI or `pdf_url`, else by its
+  `url` as a string; not held / nothing to fetch by → error row, never a
+  skip. `--ids FILE|-` adds entries from `llm_review.list_entries` (BOM,
+  NUL or line lists, title after a tab cut), kept raw, repeats kept, URLs
+  untouched (`llm classify --ids` uses `read_paper_ids` over the same
+  entries: normalised, deduplicated); `read_ids_source` opens the file
+  for both. An `--ids` list with no entry and no arguments exits 1 and
+  never reads stdin; with neither, stdin lines are read the same way
+  (`#` lines skipped). **Findability** (the loop `sessions grep
+  --unknown | pdf fetch --session`, then grep again): `cached_pdf_for(doi,
+  url, page_url)` order: DOI key, Unpaywall link, recorded DOI download,
+  `pdf_url`, `url`, imports first (textsearch passes `paper.url`).
+  The fetch does NOT fetch by `url` (indexer landing pages, none a PDF):
+  a record with neither DOI nor `pdf_url` is an error row telling to
+  `scholar pdf import FILE --url URL`, which grep then finds.
+  `pdf_description` source: an import record decides first (`doi-import`
+  at the DOI key, `url-import` elsewhere); then `unpaywall-link`;
+  `doi-download` (+ `via`: the candidate that delivered, e.g. Semantic
+  Scholar); `doi-key` (unrecorded file at the DOI key); else `pdf-url`.
+  No `.doi.json` is written for a file that is an import; `clear`/`info`
+  treat a record whose file is gone or now an import as an orphan
+  (`orphaned_doi_records`, `info["orphaned_doi_records"]`);
+  `import_record_of` hashes a file once (`remembered_sha256`). Tested by
+  fetch-then-grep over four kinds of record.
+  **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
   `fetch_pdfs(sources, text=, progress_callback=)`, a generator of
   `fetch_pdf` outcomes in order that makes one `S2PdfLookups` from the
