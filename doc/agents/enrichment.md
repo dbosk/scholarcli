@@ -81,7 +81,34 @@ and caches under whichever delivered.
   host → row error "neither a DOI nor an http or https URL", no
   request), else `get_pdf` (same DOI resolution, import first, route as
   open/quote); `PDFDownloadError` → `one_line` (lines joined by "; "),
-  `OSError` → its strerror. No viewer. The `pdf` command's positional is
+  `OSError` → its strerror. No viewer. **S2 in batches** (#500, pdf.nw
+  `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
+  `fetch_pdfs(sources, text=, progress_callback=)`, a generator of
+  `fetch_pdf` outcomes in order that makes one `S2PdfLookups` from the
+  sources' `extract_doi` values (URLs not sent, duplicates once) and
+  passes it down as `s2_lookups` (`fetch_pdf` → `get_pdf` →
+  `download_doi_pdf` → `doi_pdf_candidates` → `resolve_doi_s2`; all
+  default None = one GET per DOI as before; the TUI and `pdf
+  open/quote` pass none). Lazy: the first DOI that reaches the S2 step
+  sends itself and the next not-yet-asked DOIs, up to `S2_BATCH_MAX`
+  (500), via `fetch_paper_batches(["DOI:<doi>", ...], S2_PDF_FIELDS)`;
+  so an imported/Unpaywall-served DOI costs no S2 request and the
+  batches never exceed the old single count. Entry dict → link via
+  `s2_open_access_url` (shared with the single); `null` → no link (as
+  the single's 404); anything else → that DOI's single GET. A failed
+  batch is halved by the provider (providers.md "Halving": 500, 250,
+  125; 3 failures in a row or 4 in all, at most 7 requests, then that
+  batch's rest to single GETs; the next lazy batch starts at 500
+  again). DOIs settled by it are marked asked; DOIs it
+  did not send (the limiter refused: `RateLimited` during a cooldown)
+  stay unasked, so the next DOI retries the batch (no request while the
+  cooldown lasts; its singles are refused too, as before). A 429 does
+  not shrink and pauses S2; 5xx/timeout pause nothing. Answers live in the run's
+  object only (not the provider cache, not across runs). Order of
+  sources and error texts unchanged. Tests:
+  `TestFetchPdfsAsksS2InBatches` (test_pdf, stand-in at
+  `HTTPAdapter.send`, simulated clock),
+  `TestPdfFetchCommand.test_dois_are_asked_in_one_batch`. The `pdf` command's positional is
   now `arguments: Optional[list[str]]` (metavar URL); `<<take the URL
   from the positional arguments>>` sets `url = arguments[0]`, and any
   other action given a second one prints Click's "Error: Got unexpected
@@ -277,7 +304,9 @@ each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
 `SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
 providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
-per `POST /paper/batch`, and also caches misses (`null` answers).
+per `POST /paper/batch`, and also caches misses (`null` answers); a
+failed batch is halved (#500, providers.md "Halving") instead of
+ending the prefetch.
 `enrich_papers` calls `_prefetch_doi_lookups` before its loop: for
 each name of `DOI_PREFETCH_PROVIDERS` = (`s2`, `openalex`) in the
 provider order (the loop's order), it calls that provider's

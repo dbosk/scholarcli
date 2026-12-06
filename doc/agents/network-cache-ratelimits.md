@@ -310,11 +310,14 @@ appears while such a search runs.
   rate of what it sends (before, a bare `acquire()` paced its keyless
   request at the keyed rate). Its `except` catches only `RateLimited`
   and `requests.RequestException`, so a stand-in without
-  `request_paper` fails loudly.
+  `request_paper` fails loudly. Given a run's `S2PdfLookups` (#500,
+  `pdf fetch`) it first reads that run's batch answer
+  (`fetch_paper_batch`; kept in the object for the run, never cached).
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
   (used by `_request`, so search, DOI lookup, the paper batch
-  `fetch_paper_batch` (snippet ids, DOI prefetch: one batch is one
-  request), citations/references, the PDF lookup and the 403
+  `fetch_paper_batch` (snippet ids, DOI prefetch, `pdf fetch`'s PDF
+  links: one batch is one request), citations/references, the PDF
+  lookup and the 403
   fallback) retries 429/500/502/503/504
   and connection errors up to `MAX_RETRIES`, each attempt through
   `_acquire()`, backing off
@@ -330,7 +333,10 @@ appears while such a search runs.
   (#498): `_send(..., pause_on_failure=False)`, used by the paper
   batch only, logs spent 5xx/connection retries instead of pausing (a
   429 still pauses), so a batch too large to answer does not refuse the
-  single lookups that take over. Every retry
+  single lookups that take over. `failure_retries` (#500) replaces
+  `MAX_RETRIES` for a 5xx or a connection error (a 429 keeps
+  `MAX_RETRIES`); `fetch_paper_batches` passes 0, its retry being a
+  batch of half the size (providers.md "Halving"). Every retry
   adds to `last_retries`, which `search()` resets with `last_error`,
   so a page answered after a 500 shows "N after 1 retry". The
   offline tests in `TestS2OneRequestPerSecond` send to a
