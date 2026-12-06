@@ -1607,7 +1607,8 @@ def exit_on_unreadable_session(error, status: int = 1) -> NoReturn:
     """Report an unreadable session file on stderr and exit with `status`.
 
     A file of a newer format (`SessionFormatTooNew`) is reported with
-    its own advice: upgrade scholar.
+    its own advice: upgrade scholar. The .bak is named only if it
+    exists.
     """
     from scholar.review import SessionFormatTooNew
     from scholar.utils import backup_path
@@ -1618,10 +1619,14 @@ def exit_on_unreadable_session(error, status: int = 1) -> NoReturn:
             soft_wrap=True,
         )
         raise typer.Exit(status)
+    backup = backup_path(error.path)
+    restore = (
+        f" or restore its previous version from {escape(str(backup))}"
+        if backup.exists() else ""
+    )
     Console(stderr=True).print(
         f"[red]{escape(str(error))}[/red]\n"
-        "Nothing was saved. Repair the file or restore its previous "
-        f"version from {escape(str(backup_path(error.path)))}."
+        f"Nothing was saved. Repair the file{restore}."
     )
     raise typer.Exit(status)
 @
@@ -1735,6 +1740,7 @@ class TestSearchSessionPersist:
         assert result.exit_code == 1
         assert "Cannot read session file" in result.output
         assert "Traceback" not in result.output
+        assert ".bak" not in result.output
         assert path.read_text() == '{"query": "q", "decisions": ['
         from scholar import providers
         assert not providers.PROVIDERS["mock"].search.called
@@ -7937,7 +7943,7 @@ if session_name is None:
         else [p.name for p in get_default_providers()],
     )]
 else:
-    lint_session = open_session_argument(session_name)
+    lint_session = open_session_argument(session_name, reading=True)
     if lint_session is None:
         errors.print(f"[red]Session not found: {escape(session_name)}[/red]")
         raise typer.Exit(1)
@@ -11048,21 +11054,118 @@ the helper returns [[None]] then, like [[load_session]].  It calls the
 review module's function through the module, so that a test can
 replace [[review.load_session_argument]] by a stub.
 
+A session file of a newer format than this version
+(\cref{sec:session-format} in the review module) is refused here too,
+with exit status~1 and the advice to upgrade, unless the command only
+reads ([[reading]]).  The save would refuse it anyway, but only at the
+end, after a command had spent its model calls, its lookups or the
+user's screening.  A reading command shows the file with the review
+module's one warning, since what this version shows of it may be
+incomplete but is not lost.
+
 <<session error helpers>>=
-def open_session_argument(argument: str, *, strict: bool = False):
+def open_session_argument(
+    argument: str, *, strict: bool = False, reading: bool = False,
+):
     """Load the session a user-typed argument names, or None if none.
 
     An argument that fits two session files, or a path outside the
     sessions directory, is reported on stderr and ends the command with
-    exit status 2.
+    exit status 2. A file of a newer format ends it with exit status 1,
+    unless `reading`: the command will not save it.
     """
     from scholar import review
 
     try:
-        return review.load_session_argument(argument, strict=strict)
+        session = review.load_session_argument(argument, strict=strict)
     except review.SessionArgumentError as error:
         Console(stderr=True).print(f"[red]{escape(str(error))}[/red]")
         raise typer.Exit(2)
+    if (session is not None and not reading
+            and session._file_format > review.SESSION_FORMAT):
+        exit_on_unreadable_session(review.SessionFormatTooNew(
+            session._loaded_from, session._file_format))
+    return session
+@
+
+A file of a newer format (\cref{sec:session-format} in the review
+module) is refused before a command that changes the session spends
+anything on it: [[llm classify]] its model calls, [[enrich]] its
+lookups, [[sessions resume]] the user's screening, which the save at
+the end would refuse.  The save refuses it in any case, so the earlier
+check saves only the cost; it is in [[open_session_argument]], the one
+helper every such command opens its session with, and a command that
+only reads opens it with [[reading]], so that it still shows the file
+with the review module's one warning.  The test makes the three costs
+fail loudly if they are reached, and checks the commands that take no
+other cost too: each ends with exit status~1, names the format and
+leaves the file byte for byte, while [[sessions show]], [[sessions
+grep]] and [[llm status]] still read it.
+
+<<test functions>>=
+class TestNewerSessionIsRefusedFirst:
+  """A command that changes a session refuses a newer file first."""
+
+  @staticmethod
+  def _newer(tmp_path, monkeypatch):
+    from scholar.review import (
+      DecisionStatus, ReviewDecision, ReviewSession, _get_sessions_dir,
+      save_session,
+    )
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    save_session(ReviewSession(
+      query="q", providers=["p"], timestamp=datetime(2026, 12, 6),
+      name="newer", decisions=[ReviewDecision(
+        paper=Paper(title="A Work", authors=["A"], doi="10.1/newer"),
+        provider="p", status=DecisionStatus.PENDING)]))
+    path = _get_sessions_dir() / "newer.json"
+    data = json.loads(path.read_text())
+    data["format"] = 2
+    path.write_text(json.dumps(data))
+    return path
+
+  @staticmethod
+  def _no_cost(monkeypatch):
+    def reached(*args, **kwargs):
+      raise AssertionError("a cost was reached")
+    monkeypatch.setattr("scholar.enrich.enrich_papers", reached)
+    monkeypatch.setattr("llm.get_model", reached)
+    monkeypatch.setattr("scholar.tui.PaperReviewApp.run", reached)
+
+  @pytest.mark.parametrize("args", [
+    ["llm", "classify", "newer"],
+    ["enrich", "newer"],
+    ["sessions", "resume", "newer"],
+    ["sessions", "decide", "newer", "--keep", "--doi", "10.1/newer",
+     "--source", "human"],
+    ["sessions", "relabel", "newer", "--from", "llm", "--to", "agent",
+     "--all"],
+    ["llm", "context", "newer", "a context"],
+  ])
+  def test_a_change_is_refused_before_its_cost(self, tmp_path, monkeypatch,
+                                                args):
+    path = self._newer(tmp_path, monkeypatch)
+    before = path.read_bytes()
+    self._no_cost(monkeypatch)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1, result.output
+    assert "format 2" in result.output
+    assert "Upgrade scholar" in result.output
+    assert "a cost was reached" not in str(result.exception or "")
+    assert path.read_bytes() == before
+
+  @pytest.mark.parametrize("args", [
+    ["sessions", "show", "newer"],
+    ["sessions", "grep", "newer", "Work"],
+    ["llm", "status", "newer"],
+  ])
+  def test_a_reading_command_still_reads_it(self, tmp_path, monkeypatch,
+                                            args):
+    self._newer(tmp_path, monkeypatch)
+    result = runner.invoke(app, args)
+    assert result.exit_code in (0, 1), result.output
+    assert "Nothing was saved" not in result.output
+    assert result.output.count("format 2") == 1
 @
 
 The lists that tell the user which session to act on next---[[sessions
@@ -13159,7 +13262,7 @@ def sessions_show(
     from scholar.review import linked_paper_counts, papers_linked_beyond
 
     console = Console()
-    session = open_session_argument(name)
+    session = open_session_argument(name, reading=True)
 
     if session is None:
         print_show_line(console, (f"Session not found: {name}", "red"))
@@ -13939,9 +14042,12 @@ with the command that moves it to that id.  A note that the reconcile
 cannot join into the new id's note without dropping text is counted
 apart, with the advice to join the two by hand ([[scholar notes]]
 browses them), since running the reconcile again would not settle
-it.  So is a note whose old id another session still holds, which the
-reconcile leaves where it is; its line says so, and it stays listed
-for as long as that session holds the id.  The JSON form lists each
+it.  A note whose old id another session still holds, which the
+reconcile leaves where it is, gets no line: both sessions find it
+through their own records (\cref{sec:notes-paper-keys} in the notes
+chapter), so nothing is to be done, and joining it by hand, as an
+earlier line advised, took it from the other session
+(\url{https://github.com/dbosk/scholarcli/issues/488}).  The JSON form lists each
 note's old and new id and what the reconcile does with it ([[move]],
 [[join]], [[by hand]] or [[shared]]), under [[stranded_notes]], only
 when there are any.
@@ -13972,7 +14078,6 @@ if session.folded or session.renamed:
 <<show the conflicting copies>>=
 to_reconcile = [note for note in stranded if note[2] in ("move", "join")]
 by_hand = [note for note in stranded if note[2] == "by hand"]
-shared = [note for note in stranded if note[2] == "shared"]
 if to_reconcile:
     line(
         (f"Notes under old ids: {len(to_reconcile)}", "magenta bold"),
@@ -13988,14 +14093,6 @@ if by_hand:
         ("scholar notes", "bold"),
         ")",
     )
-if shared:
-    line(
-        ("Notes under old ids that another session still holds: "
-         f"{len(shared)}", "magenta bold"),
-        " (join by hand: ",
-        ("scholar notes", "bold"),
-        ")",
-    )
 @
 
 The test saves a session that renamed a paper from one hash id to
@@ -14003,8 +14100,9 @@ another, with the paper's note under the old id, as a stale process
 leaves it.  The note is counted, the JSON form names both ids, and
 after the reconcile neither says anything, while a session with no
 note left under an old id has no such key.  A note that conflicts with
-the new id's note is counted apart, and so is a note whose old id
-another session holds, before and after the reconcile.  An unreadable notes file leaves
+the new id's note is counted apart; a note whose old id another session holds is
+not shown, before or after the reconcile, and only the JSON form lists
+it.  An unreadable notes file leaves
 the overview whole, with one line on the standard error.
 
 <<test functions>>=
@@ -14078,17 +14176,15 @@ class TestShowStrandedNotes:
                                               provider="dblp")]))
     save_note(self.OLD, "Read under the numbered name.")
 
-    shared = ("Notes under old ids that another session still holds: 1 "
-              "(join by hand: scholar notes)")
     shown = " ".join(self._show().split())
-    assert shared in shown
-    assert "run scholar sessions reconcile" not in shown
+    assert "Notes under old ids" not in shown
+    assert "join by hand" not in shown
     assert json.loads(self._show("-f", "json"))["stranded_notes"] == [
       {"old_id": self.OLD.id, "new_id": self.NEW.id, "action": "shared"}]
     done = runner.invoke(app, ["sessions", "reconcile", "sn"])
     assert ("Notes under old ids: 0 moved, 0 joined, 0 kept apart, "
             "1 left (shared)") in done.output
-    assert shared in " ".join(self._show().split())
+    assert "Notes under old ids" not in self._show()
 
   def test_an_unreadable_notes_file_is_named(self, tmp_path, monkeypatch):
     from scholar.notes import NOTES_FILE, get_data_dir
@@ -26020,7 +26116,7 @@ def sessions_check_batches(
             "json.[/red]"
         )
         raise typer.Exit(2)
-    session = open_session_argument(name)
+    session = open_session_argument(name, reading=True)
     if session is None:
         Console().print(f"[red]Session not found: {escape(name)}[/red]")
         raise typer.Exit(1)
@@ -30485,7 +30581,7 @@ for term in grep.short_wildcards():
 from scholar.review import SessionFileError
 
 try:
-    session = open_session_argument(name, strict=True)
+    session = open_session_argument(name, strict=True, reading=True)
 except SessionFileError as error:
     exit_on_unreadable_session(error, status=2)
 if session is None:
@@ -33606,7 +33702,7 @@ def sessions_explain_miss(
     console = Console()
     <<validate the explain-miss options>>
     try:
-        session = open_session_argument(name, strict=True)
+        session = open_session_argument(name, strict=True, reading=True)
     except SessionFileError as error:
         exit_on_unreadable_session(error)
     if session is None:
@@ -38718,7 +38814,7 @@ def sessions_agreement(
     <<parse the [[--pair]] option>>
     sessions = []
     for name in names:
-        session = open_session_argument(name)
+        session = open_session_argument(name, reading=True)
         if session is None:
             console.print(f"[red]Session not found: {escape(name)}[/red]")
             raise typer.Exit(1)
@@ -39077,7 +39173,7 @@ def sessions_conflicts(
                       "not both.[/red]")
         raise typer.Exit(2)
     <<parse the [[--pair]] option>>
-    session = open_session_argument(name)
+    session = open_session_argument(name, reading=True)
     if session is None:
         console.print(f"[red]Session not found: {escape(name)}[/red]")
         raise typer.Exit(1)
@@ -42515,7 +42611,7 @@ def llm_status(
     )
 
     console = Console()
-    session = open_session_argument(session_name)
+    session = open_session_argument(session_name, reading=True)
 
     if session is None:
         console.print(f"[red]Session not found: {escape(session_name)}[/red]")

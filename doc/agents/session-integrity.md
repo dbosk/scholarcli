@@ -245,8 +245,10 @@ context (#107). `review.save_session` now:
   a bad value: non-ISO time, unknown status, bad `format`) is refused
   like a refused lock: `refused_save` keeps the session
   (`.json.unsaved-*`), `SessionNotSaved(cause="unreadable")`, file byte
-  for byte, exit 1, line "... cannot be read (<reason>) ...; inspect
-  the file or restore it from <name>.json.bak, then merge it in with:
+  for byte, exit 1, line "... cannot be read (<reason>) ...; repair it,
+  [restore it from <name>.json.bak, — only when the .bak exists, fix
+  round] or move it aside (the merge then writes it anew), then merge
+  it in with:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
@@ -257,8 +259,18 @@ context (#107). `review.save_session` now:
   newer scholar (format N), which this version cannot save ...; upgrade
   scholar, then merge it in with: ..."). Reading loads warn once per
   file and process (`warn_about_newer_format`, only with
-  `record_baseline`); `sessions recover` into such a file is refused
-  (kept file stays). Appends check before they search:
+  `record_baseline`; kept `.unsaved-` files never warn: recover reports
+  them itself); `sessions recover` into such a file is refused (kept
+  file stays), and so is a kept file that is itself of a newer format
+  (`SessionFormatTooNew`, kept file and target untouched; it may hold
+  keys this version would drop). Every command opening a session with
+  `cli.open_session_argument` refuses a newer file right after loading
+  (exit 1, before model calls, lookups or the TUI) unless opened with
+  `reading=True` (lint, sessions show/check-batches/grep/explain-miss/
+  agreement/conflicts, llm status), which warn once and read.
+  `sessions list` reads files as plain JSON, no warning. The append's
+  unreadable-file line names the `.bak` only when it exists. Appends
+  check before they search:
   `check_append_target(name, query)` (`append_target_file` = the file
   `load_own_session` would load, via `continues_unnamed_session`;
   reads only the JSON) in `search -n`/`--review` and in `rq` after the
@@ -270,7 +282,8 @@ context (#107). `review.save_session` now:
   unchecked, its kept file removed, kept again with the answers. Pre-
   phase-1 versions do not check (they drop new keys on save): install
   phase 1 everywhere before format 2. Notes and stores have no marker.
-  Tests `TestSessionFormat`, `test_a_newer_session_stops_the_search_first`.
+  Tests `TestSessionFormat`, `test_a_newer_session_stops_the_search_first`,
+  `TestNewerSessionIsRefusedFirst`.
 - **saves to the file it loaded** (#181): `read_session_file` sets
   `ReviewSession._loaded_from` (not persisted; `create_review_session`
   carries it over only when `appends_to_loaded_file`: both identities

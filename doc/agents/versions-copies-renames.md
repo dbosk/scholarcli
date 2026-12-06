@@ -36,21 +36,33 @@ adoption branch (review.nw; their `moving_records` batches too) and
 the TUI enrichment thread; `get_previous_decision` (moved a store
 record on read, #487; only tests called it) is deleted. Each still
 calls `record_rename`. Lookups read `notes.paper_keys(paper,
-session=None, *, former=None)`: paper.id; with a session its former
-ids (`review.former_paper_ids(session)`: held id -> ids the
-renamed/folded maps lead to it via `current_paper_id`, an id a
-decision holds excluded, dead ends excluded; imported lazily by
-notes); a DOI paper's legacy hash; `version_link_dois`; duplicates
-dropped. `get_note`/`has_note(paper, session=None, *, former=None)`
+session=None, *, former=None, held=None)`: paper.id; with a session its
+former ids (`review.former_paper_ids(session)`: held id -> ids the
+renamed/folded maps lead to it via `current_paper_id`; a held id is
+never a former id since `current_paper_id` returns it as it is, dead
+ends excluded (tested); imported lazily by notes); a DOI paper's
+legacy hash; `version_link_dois`; duplicates dropped. With a session
+(or `held`) no key but paper.id may be an id another decision of the
+session holds (fix round: a DOI-less namesake's hash = the DOI paper's
+legacy hash, or a wrong version link, showed that paper's note here and
+made this note impossible to empty; `TestKeysAnotherDecisionHolds`). `get_note`/`has_note(paper, session=None, *, former=None)`
 return the first note re-keyed (`_note_under`), write nothing;
 `note_keys` lists the keys holding a note (the TUI detail screen
 names the others, `other_note_keys_line`); `save_note(paper, text,
 session=None)` writes paper.id, `based_on` = the first other key's
 note it was made from; `delete_note` own id only;
 `edit_note_in_editor(paper, session=None)`. Callers with a session:
-TUI list (former built once per redraw), detail screen, note editing;
-`apply_tombstones` (a copy with a note under any of its keys counts as
-noted). `store_record_of` also reads version-link DOIs (no session:
+TUI list (former and held built once per redraw), detail screen, note
+editing. `apply_tombstones` (fix round, review must-fix): a stale copy
+counts as noted only for a note under a key its target will NOT read
+after the drop (`note_only_the_copy_reads`: the copy's keys minus its
+own id, the ids leading to it, and the target's `paper_keys`), e.g. its
+legacy hash when the target has another title. Before, a note under the
+old id (where notes now stay) kept every stale copy: a TUI/classify
+process open while enrich adopted wrote the published version back
+beside the preprint (`test_an_adoption_of_a_noted_paper_leaves_no_stale_copy`).
+A stale process's note under the old id no longer keeps its copy; the
+target reads it, reconcile moves it. `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
@@ -179,9 +191,10 @@ reconcile then drops the old note, one entry per work), "by hand"
 (`NoteJoinConflict`). The `old_id in held` guard is load-bearing:
 `current_paper_id` leads a held id to itself. `sessions show`: "Notes
 under old ids: N — run scholar sessions reconcile S" (move/join), "Notes
-under old ids to join by hand: M (scholar notes)", "Notes under old ids
-that another session still holds: K (join by hand: scholar notes)" (no
-reconcile hint; stays listed by design); JSON `stranded_notes` [{old_id, new_id,
+under old ids to join by hand: M (scholar notes)"; a shared note (another
+session holds the old id) gets no line since #495 phase 1 (its "join by
+hand" advice recreated #488; the lookups find the note), only JSON
+action `shared`; JSON `stranded_notes` [{old_id, new_id,
 action}] only when non-empty; notes read only for sessions with
 `folded`/`renamed`; unreadable notes file → one stderr line "Notes
 under old ids not checked: ...", exit 0. `sessions reconcile` prints
