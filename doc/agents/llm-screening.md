@@ -37,7 +37,7 @@ run ended); the usable answers are applied. Reason via
 `network.request_failure_reason`, any other by class name only (plugin
 texts may hold a header with the key). A failing FIRST request still raises out of
 `classify_papers_with_llm` (command ends with the exception, nothing
-decided). Covers `llm classify`, `--second-screen` and `rq`
+decided), unless it is a provider's refusal (see Refusals below). Covers `llm classify`, `--second-screen` and `rq`
 (`candidates=` too). A first version (one request
 per unusable paper, papers placed after the instructions) was run
 against anthropic/claude-sonnet-5-5 on 2026-11-23 (50 papers, one run
@@ -75,6 +75,55 @@ the prompt through `cli.print_dry_run_prompt`: a Rich `Text`,
 characters (before, Rich markup ate `[abstract truncated]` and any
 tag-like brackets in titles, and lines were wrapped). `llm synthesize
 --dry-run` still prints through markup (not changed here).
+
+**Refusals (#510, llm_review.nw `sec:classify-refusals`,
+`sec:decision-application`; review.nw `sec:llm-refusal`; cli.nw
+`TestClassifyRefusals`).** A refused request (llm-anthropic 0.31
+`ClaudeRefusal`, an `llm.ModelError` with `stop_details`, raised from
+`response.text()`) no longer ends the run: `ask_halving_refusals(ask,
+prompt_of, count)` halves a refused part depth-first, first half first,
+down to single papers (decisions keep batch order); each part's prompt is
+`prompt_for(part)` (the batch's prompt for the whole batch), built
+before the request. A paper refused alone -> `LLMBatchResult.refused`
+(`RefusedPaper(paper_id, category)`), `refusals` = refused requests.
+`is_refusal`: `llm.ModelError` + `hasattr(stop_details)`, plugin never
+imported (rq's fake `llm` module without `ModelError` -> False). Any
+other exception of a part (incl. other ModelErrors such as
+`NeedsKeyException`) still ends the run, answers of earlier parts lost.
+Each part's answer is parsed against its papers; an unreadable part
+ends the run as before (that part's text kept). The retry asks only
+answered papers; a refused retry is a failed retry ("retry request
+failed: ClaudeRefusal", withheld). Tally: after a failed `text()`,
+`RequestTally.ask` reads `response.input_tokens/output_tokens`
+(`usage_left_by_failure`), NEVER `usage()`, which re-runs the request in
+llm 0.38 (tested with a real `llm.Model`). `run_cost_line`: "Requests: 1
+batch split into N requests after R refusals + 1 retry of ...; left
+pending: K; refused, not judged by the model: M; ..." ("1 batch,
+refused" when one request); unchanged without refusals. Record:
+`ReviewDecision.llm_refusal = {"at", "model", "category"}` set by
+`apply_llm_decisions` on the shown copies still pending (not on a copy
+decided meanwhile; not returned as updated). Deliberately NOT in
+`LLM_AUDIT_FIELDS` (verdict tuple, MACHINE_AUDIT_FIELDS clearing, CSV
+columns, trace): kept like `abstract_lookup` (saved only when set,
+loaded when a dict, copied on append, not in `decision_state`, merge
+keeps the later by `at` via `later_abstract_lookup`; never cleared; a
+fold keeps only the survivor's). `refused_by_classifier(d)`: record set
+and no `llm_decided_at >= at`. Rerun: classify leaves such pending
+papers out (model-independent; selection precedes model lookup)
+unless `retry_refused=True` / `llm classify --retry-refused`; the CLI
+prints "N paper(s) the model's provider refused to judge before is/are
+left out (--retry-refused sends them again)." before the model, lists
+refused papers after the withheld ones (`print_refused_papers`: "Left
+pending, not judged by the model (N); recorded, so later runs leave
+them out unless --retry-refused:" then "  Title (id: refused
+(cyber))"), and "Left of the list" excludes them. `rq` lists them too;
+the second screen lists them ("No screening stored, ...") but records
+nothing, so a rerun of the second screen asks again. `get_review_
+statistics()["refused"]` (llm status row "Refused by the model's
+provider, not judged" when > 0; JSON always) and the report's
+`refusal_sentence` count them. The server-side fallback the refusal
+text mentions is not exposed by llm-anthropic 0.31 (the word does not
+occur in its source), so it is not used.
 
 **Unknown model (#284).** Every model lookup (`classify_papers_with_llm`,
 `second_screen_with_llm`, `generate_literature_synthesis`,
