@@ -503,6 +503,40 @@ decision**, under the same key with the next ordinal.
   count as evidence against a match (R3: they separate 37 of 105) is a
   matching question for phase 5. It is listed as an open question.
 
+#### Settling a namesake, by a human or an agent (maintainer, 2026-12-06)
+
+`plausibly_same_work` judges from the year and the DOIs only, so it
+keeps apart two copies of one work whose providers give years more
+than the slack of one apart, and it cannot see two works within the
+slack. Its "different" is therefore a candidate, not a verdict.
+Phase 4 lists every namesake for a verdict and lets either a person or
+an agent give it:
+
+- **List.** `sessions reconcile` lists the namesakes beside the copy
+  pairs it lists today. A machine form (`--json`) gives each pair a
+  pair id (a digest over the decision id and the two records' title,
+  year, authors and DOI), both records in full (title, authors, year,
+  venue, DOI, abstract, the providers that found each) and why they
+  were kept apart (years N apart, DOIs differ).
+- **Settle.** "Same work" joins the namesake into the decision, as
+  reconcile's join does today; "different works" makes it a decision
+  of its own (this needs phase 2's ids). Headless, in the shape of
+  `sessions decide`: `--same PAIR` or `--different PAIR`, with
+  `--source agent|human`, a required `--reason` and `--by NAME` for an
+  agent, or a verdicts file (one line per pair) for many. A pair id
+  that no longer matches the records is refused as stale, so an agent
+  cannot settle a pair it did not read.
+- **Refuse what a join would hide.** "Same work" on two sides with
+  contradicting screening verdicts is refused (exit 2, naming both),
+  and the pair is left for a person, since the join would otherwise
+  keep one verdict silently.
+- **Record.** Each settlement is stored in the session with its
+  verdict, source, who, when, reason and the two records'
+  fingerprints. A settled pair is not listed again unless its records
+  change. `sessions show` and the report's audit name settlements by
+  source. A later human settlement overrules an agent's, and the
+  earlier one stays in the history.
+
 ### 4.5 Notes and the decision store: read every key, move nothing
 
 Notes and the store are shared by all sessions, so they stay keyed by
@@ -849,3 +883,21 @@ To redo the measurements:
     `current_paper_id`'s rule that a held id is its own, and an
     ambiguous selection selects every decision it names, as `decide`
     does for copies; a fold of a fold is followed (4.3).
+
+## 11. The maintainer's decisions
+
+On 2026-12-05 and 2026-12-06 the maintainer answered section 7:
+
+1. **Namesakes** (question 1): yes, each is settled. Reconcile lists
+   them for a verdict, an agent may settle them headless, and the
+   pairs judged different become decisions of their own after
+   phase 2 (4.4, "Settling a namesake").
+2. **Reconcile's join of notes** (question 2): kept. Only the
+   automatic moves stopped (phase 1, PR #503).
+3. **An unparseable session file** (question 3): the save is refused,
+   with a kept `.unsaved` file (phase 1, PR #503).
+4. **The WoS comma names** (question 5): filed as #497, fixed after
+   phase 2.
+
+Questions 4 (author lists as evidence) and 6 (retiring the decision
+store) stay open for phase 5.
