@@ -275,11 +275,19 @@ documented max 100 values). It caches a DOI only when exactly one work
 matches (never misses: the singleton lookup caches a real 404), keys by
 each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
-`enrich_papers` calls it before its loop when `openalex` is in the
-provider order, for the DOIs (or derived arXiv DOIs) of papers that
-`needs_enrichment`. S2 comes first in `ENRICHMENT_PROVIDERS` and is
-paced at 1 request / 3 s without a key, so
-`--enrich-providers openalex,s2,...` is the fast path.
+`SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
+providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
+per `POST /paper/batch`, and also caches misses (`null` answers).
+`enrich_papers` calls `_prefetch_doi_lookups` before its loop: for
+each name of `DOI_PREFETCH_PROVIDERS` = (`s2`, `openalex`) in the
+provider order (the loop's order), it calls that provider's
+`prefetch_dois` with the DOIs (or derived arXiv DOIs) of papers that
+`needs_enrichment` (a judged doubtful abstract counts as missing). A
+provider is prefetched for only when named there, not merely for
+having the method. So S2 first in `ENRICHMENT_PROVIDERS` no longer
+costs one request per paper: N papers cost ceil(N/500) S2 requests,
+and only papers S2 cannot fill reach the later providers
+(`TestEnrichPapersS2Batch`, the real provider at the HTTP adapter).
 
 **DOI lookup outside enrich (#380).** `sessions add --doi` calls
 `enrich_paper(Paper(title="", authors=[], doi=D), fields=ENRICHABLE_FIELDS
