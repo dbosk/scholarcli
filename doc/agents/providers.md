@@ -145,8 +145,19 @@ ends the prefetch (no raise); the single lookups then run as before.
 No split on errors: the 10 MB answer cap ("Can only return up to
 10 MB of data at a time") leaves 20 KB/paper and the spec's only batch
 error is a 400 "Bad query parameters", so an oversized batch costs one
-request. Tests: `TestS2DoiBatch` (`_replay_s2`, the 2026-12-06
-recording as `S2_DOI_BATCH_IDS`/`S2_DOI_BATCH_ANSWER`).
+request. The batch passes `pause_on_failure=False` to `_request`/`_send`:
+spent retries on a 5xx or a connection error/timeout pause nothing (the
+failure may be the batch's size; the singles retry and pause by
+themselves); a 429 still pauses. The prefetch sends only values that
+pass `looks_like_doi` (a bare resolver prefix never becomes `DOI:`),
+skips cached spellings (found or miss), stops at the first failed batch
+(later batches not sent), and skips an entry `_convert_paper` cannot
+read (no cache entry; its single lookup records the failure).
+`_identify` (snippet check, limit up to 1000) sends its corpus ids in
+batches of `S2_BATCH_MAX`, the first failure ending it with its reason.
+Tests: `TestS2DoiBatch` (`_replay_s2`, the 2026-12-06
+recording as `S2_DOI_BATCH_IDS`/`S2_DOI_BATCH_ANSWER`; a timeout is
+injected at the adapter), `test_snippet_works_are_identified_500_at_a_time`.
 
 ## Preprint-Server Providers and Groups
 

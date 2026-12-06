@@ -3105,7 +3105,8 @@ def _build_headers(self, keyed: bool) -> dict:
     return headers
 
 def _request(
-    self, url: str, params: dict, json_body: dict | None = None
+    self, url: str, params: dict, json_body: dict | None = None,
+    *, pause_on_failure: bool = True,
 ) -> requests.Response:
     """GET ``url`` (POST ``json_body`` if given) with rate limiting and
     stale-key fallback.
@@ -3116,8 +3117,11 @@ def _request(
     persists without a key is logged at error level; the response is returned
     so the caller degrades to an empty result rather than raising.
     Raises `RateLimited` while a persistent cooldown is active.
+    `pause_on_failure` goes to `_send`.
     """
-    response, keyed = self._send(url, params, json_body)
+    response, keyed = self._send(
+        url, params, json_body, pause_on_failure=pause_on_failure
+    )
 
     if response.status_code == 403 and keyed:
         logger.warning(
@@ -3125,7 +3129,9 @@ def _request(
             "falling back to anonymous access"
         )
         self._key_rejected = True
-        response, keyed = self._send(url, params, json_body)
+        response, keyed = self._send(
+            url, params, json_body, pause_on_failure=pause_on_failure
+        )
 
     if response.status_code == 403:
         logger.error(
@@ -3192,6 +3198,22 @@ Scholar's, and a user who fixes the network or the proxy should not
 have to wait long (or reach for
 [[scholar providers limits --reset s2]]).
 
+One kind of request is an exception: the paper batch
+(\cref{sec:s2-doi-batch}), which asks about up to 500 papers at once.
+Its 5xx or its timeout may be about the batch itself, an answer too
+large to build or to send within the 30~seconds we wait, and then it
+says nothing about the next request, a single lookup that asks for one
+paper.
+Pausing Semantic Scholar after it would turn the failure of one batch
+into the failure of every lookup the batch was to save.
+So [[fetch_paper_batch]] calls [[_request]] with [[pause_on_failure]]
+false, and [[_send]] then logs the spent retries of a 5xx or a
+connection error instead of pausing; the caller sees the failure and
+leaves the work to the single lookups, which retry, and pause, by
+themselves.
+A 429 still pauses: it is about our key or our rate, not about the
+size of a request, and every later request would meet it too.
+
 Every retry is also counted in [[last_retries]].
 [[search]] resets it when it starts, next to [[last_error]], so after a
 search it holds the retries that search needed, and [[Search.execute]]
@@ -3203,7 +3225,8 @@ reads it there, and the next search starts it from zero again.
 
 <<semantic scholar request helper>>=
 def _send(
-    self, url: str, params: dict, json_body: dict | None = None
+    self, url: str, params: dict, json_body: dict | None = None,
+    *, pause_on_failure: bool = True,
 ) -> tuple[requests.Response, bool]:
     """GET `url` (POST `json_body` if given), retrying failed attempts.
 
@@ -3214,7 +3237,8 @@ def _send(
     the retries are spent (and then pauses Semantic Scholar), together
     with whether that response answered a request with the key.
     Re-raises the last connection error.  Raises `RateLimited` while a
-    cooldown is active.
+    cooldown is active.  With `pause_on_failure` false, spent retries
+    on a 5xx or a connection error pause nothing (a 429 still does).
     """
     request_kind = s2_request_kind(url)
     attempt = 0
@@ -3237,11 +3261,12 @@ def _send(
         except (requests.ConnectionError, requests.Timeout) as error:
             without_key = False
             if attempt >= self.MAX_RETRIES:
-                self._pause(
-                    f"connection failed ({type(error).__name__})"
-                    f" after {attempt} retries",
-                    self.CONNECTION_PAUSE,
-                )
+                reason = (f"connection failed ({type(error).__name__})"
+                          f" after {attempt} retries")
+                if pause_on_failure:
+                    self._pause(reason, self.CONNECTION_PAUSE)
+                else:
+                    logger.warning("s2: %s; not pausing", reason)
                 raise
             self._back_off(attempt, None, type(error).__name__)
         else:
@@ -3254,13 +3279,14 @@ def _send(
             )
             if (attempt >= self.MAX_RETRIES
                     or (retry_after or 0.0) > self.MAX_RETRY_WAIT):
-                kind = ("rate limited" if response.status_code == 429
-                        else "server error")
-                self._pause(
-                    f"{kind} (HTTP {response.status_code})"
-                    f" after {attempt} retries",
-                    retry_after,
-                )
+                refused = response.status_code == 429
+                kind = "rate limited" if refused else "server error"
+                reason = (f"{kind} (HTTP {response.status_code})"
+                          f" after {attempt} retries")
+                if refused or pause_on_failure:
+                    self._pause(reason, retry_after)
+                else:
+                    logger.warning("s2: %s; not pausing", reason)
                 return response, keyed
             self._back_off(
                 attempt, retry_after, f"HTTP {response.status_code}"
@@ -6231,6 +6257,11 @@ It goes through [[_request]] like every other request, so the batch is
 paced, counted, retried and sent with or without the key by the same
 rules (\cref{sec:s2-retrying}), and one batch is one request to the
 limiter, whatever the number of ids in it.
+One rule differs: when the retries of a 5xx or of a connection error
+run out, the batch pauses nothing ([[pause_on_failure]] false).
+A batch's failure may come from its size, which a single lookup does
+not share, so the single lookups that take over must not be refused
+for it; a 429 pauses as for any request (\cref{sec:s2-retrying}).
 It answers with the list, one entry per id in the order asked, or with
 the reason the batch failed: a status other than 200, an answer that is
 not a list as long as the ids, the limiter's refusal or an exception.
@@ -6265,7 +6296,8 @@ def fetch_paper_batch(
         return [], None
     try:
         response = self._request(
-            S2_BATCH_URL, {"fields": fields}, {"ids": list(ids)}
+            S2_BATCH_URL, {"fields": fields}, {"ids": list(ids)},
+            pause_on_failure=False,
         )
         if response.status_code != 200:
             return None, f"HTTP {response.status_code}"
@@ -6354,13 +6386,25 @@ the spelling.
 
 \paragraph{A failed batch.}
 Nothing is cached from a batch that failed, and the prefetch stops
-there and returns, without raising.
-The single lookups that follow then run for every DOI not yet cached
-and meet the same condition (a cooldown begun when the batch's retries
-ran out, an unreachable server), which they handle and record in
-[[last_lookup_error]] as they always have; after a refusal particular
-to the batch, they simply do its work.
-DOIs already in the cache are not sent.
+there and returns, without raising; the later batches are not sent
+either.
+The single lookups that follow then run for every DOI not yet cached.
+After a 429 they meet the cooldown it began and record it in
+[[last_lookup_error]] as they always have; after a 5xx, a timeout or a
+400, which may be the batch's own, nothing is paused and they simply
+do its work, with retries of their own.
+DOIs already in the cache, found or missed, are not sent, so a second
+prefetch of the same DOIs sends nothing; nor is a value that is no DOI
+by [[looks_like_doi]] (\cref{sec:search-finds-doi}), such as a bare
+resolver prefix, which would otherwise travel as an empty
+[[DOI:]].
+
+One entry of an answer can still be malformed in a way
+[[_convert_paper]] does not expect, say an author that is [[null]].
+Such an entry is skipped, not cached, and the rest of the batch is
+kept: its DOI gets the single lookup, which meets the same answer and
+records the failure in [[last_lookup_error]] as it does today, instead
+of one entry crashing the whole enrichment.
 
 <<semantic scholar paper batch>>=
 def prefetch_dois(self, dois: Iterable[str]) -> int:
@@ -6400,7 +6444,9 @@ def _uncached_doi_groups(
     """Group the uncached DOIs by normalised DOI, in their first order."""
     groups: dict[str, list[str]] = {}
     for doi in dois:
-        if not doi or not doi.strip() or ("doi", doi) in self._cache:
+        if not doi or ("doi", doi) in self._cache:
+            continue
+        if not looks_like_doi(doi):
             continue
         group = groups.setdefault(Paper._normalize_doi(doi), [])
         if doi not in group:
@@ -6412,7 +6458,11 @@ def _cache_batch_entry(
 ) -> int:
     """Cache the batch's answer `item` to the id `sent` for `spellings`."""
     if isinstance(item, dict):
-        paper = self._convert_paper(item)
+        try:
+            paper = self._convert_paper(item)
+        except Exception as e:
+            logger.debug("s2: batch entry for %s skipped: %s", sent, e)
+            return 0
         for doi in spellings:
             self._cache[("doi", doi)] = paper
         return len(spellings)
@@ -6632,6 +6682,100 @@ def test_a_refused_batch_surfaces_in_the_lookup(self, monkeypatch):
   assert "rate limited" in provider.last_lookup_error
   assert ("doi", S2_KNOWN_DOI) not in provider._cache
   assert len(sent) == attempts
+@
+
+A 5xx is different: a batch that gets a 504 on every attempt pauses
+nothing, so the single lookup that follows is sent and answered.
+So does a batch whose every attempt times out, which no recording
+can show, so the timeout is raised at the adapter.
+The prefetch also stops at the failed batch: of 501 DOIs, a first
+batch refused with a 400 is the only request, and the second batch is
+never sent.
+
+<<s2 doi batch test methods>>=
+def test_a_batch_5xx_pauses_nothing(self, monkeypatch):
+  attempts = SemanticScholarProvider.MAX_RETRIES + 1
+  sent = _replay_s2(
+    monkeypatch,
+    [(504, {"message": "Endpoint request timed out"})] * attempts
+    + [S2_BULK_PAGE_1["data"][1]],
+  )
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI]) == 0
+
+  assert provider._limiter.status().availability.ok
+  assert provider.get_paper_by_doi(S2_KNOWN_DOI) is not None
+  assert provider.last_lookup_error is None
+  assert [url for url, _ in sent][attempts:] \
+    == [s2_paper_url(f"DOI:{S2_KNOWN_DOI}")]
+
+
+def test_a_batch_timeout_pauses_nothing(self, monkeypatch):
+  """Every batch attempt times out (injected); the GET is answered."""
+  import requests.adapters
+
+  sent = _replay_s2(monkeypatch, [S2_BULK_PAGE_1["data"][1]])
+  replay = requests.adapters.HTTPAdapter.send
+  timeouts = []
+
+  def send(adapter, request, **kwargs):
+    if request.method == "POST":
+      timeouts.append(request.url)
+      raise requests.exceptions.ReadTimeout("injected")
+    return replay(adapter, request, **kwargs)
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI]) == 0
+
+  assert len(timeouts) == SemanticScholarProvider.MAX_RETRIES + 1
+  assert provider.get_paper_by_doi(S2_KNOWN_DOI) is not None
+  assert provider.last_lookup_error is None
+  assert len(sent) == 1
+
+
+def test_stops_at_the_first_failed_batch(self, monkeypatch):
+  sent = _replay_s2(monkeypatch, [
+    (400, {"error": "Bad query parameters"}), [None],
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  dois = [f"10.5555/s2-batch-{i}" for i in range(501)]
+  assert provider.prefetch_dois(dois) == 0
+  assert len(sent) == 1
+@
+
+One malformed entry, the recorded paper with an author that is
+[[null]], is skipped and the rest of the batch is kept: the unknown
+DOI's miss is cached, the known DOI is not, and its single lookup,
+meeting the same entry, records the failure.
+A value that is no DOI, a bare resolver prefix or [[doi:]] alone, is
+not sent at all.
+
+<<s2 doi batch test methods>>=
+def test_a_malformed_entry_is_skipped(self, monkeypatch):
+  malformed = dict(S2_DOI_BATCH_ANSWER[0], authors=[None])
+  sent = _replay_s2(monkeypatch, [[malformed, None], malformed])
+  provider = SemanticScholarProvider(api_key=None)
+
+  assert provider.prefetch_dois([S2_KNOWN_DOI, S2_UNKNOWN_DOI]) == 1
+
+  assert ("doi", S2_KNOWN_DOI) not in provider._cache
+  assert provider._cache[("doi", S2_UNKNOWN_DOI)] is None
+  assert provider.get_paper_by_doi(S2_KNOWN_DOI) is None
+  assert provider.last_lookup_error
+  assert len(sent) == 2
+
+
+def test_values_that_are_no_doi_are_not_sent(self, monkeypatch):
+  sent = _replay_s2(monkeypatch, [S2_DOI_BATCH_ANSWER[:1]])
+  provider = SemanticScholarProvider(api_key=None)
+
+  provider.prefetch_dois(["https://doi.org/", "doi:", " ", S2_KNOWN_DOI])
+
+  assert sent.bodies == [{"ids": S2_DOI_BATCH_IDS[:1]}]
 @
 
 \subsubsection{Citations and references}
@@ -7432,7 +7576,10 @@ of the works it keeps, in one request to the paper batch,
 [[POST /graph/v1/paper/batch]], with their ids as [[CorpusId:<id>]]
 and [[fields=externalIds,year]].
 The description says the batch \enquote{Can only process 500 paper ids
-at a time}; a check keeps at most fifty works.
+at a time}; a check keeps fifty works by default, but its limit may go
+up to the snippet search's 1000 ([[MAX_LIMIT]]), so the ids go in
+batches of at most [[S2_BATCH_MAX]], one request each, and the first
+batch that fails ends the lookup with its reason.
 The recorded answer lists the papers in the order of the ids, with
 [[null]] for an id it does not know.
 The batch is sent by [[fetch_paper_batch]], the helper that the DOI
@@ -7614,9 +7761,16 @@ def _identify(self, works: "RankedPapers"):
     ids = [str(i) for i in works.corpus_ids if i]
     if not ids:
         return works, True
-    answer, reason = self.fetch_paper_batch(
-        [f"CorpusId:{i}" for i in ids], S2_BATCH_FIELDS
-    )
+    answer: list = []
+    reason = None
+    for start in range(0, len(ids), S2_BATCH_MAX):
+        part, reason = self.fetch_paper_batch(
+            [f"CorpusId:{i}" for i in ids[start:start + S2_BATCH_MAX]],
+            S2_BATCH_FIELDS,
+        )
+        if reason:
+            break
+        answer.extend(part)
     if reason:
         self.last_note = (
             f"DOI and year lookup failed ({reason}); works matched by "
@@ -7740,6 +7894,31 @@ class TestS2SnippetSearch:
     assert search.search("q", limit=50) == []
     assert search.last_error == SEARCH_CUT_SHORT
     assert ("q", 50) not in search._cache
+@
+
+A check with a limit above 500 keeps more works than one batch takes.
+Six hundred works, the first recorded snippet with its corpus id set
+to 1 to 600, are identified in two batches, of 500 and of 100, each
+answered with the first recorded batch entry, and the last work gets
+its DOI from the second batch.
+
+<<test functions>>=
+def test_snippet_works_are_identified_500_at_a_time(monkeypatch):
+  snippet = S2_SNIPPET_RECORDING["data"][0]
+  snippets = [
+    dict(snippet, paper=dict(snippet["paper"], corpusId=str(i)))
+    for i in range(1, 601)
+  ]
+  works = s2_snippet_works(snippets, limit=600)
+  entry = S2_BATCH_RECORDING[0]
+  sent = _replay_s2(monkeypatch, [[entry] * 500, [entry] * 100])
+  search = SemanticScholarSnippetSearch(api_key=None)
+
+  identified, complete = search._identify(works)
+
+  assert complete
+  assert [len(body["ids"]) for body in sent.bodies] == [500, 100]
+  assert identified[599].doi == entry["externalIds"]["DOI"]
 @
 
 The recorded answers, in the order the tests above name them:
@@ -11912,6 +12091,10 @@ a block) or anything else.
 Nothing more is cached and nothing is raised, since the singleton
 lookups that follow will meet the same condition and handle it as
 they always have.
+A single work that [[_convert_work]] cannot read is skipped in the same
+spirit, as Semantic Scholar's prefetch skips such an entry
+(\cref{sec:s2-doi-batch}): its DOI is left to the singleton lookup,
+which records the failure, and the other works of the batch are kept.
 
 <<openalex get paper by doi>>=
 def prefetch_dois(self, dois: Iterable[str]) -> int:
@@ -12002,7 +12185,13 @@ def _cache_unique_works(
         matches = by_doi.get(key, [])
         if len(matches) != 1:
             continue
-        paper = self._convert_work(matches[0])
+        try:
+            paper = self._convert_work(matches[0])
+        except Exception as e:
+            logger.debug(
+                "%s: batch work for %s skipped: %s", self.name, key, e
+            )
+            continue
         for doi in spellings[key]:
             self._cache[("doi", self.CACHE_VERSION, doi)] = paper
             cached += 1
@@ -12223,6 +12412,27 @@ def test_truncated_page_caches_nothing(self, openalex_replay):
 
   assert provider.prefetch_dois([RECORDED_DOI_A, RECORDED_DOI_B]) == 0
   assert not any(key[0] == "doi" for key in provider._cache)
+@
+
+A work that [[_convert_work]] cannot read, here the recorded first
+work with an authorship that is [[null]], is skipped without failing
+the batch: the other DOI is cached, and the skipped one is left to its
+singleton lookup.
+
+<<openalex prefetch test methods>>=
+def test_an_unreadable_work_is_skipped(self, openalex_replay):
+  import copy
+
+  urls, replies = openalex_replay
+  payload = copy.deepcopy(RECORDED_OPENALEX_DOI_BATCH)
+  payload["results"][0]["authorships"] = [None]
+  replies.append(openalex_reply(payload=payload))
+  provider = OpenAlexProvider(api_key=None)
+
+  assert provider.prefetch_dois([RECORDED_DOI_A, RECORDED_DOI_B]) == 1
+  key = ("doi", provider.CACHE_VERSION, RECORDED_DOI_A)
+  assert key not in provider._cache
+  assert ("doi", provider.CACHE_VERSION, RECORDED_DOI_B) in provider._cache
 @
 
 A failed request caches nothing and raises nothing; a spent budget
