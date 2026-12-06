@@ -3369,9 +3369,12 @@ Three options and one property of the command serve that case:
   (\cref{sec:enrich-selection}).
 \item[ [[--fields]] ] names what to fill, so a run that only wants
   abstracts can skip the open-access and preprint steps.
-\item[ [[--enrich-providers]] ] reorders the providers; with OpenAlex
-  first the run profits most from its batched DOI lookups
-  (\cref{sec:openalex-doi-batch}).
+\item[ [[--enrich-providers]] ] chooses and orders the providers.
+  Semantic Scholar and OpenAlex, when among them, look the run's DOIs
+  up in batches before the first paper (\cref{sec:enrich-chunks}),
+  500 and 50 to a request; the order decides which papers reach a
+  provider at all, since a provider is skipped for a paper whose
+  fields are already filled.
 \item[Saving as it goes] the session is saved after every chunk of
   papers, so a run cut short keeps what it has fetched
   (\cref{sec:enrich-chunks}).
@@ -3394,9 +3397,9 @@ def enrich(
             help=(
                 "Comma-separated provider names to use for enrichment. "
                 "Overrides the default order (s2, arxiv, openalex, ieee, "
-                "wos, crossref, europepmc, scopus). Putting openalex first "
-                "makes the most of its batched DOI lookups. An unknown "
-                "name or an empty value is a usage error."
+                "wos, crossref, europepmc, scopus). s2 and openalex look "
+                "up the run's DOIs in batches before the first paper. An "
+                "unknown name or an empty value is a usage error."
             ),
         ),
     ] = None,
@@ -4079,9 +4082,16 @@ time limit, a closed terminal or [[Ctrl-C]]---and the command used to
 save only at the very end, so an interrupted run kept nothing but the
 provider caches.
 We therefore work in chunks of [[ENRICH_SAVE_EVERY]] papers.
-Each chunk goes through the whole pipeline---enrichment (with one
-OpenAlex prefetch, \cref{sec:openalex-doi-batch}), the Crossref check,
-the preprint-adoption bookkeeping---and then the session is saved.
+Each chunk goes through the whole pipeline---enrichment, the Crossref
+check, the preprint-adoption bookkeeping---and then the session is
+saved.
+The batched DOI lookups of Semantic Scholar and OpenAlex
+(\cref{sec:s2-doi-batch,sec:openalex-doi-batch}) are the exception:
+they are made once for the whole run, with the first chunk
+([[prefetch_for]], \cref{enrich-module}), and the later chunks find
+their answers in the cache.
+Batched chunk by chunk, 300 papers took six Semantic Scholar requests
+where one holds 500 DOIs.
 Saving often is safe because [[save_session]] merges what other
 processes saved meanwhile and then takes the saved state as its new
 baseline (\cref{sec:session-integrity}): each save compares against the
@@ -4090,9 +4100,10 @@ The price is the backup: [[.bak]] keeps one generation, so after a
 chunked run it holds the state before the last chunk, not the state
 before the run.
 
-Fifty papers is one OpenAlex batch, and at the slowest pace of a run
-(Semantic Scholar without a key, one request in three seconds) a few
-minutes of work, which bounds what an interruption can lose.
+Fifty papers is a few minutes of work at the slowest pace of a run
+(single lookups at Semantic Scholar without a key, one request in
+three seconds, for papers its batch did not answer), which bounds what
+an interruption can lose.
 
 <<constants>>=
 ENRICH_SAVE_EVERY = 50  # papers per chunk; the session is saved after each
@@ -4207,6 +4218,10 @@ from scholar.review import record_rename, save_session
 
 before = [decision.paper for decision in chunk]
 judged = [not hand_given_abstract(d) for d in chunk]
+run_prefetch = (
+    [(d.paper, not hand_given_abstract(d)) for d in selected]
+    if start == 0 else []
+)
 lacked_abstract = [
     needs_enrichment(p, ["abstract"], judge)
     for p, judge in zip(before, judged)
@@ -4223,6 +4238,7 @@ after = enrich_papers(
     outcomes=chunk_outcomes,
     judge_abstracts=judged,
     title_lookup=title_lookup_made,
+    prefetch_for=run_prefetch,
 )
 <<give the papers matched by title their DOI>>
 after = annotate_papers(
@@ -5694,7 +5710,7 @@ class TestEnrichCommand:
     def _fake_enrich(
         papers, fields=None, providers=None, progress_callback=None,
         preprint_search=False, outcomes=None, judge_abstracts=None,
-        title_lookup=False,
+        title_lookup=False, prefetch_for=None,
     ):
         """Stand in for enrich_papers: mark everything gold OA with a PDF."""
         from dataclasses import replace
@@ -6153,6 +6169,109 @@ def test_interrupt_keeps_finished_chunks(self, tmp_path, monkeypatch):
   saved = self._saved(name)
   assert saved["10.1/c137-0"].paper.abstract == "Enriched."
   assert saved["10.1/c137-1"].paper.abstract is None
+@
+
+The chunks share one set of batched DOI lookups
+(\url{https://github.com/dbosk/scholarcli/issues/498}).
+This test runs the real enrichment with the real Semantic Scholar
+provider over 120 papers, three chunks, and answers its requests at
+the HTTP adapter: a batch from its body, each id with a paper recorded
+from Semantic Scholar's bulk search (providers chapter, author names
+replaced there by placeholders) under the id's DOI, and anything else
+with a 404, which is logged.
+Batched chunk by chunk the run sent three batches; it must send one,
+and no single lookup, and every paper must get the recorded abstract.
+Semantic Scholar would send nothing for the later chunks anyway, since
+its prefetch skips cached DOIs, but OpenAlex caches no misses and
+would be asked again about them chunk after chunk; so the test also
+watches the prefetch itself, which must run once, over the 120 papers.
+
+<<enrich selection and saving test methods>>=
+def test_one_s2_batch_for_the_whole_run(self, tmp_path, monkeypatch):
+  import json
+
+  import requests
+  import requests.adapters
+
+  from scholar import Paper, SearchResult
+  from scholar.providers import (
+    PROVIDERS, S2_BATCH_URL, SemanticScholarProvider,
+  )
+  from scholar.review import create_review_session, save_session
+
+  recorded = {
+    "paperId": "00095148c10f0968a03ae61cfc754bbdf9c6ca16",
+    "url": "https://www.semanticscholar.org/paper/"
+           "00095148c10f0968a03ae61cfc754bbdf9c6ca16",
+    "title": "Multifactor Mutual Authentication of IoT Devices and "
+             "Server",
+    "venue": "2023 5th International Conference on Smart Systems and "
+             "Inventive Technology (ICSSIT)",
+    "year": 2023,
+    "openAccessPdf": {"url": "", "status": "CLOSED"},
+    "fieldsOfStudy": None,
+    "authors": [{"authorId": None, "name": "Author 2-1"},
+                {"authorId": None, "name": "Author 2-2"}],
+    "abstract": "Abstract replaced by the recording.",
+  }
+  sent = []
+
+  def send(adapter, request, **kwargs):
+    sent.append((request.method, request.url.partition("?")[0]))
+    response = requests.Response()
+    if request.method == "POST":
+      response.status_code = 200
+      body = [
+        dict(recorded, externalIds={"DOI": paper_id[len("DOI:"):]})
+        for paper_id in json.loads(request.body)["ids"]
+      ]
+    else:
+      response.status_code = 404
+      body = {"error": "Not Found"}
+    response.headers["Content-Type"] = "application/json"
+    response._content = json.dumps(body).encode()
+    response.url = request.url
+    response.request = request
+    return response
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  monkeypatch.setitem(PROVIDERS, "s2", SemanticScholarProvider())
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  import scholar.enrich
+
+  prefetched = []
+  prefetch = scholar.enrich._prefetch_doi_lookups
+
+  def watched(papers, *args, **kwargs):
+    prefetched.append(len(papers))
+    return prefetch(papers, *args, **kwargs)
+
+  monkeypatch.setattr(scholar.enrich, "_prefetch_doi_lookups", watched)
+  papers = [
+    Paper(title=f"Paper {i}", authors=["a"], doi=f"10.5555/run-{i}",
+          sources=["m"])
+    for i in range(120)
+  ]
+  save_session(create_review_session(
+    [SearchResult(query="q", provider="m", timestamp="t",
+                  papers=papers)],
+    "q", session_name="batched",
+  ))
+  with patch(
+    "scholar.crossref.annotate_papers",
+    side_effect=lambda papers, **kw: list(papers),
+  ):
+    result = runner.invoke(app, [
+      "enrich", "batched", "--enrich-providers", "s2",
+      "--fields", "abstract",
+    ])
+
+  assert result.exit_code == 0, result.stdout
+  assert sent == [("POST", S2_BATCH_URL)]
+  assert prefetched == [120]
+  saved = self._saved("batched")
+  assert {d.paper.abstract for d in saved.values()} \
+    == {recorded["abstract"]}
 @
 
 \subsection{The copy from before the run}

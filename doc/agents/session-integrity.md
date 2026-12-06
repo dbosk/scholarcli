@@ -359,7 +359,8 @@ context (#107). `review.save_session` now:
 `scholar enrich` saves after every `ENRICH_SAVE_EVERY` (50) papers
 (`cli.nw`, `sec:enrich-chunks`): enrich → Crossref check → assign →
 `record_rename` for adoptions (no note moves, #495) → `save_session`,
-per chunk. After such
+per chunk; the batched DOI lookups (S2, OpenAlex) run once for the
+whole run with the first chunk (`prefetch_for`, #498). After such
 a run `.bak` holds only the state before the last chunk, so before the
 first chunk (only when there is something to enrich and the file
 exists) `review.keep_copy_before_run` copies the saved file to
