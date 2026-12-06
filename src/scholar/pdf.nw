@@ -52,7 +52,7 @@ PDF download and caching for academic papers.
 
 Provides functions to download, cache, and open PDFs from paper URLs.
 The cache is content-addressed using SHA-256 hashes of URLs. A batch
-of sources can be fetched without a viewer (`fetch_pdf`), and the text
+of sources can be fetched without a viewer (`fetch_pdfs`), and the text
 of a cached PDF written beside it (`write_pdf_text`). The module
 also extracts candidate supporting passages from a cached PDF given a
 claim (see the Quote Extraction section).
@@ -99,7 +99,7 @@ from scholar.pdf import *
 
 <<pdf imports>>=
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 import hashlib
 import html
 import json
@@ -721,6 +721,7 @@ came before it.
 def resolve_doi_s2(
     doi: str,
     progress_callback: Callable[[str], None] | None = None,
+    s2_lookups: "S2PdfLookups | None" = None,
 ) -> str | None:
     """
     Resolve a DOI to a PDF URL using Semantic Scholar.
@@ -732,6 +733,8 @@ def resolve_doi_s2(
     Args:
         doi: The DOI to resolve.
         progress_callback: Optional callback for status messages.
+        s2_lookups: The batch lookups of a run of sources; a DOI they
+            answer costs no request of its own.
 
     Returns:
         PDF URL if found, None otherwise.
@@ -747,18 +750,18 @@ def resolve_doi_s2(
         if provider is None:
             logger.debug("No Semantic Scholar provider is registered")
             return None
-        response = provider.request_paper(f"DOI:{doi}", "openAccessPdf")
+        <<take the answer of the run's batch, if it has one>>
+        response = provider.request_paper(f"DOI:{doi}", S2_PDF_FIELDS)
 
         if response.status_code != 200:
             logger.debug("Semantic Scholar returned status %d for DOI %s",
                         response.status_code, doi)
             return None
 
-        data = response.json()
-        oa_pdf = data.get("openAccessPdf")
-        if oa_pdf and oa_pdf.get("url"):
+        url = s2_open_access_url(response.json())
+        if url:
             logger.debug("Found PDF URL via Semantic Scholar")
-            return oa_pdf["url"]
+            return url
 
         logger.debug("No PDF URL found in Semantic Scholar response for DOI %s", doi)
         return None
@@ -912,6 +915,182 @@ class TestS2PdfLookupSendsTheKey:
       pytest.approx(3.0, abs=1e-6)
     ] * 2
 @
+
+\subsubsection{Many DOIs in one request}
+\label{sec:s2-pdf-batch}
+
+[[scholar pdf fetch]] takes a list of sources (\cref{sec:pdf-fetch}),
+and every DOI of it that Unpaywall cannot serve reaches this step.
+Each used to cost a request of its own, [[GET .../paper/DOI:<doi>]],
+paced at the provider's rate: one request every three seconds without
+a key, 0.9 a second with one (\cref{sec:s2-throttled-key}).
+Semantic Scholar answers up to 500 ids in one request, the paper batch,
+and the provider sends it with [[fetch_paper_batch]]
+(\cref{sec:s2-doi-batch} in the providers module, which quotes the
+documentation that advises batches and states the limit;
+\url{https://github.com/dbosk/scholarcli/issues/500}).
+So a run asks about its DOIs in batches, and the step reads the
+batch's answer where it has one.
+
+\paragraph{When the batch is sent.}
+Not before the first source is fetched, but when the first DOI of the
+run reaches this step: that DOI goes with the next DOIs of the run not
+yet asked, up to [[S2_BATCH_MAX]] in all, and the DOIs after those go
+in the next batch when one of them reaches the step.
+The step is the second source of a DOI, and a DOI whose PDF the user
+imported, or Unpaywall names, never reaches it.
+A batch sent before the loop would ask about those too, and a run
+repeated over sources already cached, as a script that wants the paths
+of its PDFs does, would pay a request where it now pays none.
+Asked late, answered batches never cost more requests than the single
+lookups did: none when no DOI reaches the step, and otherwise each
+batch replaces at least the single lookup of the DOI that sent it (a
+failed batch costs its own request, retries included, on top of the
+single lookups that take over, below).
+The price is that a batch also asks about DOIs that Unpaywall will
+serve when their turn comes; the answer holds the one field asked for
+each paper, so that costs bytes, not requests.
+
+\paragraph{What is asked.}
+Each DOI travels as the single lookup sends it, [[DOI:<doi>]], so the
+batch is asked the very question the single lookup would have been
+asked (the batch takes the single lookup's ids,
+\cref{sec:s2-doi-batch}); a DOI given twice is sent once.
+The fields are the single lookup's, [[S2_PDF_FIELDS]], and one function,
+[[s2_open_access_url]], reads the link from either answer, so the two
+paths cannot come to differ on what counts as a PDF link.
+Only DOIs are sent: a source that is a URL never reaches this step.
+
+\paragraph{What an answer means.}
+An entry with the paper's fields is an answer, a link or none, as the
+single lookup's answer is.
+An entry that is [[null]] is a DOI that Semantic Scholar does not know:
+the batch of 6~December 2026 answered an invented DOI so, with status
+200 (\cref{sec:s2-doi-batch}).
+The single lookup is answered with a 404 then, which this step takes as
+\enquote{no link}, and so we take the [[null]]: the next source is
+tried, and when none delivers, the error is the same.
+An entry that is neither is no answer, and that DOI gets its single
+lookup.
+
+\paragraph{When the batch fails.}
+[[fetch_paper_batch]] returns the reason instead of the list when the
+batch is not answered (a status other than 200, an answer that cannot
+be matched to the ids, the limiter's refusal, a timeout).
+Its DOIs then get their single lookups, each handling its failures as
+it always did, and the run sends no further batch, as the DOI prefetch of the
+enrichment stops at its first failed batch (\cref{sec:s2-doi-batch}).
+A 5xx or a timeout to the batch pauses nothing ([[pause_on_failure]],
+\cref{sec:s2-doi-batch}), so the single lookups that take over are
+sent; a 429 pauses Semantic Scholar as any 429 does, and the single
+lookups meet that cooldown as they would have met it had one of them
+drawn the 429.
+
+\paragraph{Where the answers are kept.}
+In an [[S2PdfLookups]] object that lives as long as one run of sources
+([[fetch_pdfs]], \cref{sec:pdf-fetch-batch}) and is handed down to this
+step as an argument, through [[get_pdf]], [[download_doi_pdf]] and
+[[doi_pdf_candidates]].
+Not in the provider's cache: [[request_paper]] keeps no state about a
+call, for the reasons given above, and neither does the batch helper;
+the object keeps the run's answers away from the provider and from the
+terminal interface's thread, which calls [[get_pdf]] without one.
+Nor across runs: every run used to ask again, so a run saw what
+Semantic Scholar said at the time, and a link that appears after one
+run is found by the next.
+A cache across runs would change that to save one request per 500
+DOIs, which is not worth it.
+
+<<pdf constants>>=
+S2_PDF_FIELDS = "openAccessPdf"
+<<doi resolution functions>>=
+def s2_open_access_url(paper: dict) -> str | None:
+    """The open-access PDF link in a Semantic Scholar answer, or None."""
+    open_access_pdf = paper.get("openAccessPdf")
+    if isinstance(open_access_pdf, dict) and open_access_pdf.get("url"):
+        return open_access_pdf["url"]
+    return None
+@
+
+The object knows the run's DOIs in order, which of them a batch has
+asked about, the answers, and whether a batch failed.
+[[look_up]] sends the batch that starts at the DOI it is asked about
+when that DOI has not been asked yet, and says whether there is an
+answer.
+A DOI that is not in the run (none of [[pdf fetch]]'s, but a caller
+could ask) is not sent in a batch; it gets its single lookup.
+
+<<doi resolution functions>>=
+class S2PdfLookups:
+    """The Semantic Scholar PDF links of one run of sources, in batches.
+
+    Knows the run's DOIs in order.  The first `look_up` of a DOI not yet
+    asked sends it with the next DOIs not yet asked, up to the batch
+    limit, in one request; the answers are kept here, for this run only.
+    After a failed batch no further batch is sent.
+    """
+
+    def __init__(self, dois: Iterable[str]):
+        self.dois = list(dict.fromkeys(dois))
+        self.position = {doi: index for index, doi in enumerate(self.dois)}
+        self.asked: set[str] = set()
+        self.urls: dict[str, str | None] = {}
+        self.failure: str | None = None
+
+    def look_up(self, doi: str, provider: Any) -> tuple[bool, str | None]:
+        """`(True, link or None)` if a batch answered `doi`, else `(False, None)`.
+
+        `provider` is the `s2` provider whose `fetch_paper_batch` sends
+        the batch.
+        """
+        if (doi in self.position and doi not in self.asked
+                and self.failure is None):
+            self.ask_from(doi, provider)
+        if doi in self.urls:
+            return True, self.urls[doi]
+        return False, None
+
+    def ask_from(self, doi: str, provider: Any) -> None:
+        """Ask one batch: `doi` and the next DOIs of the run not yet asked."""
+        from scholar.providers import S2_BATCH_MAX
+
+        batch = [
+            later for later in self.dois[self.position[doi]:]
+            if later not in self.asked
+        ][:S2_BATCH_MAX]
+        self.asked.update(batch)
+        answer, reason = provider.fetch_paper_batch(
+            [f"DOI:{asked}" for asked in batch], S2_PDF_FIELDS
+        )
+        if answer is None:
+            self.failure = reason
+            logger.info(
+                "Semantic Scholar batch of %d DOIs failed (%s); "
+                "asking one at a time", len(batch), reason,
+            )
+            return
+        for asked, paper in zip(batch, answer):
+            if paper is None:
+                self.urls[asked] = None
+            elif isinstance(paper, dict):
+                self.urls[asked] = s2_open_access_url(paper)
+@
+
+In [[resolve_doi_s2]] the batch comes before the single request.
+The provider is the registered one, as for the single lookup, so the
+batch shares the key's state with it.
+
+<<take the answer of the run's batch, if it has one>>=
+if s2_lookups is not None:
+    answered, url = s2_lookups.look_up(doi, provider)
+    if answered:
+        logger.debug("Semantic Scholar batch answered DOI %s: %s",
+                     doi, url or "no PDF link")
+        return url
+@
+
+The tests of the batch go through a whole run of sources and so come
+with [[fetch_pdfs]] (\cref{sec:pdf-fetch-batch}).
 
 \subsection{DOI Redirect Resolution}
 
@@ -1099,21 +1278,27 @@ The sources are combined as a generator, so that a source is consulted
 only when the candidates before it have failed to deliver: a paper
 that Unpaywall serves costs no request to Semantic Scholar or the
 publisher.
+The batch lookups of a run of sources ([[s2_lookups]],
+\cref{sec:s2-pdf-batch}) go to the Semantic Scholar step only; the
+order of the sources and what each yields stay as they are.
 
 <<doi resolution functions>>=
 def doi_pdf_candidates(
     doi: str,
     progress_callback: Callable[[str], None] | None = None,
+    s2_lookups: S2PdfLookups | None = None,
 ):
     """
     Yield `(source, url)` PDF candidates for a DOI, best source first.
 
     Lazy: each source is asked only when the next candidate is wanted.
     A URL is yielded once even if several sources name it.
+    `s2_lookups` are the Semantic Scholar batch lookups of a run.
     """
     resolvers = (
         ("Unpaywall", resolve_doi_unpaywall),
-        ("Semantic Scholar", resolve_doi_s2),
+        ("Semantic Scholar",
+         lambda doi, callback: resolve_doi_s2(doi, callback, s2_lookups)),
         ("the publisher's page", resolve_doi_landing),
     )
     seen = set()
@@ -1678,7 +1863,9 @@ we are not on a network the publisher admits.
 [[PDFDownloadError]], so falling through is a loop around it.
 We keep the reasons, since when every candidate fails the user is best
 served by seeing each source's failure, not only the last; the
-[[skip]] parameter lets a caller exclude a URL it has tried already.
+[[skip]] parameter lets a caller exclude a URL it has tried already, and
+[[s2_lookups]] passes a run's batch lookups on to the candidates
+(\cref{sec:s2-pdf-batch}).
 Before any of that, a PDF the user imported for this DOI
 (\cref{sec:pdf-import}) is used as it is: it is the copy the candidates
 failed to deliver, or the user would not have imported it, and finding
@@ -1690,12 +1877,14 @@ def download_doi_pdf(
     progress_callback: Callable[[str], None] | None = None,
     skip: tuple[str, ...] = (),
     written: str | None = None,
+    s2_lookups: S2PdfLookups | None = None,
 ) -> Path:
     """
     Download the PDF for a DOI, trying each candidate URL in turn.
 
     `written` is the DOI as a doi.org URL wrote it, before decoding, so
-    that a PDF imported under that older key is found.
+    that a PDF imported under that older key is found.  `s2_lookups`
+    are the Semantic Scholar batch lookups of a run of sources.
 
     Raises:
         PDFDownloadError: If no source names a PDF, or none delivers;
@@ -1707,7 +1896,9 @@ def download_doi_pdf(
                 progress_callback(f"Using imported PDF: {imported}")
             return imported
     failures = []
-    for source, url in doi_pdf_candidates(doi, progress_callback):
+    for source, url in doi_pdf_candidates(
+        doi, progress_callback, s2_lookups
+    ):
         if url in skip:
             continue
         try:
@@ -1753,6 +1944,7 @@ key function.
 def get_pdf(
     source: Any,
     progress_callback: Callable[[str], None] | None = None,
+    s2_lookups: S2PdfLookups | None = None,
 ) -> Path:
     """
     Get a PDF, downloading if necessary.
@@ -1765,6 +1957,8 @@ def get_pdf(
     Args:
         source: A Paper object, DOI string, or URL string.
         progress_callback: Optional callback for status messages.
+        s2_lookups: The Semantic Scholar batch lookups of a run of
+            sources (`fetch_pdfs`), or None.
     
     Returns:
         Path to the cached PDF file.
@@ -1779,7 +1973,8 @@ def get_pdf(
             if progress_callback:
                 progress_callback(f"Resolving DOI: {doi}")
             return download_doi_pdf(
-                doi, progress_callback, written=doi_url_path(source)
+                doi, progress_callback, written=doi_url_path(source),
+                s2_lookups=s2_lookups,
             )
         logger.debug("Source is a URL: %s", source)
         return download_pdf(source, progress_callback)
@@ -1809,7 +2004,8 @@ def get_pdf(
         progress_callback(f"Resolving DOI: {doi}")
     try:
         return download_doi_pdf(
-            doi, progress_callback, skip=(url,) if url else ()
+            doi, progress_callback, skip=(url,) if url else (),
+            s2_lookups=s2_lookups,
         )
     except PDFDownloadError as e:
         if first_failure is None:
@@ -3474,18 +3670,20 @@ def fetch_pdf(
     *,
     text: bool = False,
     progress_callback: Callable[[str], None] | None = None,
+    s2_lookups: S2PdfLookups | None = None,
 ) -> PDFFetch:
     """
     Fetch one source (a PDF URL or a DOI) into the cache, as `get_pdf`.
 
     With `text`, also write the PDF's text beside it (`write_pdf_text`).
-    A failure is returned in `error`, never raised.
+    A failure is returned in `error`, never raised.  `s2_lookups` are
+    the Semantic Scholar batch lookups of the run (`fetch_pdfs`).
     """
     problem = source_problem(source)
     if problem:
         return PDFFetch(source, error=problem)
     try:
-        path = get_pdf(source, progress_callback)
+        path = get_pdf(source, progress_callback, s2_lookups)
     except PDFDownloadError as error:
         return PDFFetch(source, error=one_line(str(error)))
     except OSError as error:
@@ -3502,6 +3700,366 @@ def fetch_pdf(
     return outcome
 <<pdf constants>>=
 FETCH_SCHEMES = ("http", "https")
+@
+
+\subsection{A run of sources}
+\label{sec:pdf-fetch-batch}
+
+[[pdf fetch]] fetches its sources one after the other, and each DOI
+among them that reaches the Semantic Scholar step used to cost one
+request there.
+[[fetch_pdfs]] is the run: it fetches each source with [[fetch_pdf]],
+in the order given, and hands all of them one [[S2PdfLookups]] made
+from the run's DOIs, so that those lookups go in batches
+(\cref{sec:s2-pdf-batch}).
+The DOIs are what [[extract_doi]] takes from the sources, the very
+strings [[get_pdf]] passes on to the Semantic Scholar step, so the
+batch answers exactly the DOIs the step asks about; a source that is
+not a DOI adds nothing.
+It yields each outcome when its source is done, so the command can
+still print a row as soon as it has one.
+The lookups object is made here and dropped with the generator, so no
+answer outlives the run.
+
+<<pdf fetch functions>>=
+def fetch_pdfs(
+    sources: Iterable[str],
+    *,
+    text: bool = False,
+    progress_callback: Callable[[str], None] | None = None,
+) -> Iterator[PDFFetch]:
+    """
+    Fetch each of `sources` as `fetch_pdf` does, yielding the outcomes.
+
+    The outcomes come in the order of `sources`, each when its source is
+    done.  Semantic Scholar is asked about the run's DOIs in batches
+    (`S2PdfLookups`), kept for this run only.
+    """
+    sources = list(sources)
+    s2_lookups = S2PdfLookups(
+        doi for doi in map(extract_doi, sources) if doi
+    )
+    for source in sources:
+        yield fetch_pdf(
+            source, text=text, progress_callback=progress_callback,
+            s2_lookups=s2_lookups,
+        )
+@
+
+\paragraph{Testing the batches.}
+Let's verify that a run asks Semantic Scholar about its DOIs 500 at a
+time and reads the answers, and that whatever the batch does not
+answer is asked as before.
+The tests run the real provider and the real [[fetch_pdfs]]; only the
+network is stood in for, at [[HTTPAdapter.send]], below every session,
+as in the enrichment's batch tests.
+The stand-in answers Semantic Scholar's batch, its single lookups, the
+DOI resolver and the host of one PDF, and keeps the method, host and
+path of every request and the ids of every batch.
+The limiter's clock is simulated, as in the tests of the key above, so
+that the anonymous pace of one request every three seconds and the
+back-off of the retries cost no time.
+Unpaywall is not asked: it needs [[SCHOLAR_EMAIL]], which the test
+setup unsets, so every DOI reaches the Semantic Scholar step unless
+its PDF is on disk.
+
+The answers are recorded ones.
+A paper with an open-access PDF is Semantic Scholar's answer to the
+single lookup of [[DOI:10.1371/journal.pone.0000308]] with
+[[fields=openAccessPdf]] ([[S2_OPEN_ACCESS_PDF_RECORDING]] above).
+A paper without one has the [[openAccessPdf]] of a paper of the bulk
+search recorded for the providers module, which asked for that field
+too: [[{"url": "", "status": "CLOSED"}]], with that paper's id.
+The batch answers each id with an object of the same kind as the
+single lookup, the paper's id and the fields asked: so it did in the
+batch recorded on 6~December 2026 (\cref{sec:s2-doi-batch} in the
+providers module), which also answered the invented DOI
+[[10.9999/no-such-doi-scholar-test]] with [[null]], the answer used
+here for an unknown DOI.
+A single lookup of a DOI the stand-in does not know is answered with a
+404, which the step reads by its status only.
+The failures are injected, since Semantic Scholar cannot be asked for
+one: a 500, a timeout, and a 429 with the body Semantic Scholar sent
+on 6~December 2026 to a request of this client.
+
+<<test functions>>=
+S2_CLOSED_ACCESS_ENTRY = {
+  "paperId": "00095148c10f0968a03ae61cfc754bbdf9c6ca16",
+  "openAccessPdf": {"url": "", "status": "CLOSED"},
+}
+S2_RECORDED_429 = {
+  "message": "Too Many Requests. Please wait and try again or apply for "
+             "a key for higher rate limits. "
+             "https://www.semanticscholar.org/product/api#api-key-form",
+  "code": "429",
+}
+S2_HOST = "api.semanticscholar.org"
+S2_BATCH_PATH = "/graph/v1/paper/batch"
+
+
+class S2PdfStandIn:
+  """Answers S2, doi.org and one PDF host; keeps what is sent."""
+
+  def __init__(self):
+    self.sent = []
+    self.batches = []
+    self.entries = {}
+    self.singles = {}
+    self.batch_status = 200
+    self.batch_error = None
+
+  def s2_requests(self):
+    """The `(method, path)` of each request to Semantic Scholar."""
+    return [(method, path) for method, host, path in self.sent
+            if host == S2_HOST]
+
+  def answer(self, request):
+    """`(status, content type, body)` for `request`."""
+    from urllib.parse import unquote, urlsplit
+
+    url = urlsplit(request.url)
+    path = unquote(url.path)
+    self.sent.append((request.method, url.netloc, path))
+    if request.method == "POST" and path == S2_BATCH_PATH:
+      return self.answer_batch(json.loads(request.body)["ids"])
+    if url.netloc == S2_HOST and path in self.singles:
+      return 200, "application/json", self.singles[path].encode()
+    if request.url == TestFetchPdfsAsksS2InBatches.PDF_URL:
+      return 200, "application/pdf", pdf_document()
+    return 404, "application/json", b'{"error": "Not Found"}'
+
+  def answer_batch(self, ids):
+    self.batches.append(ids)
+    if self.batch_error is not None:
+      raise self.batch_error
+    if self.batch_status == 429:
+      return 429, "application/json", json.dumps(S2_RECORDED_429).encode()
+    if self.batch_status != 200:
+      return self.batch_status, "application/json", b"{}"
+    entries = [
+      self.entries.get(paper_id[len("DOI:"):], S2_CLOSED_ACCESS_ENTRY)
+      for paper_id in ids
+    ]
+    return 200, "application/json", json.dumps(entries).encode()
+
+
+class TestFetchPdfsAsksS2InBatches:
+  """`fetch_pdfs` asks Semantic Scholar 500 DOIs per request (#500)."""
+
+  OPEN_ACCESS = json.loads(S2_OPEN_ACCESS_PDF_RECORDING)
+  PDF_URL = OPEN_ACCESS["openAccessPdf"]["url"]
+  UNKNOWN = "10.9999/no-such-doi-scholar-test"
+
+  @staticmethod
+  def no_pdf(doi):
+    """The error of a DOI no source has a PDF for, as it always read."""
+    return (f"Could not find open access PDF for DOI: {doi}; "
+            "The paper may not be available as open access.")
+
+  @pytest.fixture
+  def served(self, tmp_path, monkeypatch):
+    """A fresh cache and s2 provider, a simulated clock, the stand-in."""
+    import io
+
+    import requests
+    import requests.adapters
+
+    from scholar import ratelimit
+    from scholar.providers import PROVIDERS, SemanticScholarProvider
+
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+    now = [ratelimit._now()]
+    monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+    monkeypatch.setattr(
+      ratelimit, "_sleep",
+      lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    monkeypatch.setitem(PROVIDERS, "s2", SemanticScholarProvider())
+    stand_in = S2PdfStandIn()
+
+    def send(adapter, request, **kwargs):
+      status, content_type, body = stand_in.answer(request)
+      response = requests.Response()
+      response.status_code = status
+      response.headers["Content-Type"] = content_type
+      response.raw = io.BytesIO(body)
+      response.url = request.url
+      response.request = request
+      return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return stand_in
+
+  def single(self, doi):
+    return ("GET", f"/graph/v1/paper/DOI:{doi}")
+
+  <<tests of [[fetch_pdfs]]'s batches>>
+@
+
+A run of 501 DOIs, none with an open-access PDF and the last unknown to
+Semantic Scholar, takes two batches, of 500 and of one, and no single
+lookup.
+Each DOI then goes on to the publisher's page, which the stand-in
+answers with a 404, and ends with the error it always had.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_501_dois_take_two_batches_and_no_single_lookup(self, served):
+  dois = [f"10.5555/pdf-500-{n}" for n in range(500)] + [self.UNKNOWN]
+  served.entries[self.UNKNOWN] = None
+  outcomes = list(fetch_pdfs(dois))
+  assert served.s2_requests() == [("POST", S2_BATCH_PATH)] * 2
+  assert served.batches == [
+    [f"DOI:{doi}" for doi in dois[:500]], [f"DOI:{self.UNKNOWN}"],
+  ]
+  assert [outcome.error for outcome in outcomes] == [
+    self.no_pdf(doi) for doi in dois
+  ]
+@
+
+The batch's link is the one used: the first DOI's answer names a PDF,
+which is downloaded and cached; the second's names none.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_the_batch_answer_is_used(self, served):
+  dois = ["10.1371/journal.pone.0000308", "10.5555/pdf-500-closed"]
+  served.entries[dois[0]] = self.OPEN_ACCESS
+  found, closed = fetch_pdfs(dois)
+  assert served.s2_requests() == [("POST", S2_BATCH_PATH)]
+  assert found.error is None
+  assert found.path.read_bytes() == pdf_document()
+  assert ("GET", "www.nature.com", "/articles/npre.2007.361.1.pdf") \
+    in served.sent
+  assert closed.path is None and closed.error == self.no_pdf(dois[1])
+@
+
+An unknown DOI, [[null]] in the batch, ends as the 404 to its single
+lookup ends: with the same error, after the same publisher's page.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_a_null_ends_as_the_single_404_did(self, served):
+  alone = fetch_pdf(self.UNKNOWN)
+  assert served.s2_requests() == [self.single(self.UNKNOWN)]
+  served.sent.clear()
+  served.entries[self.UNKNOWN] = None
+  [batched] = fetch_pdfs([self.UNKNOWN])
+  assert served.s2_requests() == [("POST", S2_BATCH_PATH)]
+  assert batched.error == alone.error == self.no_pdf(self.UNKNOWN)
+  assert [host for _, host, _ in served.sent] == [S2_HOST, "doi.org"]
+@
+
+Only DOIs are sent, each once: a PDF URL among the sources is fetched
+as itself, and a DOI given twice is one id.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_only_dois_are_sent_each_once(self, served):
+  doi = "10.5555/pdf-500-twice"
+  first, url, again = fetch_pdfs([doi, self.PDF_URL, doi])
+  assert served.batches == [[f"DOI:{doi}"]]
+  assert url.error is None
+  assert first.error == again.error == self.no_pdf(doi)
+@
+
+The batch is sent when a DOI reaches the Semantic Scholar step, not
+before the run: a DOI whose PDF the user imported never reaches it, so
+a run of that DOI alone asks nothing, and a run of it and another DOI
+asks about the other only.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_a_pdf_on_disk_asks_nothing(self, served, tmp_path):
+  imported, other = "10.5555/pdf-500-imported", "10.5555/pdf-500-other"
+  import_pdf(make_pdf(tmp_path / "a.pdf"), doi=imported)
+  [outcome] = fetch_pdfs([imported])
+  assert outcome.error is None and served.sent == []
+  list(fetch_pdfs([imported, other]))
+  assert served.batches == [[f"DOI:{other}"]]
+@
+
+The answers last for one run: a second run of the same DOI asks again.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_a_second_run_asks_again(self, served):
+  doi = "10.5555/pdf-500-again"
+  list(fetch_pdfs([doi]))
+  list(fetch_pdfs([doi]))
+  assert served.batches == [[f"DOI:{doi}"]] * 2
+@
+
+A failed batch, a 500 or a timeout after the provider's retries, leaves
+its DOIs to their single lookups, which are sent: the failure did not
+pause Semantic Scholar.
+They find what they always found, the first DOI's PDF through the
+recorded single answer, the second nothing, with the same error.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+@pytest.mark.parametrize("failure", ["500", "timeout"])
+def test_a_failed_batch_leaves_the_dois_to_single_lookups(
+  self, served, failure
+):
+  import requests
+
+  from scholar.providers import SemanticScholarProvider
+
+  dois = ["10.1371/journal.pone.0000308", "10.5555/pdf-500-closed"]
+  if failure == "500":
+    served.batch_status = 500
+  else:
+    served.batch_error = requests.Timeout("read timed out")
+  served.singles[f"/graph/v1/paper/DOI:{dois[0]}"] = \
+    S2_OPEN_ACCESS_PDF_RECORDING
+  found, closed = fetch_pdfs(dois)
+  posts = SemanticScholarProvider.MAX_RETRIES + 1
+  assert served.s2_requests() == [("POST", S2_BATCH_PATH)] * posts + [
+    self.single(dois[0]), self.single(dois[1]),
+  ]
+  assert found.error is None
+  assert found.path.read_bytes() == pdf_document()
+  assert closed.error == self.no_pdf(dois[1])
+@
+
+After a failed batch the run sends no further batch: of 501 DOIs, the
+first 500 fail in one batch, and the last gets its single lookup, as
+the first 500 do.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_no_batch_after_a_failed_one(self, served):
+  dois = [f"10.5555/pdf-500-{n}" for n in range(501)]
+  served.batch_status = 500
+  list(fetch_pdfs(dois))
+  assert {len(ids) for ids in served.batches} == {500}
+  assert [request for request in served.s2_requests()
+          if request[0] == "GET"] == [self.single(doi) for doi in dois]
+@
+
+A 429 to the batch pauses Semantic Scholar as any 429 does, so the
+single lookups are refused by the cooldown before they are sent, as
+they would have been had one of them drawn the 429; the DOIs end with
+the error they would have had.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_a_429_to_the_batch_pauses_s2(self, served):
+  from scholar.providers import SemanticScholarProvider
+
+  dois = ["10.5555/pdf-500-a", "10.5555/pdf-500-b"]
+  served.batch_status = 429
+  outcomes = list(fetch_pdfs(dois))
+  posts = SemanticScholarProvider.MAX_RETRIES + 1
+  assert served.s2_requests() == [("POST", S2_BATCH_PATH)] * posts
+  assert [outcome.error for outcome in outcomes] == [
+    self.no_pdf(doi) for doi in dois
+  ]
+@
+
+An entry that is neither a paper nor [[null]] answers nothing, and its
+DOI alone gets a single lookup.
+
+<<tests of [[fetch_pdfs]]'s batches>>=
+def test_an_unreadable_entry_gets_a_single_lookup(self, served):
+  dois = ["10.5555/pdf-500-read", "10.5555/pdf-500-unreadable"]
+  served.entries[dois[1]] = []
+  list(fetch_pdfs(dois))
+  assert served.s2_requests() == [
+    ("POST", S2_BATCH_PATH), self.single(dois[1]),
+  ]
 @
 
 \subsection{Is the text the work's text?}

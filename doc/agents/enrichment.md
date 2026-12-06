@@ -81,7 +81,29 @@ and caches under whichever delivered.
   host → row error "neither a DOI nor an http or https URL", no
   request), else `get_pdf` (same DOI resolution, import first, route as
   open/quote); `PDFDownloadError` → `one_line` (lines joined by "; "),
-  `OSError` → its strerror. No viewer. The `pdf` command's positional is
+  `OSError` → its strerror. No viewer. **S2 in batches** (#500, pdf.nw
+  `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
+  `fetch_pdfs(sources, text=, progress_callback=)`, a generator of
+  `fetch_pdf` outcomes in order that makes one `S2PdfLookups` from the
+  sources' `extract_doi` values (URLs not sent, duplicates once) and
+  passes it down as `s2_lookups` (`fetch_pdf` → `get_pdf` →
+  `download_doi_pdf` → `doi_pdf_candidates` → `resolve_doi_s2`; all
+  default None = one GET per DOI as before; the TUI and `pdf
+  open/quote` pass none). Lazy: the first DOI that reaches the S2 step
+  sends itself and the next not-yet-asked DOIs, up to `S2_BATCH_MAX`
+  (500), via `fetch_paper_batch(["DOI:<doi>", ...], S2_PDF_FIELDS)`;
+  so an imported/Unpaywall-served DOI costs no S2 request and the
+  batches never exceed the old single count. Entry dict → link via
+  `s2_open_access_url` (shared with the single); `null` → no link (as
+  the single's 404); anything else → that DOI's single GET. A failed
+  batch (non-200, timeout, 429, bad answer) leaves its DOIs to single
+  GETs and stops further batches of the run; 5xx/timeout do not pause
+  S2 (`pause_on_failure=False`), a 429 does. Answers live in the run's
+  object only (not the provider cache, not across runs). Order of
+  sources and error texts unchanged. Tests:
+  `TestFetchPdfsAsksS2InBatches` (test_pdf, stand-in at
+  `HTTPAdapter.send`, simulated clock),
+  `TestPdfFetchCommand.test_dois_are_asked_in_one_batch`. The `pdf` command's positional is
   now `arguments: Optional[list[str]]` (metavar URL); `<<take the URL
   from the positional arguments>>` sets `url = arguments[0]`, and any
   other action given a second one prints Click's "Error: Got unexpected

@@ -310,11 +310,14 @@ appears while such a search runs.
   rate of what it sends (before, a bare `acquire()` paced its keyless
   request at the keyed rate). Its `except` catches only `RateLimited`
   and `requests.RequestException`, so a stand-in without
-  `request_paper` fails loudly.
+  `request_paper` fails loudly. Given a run's `S2PdfLookups` (#500,
+  `pdf fetch`) it first reads that run's batch answer
+  (`fetch_paper_batch`; kept in the object for the run, never cached).
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
   (used by `_request`, so search, DOI lookup, the paper batch
-  `fetch_paper_batch` (snippet ids, DOI prefetch: one batch is one
-  request), citations/references, the PDF lookup and the 403
+  `fetch_paper_batch` (snippet ids, DOI prefetch, `pdf fetch`'s PDF
+  links: one batch is one request), citations/references, the PDF
+  lookup and the 403
   fallback) retries 429/500/502/503/504
   and connection errors up to `MAX_RETRIES`, each attempt through
   `_acquire()`, backing off

@@ -131,8 +131,9 @@ batch = one limiter request, `S2_LOOKUP` kind), at most `S2_BATCH_MAX`
 order, `None` = unknown id) or `(None, reason)` for a non-200, an
 answer that is not a list of `len(ids)` entries, `RateLimited` or an
 exception; caches nothing, leaves `last_lookup_error` alone. The
-snippet backend's `_identify` and `prefetch_dois` use it; #500 (PDF
-lookups, `fields=openAccessPdf`) is meant to. `prefetch_dois(dois)`
+snippet backend's `_identify`, `prefetch_dois` and the PDF module's
+`S2PdfLookups` (#500, `fields=openAccessPdf`, see enrichment.md
+"Fetch") use it. `prefetch_dois(dois)`
 fills the `("doi", doi)` cache of `get_paper_by_doi`, batches of
 `S2_DOI_BATCH_SIZE` (500) with `S2_DOI_FIELDS` (the single lookup's
 fields, now a constant): spellings grouped by `Paper._normalize_doi`,
