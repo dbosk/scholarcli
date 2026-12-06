@@ -245,10 +245,10 @@ context (#107). `review.save_session` now:
   a bad value: non-ISO time, unknown status, bad `format`) is refused
   like a refused lock: `refused_save` keeps the session
   (`.json.unsaved-*`), `SessionNotSaved(cause="unreadable")`, file byte
-  for byte, exit 1, line "... cannot be read (<reason>) ...; repair it,
-  [restore it from <name>.json.bak, — only when the .bak exists, fix
-  round] or move it aside (the merge then writes it anew), then merge
-  it in with:
+  for byte, exit 1, line "... cannot be read (<reason>) ...; repair the
+  session file, [restore it from <name>.json.bak, — only when the .bak
+  exists] or move it out of the sessions directory (the merge then
+  writes it anew), then merge the kept file in with:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
@@ -264,10 +264,20 @@ context (#107). `review.save_session` now:
   file stays), and so is a kept file that is itself of a newer format
   (`SessionFormatTooNew`, kept file and target untouched; it may hold
   keys this version would drop). Every command opening a session with
-  `cli.open_session_argument` refuses a newer file right after loading
-  (exit 1, before model calls, lookups or the TUI) unless opened with
-  `reading=True` (lint, sessions show/check-batches/grep/explain-miss/
-  agreement/conflicts, llm status), which warn once and read.
+  `cli.open_session_argument` refuses a newer file in the read itself
+  (`load_session_argument(..., refuse_newer=True)` →
+  `read_session_file(refuse_newer=True)` raises `SessionFormatTooNew`
+  as soon as the format is read, before the decisions and before the
+  reader's warning, so the refusal is printed alone; exit 1, before
+  model calls, lookups or the TUI) unless opened with `reading=True`,
+  which warns once and reads: lint, sessions show/check-batches/grep/
+  explain-miss/agreement/conflicts/tier-sample/check, llm status, and
+  the commands that save in one mode only in their other modes
+  (`sessions export` unless `--rest-sample` without `--dry-run`;
+  `sessions known` unless `--add`/`--remove`). `sessions reconcile`
+  (via `review.reconcile_session`) refuses too, unless `--dry-run`.
+  `TestNewerSessionIsRefusedFirst` runs every reading command (so a
+  dropped `reading=True` fails) and every refusing one.
   `sessions list` reads files as plain JSON, no warning. The append's
   unreadable-file line names the `.bak` only when it exists. Appends
   check before they search:

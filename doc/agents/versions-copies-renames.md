@@ -53,16 +53,26 @@ session=None)` writes paper.id, `based_on` = the first other key's
 note it was made from; `delete_note` own id only;
 `edit_note_in_editor(paper, session=None)`. Callers with a session:
 TUI list (former and held built once per redraw), detail screen, note
-editing. `apply_tombstones` (fix round, review must-fix): a stale copy
-counts as noted only for a note under a key its target will NOT read
-after the drop (`note_only_the_copy_reads`: the copy's keys minus its
-own id, the ids leading to it, and the target's `paper_keys`), e.g. its
-legacy hash when the target has another title. Before, a note under the
-old id (where notes now stay) kept every stale copy: a TUI/classify
-process open while enrich adopted wrote the published version back
-beside the preprint (`test_an_adoption_of_a_noted_paper_leaves_no_stale_copy`).
-A stale process's note under the old id no longer keeps its copy; the
-target reads it, reconcile moves it. `store_record_of` also reads version-link DOIs (no session:
+editing. `apply_tombstones`: a stale copy counts as noted when
+dropping it would put one of its notes out of view
+(`copy_note_lost_on_drop`): the copy's noted keys (`paper_keys` with
+held = the session's ids minus the copy's, so another decision's note
+under the copy's legacy hash or version DOI does not count) other than
+the one note the target would show after the drop (its `paper_keys`
+with the copy's id and the ids leading to it appended to its former
+ids, first noted key). So a copy is kept for a note under a key the
+target does not read (legacy hash when the target has another title),
+for a note the target reads but shadows with its own (the stale
+process noted the copy, the adopting one the target), or for two
+notes. Before (951c26f) a note under the old id kept every stale copy:
+a TUI/classify process open while enrich adopted wrote the published
+version back beside the preprint
+(`test_an_adoption_of_a_noted_paper_leaves_no_stale_copy`). What
+reconcile does with a kept pair: notes under both ids → it folds
+nothing (`reconcile_copies` skips such pairs), both stay in view; a
+note only under the copy's id → fold, then `move_stranded_notes`; a
+note under the copy's legacy hash or version DOI → the fold leaves it
+out of view (#502). `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
