@@ -33,7 +33,14 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   zero widths deleted; superscript/subscript digits (U+00B2, U+00B3,
   U+00B9, U+2070-U+209F) get a gap BEFORE them (GPT-4 + footnote 1
   would be gpt-41; CO + subscript 2 still finds CO2). `offsets` maps back to the original for passages
-  (`original_span` keeps a ligature whole). Accents kept.
+  (`original_span` keeps a ligature whole). Accents kept. Runs of
+  other characters: `NON_ASCII_RUN` plus the ASCII character before,
+  taken by index (the old `[\x00-\x7f]?[^\x00-\x7f]+` tried a match at
+  every character, #521). `offsets` is a `cached_property` built from
+  `plan` (`(first, count, linear)` stretches) and `deleted` (joiner
+  spans) on first use, so a text without a match never builds it.
+  Tests keep the first version's per-character build as the definition
+  (`_as_first_version`) and compare on the recorded texts.
 - **Tokens** (`text_tokens`): words split at letter/digit (`gpt4o` →
   gpt 4 o), symbols one each, gaps of four kinds (dashes include U+2043, U+02D7; U+00AC only
   before a line end): `GLUE` (none), `JOIN`
@@ -41,7 +48,17 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   joined line-end hyphen), `OPEN` (space, slash, ...). Any gap may stand
   between a term's tokens (Opus 4.8 = Opus-4.8 = opus-4-8 = opus4.8). A
   `BREAK` is read both ways: a gap, or a join a term token is spelled
-  across (`re-\nleased`). Boundaries: each end is a whole token, as
+  across (`re-\nleased`). **One pass** (#521): `TOKEN` matches word
+  parts (`\d+|[^\W\d_]+`) and symbols only; a gap is the text between
+  two tokens (none = GLUE, before the first token at 0 = OPEN), its
+  kind from `cached_gap_kind` (lru, `GAP_SPELLINGS_KEPT` = 4096). Tests
+  keep the piece-by-piece reader as the definition (`_piece_by_piece`).
+  **Candidates** (#521): `term_token_spans` tries a term only at
+  `term_candidates` (from `Tokens.places()`, token text -> indices,
+  built once per text): the first token's text, its proper beginnings
+  (a BREAK-spelled piece), for a prefix every token text starting with
+  it; same greedy skip. Tested equal to trying every index on the
+  recorded texts and a text of hard cases. Boundaries: each end is a whole token, as
   `rg -w` (o1 not in co1d or o10), and nothing more: GPT-4 IS found in
   gpt-4o and gpt-4-0613, Opus 5 in Opus 5.5, Llama 2 in Llama-2-7b-chat.
   **Generic on purpose** (user, 2026-12-05): the first version refused
@@ -109,7 +126,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
   300 characters per side per sentence (`...`); overlapping merged,
-  touching kept apart; matches between `**`. Place: title, abstract,
+  touching kept apart; matches between `**`. A field's
+  `sentence_starts` are found once and handed to `passage_spans` and
+  `passage_text` (the first version re-scanned the whole text per
+  passage, #521). `grep_record(..., passages=False)` builds none; the
+  command passes it for -l, -L, --unknown and -c (`with_passages`),
+  verdicts/counts/notes unchanged (tested). Place: title, abstract,
   body, references (last heading line "References"/"Bibliography"/...,
   up to an appendix heading; none → body). Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
@@ -179,5 +201,18 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Timing** (synthetic, this machine, 2026-12-05, on b46fa5f, before the fix round): 2,000 records with
   3-page texts, 80 % with a PDF: 8.9 s for a selective name query (`-L`),
   19 s for a common word; 300 records with 10-page texts: 3.4 s and
-  12 s. Most time: normalisation, the squash, the title check, and
-  tokenising fields that pass the prefilter.
+  12 s.
+- **Speed over thousands of texts** (#521, textsearch.nw "Speed over
+  thousands of texts"; scripts in `doc/eval/textsearch-speed/`):
+  synthetic session, 3,000 records, 1,454 with a 12-page PDF
+  and a 9-16-page text (50-95 KB); laptop (i7-8565U) under load; base
+  e24988c vs #521, output byte-identical: name group -L 35.3 -> 25.7 s,
+  --unknown 37.5 -> 26.5, --json 37.5 -> 27.3, default 37.6 -> 27.5;
+  `model OR students` -c 214 -> 46.5 s (-L 201 -> 42, runs apart); two
+  groups -l 225 -> 48. Fixed: passages only where shown, sentence
+  starts once per field, term tried only at `term_candidates`, one-pass
+  tokens, `NON_ASCII_RUN`, lazy `offsets`, PDF hashed once
+  (`remembered_sha256`). Left, per text: tokens ~8 ms (when a term
+  passes the prefilter), `judge_full_text` ~5.5 ms, squash ~2.7 ms,
+  normalise ~3.3 ms; PDFium opens 0.37 s and text reads 0.13 s in all
+  (profiled). Not done: parallel workers, a cache of judged texts.
