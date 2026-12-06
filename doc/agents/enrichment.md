@@ -97,8 +97,9 @@ and caches under whichever delivered.
   `s2_open_access_url` (shared with the single); `null` → no link (as
   the single's 404); anything else → that DOI's single GET. A failed
   batch is halved by the provider (providers.md "Halving": 500, 250,
-  125, then that batch's rest to single GETs; the next lazy batch
-  starts at 500 again). DOIs settled by it are marked asked; DOIs it
+  125; 3 failures in a row or 4 in all, at most 7 requests, then that
+  batch's rest to single GETs; the next lazy batch starts at 500
+  again). DOIs settled by it are marked asked; DOIs it
   did not send (the limiter refused: `RateLimited` during a cooldown)
   stay unasked, so the next DOI retries the batch (no request while the
   cooldown lasts; its singles are refused too, as before). A 429 does

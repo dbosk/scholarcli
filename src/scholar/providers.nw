@@ -5434,7 +5434,8 @@ S2_BULK_PAGE_2 = {
 def _replay_s2(monkeypatch, answers):
   """Answer Semantic Scholar requests from `answers`, in order.
 
-  Each answer is a JSON payload, or a `(status, payload)` pair.
+  Each answer is a JSON payload, a `(status, payload)` pair, or a
+  `(status, payload, headers)` triple.
   Returns the list of the requests' `(url, params)`, appended as they
   are sent; its `bodies` holds each request's JSON body (or None).
   """
@@ -5457,10 +5458,14 @@ def _replay_s2(monkeypatch, answers):
     ))
     sent.bodies.append(json.loads(request.body) if request.body else None)
     answer = queue.pop(0)
-    status, payload = answer if isinstance(answer, tuple) else (200, answer)
+    status, payload, *headers = (
+      answer if isinstance(answer, tuple) else (200, answer)
+    )
     response = requests.Response()
     response.status_code = status
     response.headers["Content-Type"] = "application/json"
+    for extra in headers:
+      response.headers.update(extra)
     response._content = json.dumps(payload).encode()
     response.url = request.url
     response.request = request
@@ -6310,7 +6315,8 @@ def _post_paper_batch(
     """`fetch_paper_batch`, also saying how the batch ended.
 
     The third value is `answered`, `refused` (the limiter refused it:
-    `RateLimited`), `throttled` (a 429 that outlasted the retries) or
+    `RateLimited`), `throttled` (a 429 that outlasted the retries),
+    `wait` (a 5xx asking to wait longer than `MAX_RETRY_WAIT`) or
     `failed` (any other failure).  `failure_retries` goes to `_send`.
     """
     if len(ids) > S2_BATCH_MAX:
@@ -6326,6 +6332,13 @@ def _post_paper_batch(
         )
         if response.status_code == 429:
             return None, "HTTP 429", "throttled"
+        if response.status_code >= 500:
+            retry_after = ratelimit.parse_retry_after(
+                response.headers.get("Retry-After")
+            )
+            if (retry_after or 0.0) > self.MAX_RETRY_WAIT:
+                return None, (f"HTTP {response.status_code}, Retry-After "
+                              f"{retry_after:.0f} s"), "wait"
         if response.status_code != 200:
             return None, f"HTTP {response.status_code}", "failed"
         answer = response.json()
@@ -6369,21 +6382,52 @@ the size at all.
 Both are bounded, and only growing back recovers.
 
 The halving stops at [[S2_BATCH_TRIES]], three sent batches failed in
-a row, 500, 250 and 125 ids, or at a batch of one id: then the rest of
+a row, 500, 250 and 125 ids, at [[S2_BATCH_FAILURES]], four failed in
+one batch of 500 in all, or at a batch of one id: then the rest of
 that batch of 500 goes to the single lookups, as every failed batch
 did before, and the next 500 ids start again at full size.
-The floor is set by what a smaller batch can cure.
+The floor of three in a row is set by what a smaller batch can cure.
 The answer cap leaves 20~KB per paper at 500 papers, 80~KB at 125
 (the paragraph on the prefetch below measures the papers recorded at
 572 to 727 bytes without their abstract).
 We take a failure at 125 as not about the size: it would take papers
 of over 80~KB each, more than a hundred times the recorded ones, and
 each further halving costs one more request.
-In a total outage, then, a batch of 500 costs three requests before
-its single lookups, and the first single lookup whose retries run out
-pauses Semantic Scholar (\cref{sec:s2-retrying}), so the batches that
-follow are refused by the limiter without being sent until the pause
-ends.
+
+The limit of four in all bounds what one batch of 500 can cost.
+Failures in a row alone do not: an answered batch starts that count
+again and lets the size grow back, so a server that fails every other
+request would have the batch alternate between a failure at two ids
+and an answer at one, two requests per id, more than the single
+lookups.
+With the limit of four in all, a batch of 500 costs at most 7
+requests, four failures and three answers: a test below sends one
+batch of 500 through this code under every sequence of answers and
+failures and finds no sequence that takes more.
+
+When a batch of 500 is given up without any of its batches answered,
+the batching ends: its ids go to the single lookups, and the ids after
+it are reported as not sent.
+The failures of a batch pause nothing, so without this a total outage
+would cost three requests for every 500 ids before the first single
+lookup, each waiting up to 30~seconds: the DOI prefetch of the
+enrichment sends all its batches before its loop makes any single
+lookup.
+A batch that had an answer is not taken as an outage, and the next
+batch of 500 is sent.
+The PDF module asks one batch of 500 at a time, between its single
+lookups (\cref{sec:s2-pdf-batch} in that module); the ids it was not
+sent it asks again later, when there the first single lookup whose
+retries ran out has paused Semantic Scholar (\cref{sec:s2-retrying}),
+so those batches are refused by the limiter without being sent until
+the pause ends.
+
+A 5xx that asks for a wait longer than we wait ([[Retry-After]] above
+[[MAX_RETRY_WAIT]]) ends the batching as well, whether or not a batch
+was answered before it: halving would send the next batch at the
+limiter's next slot, against what the server asked.
+That batch of 500 goes to the single lookups, and the ids after it are
+not sent.
 
 A batch is sent with zero retries of a 5xx or a connection error
 ([[S2_BATCH_FAILURE_RETRIES]], passed to [[_send]] as
@@ -6391,6 +6435,8 @@ A batch is sent with zero retries of a 5xx or a connection error
 With [[_send]]'s three retries kept at each size, the three sizes of a
 total outage would cost twelve requests instead of three, and a batch
 too large to answer would be sent four times before it is halved.
+A 5xx with a short [[Retry-After]] is halved at the limiter's next slot
+all the same.
 Each request still passes the limiter in [[_send]], the halves and the
 single lookups alike, so they keep its pace: one request every three
 seconds without a key, 0.9 a second with one, about 1.1~seconds apart
@@ -6425,13 +6471,14 @@ def fetch_paper_batches(
     a batch answered to its entry (None for an id Semantic Scholar does
     not know); the first `settled` ids were sent, answered or given up
     to single lookups, and the ids after them were not sent (the
-    limiter refused, or a 429 paused Semantic Scholar).
+    limiter refused, a 429 paused Semantic Scholar, a 5xx asked for a
+    long wait, or a batch of 500 was given up without an answer).
     """
     answers: dict[int, Any] = {}
     size = S2_BATCH_MAX
     for window in range(0, len(ids), S2_BATCH_MAX):
         end = min(window + S2_BATCH_MAX, len(ids))
-        start, failures = window, 0
+        start, in_a_row, failures, answered = window, 0, 0, False
         while start < end:
             chunk = ids[start:min(start + size, end)]
             answer, reason, ending = self._post_paper_batch(
@@ -6440,25 +6487,32 @@ def fetch_paper_batches(
             if ending == "answered":
                 answers.update(zip(range(start, start + len(chunk)), answer))
                 start += len(chunk)
-                failures = 0
+                in_a_row, answered = 0, True
                 size = min(2 * size, S2_BATCH_MAX)
             elif ending == "refused":
                 return answers, start
             elif ending == "throttled":
                 return answers, start + len(chunk)
+            elif ending == "wait":
+                logger.info("s2: batch failed (%s); batching ends", reason)
+                return answers, end
             else:
                 <<halve the batch, or give the rest of it up>>
     return answers, len(ids)
 @
 
 <<halve the batch, or give the rest of it up>>=
+in_a_row += 1
 failures += 1
-if failures >= S2_BATCH_TRIES or len(chunk) == 1:
+if (in_a_row >= S2_BATCH_TRIES or failures >= S2_BATCH_FAILURES
+        or len(chunk) == 1):
     logger.info(
         "s2: batch of %d ids failed (%s), %d in a row; the %d ids left "
         "of this batch go to single lookups",
-        len(chunk), reason, failures, end - start,
+        len(chunk), reason, in_a_row, end - start,
     )
+    if not answered:
+        return answers, end
     start, size = end, S2_BATCH_MAX
 else:
     size = (len(chunk) + 1) // 2
@@ -6467,6 +6521,7 @@ else:
     )
 <<semantic scholar constants>>=
 S2_BATCH_TRIES = 3            # 500, 250, 125 ids, then single lookups
+S2_BATCH_FAILURES = 4         # in one batch of 500: at most 7 requests
 S2_BATCH_FAILURE_RETRIES = 0  # the smaller batch is the retry
 @
 
@@ -6977,28 +7032,159 @@ def test_the_halves_go_in_order_and_grow_back(self, monkeypatch, s2_clock):
   assert (len(answers), settled) == (1000, 1000)
 @
 
-In a total outage each batch of 500 costs three requests, 500, 250 and
-125 ids, and is then given up to the single lookups: of 1001 ids, two
-such batches and the last id alone, seven requests, every id settled
-and none answered.
+In a total outage the first batch of 500 costs three requests, 500,
+250 and 125 ids, and then the batching ends: of 2001 ids, the first 500
+are settled, for their single lookups, the other 1501 are not sent, and
+none is answered.
 Nothing is paused by them.
 
 <<s2 doi batch test methods>>=
-def test_an_outage_costs_three_requests_per_500(self, monkeypatch, s2_clock):
-  ids = self.ids(1001)
+def test_an_outage_ends_the_batches(self, monkeypatch, s2_clock):
+  ids = self.ids(2001)
   sent = _replay_s2(
-    monkeypatch, [(503, {"message": "Service Unavailable"})] * 7
+    monkeypatch, [(503, {"message": "Service Unavailable"})] * 3
   )
   provider = SemanticScholarProvider(api_key=None)
 
   answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
 
-  assert self.batches(sent, ids) == [
-    (0, 500), (0, 250), (0, 125), (500, 500), (500, 250), (500, 125),
-    (1000, 1),
-  ]
-  assert (answers, settled) == ({}, 1001)
+  assert self.batches(sent, ids) == [(0, 500), (0, 250), (0, 125)]
+  assert (answers, settled) == ({}, 500)
   assert provider._limiter.status().availability.ok
+@
+
+A batch of 500 that had an answer is not an outage: here its first 250
+are answered, the rest fails three times in a row and goes to the
+single lookups, and the next batch of 500 is sent and answered.
+
+<<s2 doi batch test methods>>=
+def test_a_batch_with_an_answer_does_not_end_the_batches(
+  self, monkeypatch, s2_clock
+):
+  ids = self.ids(1000)
+  failed = (503, {"message": "Service Unavailable"})
+  sent = _replay_s2(monkeypatch, [
+    failed, self.papers(250), failed, failed, failed, self.papers(500),
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
+
+  assert self.batches(sent, ids) == [
+    (0, 500), (0, 250), (250, 250), (250, 125), (250, 63), (500, 500),
+  ]
+  assert sorted(answers) == list(range(250)) + list(range(500, 1000))
+  assert settled == 1000
+@
+
+An answer starts the count of failures in a row again: after 500 has
+failed, 250 is answered, and 250 and 125 fail, that is two in a row,
+not three, so 63 is sent, answered, and the size grows back until the
+batch is done; no id is left to the single lookups.
+
+<<s2 doi batch test methods>>=
+def test_an_answer_starts_the_count_again(self, monkeypatch, s2_clock):
+  ids = self.ids(500)
+  failed = (503, {"message": "Service Unavailable"})
+  sent = _replay_s2(monkeypatch, [
+    failed, self.papers(250), failed, failed,
+    self.papers(63), self.papers(126), self.papers(61),
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
+
+  assert self.batches(sent, ids) == [
+    (0, 500), (0, 250), (250, 250), (250, 125), (250, 63), (313, 126),
+    (439, 61),
+  ]
+  assert (sorted(answers), settled) == (list(range(500)), 500)
+@
+
+Four failures in one batch of 500 end it even when they are not in a
+row: 500 fails, 250 is answered, 250 fails, 125 is answered, 125 and 63
+fail; the 125 ids left go to the single lookups.
+
+<<s2 doi batch test methods>>=
+def test_four_failures_in_all_give_the_batch_up(
+  self, monkeypatch, s2_clock
+):
+  ids = self.ids(500)
+  failed = (503, {"message": "Service Unavailable"})
+  sent = _replay_s2(monkeypatch, [
+    failed, self.papers(250), failed, self.papers(125), failed, failed,
+  ])
+  provider = SemanticScholarProvider(api_key=None)
+
+  answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
+
+  assert self.batches(sent, ids) == [
+    (0, 500), (0, 250), (250, 250), (250, 125), (375, 125), (375, 63),
+  ]
+  assert (sorted(answers), settled) == (list(range(375)), 500)
+@
+
+The bound itself: one batch of 500 goes through [[fetch_paper_batches]]
+under every sequence of ten outcomes, each request answered or failed
+by the next outcome, and none takes more than seven requests; the
+worst takes exactly seven.
+The batches stay in order, each starting where the last answer ended,
+and every id is answered or handed to the single lookups.
+This test stands in for the sender of one batch, [[_post_paper_batch]],
+rather than for the network: 1024 runs through the HTTP stand-in would
+build and parse up to seven answers of 500 papers each, and what is
+tested is the halving above the sender, which runs for real.
+
+<<s2 doi batch test methods>>=
+def test_a_batch_of_500_costs_at_most_seven_requests(self, monkeypatch):
+  import itertools
+
+  ids = self.ids(500)
+  provider = SemanticScholarProvider(api_key=None)
+  worst = 0
+  for outcomes in itertools.product((True, False), repeat=10):
+    sent = []
+
+    def post(chunk, fields, failure_retries=None):
+      answered = outcomes[len(sent)] if len(sent) < 10 else True
+      sent.append((ids.index(chunk[0]), len(chunk)))
+      if answered:
+        return [None] * len(chunk), None, "answered"
+      return None, "HTTP 503", "failed"
+
+    monkeypatch.setattr(provider, "_post_paper_batch", post)
+    answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
+    worst = max(worst, len(sent))
+    assert len(sent) <= 7, (outcomes, sent)
+    assert settled == 500
+    answered = sorted(answers)
+    assert answered == list(range(len(answered)))
+    assert sent[0][0] == 0
+    for (start, size), (next_start, _), done in zip(
+        sent, sent[1:], outcomes):
+      assert next_start in (start, start + size)
+      assert (next_start == start + size) == done
+  assert worst == 7
+@
+
+A 5xx that asks to wait longer than [[MAX_RETRY_WAIT]] ends the
+batching even after an answer: 500 fails, 250 is answered, and the
+second 250 draws a 503 with a [[Retry-After]] of 120~seconds; no half
+of it is sent, the 250 go to the single lookups, and the next batch of
+500 is not sent.
+
+<<s2 doi batch test methods>>=
+def test_a_long_retry_after_ends_the_batches(self, monkeypatch, s2_clock):
+  ids = self.ids(1000)
+  failed = (503, {"message": "Service Unavailable"})
+  wait = (503, {"message": "Service Unavailable"}, {"Retry-After": "120"})
+  sent = _replay_s2(monkeypatch, [failed, self.papers(250), wait])
+  provider = SemanticScholarProvider(api_key=None)
+
+  answers, settled = provider.fetch_paper_batches(ids, S2_DOI_FIELDS)
+
+  assert self.batches(sent, ids) == [(0, 500), (0, 250), (250, 250)]
+  assert (sorted(answers), settled) == (list(range(250)), 500)
 @
 
 A 429 does not shrink the batch: [[_send]] retries it at the same

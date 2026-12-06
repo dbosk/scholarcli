@@ -141,12 +141,20 @@ ids in order, in windows of 500; a `failed` batch (5xx, timeout,
 connection error, 400, bad answer) is asked again as its first half,
 then the rest, one after the other (500 → 250 → 125, not a tree), an
 answered batch doubles the size again (up to 500); after
-`S2_BATCH_TRIES` = 3 failures in a row (or a failed batch of one id)
-the rest of that window is given up (settled, unanswered: single
-lookups) and the next window starts at 500. Batches are sent with
+`S2_BATCH_TRIES` = 3 failures in a row, `S2_BATCH_FAILURES` = 4 in the
+window in all (bounds a window at 7 requests: without it alternating
+failures/answers cost ~2 requests per id;
+`test_a_batch_of_500_costs_at_most_seven_requests` runs all 1024
+outcome sequences), or a failed batch of one id, the rest of that
+window is given up (settled, unanswered: single lookups) and the next
+window starts at 500 -- unless the window had no answered batch: then
+the batching ends (rest unsent), so an outage costs the prefetch 3
+requests in all, not 3 per 500. A 5xx with `Retry-After` >
+`MAX_RETRY_WAIT` (`wait`) ends the batching at once (that window
+settled, rest unsent), answered before or not. Batches are sent with
 `failure_retries=S2_BATCH_FAILURE_RETRIES` = 0 (`_send` retries no
-5xx/connection error at the same size; a 429 keeps `MAX_RETRIES`), so
-an outage costs 3 requests per 500 ids. `throttled` ends it (that
+5xx/connection error at the same size; a 429 keeps `MAX_RETRIES`).
+`throttled` ends it (that
 batch settled, the rest unsent), `refused` ends it (that batch and the
 rest unsent). `answers` maps index → entry (None = unknown id); the
 first `settled` ids were sent or given up, the rest were not sent.
