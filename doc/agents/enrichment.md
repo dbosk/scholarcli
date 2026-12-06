@@ -6,7 +6,15 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 
 `pdf.py` caches PDFs in `<cache dir>/pdfs/<sha256(url)[:16]>.pdf`
 (`get_cached_pdf_path`); a DOI download resolves candidate URLs first
-and caches under whichever delivered.
+and caches under whichever delivered, and writes a record
+`<sha256(doi key)[:16]>.doi.json` (`record_doi_download`: file name,
+candidate name, URL; `doi_download_of` reads it) so the file is found
+by the DOI. No second file; `clear` deletes records whose file is gone
+(`orphaned_doi_records`). **An import always wins** in every lookup
+(`best_cached_pdf`: a readable file with an import record before any
+automatic download, whatever key), so a later `pdf import --url` /
+`--doi` is never hidden by a download and needs no `--replace` on
+account of it.
 - **Readable or absent** (pdf.nw `sec:pdf-import-check`): a cached file
   is used only if PDFium (the engine `extract_pdf_pages` uses) opens it
   and finds a page (`usable_cached_pdf` → `pdf_file_problem(path)`);
@@ -103,14 +111,15 @@ and caches under whichever delivered.
   never reads stdin; with neither, stdin lines are read the same way
   (`#` lines skipped). **Findability** (the loop `sessions grep
   --unknown | pdf fetch --session`, then grep again): `cached_pdf_for(doi,
-  url, page_url)` reads the record's `url` last (textsearch passes
-  `paper.url`), and `download_doi_pdf` files every candidate's download
-  under the DOI key too (`file_under_doi`: hard link, else copy; kept if a
-  usable file is there; the returned path is the DOI's, so `--text`
-  writes the text grep reads). No import record, so `pdf clear` deletes
-  it; `pdf_description` calls it `doi-import` like an import (the
-  label follows the key; a record-based `doi-download` broke tests that
-  make imports without a record). Tested by fetch-then-grep over five kinds of record.
+  url, page_url)` order: DOI key, Unpaywall link, recorded DOI download,
+  `pdf_url`, `url`, imports first (textsearch passes `paper.url`).
+  The fetch does NOT fetch by `url` (indexer landing pages, none a PDF):
+  a record with neither DOI nor `pdf_url` is an error row telling to
+  `scholar pdf import FILE --url URL`, which grep then finds.
+  `pdf_description` source: `doi-import` only with an import record at
+  the DOI key; `unpaywall-link`; `doi-download` (+ `via`: the candidate
+  that delivered, e.g. Semantic Scholar); else `pdf-url`. Tested by
+  fetch-then-grep over four kinds of record.
   **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs
   `fetch_pdfs(sources, text=, progress_callback=)`, a generator of

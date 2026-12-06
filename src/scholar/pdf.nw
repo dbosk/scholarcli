@@ -216,8 +216,10 @@ So a PDF counts as imported only when its record names the file's own
 SHA-256; a record that does not is an orphan, marks nothing, is
 counted as such by [[get_pdf_cache_info]], and is deleted by the next
 clear or import of that key.
-Hashing costs a read of each imported file, which only [[info]],
-[[clear]] and the import ask for, never a lookup.
+Hashing costs a read of each imported file, which [[info]], [[clear]]
+and the import ask for, and a lookup for a candidate that has a record
+(an import always wins, \cref{sec:pdf-download-doi}); one without a
+record is not hashed.
 
 <<pdf constants>>=
 IMPORT_RECORD_SUFFIX = ".import.json"
@@ -316,7 +318,7 @@ def clear_pdf_cache(include_imported: bool = False) -> int:
                 logger.debug("Deleted cached PDF: %s", pdf_file.name)
             except OSError as e:
                 logger.warning("Failed to delete %s: %s", pdf_file.name, e)
-        for record in orphaned_import_records():
+        for record in orphaned_import_records() + orphaned_doi_records():
             record.unlink(missing_ok=True)
         for text in orphaned_texts():
             text.unlink(missing_ok=True)
@@ -1899,48 +1901,125 @@ fetched
 (\url{https://github.com/dbosk/scholarcli/issues/509}), so the loop
 \enquote{list the unknown, fetch them, search again} never shrank the
 list.
-[[file_under_doi]] closes it: once a candidate has delivered, the file
-is also filed under the key of the DOI (\cref{sec:pdf-import-key}),
-the one every lookup by DOI reads first and [[download_doi_pdf]]
-itself reads before it asks anyone.
-The name is a hard link, which costs no disk, and a copy where the
-file system refuses links; a file already there is left as it is,
-since an import is the user's own copy and a download of the same DOI
-is as good as the one before.
-The path returned is the DOI's, so that a text written beside it
-(\cref{sec:pdf-text}) is the text that the search of the records
-reads.
-There is no record beside such a file, so it is a download and not an
-import to [[pdf clear]] and to [[pdf info]]: [[clear]] deletes it.
 
+The fix is data, not a second file.
+After a candidate delivers, [[record_doi_download]] writes a small
+record beside the DOI's key, [[<hash>.doi.json]], that names the file
+that was downloaded, the candidate that delivered it (Semantic
+Scholar, Unpaywall, \ldots) and the URL.
+[[doi_download_of]] reads it back, and every lookup by DOI reads it
+after the import's key.
+The first version of this section filed the download under the DOI's
+own key as a hard link, and that was wrong in three ways, each found by
+a review: a file under that key is read as the user's import, so every
+download was labelled \enquote{doi-import} in the provenance of
+[[sessions grep]]; it hid a later import of the record's [[pdf_url]],
+which the lookup reached after the DOI's key; and it was a second name
+for the file that [[pdf info]] and [[pdf clear]] counted twice.
+A record is one small file, is not counted as a PDF, and is deleted by
+[[clear]] when its file is gone.
+
+Three rules govern the lookups, and the tests state each.
+\begin{description}
+\item[An import always wins.]  A file with an import record comes before
+  any automatic download, whatever key either is under:
+  [[best_cached_pdf]] picks it, for [[cached_pdf_for]], for
+  [[get_pdf]]'s look before any request and for [[download_doi_pdf]].
+  The cache's rule, that a file the user put there by hand is never
+  displaced by one a program fetched, then holds for the downloads by
+  DOI as it does for those by URL.
+  The look costs a read of the record of each candidate; only a
+  candidate that has one is hashed.
+\item[A label tells the provenance.]  [[sessions grep]] reports where a
+  text came from (\cref{sec:textsearch-fulltext}): an import is
+  \enquote{doi-import} only when its record marks the file, Unpaywall's
+  link is \enquote{unpaywall-link}, and any other DOI download is
+  \enquote{doi-download}, with the candidate named, which is often the
+  preprint of the published work that Semantic Scholar's
+  [[openAccessPdf]] gave.
+\item[One download is one file.]  [[info]] counts the files, and there
+  is one; there is no second name to count, nor space used twice.
+\end{description}
+Because a download no longer sits at the DOI's key, [[pdf import --doi]]
+after a download does not meet \enquote{a downloaded PDF with other
+content is cached for this key}: it imports, and the import wins.
+
+<<pdf constants>>=
+DOI_DOWNLOAD_SUFFIX = ".doi.json"
 <<pdf download functions>>=
-def file_under_doi(doi: str, path: Path) -> Path:
-    """
-    File the PDF `path`, downloaded for `doi`, under the DOI's own key.
+def doi_download_record_path(doi: str) -> Path:
+    """The record of a PDF downloaded for `doi`: `<hash>.doi.json`."""
+    key = get_cached_doi_pdf_path(doi)
+    return key.with_name(key.stem + DOI_DOWNLOAD_SUFFIX)
 
-    Returns the DOI's path: `path` itself when it is that path, or when
-    the file could not be put there.  A usable file already at the DOI's
-    key (an import, or an earlier download) is kept and returned.
+
+def record_doi_download(
+    doi: str, path: Path, source: str, url: str
+) -> None:
+    """Note that `path` was downloaded for `doi` from `url`, by `source`."""
+    record = {
+        "doi": normalized_pdf_doi(doi),
+        "file": path.name,
+        "source": source,
+        "url": url,
+        "recorded_at": utc_now_iso(),
+    }
+    try:
+        with pdf_cache_lock():
+            atomic_write_text(
+                doi_download_record_path(doi),
+                json.dumps(record, indent=2) + "\n",
+            )
+    except OSError as error:
+        logger.warning("Could not record the download for %s: %s", doi, error)
+
+
+def doi_download_of(doi: str) -> tuple[Path, dict] | None:
+    """The file downloaded for `doi` and its record, if it is still there."""
+    try:
+        record = json.loads(doi_download_record_path(doi).read_text())
+        path = get_pdf_cache_dir() / record["file"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (path, record) if path.exists() else None
+
+
+def best_cached_pdf(
+    paths: Iterable[Path], usable_only: bool = False
+) -> Path | None:
     """
-    alias = get_cached_doi_pdf_path(doi)
-    if alias == path:
-        return path
-    with pdf_cache_lock():
-        if usable_cached_pdf(alias, warn=False):
-            return alias
-        try:
-            with temp_beside(alias) as tmp:
-                tmp.unlink()
-                try:
-                    os.link(path, tmp)
-                except OSError:
-                    shutil.copyfile(path, tmp)
-                pdf_text_path(alias).unlink(missing_ok=True)
-                os.replace(tmp, alias)
-        except OSError as error:
-            logger.warning("Could not file %s under its DOI: %s", path, error)
+    The cached PDF to use among `paths`, imports first.
+
+    A readable file with an import record comes before any other, then
+    the first readable one in the order given; unless `usable_only`, the
+    first file that exists comes last, so that the caller can say what
+    is wrong with it.
+    """
+    existing = [path for path in paths if path.exists()]
+    readable = [
+        path for path in existing if usable_cached_pdf(path, warn=False)
+    ]
+    for path in readable:
+        if import_record_of(path) is not None:
             return path
-    return alias
+    if readable:
+        return readable[0]
+    return None if usable_only or not existing else existing[0]
+
+
+def orphaned_doi_records() -> list[Path]:
+    """Download records whose file is gone."""
+    orphans = []
+    for record in get_pdf_cache_dir().glob(f"*{DOI_DOWNLOAD_SUFFIX}"):
+        try:
+            gone = not (
+                get_pdf_cache_dir() / json.loads(record.read_text())["file"]
+            ).exists()
+        except (OSError, ValueError, KeyError, TypeError):
+            gone = True
+        if gone:
+            orphans.append(record)
+    return orphans
 
 
 def download_doi_pdf(
@@ -1966,6 +2045,11 @@ def download_doi_pdf(
             if progress_callback:
                 progress_callback(f"Using imported PDF: {imported}")
             return imported
+    earlier = doi_download_of(doi)
+    if earlier and usable_cached_pdf(earlier[0], warn=False):
+        if progress_callback:
+            progress_callback(f"Using cached PDF: {earlier[0]}")
+        return earlier[0]
     failures = []
     for source, url in doi_pdf_candidates(
         doi, progress_callback, s2_lookups
@@ -1973,7 +2057,9 @@ def download_doi_pdf(
         if url in skip:
             continue
         try:
-            return file_under_doi(doi, download_pdf(url, progress_callback))
+            path = download_pdf(url, progress_callback)
+            record_doi_download(doi, path, source, url)
+            return path
         except PDFDownloadError as e:
             reason = str(e).splitlines()[0]
             logger.info("PDF via %s failed for %s: %s", source, doi, reason)
@@ -2087,22 +2173,30 @@ def get_pdf(
 @
 
 The cached download and the imported PDF are looked up by the same
-keys [[download_pdf]] and [[download_doi_pdf]] use, so this only moves
-the two cache hits ahead of the first request.
+keys [[download_pdf]] and [[download_doi_pdf]] use, and the file
+downloaded for the DOI by its record, so this only moves the cache hits
+ahead of the first request.
+An import comes first, under whichever key (\cref{sec:pdf-download-doi}):
+a user who imported the PDF of the link by hand must not be answered with
+what the DOI delivered.
 The look is quiet: when it finds an unreadable file, the download
 function that goes on to use that key looks again and logs it, and
 once is enough.
 
 <<use a copy on disk before any request>>=
 on_disk = [get_cached_doi_pdf_path(doi)] if doi else []
+if doi:
+    downloaded = doi_download_of(doi)
+    if downloaded:
+        on_disk.append(downloaded[0])
 if url:
     on_disk.append(get_cached_pdf_path(url))
-for path in on_disk:
-    if usable_cached_pdf(path, warn=False):
-        logger.debug("PDF on disk for %s: %s", paper_title, path.name)
-        if progress_callback:
-            progress_callback(f"Using cached PDF: {path}")
-        return path
+path = best_cached_pdf(on_disk, usable_only=True)
+if path is not None:
+    logger.debug("PDF on disk for %s: %s", paper_title, path.name)
+    if progress_callback:
+        progress_callback(f"Using cached PDF: {path}")
+    return path
 @
 
 \subsection{Testing download functions}
@@ -3883,10 +3977,10 @@ A record that has a DOI and a [[pdf_url]] is therefore tried by both,
 in the order [[get_pdf]] has always used (the first version of this
 section chose one of them, so that a dead link hid a DOI that would
 have delivered).
-A record that has only a [[url]] is fetched by it, and the search of
-the texts reads it (\cref{sec:pdf-fetch-ids-lookup}); a record with
-none of the three, and an id the session does not hold, is that
-source's failure.
+A record that has only a [[url]] is not fetched by it
+(\cref{sec:pdf-fetch-ids-lookup}); a record with neither DOI nor
+[[pdf_url]], and an id the session does not hold, is that source's
+failure.
 It is a row, never a silent skip: a pipe that drops the lines it
 cannot read leaves the reader believing the batch was fetched.
 
@@ -3911,22 +4005,30 @@ list again, and the list must shrink by every record that a PDF was
 fetched for.
 That needs the fetch to put the PDF where the search looks, for each
 kind of record, and the search is [[cached_pdf_for]]: the DOI's key
-(imported, or, since [[file_under_doi]], downloaded for it), the link
-of a cached Unpaywall answer, the record's [[pdf_url]] and its
+(imported), the link of a cached Unpaywall answer, the file that a
+download for the DOI recorded, the record's [[pdf_url]] and its
 [[url]].
-A record with a DOI and no link is found by the first; one with a link
-by the third; one with only a [[url]] by the fourth.
-The fourth was missing: the fetch used the [[url]] and the search never
-read it, so the record stayed unknown.
-We made the search read it, and did not drop the [[url]] from the
-fetch, because a record is fetchable by its [[url]] exactly when a
-provider gave a PDF there, as arXiv's and the preprint servers do, and
-a landing page that is no PDF fails at the fetch and leaves nothing
-for the search to find.
-The acceptance test is the loop itself, for a record with a DOI only,
-a [[pdf_url]], a [[url]] only, and a DOI with a [[pdf_url]] that does
-not deliver: after the fetch with [[--text]], none of them is
-\enquote{no cached PDF}.
+A record with a DOI is found by the first three; one with a link by
+the fourth; one with only a [[url]] by the fifth.
+The fourth is read by the search but not used by the fetch.
+A first version fetched by it, on the claim that providers put PDFs
+there.  The user's sessions say otherwise (read by the review,
+the records without a DOI or [[pdf_url]]): the [[url]] of such
+records is an indexer's landing page (Semantic Scholar, Scopus,
+OpenAlex, Web of Science, IEEE Xplore), none ends in [[.pdf]], and
+arXiv's PDFs come as [[pdf_url]].
+Fetching by it would send thousands of requests to the indexers'
+sites that end in HTML errors.
+So such a record is an error row that says what to do: import the PDF
+by hand with [[scholar pdf import FILE --url URL]], and the search,
+which still reads the [[url]], finds it and the record is no longer
+unknown.
+The acceptance tests are the loop itself, for a record with a DOI
+only, a [[pdf_url]], a DOI with a [[pdf_url]] that does not deliver and
+a DOI that no candidate delivers with a [[pdf_url]] that does: after the
+fetch with [[--text]], none of them is \enquote{no cached PDF}.
+For a record with only a landing page the loop is closed by the import
+by hand, which is tested the same way.
 
 With [[--session]], a [[doi:]] id is looked up as well, since the
 record may hold the paper under another id than the one printed
@@ -3954,23 +4056,28 @@ def record_request(session_id: str, held: list) -> FetchRequest:
     """What to fetch for the record whose decisions are `held`.
 
     A record with a DOI or a `pdf_url` is fetched as the paper (`get_pdf`
-    tries the link, then the DOI, and checks both cache keys first); one
-    with only a `url` by that URL, the key that `cached_pdf_for` reads
-    last; one with none of the three is an error.
+    tries the link, then the DOI, and checks the cache first); anything
+    else, a record with only a landing page `url` included, is an error.
     """
     if not held:
         return FetchRequest(
             session_id, error=f"{session_id} is not in the session"
         )
+    landing = None
     for decision in held:
         paper = decision.paper
         has_doi = isinstance(paper.doi, str) and paper.doi.strip()
         if has_doi or paper.pdf_url:
             return FetchRequest(session_id, paper)
-        if paper.url:
-            return FetchRequest(session_id, paper.url)
+        landing = landing or paper.url
     return FetchRequest(
-        session_id, error=f"the record of {session_id} holds no DOI or URL"
+        session_id,
+        error=f"the record of {session_id} holds no DOI or PDF link"
+        + (
+            " (only a landing page: import the PDF with `scholar pdf "
+            f"import FILE --url {landing}`)"
+            if landing else ""
+        ),
     )
 
 
@@ -5059,13 +5166,13 @@ which follows from the DOI only through the resolver.  Unpaywall's
 answer is cached, so its link can be read back without a request
 ([[cached_pdf_link]] in the Unpaywall module) and the PDF it names
 found.  A PDF that Semantic Scholar or the publisher's page named is
-filed under the DOI as well when it is downloaded for the DOI
-([[file_under_doi]], \cref{sec:pdf-download-doi}), and is found that
-way.
-A record's [[url]] is the last candidate: a record without a DOI or a
-[[pdf_url]] is fetched by it (\cref{sec:pdf-fetch-ids}), so the search
-must read the file that fetch writes.  A page that is no PDF fails at
-the fetch, and so leaves nothing to find.  The first readable
+found by the record of the download for the DOI
+([[record_doi_download]], \cref{sec:pdf-download-doi}).
+A record's [[url]] is the last candidate: the fetch does not use it
+(\cref{sec:pdf-fetch-ids-lookup}), but a PDF the user imported by hand
+for that URL (\texttt{pdf import FILE --url URL}) closes the loop for a
+record that has nothing to fetch by.  A readable import wins, then the
+first readable
 file wins; when none is readable, the first that exists is returned, so
 that the caller can say what is wrong with it rather than that there is
 none.
@@ -5076,11 +5183,11 @@ def cached_pdf_for(doi: str | None = None,
                    page_url: str | None = None) -> Path | None:
     """The cached PDF of a work, found without any request.
 
-    Looks for a PDF filed under `doi` (imported, or downloaded for
-    it), one downloaded from the link a cached Unpaywall answer names
-    for it, one downloaded from `url` and one from `page_url`, the
-    record's own `url`. Returns the first readable one, else the first
-    that exists, else None.
+    Looks for a PDF imported for `doi`, one downloaded from the link a
+    cached Unpaywall answer names for it, the one a download for the
+    DOI recorded, one downloaded from `url` and one from `page_url`,
+    the record's own `url`. A readable one with an import record wins,
+    else the first readable one, else the first that exists, else None.
     """
     from scholar.unpaywall import cached_pdf_link
 
@@ -5090,14 +5197,13 @@ def cached_pdf_for(doi: str | None = None,
         link = cached_pdf_link(doi)
         if link:
             candidates.append(get_cached_pdf_path(link))
+        downloaded = doi_download_of(doi)
+        if downloaded:
+            candidates.append(downloaded[0])
     for link in (url, page_url):
         if link:
             candidates.append(get_cached_pdf_path(link))
-    existing = [path for path in candidates if path.exists()]
-    for path in existing:
-        if usable_cached_pdf(path, warn=False):
-            return path
-    return existing[0] if existing else None
+    return best_cached_pdf(candidates)
 @
 
 Let's check each source and the preference for a readable file, on
