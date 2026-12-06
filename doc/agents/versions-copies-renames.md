@@ -227,6 +227,30 @@ links, provider and `merge_version_of` metadata go to the target).
 Every other copy stays beside its target, never copying or dropping a
 decision, and is listed as foldable or conflicting for the next
 reconcile. Races tested with real subprocesses in both save orders.
+**Retired decisions** (#495 phase 2, review.nw
+`sec:retired-decisions`, rule after `sec:fold-then-rename`): every drop
+(`reconcile_copies`' fold, `apply_tombstones`' drop, the merge's absorb)
+records `retired_decisions[retired id] = survivor id`
+(`retire_decision`; saved only when non-empty, united on save, never
+reused by `free_decision_id`; a format-1 file's `folded` entries are
+converted at load, survivor None when the fold target is not held).
+A copy whose identity is retired is judged by its exact tombstone
+(`retired_target` follows the chain, cycle guard): dropped into the
+survivor when unpaired (not in the file), its `decision_state` equal to
+its baseline state (decided or not: the reconcile chose the surviving
+verdict; links/histories are united by `unite_dropped_copy`, so
+"unchanged" on the decision state alone loses nothing), no note lost,
+survivor held; else stays beside, listed (`same_id_pairs` when both
+decided and differ). This removes #494 (a stale save after the
+reconcile wrote the decided copy back beside its tombstone). Tests
+`TestSessionCopies` (in-process, four expectations changed openly:
+`test_a_stale_decided_copy_stays_one_decision`,
+`test_a_copy_reset_by_the_stale_process_resets_the_survivor`,
+`test_a_renamed_target_gets_no_duplicate`,
+`test_a_stale_decision_on_the_taken_doi_copy_is_kept_apart`) and
+`TestDecisionIdentityRaces` (subprocesses: #489, #493, #494, one paper
+added twice, concurrent namesakes). The strict rule above stays for
+copies without identities.
 In the merge the tombstones run after the decision merge and before
 the record merge and `supersede_merged_records`, which repoints the
 links a dropped copy gave its target like all others; providers of
@@ -263,7 +287,28 @@ or a stale process's write-back, keeps its sample entry).
 `repoint_paper_ids` runs at each rename, in `read_session_file` and at
 the end of every merge, so old files' samples are repointed once a
 rename record names the id; renames before #319 left no record and
-stay "not found". **Stale copies of a renamed paper** (#327,
+stay "not found". **With decision identities** (#495 phase 2,
+`sec:renamed-pair`) a copy under a renamed-away id and the renamed
+decision are one decision, joined by `decision_id` in `pair_with_file`
+before any rule below runs, so the ordinary three-way rule settles the
+verdict (only one side changed → that side's; both → the saver's, with
+the both-decided warning naming both verdicts, sources and deciders)
+and nothing stays beside. The rest of this paragraph (#327, #428, #431,
+#442) describes the fallback for decisions without a matching identity
+(a kept baseline from before identities, a file an older version
+rewrote). Tests changed openly in `TestSessionRenames`:
+`test_a_stale_copy_decided_again_decides_the_renamed_one`,
+`test_a_stale_copy_of_a_paper_decided_since_goes`, the two two-way
+rename races (one decision at once), `test_a_target_renamed_again_still_leads_to_one`,
+`test_a_note_the_target_would_hide_is_listed_to_join` (the old id's
+note is a stranded note, joined by reconcile),
+`test_the_verdict_saved_last_under_the_old_id_follows_the_rename`,
+`test_a_change_to_a_copy_folded_here_is_named` (seed flipped) plus
+`test_a_change_to_the_copy_that_took_the_doi_is_merged`,
+`test_a_new_id_decided_since_meets_the_decider_s_verdict`,
+`test_a_verdict_of_ours_wins_and_names_the_decider_s`,
+`test_a_pending_copy_brought_back_resets_no_verdict` (now one decision,
+the human's verdict; the pending copy is absorbed). **Stale copies of a renamed paper** (#327,
 `sec:stale-renamed-copies`): `renamed_copy_pairs` pairs each decision
 under an id `renamed` leads to another held id (not a `folded` id)
 with that target (`current_paper_id` with the old id not counted as

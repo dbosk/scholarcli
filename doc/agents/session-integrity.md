@@ -48,8 +48,10 @@ context (#107). `review.save_session` now:
   `search-records.md`). Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
-  each paper's stored fields (`SessionBaseline.papers`: id →
-  `paper_state(paper)`, the `Paper.to_dict()` fields frozen into
+  each decision's stored paper fields (`SessionBaseline.papers`:
+  decision key → `paper_state(paper)`, per decision since #495 phase 2,
+  so a namesake under one id has its own state, #493; a kept baseline
+  from before keys them by paper id, read by `base_paper_state`; the `Paper.to_dict()` fields frozen into
   immutable copies, lists → tuples, dicts → sorted item tuples, so
   in-place changes are seen; `None` ≠ `()`). A field ours still has
   as in the baseline takes the file's value if that differs and is
@@ -75,14 +77,39 @@ context (#107). `review.save_session` now:
   Decision histories (`found_by`, `relabelled`, `resets`,
   `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380)
   are united from the file copy paired with a decision, whatever the
-  decision rules decide. The file copy under an id this process
-  renamed, changed or not, is paired with the renamed decision and
-  merged by these rules against the old id's baseline state (#428,
-  `pair_renamed_file_copies`; see "The file copy of a paper renamed
-  here" in `versions-copies-renames.md`). A file copy absorbed as
-  loaded and gone is not united: an unchanged one under a renamed id
-  whose new id is paired already, and any under an id this process
-  folded or removed (a changed one there with a warning).
+  decision rules decide. **Decision identities** (#495 phase 2,
+  review.nw `sec:decision-ids`, `sec:copies-in-the-merge`,
+  `sec:renamed-pair`): every decision has `decision_id`
+  (`"d:"` + 12 lowercase base32 letters of SHA-256 of
+  `S + "\x1f" + K + "#" + n`; S = `own_session_file_name`, K = the
+  stored `paper_id` for an old file, else the paper id at assignment,
+  n = smallest ordinal held by no decision and named by no retirement;
+  `assign_decision_ids` at load and at the start of every save, before
+  the lock), stored, never recomputed, kept by renames. The merge
+  (`pair_with_file`) first joins ours and the file's by `decision_id`,
+  whatever paper ids they hold now: a decision renamed on one side is
+  one decision (`paper_of_a_pair`: neither/both to one id → three-way;
+  ours → file fills gaps; theirs → three-way `one_work`; two different
+  ids → the `unite_renames` winner, DOI over hash, else ours). A
+  never-saved decision of ours under an identity the file holds for
+  another work (`plausibly_same_work` false: concurrent namesakes) or
+  retired is renumbered (next free ordinal; never the file's, never a
+  saved one). A saved one the file retired goes to the tombstones. A
+  file decision whose identity our baseline holds and we do not is
+  gone here (folded/dropped; a changed one with a warning). Only what
+  the join leaves goes to the old passes by paper id (state, then
+  place; by place two decisions with identities only if
+  `plausibly_same_work`); a decision paired there or by
+  `pair_renamed_file_copies` takes the file's identity. A file
+  decision new to us, under a paper id we renamed a decision to, that
+  gives no verdict (`gives_no_verdict`) is absorbed into ours
+  (`unite_dropped_copy`, retired into it). Both-changed warning:
+  "... was decided by another process meanwhile (S T) by <source>
+  [name] [at time]; keeping this process's decision (S T) by ..."
+  (`decider_words`, `renamed_paper_label`). The old passes (#228,
+  `pair_renamed_file_copies` for renamed copies, #428) remain for
+  decisions without a matching identity (a kept baseline from before,
+  a file rewritten by an older version).
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
@@ -234,7 +261,9 @@ context (#107). `review.save_session` now:
   without it vs 7.7-8.4 s with it (ours); 13.3/18.8 vs 8.5/12.6 s
   (reviewer's), 2.6 vs 1.7-2.1 s at 5,000. Tests keep the old pairing
   as `reference_pair_with_file` (test_review.py; do not change it) and
-  compare on the #228 scenarios and 400 seeded random cases.
+  compare on the #228 scenarios (run without identities:
+  `pairing_checked` replaces `assign_decision_ids` by a no-op) and 400
+  seeded random cases (built in memory, no identities).
 - **writes atomically**: `utils.atomic_write_text` (temp file in the
   same directory, fsync, `os.replace`), keeping the previous file as
   `<name>.json.bak` (one generation).
@@ -252,7 +281,9 @@ context (#107). `review.save_session` now:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
-  `"format": SESSION_FORMAT` (= 1, first key); no key = 1;
+  `"format": SESSION_FORMAT` (= 2 since #495 phase 2:
+  `decision_id` per decision, `retired_decisions`; 1 before; first
+  key); no key = 1;
   `file_format_of` rejects a non-int, `True`, < 1 (unreadable).
   `ReviewSession._file_format` (not persisted). Re-read format >
   `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a
@@ -291,7 +322,16 @@ context (#107). `review.save_session` now:
   `save_llm_decisions`: a refused first save → answers applied
   unchecked, its kept file removed, kept again with the answers. Pre-
   phase-1 versions do not check (they drop new keys on save): install
-  phase 1 everywhere before format 2. Notes and stores have no marker.
+  phase 1 everywhere before format 2. A format-1 file loads, its
+  decisions get identities derived from the stored `paper_id` (copies
+  of one id: n = 1, 2, ... in file order; `folded` entries become
+  `retired_decisions` derive(S, old, 1) → the decision holding the fold
+  target, else None, which only blocks the ordinal); the next save
+  writes format 2. A stored identity that is invalid or repeats an
+  earlier one is replaced, with a warning naming the file. A save of a
+  process that read format 2 over a file an older version rewrote
+  warns ("was saved by an older scholar since this process read it").
+  Notes and stores have no marker.
   Tests `TestSessionFormat`, `test_a_newer_session_stops_the_search_first`,
   `TestNewerSessionIsRefusedFirst`.
 - **saves to the file it loaded** (#181): `read_session_file` sets

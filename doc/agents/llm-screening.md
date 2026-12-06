@@ -638,21 +638,40 @@ judged by the session in memory.
   objects and still pending; nothing else (the regroup of round 2,
   `copies_now`, is gone: after a rename onto a hash id it gave the
   answer to a namesake). An answer with no such copy is appended to
-  `not_applied`. `leave` skips every copy.
+  `not_applied`. `leave` skips every copy. Since decision identities
+  (#495 phase 2) the catch-up save joins our shown decision with the
+  file's copy by `decision_id`, so a paper only RENAMED meanwhile is
+  still the shown object and gets its answer (before: the file's object
+  replaced it, the answer was not applied and paid for again); a copy
+  FOLDED meanwhile (retired into a survivor not shown) is dropped at
+  the save and its answer is not applied. The decided-meanwhile guard
+  still holds across a rename (`test_a_paper_renamed_and_classified_meanwhile`,
+  `test_a_paper_renamed_and_decided_meanwhile`). Six expectations
+  changed openly: `test_a_paper_renamed_meanwhile_is_given_it`,
+  `test_an_answer_goes_to_no_copy_that_was_not_shown`,
+  `test_a_namesake_outside_the_batch_stays_pending` (the 2024 work gets
+  its own answer, the namesake never does), `test_a_rename_past_a_reset_copy_is_followed`
+  (the reset copy is the renamed decision: one decision, hand verdict,
+  next run sends nothing), `test_a_fold_alone_leaves_nothing` (survivor
+  keyed by its united providers `openalex, s2`), and in cli.nw
+  `test_an_answer_for_a_renamed_paper_lands_on_it` plus
+  `test_an_answer_for_a_folded_paper_is_counted` (keeps the CLI line).
 - **Output**: under "Classified N papers" (N excludes them) a yellow
   "N paper(s) decided meanwhile by another process: left as it is/they
   are", and "N answer(s) not applied: the paper changed meanwhile
   (decided, folded or renamed); what is pending is shown again on the
-  next run", each only when N > 0.
+  next run", each only when N > 0 (the line's wording is unchanged; a
+  rename alone no longer causes it).
 - **Lock refused**: answers applied unchecked, kept file
   (`refused_save`). `recover_unsaved_session` takes the lock and calls
   `yield_to_hand_verdicts(session)` before `save_session`: a kept
   decision changed since its baseline to a machine verdict takes the
   file copy's verdict (`take_verdict_of`, also used by the merge) when
   that copy changed since the baseline to a `decided_by_hand` verdict;
-  one WARNING per paper. Not followed there: a paper renamed/folded
-  and decided by hand after the kept load (old id keeps the machine
-  verdict beside it).
+  one WARNING per paper. Since decision identities a paper renamed
+  and decided by hand after the kept load is followed (joined by
+  `decision_id`); not followed: a paper folded meanwhile (the kept copy
+  is retired; a changed one stays beside its survivor).
 - `--second-screen` keeps its plain save: it changes no decision and
   screenings are united, so a concurrent hand verdict and screening
   both survive (tested). `rq` is unchanged (plain apply + save).
@@ -660,6 +679,6 @@ judged by the session in memory.
 Tests: `TestAnswersAfterAHandVerdict`, `TestClassifyTakesCopiesTogether`
 (held back, by work) in llm_review.nw; `TestClassifyDecidedMeanwhile` in
 cli.nw; `TestYieldToHandVerdicts` and `TestRecoveryChecksUnderTheLock`
-in review.nw. Known, not fixed here: a stale save brings back a decided
-copy under a folded id (`apply_tombstones` drops a folded copy only
-when unscreened; predates #483).
+in review.nw. A stale save no longer brings back a decided copy under a
+folded id for decisions with identities (#494, removed by the retired
+rule of #495 phase 2, see `versions-copies-renames.md`).
