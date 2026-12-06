@@ -106,7 +106,12 @@ context (#107). `review.save_session` now:
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
   paper, `test_a_target_renamed_again_still_leads_to_one`), or
-  `plausibly_same_work`; one hash id is no agreement (namesakes; a
+  `plausibly_same_work` (gives up, #518 open: after an adoption from a
+  hash id to a preprint 2+ years apart, a concurrent save leaves two
+  decisions that reconcile does not fold, listed by `possible_copies`,
+  and may be screened again; theoretical gaps: rule 4 relies on one
+  identity implying one title-author key, rule 2 would accept a chain
+  from a DOI to a hash); one hash id is no agreement (namesakes; a
   format-1 rewrite derives ids by file order and can swap two
   namesakes', seeds 35/88). A refused pair is unpaired on both sides,
   goes to the paper-id passes with its baseline key (`refused` keeps

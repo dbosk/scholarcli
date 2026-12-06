@@ -348,7 +348,13 @@ the moved id: the join's check refuses a wrong move at every other
 holder, and no named case needs them. The join's agreement
 check (`identities_agree`, session-integrity.md) reads both sides'
 `renamed`: chains from a DOI, or two renames from one id where the
-years agree; survivor takes the target's paper;
+years agree. Regression, open (#518): an adoption from a hash id to a
+preprint 2+ years apart, then any concurrent save, leaves two
+decisions (hash copy and preprint) that `sessions reconcile` does not
+fold (`possible_copies` lists them); the duplicate may be screened
+again. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
+identity implying one title-author key; rule 2 would accept a chain
+from a DOI to a hash id; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
