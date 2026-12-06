@@ -76,7 +76,10 @@ Providers self-register via `register_provider()` at module load time.
 - A session (`review.nw`) holds one `SearchRecord` per provider search,
   identified by `(query, provider, filters key)`, and the decisions
   (`ReviewDecision`), each linked to the records that returned its
-  paper (`found_by`).
+  paper (`found_by`). Each decision has an identity of its own,
+  `decision_id` (`d:` + 12 letters; stored, never recomputed, kept by
+  renames, #495 phase 2), by which the save's merge pairs decisions;
+  the paper id stays the matching key (`session-integrity.md`).
 
 Everything else about them: `doc/agents/search-records.md`.
 

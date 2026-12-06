@@ -227,6 +227,35 @@ links, provider and `merge_version_of` metadata go to the target).
 Every other copy stays beside its target, never copying or dropping a
 decision, and is listed as foldable or conflicting for the next
 reconcile. Races tested with real subprocesses in both save orders.
+**Retired decisions** (#495 phase 2, review.nw
+`sec:retired-decisions`, rule after `sec:fold-then-rename`): every drop
+(`reconcile_copies`' fold, `apply_tombstones`' drop, the merge's absorb)
+records `retired_decisions[retired id] = survivor id`
+(`retire_decision`; saved only when non-empty, united on save, never
+reused by `free_decision_id`; a format-1 file's `folded` entries are
+converted at load, survivor None when the fold target is not held).
+A copy whose identity is retired is judged by its exact tombstone
+(`retired_target` follows the chain, cycle guard): dropped into the
+survivor when unpaired (not in the file), its `decision_state` equal to
+its baseline state (decided or not: the reconcile chose the surviving
+verdict; links/histories are united by `unite_dropped_copy`, so
+"unchanged" on the decision state alone loses nothing), no note lost,
+survivor held; else stays beside, listed (`same_id_pairs` when both
+decided and differ under one id; between a DOI-less and a DOI copy,
+`conflicting_copies` when the statuses differ and `alike_copies` when
+only the tags do: `test_copies_decided_alike_and_a_stale_process`, in
+both save orders, also pins that the relaxed rule is needed for two
+decided copies). `retire_decision` clears the survivor's own entry (a
+fold back). This removes #494 (a stale save after the
+reconcile wrote the decided copy back beside its tombstone). Tests
+`TestSessionCopies` (in-process, four expectations changed openly:
+`test_a_stale_decided_copy_stays_one_decision`,
+`test_a_copy_reset_by_the_stale_process_resets_the_survivor`,
+`test_a_renamed_target_gets_no_duplicate`,
+`test_a_stale_decision_on_the_taken_doi_copy_is_kept_apart`) and
+`TestDecisionIdentityRaces` (subprocesses: #489, #493, #494, one paper
+added twice, concurrent namesakes). The strict rule above stays for
+copies without identities.
 In the merge the tombstones run after the decision merge and before
 the record merge and `supersede_merged_records`, which repoints the
 links a dropped copy gave its target like all others; providers of
@@ -263,7 +292,28 @@ or a stale process's write-back, keeps its sample entry).
 `repoint_paper_ids` runs at each rename, in `read_session_file` and at
 the end of every merge, so old files' samples are repointed once a
 rename record names the id; renames before #319 left no record and
-stay "not found". **Stale copies of a renamed paper** (#327,
+stay "not found". **With decision identities** (#495 phase 2,
+`sec:renamed-pair`) a copy under a renamed-away id and the renamed
+decision are one decision, joined by `decision_id` in `pair_with_file`
+before any rule below runs, so the ordinary three-way rule settles the
+verdict (only one side changed → that side's; both → the saver's, with
+the both-decided warning naming both verdicts, sources and deciders)
+and nothing stays beside. The rest of this paragraph (#327, #428, #431,
+#442) describes the fallback for decisions without a matching identity
+(a kept baseline from before identities, a file an older version
+rewrote). Tests changed openly in `TestSessionRenames`:
+`test_a_stale_copy_decided_again_decides_the_renamed_one`,
+`test_a_stale_copy_of_a_paper_decided_since_goes`, the two two-way
+rename races (one decision at once), `test_a_target_renamed_again_still_leads_to_one`,
+`test_a_note_the_target_would_hide_is_listed_to_join` (the old id's
+note is a stranded note, joined by reconcile),
+`test_the_verdict_saved_last_under_the_old_id_follows_the_rename`,
+`test_a_change_to_a_copy_folded_here_is_named` (seed flipped) plus
+`test_a_change_to_the_copy_that_took_the_doi_is_merged`,
+`test_a_new_id_decided_since_meets_the_decider_s_verdict`,
+`test_a_verdict_of_ours_wins_and_names_the_decider_s`,
+`test_a_pending_copy_brought_back_resets_no_verdict` (now one decision,
+the human's verdict; the pending copy is absorbed). **Stale copies of a renamed paper** (#327,
 `sec:stale-renamed-copies`): `renamed_copy_pairs` pairs each decision
 under an id `renamed` leads to another held id (not a `folded` id)
 with that target (`current_paper_id` with the old id not counted as
@@ -277,9 +327,34 @@ unites links etc. as a fold drop plus `unite_screenings` and
 `later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
 (rename pairs that are not also DOI pairs), so `sessions show` lists
-them and `sessions reconcile` folds them (no `foldable_copy` guard:
-a year guard would split true adoption copies, as the adopted paper
-carries the preprint's year; survivor takes the target's paper;
+them and `sessions reconcile` folds them (no `foldable_copy` guard,
+but since the second review of #495 phase 2 `renamed_copy_pairs`
+requires `plausibly_same_work`: a 2008 namesake appended under the
+renamed-away hash id was folded into the 2021 work, a bug older than
+identities; cost: a copy whose year is >1 from the adopted preprint's
+stays a pending decision of its own; the append still does not route
+by `renamed`, design 4.4. The merge's twin (third review, s1/s3/s10):
+in `pair_with_file` a file copy accounts for a gone baseline entry only
+if `fits` (`plausibly_same_work` with the decision of ours that still
+answers for the entry), so a namesake under the old id is added, not
+given to the renamed decision and dropped; and `paper_filled_from`
+merges two copies of different ids with `merge_version_of`, never
+`merge_with`. In an ours-kept merge (format-1 file), a rename moves the
+identity (`sec:rename-moves-the-identity`): where the file's `renamed`
+(`renamed_in_file`) leads a decision of ours to a decision the merge
+adds from the file, the target takes our id and our stale copy a free
+ordinal (s9/s2/s12). No work check there and no keeper preference for
+the moved id: the join's check refuses a wrong move at every other
+holder, and no named case needs them. The join's agreement
+check (`identities_agree`, session-integrity.md) reads both sides'
+`renamed`: chains from a DOI, or two renames from one id where the
+years agree. Regression, open (#518): an adoption from a hash id to a
+preprint 2+ years apart, then any concurrent save, leaves two
+decisions (hash copy and preprint) that `sessions reconcile` does not
+fold (`possible_copies` lists them); the duplicate may be screened
+again. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
+identity implying one title-author key; rule 2 would accept a chain
+from a DOI to a hash id; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
 note; a sample naming the old id is repointed by that save).
 **A fold, then a rename** (#431, `sec:fold-then-rename`): O folded
@@ -303,10 +378,10 @@ Tests `TestFoldThenRename` (in-process loads). A paper a
 later search brings back under an adoption's old hash id (the append
 does not follow `renamed`; homonym ids cannot come back, numbers are
 stripped on input) is kept by the save, pending, and folded by
-reconcile too; known limit: a namesake of a distant year under that id,
-which `is_same_id_namesake` caught before the rename, is folded into
-the adopted decision (not fixed; test
-`test_a_paper_brought_back_is_kept_then_folded`). Why equal-or-unscreened
+reconcile too (test `test_a_paper_brought_back_is_kept_then_folded`);
+a namesake of a distant year under that id is no longer folded into
+the adopted decision (`plausibly_same_work` in `renamed_copy_pairs`,
+test `test_a_namesake_appended_under_a_renamed_id_stays`). Why equal-or-unscreened
 and not any untouched copy: when both processes decided the paper, the
 renaming process that saves last keeps its own verdict (with a
 warning, see the carry below), and a stale copy may then be the only
@@ -408,8 +483,12 @@ reload below). Places move, so each
 decision carries its key (`ReviewDecision.baseline_key`, not saved,
 `compare=False`, kept by `replace`), set by `assign_baseline_keys` at
 load, after a save and for a built baseline of a session that loaded
-nothing; `base_key_of(d, base)` = that key while `decision_ids[key]`
-is still d's paper id, else the paper id (decisions made since,
+nothing; `base_key_of(d, base)` = that key when it is a decision id
+the baseline holds (first: a merge without the join gives d the file's
+id, which can name another decision in our baseline; seed 89, third
+review, `test_s89_...`), else d's id when the baseline holds it, else
+that key while `decision_ids[key]` is still d's paper id, else the
+paper id (decisions made since,
 renamed ones, a fold's survivor, which so meets the DOI copy's
 baseline as before). The merge pairs via `pair_with_file` per paper
 id: first our keyed copies with a free file copy in their loaded state

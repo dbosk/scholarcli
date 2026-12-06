@@ -13,6 +13,18 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
   (DBLP proceedings) with `"; "` via `normalize_venue`, which also
   repairs sessions stored with a list on load. Consumers need no guard.
 
+**ReviewDecision identity** (#495 phase 2, review.nw
+`sec:decision-ids`): `decision_id` (`"d:"` + 12 lowercase base32
+letters), stored per decision in session files of format 2, never
+recomputed, unchanged by renames and folds of other decisions;
+`ReviewSession.retired_decisions` maps the identities of decisions
+folded or dropped into others to their survivors and keeps them from
+being given again. The paper id (`Paper.id`) remains the matching key
+(append routing, deduplication, copies, notes, `found_by` consumers);
+JSON outputs and CLI readers do not show identities yet (phase 3).
+Details: `session-integrity.md` (merge, format) and
+`versions-copies-renames.md` (retirements).
+
 **SearchResult** (`scholar.py:42-67`):
 - `query`, `provider`, `timestamp`, `papers`, `filters`, `limit`
 - `error` (`None` = provider answered; else the reason it failed) and
