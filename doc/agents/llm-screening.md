@@ -625,11 +625,14 @@ prints `print_text_unknown(..., left_as="not screened")` after the dry
 run and the run; remedy `text_search_remedy(..., statuses=("kept",
 "discarded"))` for a second screen. A text-unknown paper gets no
 screening and stays counted in `remaining`; a loop ends with
-NoPaperToSend. `--exclude-tag` does not reach a second screen
-(`second_screen_with_llm` takes no `excluded_tags`; ignored, not
-refused). Tests:
+NoPaperToSend. `--exclude-tag` reaches a second screen too
+(`second_screen_with_llm(..., excluded_tags=)`, review round of #549;
+before, it was ignored), so its prompt is the first run's. Tests:
 `TestClassifyWithGrep.test_a_second_screen_keeps_the_evidence`,
-`TestClassifyGrep.test_a_second_screen_of_listed_ids`.
+`TestExcludedTags.test_a_second_screen_leaves_them_out_too`,
+`TestClassifyGrep.test_a_second_screen_of_listed_ids` (dry run) and
+`test_a_real_second_screen_of_listed_ids` (run: screening with
+evidence, "not screened" count, `--exclude-tag`).
 **Passages** only through textsearch: `cached_full_text(paper,
 pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
@@ -671,11 +674,14 @@ whenever some paper has `GrepEvidence`), `- p.N (body):
 "..."`, "- none found", "- only where the text repeats the title or
 abstract", "- K more not shown"; unknown text (abstract
 mode): "Text search: not done, the full text is unknown (<message>);
-judge on the title and abstract." `GREP_GUIDELINE` (also: a
-"(references)" passage names a cited work, not something the study
-used; an "(appendix)" passage, #547, is the paper's own appendix or
-supplementary material) is appended to the instructions only when some paper has
-`GrepEvidence`.
+judge on the title and abstract." `GREP_GUIDELINE` (also, since
+the #547 review round: judge from the passage itself whether it reports
+the study's own work or cites another; a bibliography entry names a
+cited work; the place in parentheses is guessed from the layout and can
+be wrong, trust the passage. No sentence ties a cited work to a place
+label: `test_the_guideline_trusts_the_passage_over_its_place`) is
+appended to the instructions only when some paper has `GrepEvidence`.
+The labels stay in the prompt as hints and still order the passages.
 `shows_evidence` (readable = usable text, even with none found) and
 `quote_texts` (passages without `**`, for the quote check) replace the
 `if quotes` reads. **Unknown text**: `leave` walks the selection until
