@@ -222,6 +222,20 @@ wildcard at a term's end is left alone: [[gpt-4*]] and [["Opus 5*"]]
 ask for the endings they say, and [[privac* law]] has a wildcard on
 enough characters to be meant.
 
+A star after a character that normalises to a word and a symbol
+(\enquote{i} with the combining dot above it, U+0307, or the single
+U+0130 that case folding turns into the same two) cannot end a word:
+the tokens keep the mark apart, so no word ends at the star.  Such a
+query is refused with a message naming the cluster typed, since
+reading it some way the user did not mean is what the star rule
+forbids.  A character that normalises to several tokens ending in a
+word, such as the fraction U+00BD (\enquote{1}, U+2044,
+\enquote{2}), is read as the prefix of its last token, the one that
+further digits would continue.  The place is measured on the
+normalised text, never on the typed characters, which is why a
+combining mark cannot make [[star_token]] look for a letter that is
+not there.
+
 [[term_of]] reads one word or one phrase's content: it takes the
 escapes out, notes where each unescaped star stood, and normalises and
 tokenises what is left exactly as the texts will be
@@ -254,7 +268,9 @@ def term_of(written: str) -> "Term":
     for place in stars:
         index = star_token(written, source, normal, tokens, place)
         if index < len(tokens.texts) - 1:
-            refuse_a_short_inner_wildcard(written, source, place, tokens, index)
+            refuse_a_short_inner_wildcard(
+                written, source, place, tokens, index, normal
+            )
         prefixes.add(index)
     term_tokens = tuple(
         TermToken(tokens.texts[i], tokens.words[i], i in prefixes)
@@ -296,11 +312,13 @@ def term_characters(written: str) -> tuple[list[str], list[int]]:
     return literal, stars
 
 
-def refuse_a_short_inner_wildcard(written, source, place, tokens, index):
+def refuse_a_short_inner_wildcard(written, source, place, tokens, index, normal):
     """Refuse a wildcard on a short word that more of its term follows."""
     if len(tokens.texts[index]) >= SHORT_WILDCARD:
         return
-    word = re.search(r"[^\W_]+$", source[:place]).group()
+    start, end = normal.original_span(tokens.starts[index], tokens.ends[index])
+    run = re.search(r"[^\W_]+$", source[:place])
+    word = run.group() if run else source[start:end]
     raise GrepQueryError(
         f"{written!r}: {word}* inside a phrase is a wildcard on fewer than "
         f"{SHORT_WILDCARD} characters, which nothing written with a star "
@@ -316,10 +334,20 @@ def star_token(written, source, normal, tokens, place) -> int:
             f"{written!r}: a * inside a word is not read by sessions grep; "
             "it may only end a word (or write \\* for the star itself)"
         )
+    ending = []
     for index in range(len(tokens.texts)):
-        end = normal.original_span(tokens.starts[index], tokens.ends[index])
-        if end[1] == place and tokens.words[index]:
-            return index
+        span = normal.original_span(tokens.starts[index], tokens.ends[index])
+        if span[1] == place:
+            ending.append((index, span[0]))
+    if ending and any(tokens.words[i] for i, _ in ending):
+        if not tokens.words[ending[-1][0]]:
+            cluster = source[min(start for _, start in ending) : place]
+            raise GrepQueryError(
+                f"{written!r}: {cluster!r} before the * reads as a word "
+                "followed by a symbol once normalised, so the * cannot end "
+                f"it as a word; write {cluster}\\* for the star itself"
+            )
+        return ending[-1][0]
     raise GrepQueryError(
         f"{written!r}: a * must follow a letter or digit to end a word "
         "(write \\* for the star itself)"
@@ -577,6 +605,53 @@ def test_a_short_wildcard_inside_a_phrase_is_refused(self):
   assert found('"privac* law"', "privacy law") == ["privacy law"]
   assert found("gpt-4*", "GPT-4o") == ["GPT-4o"]
 
+@pytest.mark.parametrize("text, cluster", [
+  ("i\u0307*", "i\u0307"),
+  ("i\u0307* x", "i\u0307"),
+  ("\u0130*", "\u0130"),
+  ("\u0130* x", "\u0130"),
+  ("x\u0301*", "x\u0301"),
+])
+def test_a_star_after_a_word_and_symbol_cluster_is_refused(
+    self, text, cluster):
+  # i + U+0307 and U+0130 (and, with no precomposed form, x + U+0301)
+  # normalise to a word and a combining mark, which the tokens
+  # keep apart.  Before the fix the first and the last raised
+  # AttributeError (no word before the star) and the other two said
+  # "inside a phrase" of a lone word.
+  with pytest.raises(GrepQueryError) as refused:
+    grep_query(text)
+  message = str(refused.value)
+  assert "reads as a word followed by a symbol" in message
+  assert "phrase" not in message
+  assert f"write {cluster}\\* for the star itself" in message
+
+def test_a_star_after_a_fraction_is_a_prefix_of_its_last_part(self):
+  # U+00BD normalises to 1, U+2044, 2: the star ends the 2
+  [term] = grep_query("\u00bd*").groups[0].terms
+  assert term.tokens[-1].prefix and term.tokens[-1].text == "2"
+  assert found("\u00bd*", "a 1\u20442 and 1\u204425") == [
+    "1\u20442", "1\u204425"]
+  with pytest.raises(GrepQueryError, match=re.escape("write \u00bd\\* for")):
+    grep_query('"\u00bd* x"')
+
+def test_no_short_query_ending_in_a_star_escapes_as_a_crash(self):
+  # every string over a pool of the characters that split or join
+  # under NFKC and case folding (combining marks, a ligature, U+0130,
+  # a fraction, a superscript, a CJK character, a hyphen) is either
+  # read or refused with GrepQueryError; term_of is called as the
+  # parser reaches it, grep_query as the CLI does
+  pool = ["a", "i", "\u0307", "\u0301", "\ufb01", "\u0130", "\u00bd",
+          "\u00b2", "\u5b66", "-", " ", "1"]
+  for size in (1, 2, 3):
+    for chars in itertools.product(pool, repeat=size):
+      text = "".join(chars) + "*"
+      for written in (text, text + " x", f'"{text} x"'):
+        try:
+          grep_query(written)
+        except GrepQueryError:
+          pass
+
 @pytest.mark.parametrize("text, words", [
   ("privacy NOT phishing", "NOT"),
   ("TI=(privacy)", "field code"),
@@ -593,9 +668,11 @@ def test_refusals(self, text, words):
     grep_query(text)
 @
 
-The test file needs [[re]] for that last test.
+The test file needs [[re]] for that last test, and [[itertools]] for
+the generated one.
 
 <<test functions>>=
+import itertools
 import re
 @
 
