@@ -324,7 +324,10 @@ loaded or saved by this process; an append's built decisions and file
 additions are not) and unscreened OR `decision_state` equal to the
 target's (a rename moves the decision, so equal loses nothing). It
 unites links etc. as a fold drop plus `unite_screenings` and
-`later_abstract_lookup`. Kept (decided otherwise, or noted) → listed:
+`later_abstract_lookup`. Every dropped kind (fold, chained, rename,
+retired), `unite_dropped_copy` and `reconcile_copies`' fold also keep
+the later `llm_refusal` by `at` (#512, review.nw
+`sec:refusal-at-a-fold`). Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
 (rename pairs that are not also DOI pairs), so `sessions show` lists
 them and `sessions reconcile` folds them (no `foldable_copy` guard,
@@ -415,7 +418,7 @@ is dropped there (#327 behaviour), its histories not united. Both renames to the
 `decision_state` equals the gone key's loaded state, the changed O copy
 takes its place in `paired` (moved key = O's key, so the usual three-way
 rule runs against the decider's verdict) after `unite_dropped_copy`
-gives it the file N's links/metadata/screenings/lookup; the file N is
+gives it the file N's links/metadata/screenings/lookup/refusal; the file N is
 not added. NOT the naive "merge our N with the file N using O's base":
 a pending N a search brought back would reset our verdict
 (`test_a_pending_copy_brought_back_resets_no_verdict`). File N decided

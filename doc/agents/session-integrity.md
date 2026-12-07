@@ -166,7 +166,8 @@ context (#107). `review.save_session` now:
   the file's verdict as "added here" nor folds away. A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
-  (`unite_dropped_copy`, retired into it). Both-changed warning:
+  (`unite_dropped_copy`, retired into it; its `llm_refusal` comes
+  along, the later by `at`, #512). Both-changed warning:
   "... was decided by another process meanwhile (S T) by <source>
   [name] [at time]; keeping this process's decision (S T) by ..."
   (`decider_words`, `renamed_paper_label`). The old passes (#228,

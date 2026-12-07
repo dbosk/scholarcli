@@ -118,8 +118,17 @@ decided meanwhile; not returned as updated). Deliberately NOT in
 `LLM_AUDIT_FIELDS` (verdict tuple, MACHINE_AUDIT_FIELDS clearing, CSV
 columns, trace): kept like `abstract_lookup` (saved only when set,
 loaded when a dict, copied on append, not in `decision_state`, merge
-keeps the later by `at` via `later_abstract_lookup`; never cleared; a
-fold keeps only the survivor's). `refused_by_classifier(d)`: record set
+keeps the later by `at` via `later_abstract_lookup`; never cleared).
+Wherever two copies become one, the one that stays takes the later
+record by `at`, also when only the copy that goes away has one (#512,
+review.nw `sec:refusal-at-a-fold`): `reconcile_copies`' fold (unlike
+the abstract lookup, which there is the DOI copy's), `apply_tombstones`
+for every kind of stale copy (fold, chained, rename, retired: a refusal
+does not make a copy screened) and `unite_dropped_copy` (the save's
+absorbed copies, the other rename's copy). A survivor with a verdict
+takes it too; `refused_by_classifier` reads the survivor (a model's
+verdict there counts as judged, a person's or an agent's does not).
+`refused_by_classifier(d)`: record set
 and no model verdict since: not `llm_decided_at >= at`, not a decided
 decision whose source is `llm`/`llm_reviewed` (a relayed `sessions
 decide --source llm` without reason leaves `llm_decided_at` None; the
