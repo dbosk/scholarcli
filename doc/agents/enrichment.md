@@ -508,7 +508,9 @@ switch them off with `scholar.enrich.abstract_source` → None
 - **Shared search** (#526): `_search(doi, renew=None)` makes the one
   search for both lookups and caches `{"abstract", "pmcid", "asked"}`
   under `("search", normalized_pdf_doi(doi))` (declined `"`, failure not
-  cached). `fetch_abstract` reads an older `("abstract", doi)` entry
+  cached). The query and the answer's DOI comparison use `searched_doi`
+  (prefix and end punctuation stripped, case kept), so `https://doi.org/X`
+  or `X.` neither misses nor poisons the clean entry (tested). `fetch_abstract` reads an older `("abstract", doi)` entry
   first (pre-#526 caches), never renews. `open_access_pmcid` renews a
   None PMCID older than `EUROPEPMC_RECHECK_SECONDS` (30 days: PMC
   deposit delays, embargoes); a PMCID found is kept.
