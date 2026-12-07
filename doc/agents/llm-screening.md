@@ -623,7 +623,7 @@ long middle is cut by `passage_cut`, not only near windows; passed to
 `record_passages` positionally, as `TestSessionsGrep` wraps it with
 `*args`). `select_grep_passages(passages, groups, per_group, max_chars,
 repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
-passages holding it, ordered body before references, then more groups
+passages holding it, ordered body/appendix before references, then more groups
 held first (the method sentence: names + generat* + code*), then text
 order (review round 2026-12-07: text order gave p.1 title passages and
 related-work mentions first); a passage whose every match lies in the
@@ -653,7 +653,8 @@ abstract", "- K more not shown"; unknown text (abstract
 mode): "Text search: not done, the full text is unknown (<message>);
 judge on the title and abstract." `GREP_GUIDELINE` (also: a
 "(references)" passage names a cited work, not something the study
-used) is appended to the instructions only when some paper has
+used; an "(appendix)" passage, #547, is the paper's own appendix or
+supplementary material) is appended to the instructions only when some paper has
 `GrepEvidence`.
 `shows_evidence` (readable = usable text, even with none found) and
 `quote_texts` (passages without `**`, for the quote check) replace the

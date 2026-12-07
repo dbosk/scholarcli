@@ -226,7 +226,20 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   command passes it for -l, -L, --unknown and -c (`with_passages`),
   verdicts/counts/notes unchanged (tested). Place: title, abstract,
   body, references (last heading line "References"/"Bibliography"/...,
-  up to an appendix heading; none → body). Page = form feeds before + 1.
+  up to an appendix heading; none → body), appendix (from that heading
+  on, #547). Appendix headings (`appendix_start`): keyword lines
+  (`APPENDIX_HEADING`: Appendix/Appendices/Supplementary|Supplemental
+  Material(s)|Information), or a lettered heading (`LETTERED_HEADING`:
+  capital letter, optional `.N` parts, then a short title with no
+  `.,:;`; "A. Smith" never matches) confirmed by
+  `lettered_appendix_start`: letter A only, a later lettered heading of
+  another label (A.1, B, ...) and no `REFERENCE_ENTRY` line ([n], doi,
+  arXiv preprint, In Proceedings, comma + "2023.") between them.
+  Limits: a lone "A Title" appendix stays references; a wrapped title
+  "A ..." then a punctuation-free "B ..." line with no entry between
+  ends the list early (tested as the known limit); a passage is placed
+  by its first match, so one running from the last entry into the
+  appendix is references. Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]... [--near N] [--selectivity]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
