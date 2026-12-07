@@ -3,7 +3,9 @@
 `textsearch.nw` (`scholar.textsearch`, no network) is the engine;
 cli.nw `sec:sessions-grep` the command. Read-only: no request, the
 session file is byte-identical afterwards (tested). Only `--extract`
-writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`.
+writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
+the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
+`write_jats_text` (#526).
 Part B (recording the run in the session, a `sessions decide`
 exclusion label such as `names-absent-fulltext`, tagging) is not built;
 `--json` carries what it needs.
@@ -102,7 +104,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Usable full text** (`cached_full_text` → `judge_full_text` →
   `FullText`): PDF by `cached_pdf_for(doi, pdf_url)` (DOI import,
   cached Unpaywall link, pdf_url; NOT PDFs found via S2 or a landing
-  page: those are cached under an unrecorded URL → "no cached PDF").
+  page: those are cached under an unrecorded URL → `no-pdf`).
   Text must be current (`text_is_current`), else `not-extracted` /
   `stale-text` unless `--extract`. Then: not empty (`empty`); ≥
   `MIN_CHARACTERS_PER_PAGE` = 500 non-space characters per page on
@@ -126,6 +128,23 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   and rejected: an invented related paper passed. The first author's
   surname was rejected for short titles: a related paper by the same
   author has it too. Reasons and messages: `UNKNOWN_REASONS`.
+  **Europe PMC's XML text** (#526): only when `cached_pdf_for` finds no
+  PDF (PDF first; verdicts of records with a PDF unchanged),
+  `cached_full_text_xml(doi)` (`<doikey>.europepmc.xml`); both go
+  through `judged_cached_text(source, write, write_error, title,
+  extract, paged, pdf=|xml=)`: `text_is_current` against the XML,
+  `--extract` rewrites from the XML (`write_jats_text`, no request).
+  `judge_full_text(text, title, paged=False)`: `pages` None, no
+  per-page and no two-page check; still `empty`, `short-document`
+  (`N characters, no pages`, < 3,000) and the title checks (the whole
+  text is "the first pages", cut at its first reference heading).
+  `FullText.xml` = `xml_description` (source `europepmc-xml`, path,
+  pmcid, sha256 when `pdf_sha256`); `pdf` is None then. `--json`
+  `fulltext` gained `xml` (null for PDF texts) and `pages` may be null.
+  Reason `no-pdf` when neither exists; its message is now "no cached
+  PDF or XML full text", and `not-extracted`/`stale-text` say "PDF or
+  XML" (names unchanged for --json readers; `llm classify`'s
+  `CLASSIFY_UNKNOWN_REASONS` likewise).
 - **Verdict** (`grep_record` → `GrepRecord`): a group's expression is
   evaluated over the known fields TOGETHER (`group_holds_in`; a term is
   found if it is in any of them), since the review found the false
@@ -257,7 +276,13 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   wrapped title whose rest has no entry mark, ends the list early
   (appendix, not references: leans to inclusion); a passage is placed
   by its first match, so one running from the last entry into the
-  appendix is references. Page = form feeds before + 1.
+  appendix is references. Page = form feeds before + 1;
+  None for an unpaged text (`FieldText(..., paged=)` from
+  `full_text.pages is not None`, `locator(name, original, paged)`; the
+  CLI and llm_review already skip a None page). The XML text (#526)
+  puts its references after the rest under a line `References`, then
+  its appendices under a line `Appendix` (a keyword heading), so their
+  matches are placed `appendix` (tested).
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]... [--near N] [--selectivity]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
@@ -294,7 +319,8 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   passages (field, place, page, text, groups), `near` (windows, only
   with --near),
   passages_total, fulltext (usable, reason, message, sha256,
-  characters, pages, pdf: {source doi-import (an import record
+  characters, pages (null without pages), xml ({source europepmc-xml,
+  path, pmcid, sha256} or null, #526), pdf: {source doi-import (an import record
   marks it, DOI key) | url-import (an import record, a link's key) |
   unpaywall-link | doi-download (+ via: the candidate that delivered) |
   doi-key (a file at the DOI key that nothing records) | pdf-url, path, sha256} or null without a PDF; `pdf_description`
