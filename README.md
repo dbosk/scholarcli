@@ -141,7 +141,10 @@ to choose from with what it means, and asks the verdict, category,
 tags and reason; each answer is saved as `sessions decide --source
 human` would save it. An agent's earlier verdict is shown only after
 yours (`--show-machine` shows it first). `sessions labels` lists the
-labels in use with their meanings and edits the session's glossary.
+labels in use with their meanings and edits the session's glossary;
+with shell completion installed, Tab after `--tag` offers the session's
+labels (in zsh and fish with their meanings), only those that fit when
+`--keep` or `--discard` is already on the line.
 
 ## Screening in tiers
 

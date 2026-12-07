@@ -515,6 +515,26 @@ tab or line break (a verdicts file could not name it); a meaning is one
 non-empty line. JSON: `{"session", "labels": {kind: [{label, uses,
 meaning, meaning_from, builtin, fits}]}, "undefined": [...]}`.
 
+**Label completion** (cli.nw `sec:label-completion`): Tab completes
+labels from the session on the line, value plus meaning as help (zsh,
+fish, PowerShell show it; bash values only), cut to 60 characters
+(`COMPLETION_HELP_WIDTH`; Typer wraps help at 80 columns and fish would
+take the tail as a choice), "(built-in)" marked. Options: `sessions
+decide --tag` and `sessions screen --tag` (only labels fitting
+`--keep`/`--discard` when on the line: `STATUS_CATEGORIES`, themes for
+keep, motivations and criteria for discard; glossary-only labels in
+either), `--untag` and `llm classify --tag` (all), `llm classify
+--exclude-tag` (no categories), `llm synthesize --themes` (themes),
+`sessions labels S define|undefine` (undefine: own meanings only).
+Read-only and offline: `read_label_vocabulary(path)` (review.nw) reads
+statuses, tags and glossary from the JSON without building the session
+(0.06 s vs 0.28 s on 5,000 decisions; a Tab press 0.5 s, 0.27 s of it
+program start; `doc/eval/label-completion/`); any error gives no
+choices. Click's resilient parse loses every parameter when the line
+ends in an option awaiting its value, so `completion_params` re-reads
+the shell's words via Typer's registered completion class and re-parses
+the command without the open option.
+
 **`sessions decide -i`** (cli.nw `sec:decide-interactive`,
 `DecisionDialogue`): one path. Every answer is recorded by calling the
 command's own function `sessions_decide(..., source="human",
