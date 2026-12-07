@@ -55,9 +55,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   keep the piece-by-piece reader as the definition (`_piece_by_piece`).
   **Candidates** (#521): `term_token_spans` tries a term only at
   `term_candidates` (from `Tokens.places()`, token text -> indices,
-  built once per text): the first token's text, its proper beginnings
-  (a BREAK-spelled piece), for a prefix every token text starting with
-  it; same greedy skip. Tested equal to trying every index on the
+  built once per text): the first token's text, for a prefix every
+  token text starting with it, and its proper beginnings only where a
+  word follows across a BREAK (`co` of `co-\ndex` for `codex`; the one
+  case `spelled_until` goes on from a shorter piece, so a common word
+  such as `code` is not tried); same greedy skip. Tested equal to trying every index on the
   recorded texts and a text of hard cases. Boundaries: each end is a whole token, as
   `rg -w` (o1 not in co1d or o10), and nothing more: GPT-4 IS found in
   gpt-4o and gpt-4-0613, Opus 5 in Opus 5.5, Llama 2 in Llama-2-7b-chat.
@@ -168,7 +170,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   marks it, DOI key) | url-import (an import record, a link's key) |
   unpaywall-link | doi-download (+ via: the candidate that delivered) |
   doi-key (a file at the DOI key that nothing records) | pdf-url, path, sha256} or null without a PDF; `pdf_description`
-  labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
+  hashes the PDF only when asked (`cached_full_text(pdf_sha256=...)`,
+  set for --json alone; other views' descriptions have no `sha256`, #521)
+  and labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
   `--with-title`/`-0` without a listing or with -c/--json.
@@ -203,16 +207,27 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   19 s for a common word; 300 records with 10-page texts: 3.4 s and
   12 s.
 - **Speed over thousands of texts** (#521, textsearch.nw "Speed over
-  thousands of texts"; scripts in `doc/eval/textsearch-speed/`):
-  synthetic session, 3,000 records, 1,454 with a 12-page PDF
-  and a 9-16-page text (50-95 KB); laptop (i7-8565U) under load; base
-  e24988c vs #521, output byte-identical: name group -L 35.3 -> 25.7 s,
-  --unknown 37.5 -> 26.5, --json 37.5 -> 27.3, default 37.6 -> 27.5;
-  `model OR students` -c 214 -> 46.5 s (-L 201 -> 42, runs apart); two
-  groups -l 225 -> 48. Fixed: passages only where shown, sentence
+  thousands of texts"; scripts in `doc/eval/textsearch-speed/`, each
+  refuses to run without SCHOLAR_CACHE_DIR and SCHOLAR_DATA_DIR):
+  synthetic session (`make_session.py 3000 0.5 12`), 1,454 records with
+  a 12-page PDF and a 9-16-page text (50-95 KB); laptop (i7-8565U, load
+  about 1), base e24988c vs #521 (both commits), output, stderr and exit
+  status identical (`compare.sh`): name group -L 33.8 -> 24.9 s,
+  --unknown 37.2 -> 25.8, --json 35.9 -> 25.7, default 36.2 -> 26.5;
+  `model OR students` -c 170 -> 41.2, -L 170 -> 42.2; two groups -l
+  181 -> 41.8. **Gain by query**: about 1.4x for a selective name group,
+  4-5x for common words. Fixed: passages only where shown, sentence
   starts once per field, term tried only at `term_candidates`, one-pass
   tokens, `NON_ASCII_RUN`, lazy `offsets`, PDF hashed once
-  (`remembered_sha256`). Left, per text: tokens ~8 ms (when a term
-  passes the prefilter), `judge_full_text` ~5.5 ms, squash ~2.7 ms,
-  normalise ~3.3 ms; PDFium opens 0.37 s and text reads 0.13 s in all
-  (profiled). Not done: parallel workers, a cache of judged texts.
+  (`remembered_sha256`) and only for --json (an import is still hashed
+  by `import_record_of`). Hashing: ~2.2 ms/MB (`bench_pdfs.py`; 3 MB
+  padded PDFs via `make_session.py 1000 0.5 12 3`: 2.3-3.1 s of
+  11.5-18.3 s saved per query without --json). Left, per text
+  (`bench_text.py`, median of 30): tokens 6.4 ms (only when a term
+  passes the prefilter), `judge_full_text` 5.3, normalise 3.1, squash
+  2.7. **Not reproduced**: the issue's ~170 ms per text (14+ min for
+  ~5,000 texts); synthetic now 17-29 ms (base 23-117 ms). Suspects not
+  covered: MB-sized PDFs with real structure for PDFium to open, a cold
+  disk, a concurrent `pdf fetch`. The real run is to be timed after a
+  release (PR says "Part of #521"); never read the user's session or
+  cache for it. Not done: parallel workers, a cache of judged texts.

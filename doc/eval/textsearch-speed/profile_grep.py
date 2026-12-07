@@ -5,9 +5,16 @@ Prints wall time and call counts of the expensive functions to stderr.
 Run with SCHOLAR_CACHE_DIR and SCHOLAR_DATA_DIR set as for
 make_session.py, and PYTHONPATH naming the version of scholar to profile.
 """
+import os
+import sys
+
+if not (os.environ.get("SCHOLAR_CACHE_DIR") and os.environ.get("SCHOLAR_DATA_DIR")):
+    sys.exit("Set SCHOLAR_CACHE_DIR and SCHOLAR_DATA_DIR to scratch "
+             "directories first: this script must not touch the real "
+             "cache and sessions.")
+
 import cProfile
 import pstats
-import sys
 import time
 
 from scholar.cli import app
@@ -33,7 +40,7 @@ names = ("pdf_file_problem", "file_sha256", "remembered_sha256",
          "load_session", "open_session_argument", "spans", "squashed",
          "may_contain", "tokens", "title_in_text", "content_characters",
          "record_passages", "grep_record", "cached_full_text", "read_bytes",
-         "openssl_sha256", "file_digest")
+         "openssl_sha256", "file_digest", "term_ends_at", "term_candidates")
 counts = {}
 for (file, line, func), (cc, nc, tt, ct, callers) in stats.stats.items():
     if func in names:

@@ -125,7 +125,8 @@ account of it.
   (`orphaned_doi_records`, `info["orphaned_doi_records"]`);
   `import_record_of` hashes a file once (`remembered_sha256`), and so
   does `pdf_description`'s `sha256` (#521: it read and hashed the PDF
-  again on every lookup, imports twice). Tested by fetch-then-grep over
+  again on every lookup, imports twice; it is computed only when asked,
+  for `sessions grep --json`). Tested by fetch-then-grep over
   four kinds of record.
   **S2 in batches** (#500, pdf.nw
   `sec:s2-pdf-batch`/`sec:pdf-fetch-batch`): the command runs

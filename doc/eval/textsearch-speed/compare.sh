@@ -1,11 +1,12 @@
 #!/bin/bash
 # Time `scholar sessions grep` with two versions of scholar, one after the
-# other, on the synthetic session of make_session.py, and compare outputs
-# (issue #521).
+# other, on the synthetic session of make_session.py, and compare their
+# standard output, standard error and exit status (issue #521).
 #
 # Usage: compare.sh WORK BASE_SRC BRANCH_SRC [PYTHON]
 #   WORK        scratch directory holding cache/ and data/ (as made by
 #               make_session.py) and receiving cmp/base and cmp/branch
+#               (NAME.txt, NAME.err, NAME.status; the timing in NAME.time)
 #   BASE_SRC    a directory with the base version's `scholar` package
 #   BRANCH_SRC  the same for the version to compare (e.g. CHECKOUT/src)
 #   PYTHON      the interpreter with scholar's dependencies (default python3)
@@ -20,13 +21,19 @@ mkdir -p "$WORK/cmp/base" "$WORK/cmp/branch"
 t() { name=$1; shift
   for side in base branch; do
     if [ $side = base ]; then path=$BASE; else path=$BRANCH; fi
-    PYTHONPATH=$path /usr/bin/time -f "$name $side: %e s" \
-      "$P" -m scholar sessions grep synth "$@" > "$WORK/cmp/$side/$name.txt" \
-      2> "$WORK/cmp/$side/$name.err"
-    tail -1 "$WORK/cmp/$side/$name.err"
+    out=$WORK/cmp/$side/$name
+    PYTHONPATH=$path /usr/bin/time -o "$out.time" -f "%e %x" \
+      "$P" -m scholar sessions grep synth "$@" > "$out.txt" 2> "$out.err"
+    read -r seconds status < <(tail -1 "$out.time")
+    echo "$name $side: $seconds s, exit $status"
+    echo "$status" > "$out.status"
   done
-  cmp -s "$WORK/cmp/base/$name.txt" "$WORK/cmp/branch/$name.txt" \
-    && echo "$name: same output" || echo "$name: OUTPUT DIFFERS"
+  same=yes
+  for part in txt err status; do
+    cmp -s "$WORK/cmp/base/$name.$part" "$WORK/cmp/branch/$name.$part" \
+      || { same=no; echo "$name: $part DIFFERS"; }
+  done
+  [ $same = yes ] && echo "$name: same output, errors and exit status"
 }
 t L "$Q" --status pending -L
 t unknown "$Q" --unknown
