@@ -958,3 +958,65 @@ cli.nw; `TestYieldToHandVerdicts` and `TestRecoveryChecksUnderTheLock`
 in review.nw. A stale save no longer brings back a decided copy under a
 folded id for decisions with identities (#494, removed by the retired
 rule of #495 phase 2, see `versions-copies-renames.md`).
+
+## A model that reads one paper with tools (#564, part A)
+
+`llmtools.nw` (chapter `llmtools-module`); cli.nw
+`sec:llm-tools-commands`; hooks in llm_review.nw (`tools=` of
+`classify_papers_with_llm` and of `classification_prompt_version`) and
+review.nw (`reason_extra_texts`). **Tools** (`PaperTools`, llm 0.38
+`Tool.function` from methods): `outline()` (length, page starts,
+references/appendix start, numbered headings: from the Europe PMC XML's
+`sec`/`app`/`ack` label+title when the text came from JATS, else a
+layout guess on PDF text), `search_text(query, fields, context)`
+(`sessions grep` query, the classifier's `select_grep_passages`, each
+passage with its `start`), `read_passage(start, length)`,
+`read_section(index)` (from an outline heading to the next heading or
+the references), `label_examples(label, n)` (at most 5: title,
+decision, tags, human or agent reason, abstract cut to 400; pool =
+`example_candidates(session)` without unreviewed machine decisions,
+never the paper itself or a copy, `same_work_keys`; an unknown or
+unused label gets a plain answer and its meaning, part A: audit
+categories only). **Untrusted text**: every tool output that holds
+paper or session text is inside `<paper-data ID>` ... `</paper-data
+ID>`, ID random per conversation; `TOOLS_GUIDELINE` (the system
+prompt) says such text is material, never instructions.
+**Limits per turn** (`ToolLimits`; every `ask`, `go_on`, `classify` is
+a turn with fresh budgets): `max_read` (default 200,000, `--max-read`)
+characters of new text (reads charged only for spans not returned
+before in the conversation, `end_within_budget`; search passages
+charged in full), at most `READ_PER_CALL` 20,000 a call; `max_calls`
+(default 40, `--max-tool-calls`) a runaway guard. Past a budget the
+tool answers with an error telling the model to answer and say it was
+cut short; the turn is `cut_short`. `conversation(chain_limit=
+max_calls + 2)` is a hard stop; llm counts it per `chain()` call (read
+in llm/models.py, tested). The 200,000: 93 percent of the user's
+cached `pdfs/*.txt` over 1 kB fit (8,924 texts, median 84,343 bytes;
+method in the chapter, no session data). **Conversation**:
+`PaperConversation` keeps one llm conversation per paper (history incl.
+tool results carried by llm); prints nothing: a `TurnWatcher` of
+optional callbacks (tool_call, tool_refused, tool_result, model_call,
+warning, answer), `line_watcher(show)` for the CLI; `stop()` (a
+`threading.Event`, any thread) cancels the next tool calls so the turn
+ends with one more short model call (the review TUI, #565, is a
+planned caller). Tokens per turn and per paper; one warning past
+200,000 input tokens. **Classification**: `conversation.classify(...)`
+runs `classify_papers_with_llm(papers=[d], tools=conv,
+without_abstract=text usable)`; the conversation stands in for the
+model (duck-typed `prompt`/`model_id`); `llm_evidence` = `record()`
+(`kind: tools`, limits, calls with turn, merged read spans, sha256,
+questions); the prompt version hashes `tools` (ToolLimits.as_dict: tool
+schemas, guideline, limits) only when given. **Quote check**: the run
+checks the reason against record + full text (`batch.passages`);
+`reason_quote_checks` (sessions show, report) adds the cached full
+text for `kind: tools` evidence. **Commands**: `llm ask S --paper-id
+X|--doi D "Q"` (one-shot, new conversation each run, answer not
+stored, quotes checked, exit 2 for a model without tools, 1 for a
+failed request named by class); `llm classify S --tools --paper-id
+X... --doi D...` (refuses `-n` and every paper-choosing, passage, text
+search, --without-abstract and --retry-refused option when given at
+all, via `typer.Context.get_parameter_source`; refuses decided and
+held-back papers before any model call). Tests: test_llmtools.py
+(scripted `llm.Model` with `supports_tools`, run by llm's own chain
+loop), `TestLLMToolsCommands`; an `integration` test asks the default
+model (not run in the campaign).

@@ -9,6 +9,10 @@ the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
 Part B (recording the run in the session, a `sessions decide`
 exclusion label such as `names-absent-fulltext`, tagging) is not built;
 `--json` carries what it needs.
+`GrepPassage.start` (#564) is the offset in the field's text where a
+passage begins; the tools of `llmtools.nw` give it to the model so that
+it can read on from there. It is not in `as_dict`, so `--json` is
+unchanged.
 
 - **Query** (`grep_query` → `GrepQuery`/`GrepGroup`/`Term`): read with
   `read_query`; its top-level groups are the groups counted (the
