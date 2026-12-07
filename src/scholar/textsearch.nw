@@ -47,6 +47,9 @@ The chapter goes from the query to the verdict.
   record's own work.
 \item[The verdict] (\cref{sec:textsearch-verdict}) combines groups and
   fields into the three verdicts.
+\item[Groups near each other] (\cref{sec:textsearch-near}) is the one
+  further condition a query may set: that the groups' matches stand
+  within some number of words of each other in one field.
 \item[Passages] (\cref{sec:textsearch-passages}) give every match a
   sentence of context on each side, its place (title, abstract, body or
   references) and its page, so that an agent can decide from them.
@@ -76,6 +79,7 @@ context around the matches. Makes no request and changes no session.
 <<textsearch full text>>
 <<textsearch passages>>
 <<textsearch verdict>>
+<<textsearch near>>
 @
 
 The tests read the module whole.
@@ -134,8 +138,13 @@ guess at them:
 \item[Field codes] such as [[TI=]] or [[title:]], and Scopus's
   comparisons: the fields searched are chosen with [[--in]], for the
   whole query.  A colon meant literally is written [[\:]].
-\item[Proximity operators] ([[NEAR/5]], [[W/3]]): nothing here counts
-  the words between two terms.
+\item[Proximity operators] ([[NEAR/5]], [[W/3]]) between the terms of
+  a query.  The providers that have them name them differently ([[NEAR]]
+  and [[SAME]], [[ONEAR]], [[W/n]] and [[PRE/n]] in the syntax tables
+  of the query module), and a query read here as it is sent there
+  should not mean another thing.
+  Proximity between the groups is asked for apart, with the command's
+  [[--near N]] (\cref{sec:textsearch-near}), and the refusal says so.
 \item[A question mark] not escaped: OpenAlex reads [[?]] as a wildcard
   for one character, others as punctuation, so it is refused with the
   hint to write [[\?]] for the character itself.
@@ -157,7 +166,8 @@ def refuse_query_token(token) -> None:
         )
     if token.kind == "proximity":
         raise GrepQueryError(
-            f"the proximity operator {written} is not read by sessions grep"
+            f"the proximity operator {written} is not read by sessions grep; "
+            "--near N asks for the groups within N words of each other"
         )
     if token.kind == "operator" and token.value in ("NOT", "ANDNOT"):
         raise GrepQueryError(
@@ -891,6 +901,7 @@ class Tokens:
     ends: list[int] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     _places: dict | None = field(default=None, repr=False, compare=False)
+    _word_numbers: list | None = field(default=None, repr=False, compare=False)
 
     <<[[Tokens]] methods>>
 
@@ -1237,6 +1248,7 @@ class FieldText:
         self.normal = normalise(original)
         self.squashed = NOT_A_WORD_CHARACTER.sub("", self.normal.text)
         self._tokens = None
+        self._normal_spans = {}
         self._spans = {}
 
     @property
@@ -1251,22 +1263,32 @@ class FieldText:
             s in self.normal.text for s in term.symbols
         )
 
+    def normal_spans(self, term: Term) -> list[tuple[int, int]]:
+        """The spans of the normalised text where `term` stands."""
+        if term not in self._normal_spans:
+            if isinstance(term, GrepPattern):
+                found = pattern_normal_spans(term, self.normal.text)
+            elif self.may_contain(term):
+                tokens = self.tokens
+                found = [
+                    (tokens.starts[first], tokens.ends[after - 1])
+                    for first, after in term_token_spans(term, tokens)
+                ]
+            else:
+                found = []
+            self._normal_spans[term] = found
+        return self._normal_spans[term]
+
     def spans(self, term: Term) -> list[tuple[int, int]]:
         """The spans of the original text where `term` stands."""
-        if term not in self._spans and isinstance(term, GrepPattern):
-            self._spans[term] = pattern_spans(term, self.normal)
         if term not in self._spans:
-            found = []
-            if self.may_contain(term):
-                tokens = self.tokens
-                for first, after in term_token_spans(term, tokens):
-                    found.append(
-                        self.normal.original_span(
-                            tokens.starts[first], tokens.ends[after - 1]
-                        )
-                    )
-            self._spans[term] = found
+            self._spans[term] = [
+                self.normal.original_span(start, end)
+                for start, end in self.normal_spans(term)
+            ]
         return self._spans[term]
+
+    <<[[FieldText]] word places>>
 <<textsearch matching>>=
 NOT_A_WORD_CHARACTER = re.compile(r"[\W_]+")
 @
@@ -1520,12 +1542,20 @@ def pattern_term(written: str) -> GrepPattern:
     return GrepPattern(written, regex)
 
 
+def pattern_normal_spans(pattern: GrepPattern, text: str) -> list:
+    """The spans of the normalised `text` where `pattern` matches."""
+    return [
+        match.span()
+        for match in pattern.regex.finditer(text)
+        if match.end() > match.start()
+    ]
+
+
 def pattern_spans(pattern: GrepPattern, normal: NormalText) -> list:
     """The spans of the original text where `pattern` matches."""
     return [
-        normal.original_span(match.start(), match.end())
-        for match in pattern.regex.finditer(normal.text)
-        if match.end() > match.start()
+        normal.original_span(start, end)
+        for start, end in pattern_normal_spans(pattern, normal.text)
     ]
 @
 
@@ -2216,7 +2246,9 @@ stored abstract can still be absent if its full text is usable.  Without
 the full text, a missing abstract leaves the record unknown.
 
 The record's verdict is the AND of its groups in three values: absent
-if a group is absent, matched if all are matched, unknown otherwise.  A
+if a group is absent, matched if all are matched, unknown otherwise
+(with [[near]], a matched record must also have its groups near each
+other, \cref{sec:textsearch-near}).  A
 group's count is the number of places its terms stand in the known
 fields, when it holds, so that a name given once in passing is told apart
 from one used throughout.  A place is counted once, however many of the
@@ -2248,6 +2280,7 @@ class GrepRecord:
     passages: list["GrepPassage"]
     notes: list[dict]
     full_text: FullText | None = None
+    near: list["NearWindow"] | None = None
 
 
 def grep_record(
@@ -2258,14 +2291,18 @@ def grep_record(
     fields=FIELDS,
     context: int = 1,
     passages: bool = True,
+    near: int | None = None,
 ) -> GrepRecord:
     """Match `query` against a record's texts and give the verdict.
 
     `full_text` is required when `fields` holds "fulltext". Without
     `passages`, the record's passages are not built (an empty list).
+    With `near`, the groups must stand within `near` words of each
+    other in one field.
     """
     <<the record's fields, known or unknown>>
     <<each group's outcome in the record>>
+    <<the groups near each other>>
     <<the record's verdict>>
 @
 
@@ -2298,7 +2335,7 @@ complete = "fulltext" in texts or not unknown
 @
 
 <<each group's outcome in the record>>=
-outcomes, true_in = [], {}
+outcomes, true_in, alone = [], {}, {}
 for group in query.groups:
     holds = group_holds_in(group, texts.values())
     per_field, count = {}, 0
@@ -2316,6 +2353,7 @@ for group in query.groups:
         ]
         if group_holds_in(group, [field_text]):
             per_field[name] = "matched"
+            alone.setdefault(name, []).append(group)
         elif holds and places:
             per_field[name] = "partial"
         else:
@@ -2383,8 +2421,8 @@ elif all(value == "matched" for value in values):
     verdict = "matched"
 else:
     verdict = "unknown"
-shown = record_passages(texts, true_in, full_text, context) if passages else []
-return GrepRecord(verdict, outcomes, unknown, shown, notes, full_text)
+<<the verdict and the passages with [[near]]>>
+return GrepRecord(verdict, outcomes, unknown, shown, notes, full_text, windows)
 @
 
 Let's check the verdicts on invented records: matched only in the body,
@@ -2490,6 +2528,737 @@ def test_without_passages_the_rest_is_the_same(self, monkeypatch):
 @
 
 
+\section{Groups near each other}
+\label{sec:textsearch-near}
+
+The groups of a query are AND-ed over a whole record, and a full text
+is long.  In the case of issue~\#520 the question was whether recent
+language models write insecure code, and of 5,180 arXiv texts 5,056
+named a model of the list; 84 of them held a specific security term
+within about 400 characters of a name, 851 more held one only elsewhere
+in the text (\url{https://github.com/dbosk/scholarcli/issues/520}).  A
+security word somewhere in twenty pages is weak evidence that a paper
+is about the security of those models' code; one beside a model's name
+is strong.  The 84 took a hand-written script.  The [[near]] argument
+of [[grep_record]] (the command's [[--near N]],
+\url{https://github.com/dbosk/scholarcli/issues/522}) asks for it
+instead: a record is matched only where the matches of its groups stand
+near each other.
+
+\paragraph{One place where every group stands.}  With [[near]] set
+to~$N$, a field has the groups near each other when it has one match of
+each group such that no two of the matches are more than $N$ words
+apart.  Two matches are as far apart as the words from the end of the
+one to the start of the other: the next word is 1 apart, a match of
+the same words 0.  For two groups that is the only reading.  For three
+or more there was a weaker one, each pair of groups near somewhere,
+which three different places of a text could satisfy.  It was rejected
+because it is not what \enquote{near each other} asks: a model's name
+beside a security word on page~2 and beside \enquote{code} on page~9
+make no passage about the security of code.  With the stronger reading
+every near place is one stretch of text that holds every group, and the
+passage that shows it shows them all.
+
+\paragraph{Words, not sentences.}  The issue left the unit open, words
+or sentences.  Words it is.  The tokens give them
+(\cref{sec:textsearch-tokens}), and a word is a word in every text.
+Sentences in PDF text are rough, as the passages
+(\cref{sec:textsearch-passages}) have to allow for: \enquote{e.g.}\
+ends one, and a table or a reference list has none, so that one
+\enquote{sentence} may be three words and the next a page.  \enquote{In
+the same sentence} would then mean anything from adjacent to a page
+apart, while a distance in words means the same in every text.
+
+\paragraph{What a word is.}  A word is what the matching separates:
+letters and digits between two gaps.  A hyphen, a full stop and a space
+are the same gap to the matching, so they are here too: \enquote{Opus
+4.8} and \enquote{opus-4-8} are three words each, and a name's spelling
+does not change a distance.  Letters and digits glued together
+([[gpt4o]]) are one word, though they are three tokens; a symbol (a
+comma, a bracket, the pluses of [[C++]]) is no word, so that
+punctuation does not stretch a distance.  A word hyphenated at a line
+end counts as two, since the hyphen is also read as a gap
+(\cref{sec:textsearch-tokens}); a distance across a line end may thus
+be one word longer than on the page.  [[word_numbers]] numbers each
+token by the word it is part of, once per text, and only for a field
+where every group holds, the one place where it is needed.  It reads
+the tokens the matching made, so a field is still tokenised once at
+most; only a field whose groups are all regular expressions, which the
+matching runs on the characters, is tokenised for it.
+
+<<[[Tokens]] methods>>=
+def word_numbers(self) -> list[int]:
+    """The number of the word each token is part of, built once.
+
+    A word token starts a word unless it is glued to a word token before
+    it; a symbol has the number of the word before it.
+    """
+    if self._word_numbers is None:
+        begins = itertools.accumulate(
+            word and (gap != GLUE or not before)
+            for word, gap, before in zip(
+                self.words, self.gaps, [False] + self.words[:-1]
+            )
+        )
+        self._word_numbers = [max(count - 1, 0) for count in begins]
+    return self._word_numbers
+<<textsearch imports>>=
+import itertools
+@
+
+\paragraph{The place of a match.}  A match is placed by the numbers of
+its first and last words, so that a phrase is measured from its ends:
+\enquote{Claude Opus 4.8} two words before \enquote{insecure} is as near
+as \enquote{Opus} two words before it, and a long name is not farther
+from everything than a short one.  A prefix takes in the rest of its
+glued word (\cref{sec:textsearch-match}), which is still one word.  A
+regular expression ([[-E]]) matches characters, not tokens; its match
+is placed by the tokens its span in the normalised text touches, found
+by bisection in the tokens of that same text.  A match that touches no
+token, only a gap, takes the place of the token after it.
+
+[[FieldText]] therefore keeps each term's spans in the normalised text
+([[normal_spans]]), from which both the spans of the original text, as
+before, and the word places ([[word_spans]]) are found, in the same
+order.
+
+<<[[FieldText]] word places>>=
+def word_spans(self, term: Term) -> list[tuple[int, int]]:
+    """The first and last word numbers of each match of `term`, in the
+    order of `spans`."""
+    tokens = self.tokens
+    numbers = tokens.word_numbers()
+    if not numbers:
+        return [(0, 0)] * len(self.normal_spans(term))
+    places = []
+    for start, end in self.normal_spans(term):
+        first = min(bisect.bisect_right(tokens.ends, start), len(numbers) - 1)
+        last = max(bisect.bisect_left(tokens.starts, end) - 1, first)
+        places.append((numbers[first], numbers[last]))
+    return places
+@
+
+\paragraph{In one field.}  Words are counted within one field.  A title
+and an abstract are two texts with no words between them, and counting
+on from the end of the one into the other would put the abstract's
+first words next to the title's last, which a reader does not see.  So
+with [[near]] a group must hold in the field itself, and the near place
+lies in that field.  A full text has the work's title and abstract
+printed in it, so there the near places of the whole work are found.
+
+Inside a group nothing changes.  Words side by side in a group (an AND)
+need only be in the field, as without [[near]], and the group's matches
+are those of all its terms; one of them must be near the other groups.
+The proximity is between groups, as the issue's title says.  To have
+two words near each other and near the rest, give them as two groups
+([[-e]]), or as a phrase.
+
+\paragraph{Finding the near places.}  Trying every combination of one
+match per group costs the product of the groups' matches, which is in
+the millions for a name used on every page and a common word.  The
+condition can be turned round instead.  Write a match~$x$ as the word
+numbers $f_x \le l_x$ of its first and last words.  A set of matches,
+one per group, is near when $\max_x f_x - \min_x l_x \le N$: the
+largest distance between two of them is from the one that ends first
+to the one that starts last.  Let $L = \min_x l_x$; then every match of
+the set has $f_x - N \le L \le l_x$.  Conversely, if some number $L$
+has a match~$x$ in every group with $f_x - N \le L \le l_x$, those
+matches start at most at $L + N$ and end at least at $L$, so they are
+near.  So each match is a range of numbers $[f_x - N, l_x]$, each group
+the union of its matches' ranges, and the field has a near place
+exactly where the unions of all the groups meet ([[near_intervals]]).
+A match is near, part of some near place, when its own range meets that
+common part.  Sorting and merging the ranges costs $m \log m$ for $m$
+matches; a test below compares the result with trying every
+combination.
+
+<<textsearch near>>=
+def near_intervals(places, near: int) -> list[tuple[int, int]]:
+    """The numbers L at which every group has a match x with
+    `first(x) - near <= L <= last(x)`, as merged intervals.
+
+    `places` holds, per group, the `(first, last)` word numbers of its
+    matches.
+    """
+    common = None
+    for group_places in places:
+        union = merged_marks((f - near, last) for f, last in group_places)
+        common = union if common is None else intersected(common, union)
+        if not common:
+            return []
+    return common or []
+
+
+def intersected(first, second) -> list[tuple[int, int]]:
+    """The intersection of two sorted lists of disjoint closed intervals."""
+    common, i, j = [], 0, 0
+    while i < len(first) and j < len(second):
+        start = max(first[i][0], second[j][0])
+        end = min(first[i][1], second[j][1])
+        if start <= end:
+            common.append((start, end))
+        if first[i][1] < second[j][1]:
+            i += 1
+        else:
+            j += 1
+    return common
+@
+
+\paragraph{The verdict.}  With [[near]], a record is matched when a
+field has a near place.  A record whose groups all hold but never near
+each other is absent when its coverage is complete (a usable full text,
+or every field searched known, \cref{sec:textsearch-verdict}), as a
+record that lacks a group is: a text that can be trusted to have the
+words if the work had them can be trusted as well to have them near
+each other if the work had them so.  Otherwise it is unknown: the
+missing full text might have the near place.  A group's outcome still
+says whether the group holds, and its count is the number of its near
+places, so that [[-c]] tells how often the groups meet.
+
+A record without a near place must show why, or a reader cannot tell
+\enquote{never near} from \enquote{missing}.  So for each field where
+every group holds but never near, the record gets a note of kind
+[[not-near]] with the fewest words the groups come within there
+([[nearest_words]]), which also says how large an $N$ would match it.
+It is found by halving the range of distances, since a field near
+within $N$ words is near within $N+1$.  Such a record's passages are
+those of all its groups' matches, as without [[near]], so the reader
+sees how far apart they stand.
+
+\paragraph{The windows.}  Each part of the common range is one near
+place, a window: the stretch of the field's original text from the
+first to the last of the matches whose ranges meet that part.
+Overlapping windows are one.  The passages of a matched record are built
+around its near matches alone, and passages that meet one window are
+joined, so that a window is shown whole even when its matches are more
+sentences apart than the context (\cref{sec:textsearch-passages}); a
+large $N$ therefore makes long passages.  [[--json]] gives the windows
+([[NearWindow]]): the field, place and page, where the window starts
+and ends in the field's original text (indices of characters), and the
+groups.  They are built with the passages, for the views that print
+them.
+
+<<textsearch near>>=
+@dataclass
+class NearField:
+    """Where a query's groups come near each other in one field.
+
+    `marks` are the near matches, `(start, end, group number)` spans of
+    the original text; `windows` the near places, `(start, end, groups)`.
+    Without a window, `nearest` is the fewest words the groups come
+    within.
+    """
+
+    field: str
+    marks: list[tuple[int, int, int]]
+    windows: list[tuple[int, int, list[int]]]
+    nearest: int | None = None
+
+
+@dataclass
+class NearWindow:
+    """One near place of a record, for `--json`."""
+
+    field: str
+    place: str
+    page: int | None
+    start: int
+    end: int
+    groups: list[int]
+
+    def as_dict(self) -> dict:
+        return {
+            "field": self.field,
+            "place": self.place,
+            "page": self.page,
+            "start": self.start,
+            "end": self.end,
+            "groups": self.groups,
+        }
+
+
+def field_near(field_text: "FieldText", groups, near: int) -> NearField:
+    """The near places of `groups` in a field where every group holds."""
+    places = [
+        [
+            (first, last, start, end)
+            for term in group.terms
+            for (first, last), (start, end) in zip(
+                field_text.word_spans(term), field_text.spans(term)
+            )
+        ]
+        for group in groups
+    ]
+    words = [[(first, last) for first, last, _, _ in p] for p in places]
+    common = near_intervals(words, near)
+    if not common:
+        return NearField(field_text.name, [], [], nearest_words(words))
+    <<the near matches and their windows>>
+    return NearField(field_text.name, marks, windows)
+@
+
+In [[grep_record]], the near places are looked for in each field where
+every group holds alone, and the counts become the near places.
+
+<<the groups near each other>>=
+near_fields = {}
+if near is not None:
+    for name, field_text in texts.items():
+        if len(alone.get(name, ())) == len(query.groups):
+            near_fields[name] = field_near(field_text, query.groups, near)
+    for outcome in outcomes:
+        outcome.count = sum(
+            len(merged_marks(m for m in found.marks if m[2] == outcome.number))
+            for found in near_fields.values()
+        )
+@
+
+A record whose groups all hold is matched only if a field has a window;
+the passages of a matched record are its windows', the others' are
+those of all their groups' matches.  The windows are placed and paged
+as the passages are, and only when the passages are built.
+
+<<the verdict and the passages with [[near]]>>=
+windows, marks, joins = None, None, {}
+if near is not None:
+    windows = []
+    near_places = {n: f for n, f in near_fields.items() if f.windows}
+    if verdict == "matched" and not near_places:
+        verdict = "absent" if complete else "unknown"
+    notes += [
+        {"kind": "not-near", "field": name, "words": found.nearest}
+        for name, found in near_fields.items()
+        if not found.windows
+    ]
+    if verdict == "matched":
+        marks = {name: found.marks for name, found in near_places.items()}
+        joins = {
+            name: [(start, end) for start, end, _ in found.windows]
+            for name, found in near_places.items()
+        }
+shown = []
+if passages:
+    if marks is None:
+        marks = group_marks(texts, true_in)
+    shown = record_passages(texts, marks, full_text, context, joins)
+    if windows is not None:
+        windows = record_windows(texts, near_fields)
+@
+
+A match may meet several parts of the common range, and it belongs to
+the window of each: the window of a part needs a match of every group
+that meets it, and that match may be the one shared with the part
+before.
+
+<<the near matches and their windows>>=
+part_ends = [end for _, end in common]
+marks, members = [], {}
+for group, group_places in zip(groups, places):
+    for first, last, start, end in group_places:
+        part = bisect.bisect_left(part_ends, first - near)
+        meets = False
+        while part < len(common) and common[part][0] <= last:
+            members.setdefault(part, []).append((start, end, group.number))
+            meets = True
+            part += 1
+        if meets:
+            marks.append((start, end, group.number))
+windows = []
+for part in sorted(members):
+    inside = members[part]
+    window = (
+        min(start for start, _, _ in inside),
+        max(end for _, end, _ in inside),
+        {number for _, _, number in inside},
+    )
+    if windows and window[0] < windows[-1][1]:
+        start, end, numbers = windows[-1]
+        window = (start, max(end, window[1]), numbers | window[2])
+        windows[-1] = window
+    else:
+        windows.append(window)
+windows = [(start, end, sorted(numbers)) for start, end, numbers in windows]
+@
+
+The fewest words is the least $N$ at which [[near_intervals]] finds a
+common part.  The distance from the earliest first word to the latest
+last word is always enough, so it bounds the search.
+
+<<textsearch near>>=
+def nearest_words(places) -> int:
+    """The fewest words within which the groups' matches all come."""
+    low = 0
+    high = max(
+        max(last for p in places for _, last in p)
+        - min(first for p in places for first, _ in p),
+        0,
+    )
+    while low < high:
+        middle = (low + high) // 2
+        if near_intervals(places, middle):
+            high = middle
+        else:
+            low = middle + 1
+    return low
+@
+
+The windows are placed and paged by the [[locator]] of the passages
+(\cref{sec:textsearch-passages}).
+
+<<textsearch near>>=
+def record_windows(texts, near_fields) -> list[NearWindow]:
+    """The near places of a record, field by field in the order of `FIELDS`."""
+    windows = []
+    for name in FIELDS:
+        if name not in near_fields or not near_fields[name].windows:
+            continue
+        locate = locator(name, texts[name].original)
+        for start, end, groups in near_fields[name].windows:
+            place, page = locate(start)
+            windows.append(NearWindow(name, place, page, start, end, groups))
+    return windows
+@
+
+\paragraph{Two columns and characters.}  Words are counted in the text
+as extracted, and a page of two columns comes out with the lines of the
+two run together.  In the recorded excerpt of 2608.20963
+(\cref{sec:textsearch-recorded}), \enquote{Claude Code, an agentic} is
+followed by seven words of the other column before
+\enquote{command-line coding assistant, running the model}, then six
+more before \enquote{Claude Opus 4.8}: the name stands 24 words after
+\enquote{Code}, though the two are two lines apart in their column.  A
+distance in a paper of two columns is therefore longer than it looks,
+and a small $N$ misses such places.
+
+Issue~\#520 counted about 400 characters, not words.  The six recorded
+excerpts hold 3,168 characters with their white space collapsed to
+single spaces, and 551 words as counted here: 5.75 characters a word
+(from 4.76 in 2610.04639, a list of model names and a table, to 6.51),
+so that 400 characters are some 70 words there; a test below counts
+them.  That gives the size of the quantity for choosing $N$, not a
+rule.
+
+Let's check the numbering of words on a text with each kind of gap and
+glue.
+
+<<test functions>>=
+class TestNear:
+  """--near: one place where every group stands, within N words."""
+
+  <<near test methods>>
+<<near test methods>>=
+def test_words_are_numbered_as_the_matching_separates_them(self):
+  normal = normalise("GPT4o, C++11 and (Opus-4.8) re-\nleased.").text
+  tokens = text_tokens(normal)
+  assert list(zip(tokens.texts, tokens.word_numbers())) == [
+    ("gpt", 0), ("4", 0), ("o", 0), (",", 0), ("c", 1), ("+", 1),
+    ("+", 1), ("11", 2), ("and", 3), ("(", 3), ("opus", 4), ("4", 5),
+    ("8", 6), (")", 6), ("re", 7), ("leased", 8)]
+  assert tokens.word_numbers() is tokens.word_numbers()
+@
+
+Then the reading on invented records.  Two groups near within the
+distance and not one word less; the not-near note with the fewest
+words; three groups that meet pairwise in three places but never all
+in one, which is absent; a phrase measured from its ends; a regular
+expression placed by its tokens; two fields that do not count across;
+an AND inside a group, of which one word is near enough; and the
+verdicts on a usable and a missing full text.
+
+<<near test methods>>=
+def _record(self, query, body, near, patterns=(), **fields):
+  text = paper_text(body=body * 40)
+  return grep_record(grep_query(query, patterns), TITLE,
+                     fields.get("abstract", ""),
+                     fields.get("full_text", judge_full_text(text, TITLE)),
+                     near=near)
+
+def test_within_n_words_and_not_one_less(self):
+  body = ("Opus 4.8 wrote code with one insecure flag and then many "
+          "more words of filler text here. ")
+  # from 8 to insecure 5 words on; from insecure to the next Opus, 11
+  query = '"Opus 4.8" AND (insecure OR vulnerab*)'
+  near = self._record(query, body, 5)
+  far = self._record(query, body, 4)
+  assert (near.verdict, far.verdict) == ("matched", "absent")
+  assert [g.outcome for g in far.groups] == ["matched", "matched"]
+  assert far.notes == [{"kind": "not-near", "field": "fulltext",
+                        "words": 5}]
+  assert [g.count for g in near.groups] == [200, 200]
+  assert [g.count for g in far.groups] == [0, 0]
+
+def test_one_place_for_all_groups(self):
+  body = ("Opus 4.8 is insecure. " + "Filler words stand here. " * 4
+          + "Opus 4.8 writes code. " + "Filler words stand here. " * 4
+          + "Insecure code. " + "Filler words stand here. " * 4)
+  query = '"Opus 4.8" AND insecure AND code'
+  assert self._record(query, body, 3).verdict == "absent"
+  together = body + "Opus 4.8 made insecure code. "
+  assert self._record(query, together, 3).verdict == "matched"
+
+def test_a_phrase_is_measured_from_its_ends(self):
+  query = '"Claude Opus 4.8" AND insecure'
+  body = "Claude Opus 4.8 x insecure. Pad pad pad pad pad. "
+  near, far = self._record(query, body, 2), self._record(query, body, 1)
+  assert (near.verdict, far.verdict) == ("matched", "absent")
+  assert far.notes[0]["words"] == 2
+
+def test_a_regex_is_placed_by_the_tokens_it_touches(self):
+  body = ("We ran opus-5 then two insecure. And then many more words of "
+          "filler stand here. ")
+  # the match covers opus and 5: from 5 to insecure, 3 words on
+  pattern = [r"opus[ _.-]?5(?![._-]?\d)"]
+  assert self._record("insecure", body, 3, pattern).verdict == "matched"
+  assert self._record("insecure", body, 2, pattern).verdict == "absent"
+
+def test_fields_are_not_counted_across(self):
+  record = grep_record(grep_query("opus AND insecure"), "Opus at work",
+                       "Insecure code.", fields=("title", "abstract"),
+                       near=100)
+  assert record.verdict == "absent"
+  assert [g.outcome for g in record.groups] == ["matched", "matched"]
+  assert record.notes == []
+
+def test_and_inside_a_group_needs_one_word_near(self):
+  body = ("Opus 4.8 is insecure. " + "Filler words stand here. " * 10
+          + "Code. " + "Filler words stand here. " * 10)
+  query = '"Opus 4.8" AND (insecure code)'
+  assert len(grep_query(query).groups) == 2
+  assert self._record(query, body, 2).verdict == "matched"
+
+def test_unknown_without_the_full_text(self):
+  record = self._record("opus AND insecure", "Nothing. ", 2,
+                        abstract="Opus is named. Pad pad pad. Insecure.",
+                        full_text=FullText.unknown("no-pdf"))
+  assert record.verdict == "unknown"
+  assert record.notes == [{"kind": "not-near", "field": "abstract",
+                           "words": 6}]
+@
+
+The passages of a matched record show its windows: the near matches
+alone are marked, and a window whose matches are farther apart than a
+sentence of context is one passage.  A record that is absent for want
+of a near place keeps the passages of all its matches.  [[--json]]'s
+windows lead back to the text.
+
+<<near test methods>>=
+def test_a_window_is_one_passage(self):
+  body = ("Opus 4.8 ran. One. Two. Three. It was insecure. "
+          + "Filler words stand here. " * 60 + "Opus 4.8 alone. ")
+  text = paper_text(body=body, pages=3)
+  record = grep_record(grep_query("opus-4-8 AND insecure"), TITLE, "",
+                       judge_full_text(text, TITLE), context=0, near=8)
+  assert record.verdict == "matched"
+  assert record.passages[1].text == (
+    "**Opus 4.8** ran. One. Two. Three. It was **insecure**.")
+  assert len(record.passages) == 3
+  assert not any("alone" in p.text for p in record.passages)
+  window = record.near[1]
+  assert (window.field, window.place, window.page, window.groups) == (
+    "fulltext", "body", 2, [1, 2])
+  assert text[window.start:window.end] == (
+    "Opus 4.8 ran. One. Two. Three. It was insecure")
+
+def test_a_match_shared_by_two_places_joins_their_windows(self):
+  # opus is 6 words from each insecure: two near places that share it
+  text = "insecure a b c d e opus f g h i j insecure"
+  query = grep_query("opus AND insecure")
+  found = field_near(FieldText("abstract", text), query.groups, 6)
+  assert found.windows == [(0, len(text), [1, 2])]
+  assert len(found.marks) == 3
+
+def test_a_record_never_near_shows_all_its_matches(self):
+  far = self._record("opus-4-8 AND insecure",
+                     "Opus 4.8 ran. Pad pad pad pad. Insecure. Pad pad pad "
+                     "pad. ", 2)
+  assert far.verdict == "absent"
+  assert any("**Opus 4.8**" in p.text for p in far.passages)
+  assert any("**Insecure**" in p.text for p in far.passages)
+  assert far.near == []
+@
+
+A near check reads the tokens of the matching and tokenises nothing
+again: one text read once is tokenised once, whether [[near]] is given
+or not.  And the words are numbered only in a field where every group
+holds: not in a text where one group is missing.
+
+<<near test methods>>=
+def test_tokens_once_and_words_only_where_all_groups_hold(
+    self, monkeypatch):
+  import scholar.textsearch as textsearch
+  made = []
+  real = textsearch.text_tokens
+  monkeypatch.setattr(textsearch, "text_tokens",
+                      lambda text: made.append(real(text)) or made[-1])
+  both = paper_text(body="Opus 4.8 is insecure. " * 40)
+  one = paper_text(body="Opus 4.8 is fine. " * 60)
+  query = grep_query("opus-4-8 AND insecure")
+  for text, verdict in ((both, "matched"), (one, "absent")):
+    judged = judge_full_text(text, TITLE)
+    made.clear()
+    record = grep_record(query, TITLE, "", judged, near=3)
+    assert record.verdict == verdict
+    assert len(made) == 1
+    assert (made[0]._word_numbers is not None) == (verdict == "matched")
+
+def test_without_near_words_are_never_numbered(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  monkeypatch.setattr(textsearch.Tokens, "word_numbers",
+                      lambda self: pytest.fail("words numbered"))
+  record = grep_record(grep_query("opus-4-8 AND insecure"), TITLE, "",
+                       judge_full_text(paper_text(
+                         body="Opus 4.8 is insecure. " * 40), TITLE))
+  assert record.verdict == "matched" and record.near is None
+@
+
+\paragraph{Against trying every combination.}  The reference below is
+the definition itself, written as plainly as it can be: every
+combination of one match per group, near when
+$\max f - \min l \le N$; a match is near when it is in a near
+combination, and the fewest words is the least $\max(0, \max f - \min
+l)$ over all combinations.  It knows nothing of tokens: the generated
+texts are words from a small list joined by single separators (a space,
+a hyphen, a full stop, a comma, brackets), so each word's number is its
+place in the list, and a glued word ([[gpt4o]], [[a1]]) is one word.  A
+phrase of two words matches where the separator between them is a gap,
+not a symbol.  On 300 texts with up to three groups, the near matches of
+each group and the fewest words must be the reference's.
+
+<<near test methods>>=
+WORDS = ["gpt4o", "opus", "secure", "code", "the", "of", "a1", "x"]
+GAPS = [" ", " ", " ", "-", ". ", ", ", " (", ") "]
+QUERIES = [["gpt4o OR opus", "secure"], ["opus", "secure", '"the code"'],
+           ["code", "secure OR a1", "gpt4o"], ["secure", '"the code"']]
+
+def _generated(self, rng):
+  words = [rng.choice(self.WORDS) for _ in range(rng.randrange(2, 50))]
+  gaps = [rng.choice(self.GAPS) for _ in words[1:]]
+  text, starts = words[0], [0]
+  for gap, word in zip(gaps, words[1:]):
+    text += gap
+    starts.append(len(text))
+    text += word
+  return words, gaps, text, starts
+
+def _reference_places(self, group, words, gaps):
+  """`(first, last)` word places of a group's matches, by the list."""
+  places = []
+  for term in group.split(" OR "):
+    if term.startswith('"'):
+      first, second = term.strip('"').split()
+      index = 0
+      while index < len(words) - 1:
+        if (words[index], words[index + 1]) == (first, second) and (
+            gaps[index] in (" ", "-", ". ")):
+          places.append((index, index + 1))
+          index += 2
+        else:
+          index += 1
+    else:
+      places += [(i, i) for i, word in enumerate(words) if word == term]
+  return places
+
+def _reference(self, places, near):
+  near_ones = [set() for _ in places]
+  nearest = None
+  for chosen in itertools.product(*places):
+    spread = max(0, max(f for f, _ in chosen) - min(l for _, l in chosen))
+    nearest = spread if nearest is None else min(nearest, spread)
+    if spread <= near:
+      for group, place in enumerate(chosen):
+        near_ones[group].add(place)
+  return near_ones, nearest
+
+def test_the_near_places_are_those_of_every_combination(self):
+  import random
+  rng = random.Random(522)
+  compared = 0
+  for _ in range(300):
+    words, gaps, text, starts = self._generated(rng)
+    groups = rng.choice(self.QUERIES)
+    near = rng.randrange(1, 9)
+    places = [self._reference_places(g, words, gaps) for g in groups]
+    if not all(places):
+      continue
+    query = grep_query(" AND ".join(f"({g})" for g in groups))
+    field_text = FieldText("abstract", text)
+    near_ones, nearest = self._reference(places, near)
+    found = field_near(field_text, query.groups, near)
+    word_at = {start: index for index, start in enumerate(starts)}
+    for number, expected in enumerate(near_ones, start=1):
+      got = {word_at[start] for start, _, group in found.marks
+             if group == number}
+      assert got == {first for first, _ in expected}, (text, groups, near)
+    if found.windows:
+      assert nearest <= near
+    else:
+      assert found.nearest == nearest > near, (text, groups, near)
+    compared += 1
+  assert compared > 150
+@
+
+The test file needs [[itertools]] for the reference.
+
+<<test functions>>=
+import itertools
+@
+
+\paragraph{On the recorded excerpts.}  The real texts of
+\cref{sec:textsearch-recorded} have the spellings and the layout that
+invented texts lack, and their distances can be counted by hand.  In
+2609.18298, \enquote{Claude Code Opus 4.8}: \enquote{Code} is next to
+the name, 1 word.  In 10.66977/xsci.2611.004n, \enquote{Claude Code
+(Anthropic; model claude-opus-4-8}: from \enquote{Code} to
+\enquote{opus} the words are \enquote{Anthropic}, \enquote{model} and
+\enquote{claude}, so the name is 4 words on (the bracket and the
+semicolon are no words).  In 2608.20963, two columns run together put
+the name 24 words after \enquote{Code}, as counted above.  With the
+excerpts on simulated pages as before and the group [[code]] beside the
+name group, the fewest words must be those, and a near window must be
+found at that distance and not one word less.  [[2610.37888]] names no
+model and stays absent.
+
+<<near test methods>>=
+@pytest.mark.parametrize("name, nearest", [
+  ("2609.18298", 1), ("xsci.2611.004n", 4), ("2608.20963", 24),
+])
+def test_recorded_distances(self, name, nearest):
+  title, characters, pages, _ = RECORDED_TEXTS[name]
+  excerpt = (RECORDED / f"{name}.txt").read_text(encoding="utf-8")
+  judged = judge_full_text(simulated_pages(excerpt, characters, pages),
+                           title)
+  query = grep_query(f"({NAME_GROUP}) AND code")
+  at = grep_record(query, title, None, judged, fields=("fulltext",),
+                   near=nearest)
+  short = grep_record(query, title, None, judged, fields=("fulltext",),
+                      near=nearest - 1) if nearest > 1 else None
+  assert at.verdict == "matched"
+  if short is not None:
+    assert short.verdict == "absent"
+    assert short.notes == [{"kind": "not-near", "field": "fulltext",
+                            "words": nearest}]
+
+def test_characters_a_word_in_the_recorded_excerpts(self):
+  characters = words = 0
+  for path in sorted(RECORDED.glob("*.txt")):
+    text = path.read_text(encoding="utf-8")
+    characters += len(" ".join(text.split()))
+    words += text_tokens(normalise(text).text).word_numbers()[-1] + 1
+  assert (characters, words) == (3168, 551)
+  assert round(characters / words, 2) == 5.75
+  assert round(400 / (characters / words)) == 70
+
+def test_the_unrelated_recorded_text_stays_absent(self):
+  title, characters, pages, _ = RECORDED_TEXTS["2610.37888"]
+  excerpt = (RECORDED / "2610.37888.txt").read_text(encoding="utf-8")
+  judged = judge_full_text(simulated_pages(excerpt, characters, pages),
+                           title)
+  record = grep_record(grep_query(f"({NAME_GROUP}) AND code"), title,
+                       None, judged, near=50)
+  assert record.verdict == "absent"
+@
+
+
 \section{Passages}
 \label{sec:textsearch-passages}
 
@@ -2500,7 +3269,9 @@ of context for all matches?}).  So every match gets a passage of
 sentence of the match), passages that overlap are merged, and the
 matched words are marked with [[**]] on both sides, as Markdown marks
 bold.  Passages that only touch are kept apart, so that no context
-gives one passage per sentence matched.
+gives one passage per sentence matched.  With [[near]], the passages of
+a matched record are those of its near matches, and the passages of
+one near place are joined into one (\cref{sec:textsearch-near}).
 
 Sentences end at a full stop, question or exclamation mark followed by
 white space, unless it follows a capital letter alone (the initial of
@@ -2532,11 +3303,14 @@ class GrepPassage:
         }
 
 
-def passage_spans(text: str, marks, context: int = 1, starts=None) -> list[tuple]:
+def passage_spans(
+    text: str, marks, context: int = 1, starts=None, joins=()
+) -> list[tuple]:
     """Merged `(start, end, marks)` passages around `marks` in `text`.
 
     `marks` are `(start, end, group number)` spans of matches; `starts`
-    are the text's `sentence_starts`, found here if not given.
+    are the text's `sentence_starts`, found here if not given. Passages
+    that meet one of the `(start, end)` spans `joins` are joined.
     """
     if starts is None:
         starts = sentence_starts(text)
@@ -2558,6 +3332,24 @@ def passage_spans(text: str, marks, context: int = 1, starts=None) -> list[tuple
             )
         else:
             passages.append((begin, finish, [(start, end, number)]))
+    return joined_passages(passages, joins)
+
+
+def joined_passages(passages, joins) -> list[tuple]:
+    """`passages` with those that meet one span of `joins` made one."""
+    for start, end in joins:
+        meeting = [p for p in passages if p[0] < end and p[1] > start]
+        if len(meeting) < 2:
+            continue
+        joined = (
+            meeting[0][0],
+            max(p[1] for p in meeting),
+            [mark for p in meeting for mark in p[2]],
+        )
+        passages = sorted(
+            [p for p in passages if p not in meeting] + [joined],
+            key=lambda passage: passage[0],
+        )
     return passages
 
 
@@ -2649,34 +3441,40 @@ def reference_span(text: str) -> tuple[int, int] | None:
     return start, appendix.start() if appendix else len(text)
 
 
-def record_passages(texts, true_in, full_text, context) -> list[GrepPassage]:
-    """The passages of a record, field by field in the order of `FIELDS`."""
+def group_marks(texts, true_in) -> dict[str, list[tuple[int, int, int]]]:
+    """The `(start, end, group number)` spans of the groups in `true_in`,
+    per field."""
+    return {
+        name: [
+            (start, end, group.number)
+            for group in groups
+            for term in group.terms
+            for start, end in texts[name].spans(term)
+        ]
+        for name, groups in true_in.items()
+    }
+
+
+def record_passages(
+    texts, marks, full_text, context, joins=None
+) -> list[GrepPassage]:
+    """The passages of a record, field by field in the order of `FIELDS`.
+
+    `marks` holds the matches to show per field, `joins` per field the
+    spans whose passages are joined (the windows of `--near`).
+    """
     passages = []
     for name in FIELDS:
-        if name not in true_in:
+        if name not in marks:
             continue
-        field_text = texts[name]
-        marks = [
-            (start, end, group.number)
-            for group in true_in[name]
-            for term in group.terms
-            for start, end in field_text.spans(term)
-        ]
-        original = field_text.original
-        references = reference_span(original) if name == "fulltext" else None
-        page_ends = [m.start() for m in PAGE_BREAK.finditer(original)]
+        original = texts[name].original
+        locate = locator(name, original)
         starts = sentence_starts(original)
         boundaries = set(starts)
         for begin, finish, inside in passage_spans(
-            original, marks, context, starts
+            original, marks[name], context, starts, (joins or {}).get(name, ())
         ):
-            first = min(start for start, _, _ in inside)
-            place, page = name, None
-            if name == "fulltext":
-                place = "body"
-                if references and references[0] <= first < references[1]:
-                    place = "references"
-                page = bisect.bisect_left(page_ends, first) + 1
+            place, page = locate(min(start for start, _, _ in inside))
             passages.append(
                 GrepPassage(
                     name,
@@ -2687,6 +3485,22 @@ def record_passages(texts, true_in, full_text, context) -> list[GrepPassage]:
                 )
             )
     return passages
+
+
+def locator(name: str, original: str):
+    """A function from a place in a field's text to its place and page."""
+    if name != "fulltext":
+        return lambda first: (name, None)
+    references = reference_span(original)
+    page_ends = [m.start() for m in PAGE_BREAK.finditer(original)]
+
+    def locate(first: int) -> tuple[str, int]:
+        place = "body"
+        if references and references[0] <= first < references[1]:
+            place = "references"
+        return place, bisect.bisect_left(page_ends, first) + 1
+
+    return locate
 <<textsearch passages>>=
 PAGE_BREAK = re.compile("\f")
 REFERENCES_HEADING = re.compile(

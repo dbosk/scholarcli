@@ -16,7 +16,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   Refused (`GrepQueryError`, exit 2): unreadable (reason), NOT/ANDNOT
   (would make "absent" mean "has a word"; `-L` is the way), field codes
   and Scopus comparisons (`--in` chooses fields; `\:` for a literal
-  colon), proximity, an unescaped `?`, a `*` inside a word or after a
+  colon), proximity operators (`NEAR/3`, `W/n`: the message points to
+  `--near N`, proximity between groups), an unescaped `?`, a `*`
+  inside a word or after a
   symbol, an empty term. **Escape:** backslash makes the next character
   literal (`A\*`, `why\?`, `\+`); `C++` needs none. A quoted `*` is
   still a wildcard (one rule, the backslash; the old claim that
@@ -124,6 +126,45 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   known fields when it holds. Note `not-in-fulltext` when a group holds
   in title+abstract but not in a usable full text alone (the reverse is
   the normal case and is not noted).
+- **Near** (`--near N`, `grep_record(..., near=N)`, #522; textsearch.nw
+  `sec:textsearch-near`): matched only where ONE match of EVERY group
+  stands in ONE field with no two more than N words apart (distance =
+  from the end of one match to the start of the other: next word 1,
+  same words 0; set condition `max first - min last <= N`). The weaker
+  "each pair near somewhere" was rejected (three places of a text
+  could satisfy it). Unit: words, not sentences (PDF sentence ends are
+  rough). A word (`Tokens.word_numbers()`, cached, built only in a
+  field where every group holds alone): a word token not glued to a
+  word token before it starts a word; hyphen, full stop, space count
+  alike (opus-4-8 = Opus 4.8 = 3 words); glued `gpt4o` one word;
+  symbols are no words; a line-end hyphen counts as a gap (+1 word). A
+  match is placed by its first and last word (a phrase measured from its
+  ends); a regex match by the tokens its normalised span touches
+  (bisect on the same `Tokens`; touching none: the token after).
+  `FieldText.normal_spans` (cached) feeds `spans` and `word_spans` in
+  the same order; nothing is re-tokenised (tested by call counts).
+  Fields never counted across (title/abstract are separate texts); with
+  near a group must hold in the field itself. AND inside a group: only
+  needs to be in the field; one of its terms is near (proximity is
+  between groups). Algorithm (`near_intervals`): each match x is the
+  range `[first-N, last]`, a group the union, near places where all
+  unions meet; a match is near when its range meets that; `m log m`;
+  `field_near` -> `NearField(marks, windows, nearest)`. Compared with a
+  brute-force reference over every combination on 300 generated texts,
+  and on the recorded excerpts (2609.18298: 1 word, xsci: 4,
+  2608.20963: 24 because two columns run together). Verdict: all groups
+  hold but no window -> absent if coverage complete, else unknown; group
+  outcome still "holds"; group count = near places. Note `not-near`
+  (`field`, `words` = fewest words they come within, `nearest_words`,
+  halving) for each field where all groups hold but never near; such a
+  record's passages are those of all matches. Matched record: passages
+  of near matches only, and passages meeting one window joined
+  (`joined_passages`); windows of consecutive near places sharing a
+  sentence chain into one passage. Windows (`NearWindow`: field, place,
+  page, start/end in the field's original text, groups) are built only
+  with passages (`record_windows`, `locator`). Six recorded excerpts:
+  5.75 characters a word with white space collapsed, so #520's ~400
+  characters ~ 70 words.
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
@@ -137,7 +178,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   body, references (last heading line "References"/"Bibliography"/...,
   up to an appendix heading; none → body). Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
-  [-E REGEX]...
+  [-E REGEX]... [--near N]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
   -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
   [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
@@ -162,9 +203,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   the summary of -c and the listings on stderr.
   `--json`: JSON Lines `begin` (session, query, groups with normalised
   terms, fields, statuses, context, max_count, extract,
-  scholar_version), `record` per record (all, or the listed verdict):
+  scholar_version; `near` only with --near), `record` per record (all,
+  or the listed verdict):
   id, doi, title, status, verdict, groups (number, outcome, count,
-  fields), unknown, notes, passages (field, place, page, text, groups),
+  fields), unknown, notes (`not-in-fulltext`; `not-near` with --near),
+  passages (field, place, page, text, groups), `near` (windows, only
+  with --near),
   passages_total, fulltext (usable, reason, message, sha256,
   characters, pages, pdf: {source doi-import (an import record
   marks it, DOI key) | url-import (an import record, a link's key) |
@@ -175,7 +219,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   and labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
-  `--with-title`/`-0` without a listing or with -c/--json.
+  `--with-title`/`-0` without a listing or with -c/--json, `--near`
+  below 1, `--near` with a single group. Without `--near` the output is
+  the base's (no `near` keys; status, stdout and stderr of 10 views
+  compared on a scratch session against 2569387, only the `NEAR/3`
+  refusal message changed, by its hint).
   Exit 0 if a record is listed, 1 if none, 2 on a usage error or a
   missing or unreadable session (as grep/rg for an unopenable file;
   `exit_on_unreadable_session(error, status=2)`).
@@ -244,8 +292,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   the command line (#461). All figures in it are from one case (the
   issue). Tool gaps, not documented as features: #521 speed (the section's note:
   grep is faster since #521, about 1.4x for name groups and 4-5x for
-  common words on a synthetic session; the real case not yet timed), #522
-  proximity, #523 per-group counts, #524 unstemmed OpenAlex and `~N`;
-  update the section when they land. `TestRefiningLocally` (cli.nw) runs
+  common words on a synthetic session; the real case not yet timed),
+  #523 per-group counts, #524 unstemmed OpenAlex and `~N`; update the
+  section when they land. #522 landed: step 4 describes `--near N`, the
+  case paragraph gives `--near 70` (~400 characters, not run on the
+  case), the cautions add that words of two columns run together count.
+  `TestRefiningLocally` (cli.nw) runs
   the steps on the invented session of `TestSessionsGrep`; the fetch
   and the classify run are not run (network, model).
