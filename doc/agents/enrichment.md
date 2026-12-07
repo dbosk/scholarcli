@@ -205,6 +205,31 @@ account of it.
   text under the lock before renaming a new file in ("unchanged" and
   "recorded" keep it). A download that replaces an unusable cached file
   deletes the old text under the lock too.
+- **Europe PMC XML in the PDF cache** (#526, pdf.nw
+  `sec:pdf-cache-imports`): `<doikey>.europepmc.xml`
+  (`europepmc_xml_path(doi)`, the key of a DOI import) and its text
+  `<doikey>.europepmc.txt` (`pdf_text_path(xml)`), never the names of
+  the DOI's PDF/text. `text_source_path(text)` = the XML for a
+  `.europepmc.txt`, else the PDF; `orphaned_texts` uses it (before, the
+  XML's text would have been an orphan). `clear_pdf_cache` deletes every
+  XML (a download), its return value still counts PDFs only;
+  `get_pdf_cache_info` adds `europepmc_xml`, `europepmc_xml_bytes`
+  (`pdf info` row "Europe PMC full texts").
+- **Fetch fallback** (#526, pdf.nw `sec:pdf-fetch-europepmc`, cli.nw
+  "A text without a PDF"): with `--text` only, when `get_pdf` raised
+  `PDFDownloadError` and the source has a DOI (`extract_doi` / the
+  Paper's `doi`), `text_from_europepmc` calls
+  `europepmc.fetch_full_text(doi)`. Got text: `PDFFetch(path=None,
+  error=None, text=..., text_source="europepmc-xml", pdf_error=<the PDF
+  failure>)`, judged with `judge_fetched_text(path, paged=False)`,
+  summary prefixed `no PDF, text from Europe PMC's XML: ` and `N
+  characters of text, no pages`. No text: error = PDF error + `;
+  Europe PMC: <reason>`. Row status `TEXT` (`cli.fetch_status`; not OK:
+  column 2 is `-`; not ERROR: exit status unchanged), JSON `status
+  TEXT` and, with --text, `text_source` (`pdf` | `europepmc-xml` |
+  null) and `pdf_error`; stderr line `K of N sources: no PDF, text from
+  Europe PMC (JATS XML, no pages)`. A PDF text now has
+  `text_source="pdf"`.
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
@@ -474,6 +499,63 @@ switch them off with `scholar.enrich.abstract_source` → None
   500/min). PubMed E-utilities are not added.
 - `cache clear --provider europepmc`, `providers limits` (imports
   europepmc), conftest `fresh_rate_limiters` imports it too (#131).
+- **Shared search** (#526): `_cached_search(doi, kind, read)` holds the
+  search, the `(kind, doi)` cache and the outcomes (declined `"`,
+  failure not cached); `fetch_abstract` = kind `abstract`,
+  `open_access_pmcid` = kind `pmcid`.
+
+## Full texts from Europe PMC (#526)
+
+europepmc.nw `sec:europepmc-fulltext`. Recorded 2026-12-07 for
+PMC13763751: PMC `/pdf/` 403 (134-byte page), Europe PMC
+`?pdf=render` 403 Cloudflare challenge (never bypassed), REST
+`/{PMCID}/fullTextXML` 200 JATS. OpenAPI doc (fetched 2026-12-07 by the
+orchestrator, kept outside the repo as `europepmc-api-docs.json`):
+fullTextXML = "full text in XML format for the Open Access subset";
+only 200 documented; `isOpenAccess`/`inEPMC`/`inPMC` are undocumented
+strings (recorded "Y"). So: any non-200 or non-JATS answer = no text.
+- `open_access_pmcid_for_doi(doi, answer)`: first result with our DOI
+  (casefold), `isOpenAccess == "Y"`, `pmcid` matching `PMC\d+` (it goes
+  into a URL path); none -> None, cached (`("pmcid", doi)`).
+- `fetch_full_text(doi) -> EuropePMCText(text, xml, pmcid, problem)`:
+  cached XML first (no request; text rewritten if missing/stale), else
+  PMCID lookup, `_full_text_xml` (client session + limiter, streamed,
+  `EUROPEPMC_XML_MAX_BYTES` 50 MB), `read_jats` (root `article`, needs
+  `body`), `check_jats_doi` (article-id doi, `normalized_pdf_doi`),
+  XML written atomically under `pdf_cache_lock`, then
+  `write_jats_text` (as `write_pdf_text`: current if not older than the
+  XML, `file_identity` check, 3 attempts). Failures not cached;
+  problems are phrases read after "Europe PMC:" (`no DOI`, `no
+  open-access copy`, `PMCxxx: HTTP 404`, `PMCxxx: the XML cannot be
+  read (...)`, ...).
+- XML safety: stdlib `ElementTree`/Expat, no defusedxml. Tests prove
+  Expat (2.6.3 here) refuses the billion laughs ("amplification") and
+  that ElementTree does not resolve an external entity ("undefined
+  entity"); named DTD entities (`&nbsp;`) are therefore unreadable
+  (the recorded XML uses only `&gt;`/`&lt;`).
+- `jats_text`: title (+subtitle) line, each abstract under "Abstract"
+  (unless titled), `Keywords: a; b`, body, `floats-group`, back matter
+  except ref-list, then `References` + one ref per paragraph (label +
+  text; `element-citation` parts space-joined, `mixed-citation` as
+  written). Paragraphs/headings/rows separated by blank lines; labels
+  join the next text (`2.1. The functions`, `Table 1 Caption`); table
+  rows = `cell | cell` paragraphs (cells KEPT: a name only in a results
+  table would otherwise be a false absent); formula: MathML of
+  `alternatives`. Left out: other front matter (authors, emails,
+  affiliations, dates, licence), `sub-article` (reviews), graphics,
+  `alt-text`, `long-desc`, `object-id`, `permissions`. No form feeds.
+- `xml_description(xml, with_sha256)` = {source `europepmc-xml`, path,
+  pmcid (iterparse, stops at `article-meta`), sha256 via
+  `remembered_sha256` when asked}; `cached_full_text_xml(doi)`.
+- Not done: PMCID from the failed Unpaywall PMC link (would save the
+  search); a fallback when a PDF was had but its text is suspect.
+- Tests: loopback server (`europepmc_server` fixture in
+  test_europepmc, empties the client's cache; imported by test_pdf and
+  test_cli), trimmed recorded search answer (`RECORDED_OPEN_ACCESS`, no
+  authors), recorded PMC 403 body (`RECORDED_PMC_403`), synthetic JATS
+  `tests/data/europepmc/synthetic-jats.xml` (fictive author Tolvan
+  Tolvansson at example.org; the recorded XML holds real e-mails and is
+  not in the repo).
 
 ## Abstracts stored as paragraphs (#290)
 
