@@ -380,7 +380,16 @@ copy. Not mended by giving appended decisions their built keys: the
 a paper a search brought back; nor by refusing holder-less entries: a
 copy folded away here would come back. Tests
 `TestAnAppendedDecisionAnswersForItsEntry` (with the contrast: the
-work itself appended elsewhere stays renamed, one decision); `paper_filled_from`
+work itself appended elsewhere stays renamed, one decision). The heir
+also stands in `pair_renamed_file_copies` (`<<find the renamed
+decisions an append made>>`, review of #539): a gone key under an id
+the session renamed, with no keyed decision, goes to a keyless heir
+(an append's decision) plausibly of the copy's work, so another
+process's verdict on the work under the old id is taken (it was
+absorbed with only the "changed by another process" warning; append
+seed 2233, `TestAnAppendedDecisionTakesAVerdictUnderItsOldId`). Both
+narrowing conditions (keyless; plausible) survive mutation; the prose
+says why they stay; `paper_filled_from`
 merges two copies of different ids with `merge_version_of`, never
 `merge_with`. In an ours-kept merge (format-1 file), a rename moves the
 identity (`sec:rename-moves-the-identity`): where the file's `renamed`
