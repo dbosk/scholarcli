@@ -48,9 +48,10 @@ in). A second check (main's order, one-request retry; same 50 papers,
 same model, 2026-11-23): batch of 50 one request, no retry, 34,898 in /
 6,830 out; five batches of 10 no retry, 39,410 / 5,845 in all. So the
 prompt order is main's (fixed parts, papers, instructions)
-and `TestPromptVersionPinned` pins `classification_prompt_version` to
-main's value `470bf32517e3861b` for its probe arguments: a prompt change
-must update the pin on purpose. Stand-in models in tests must answer
+and `TestPromptVersionPinned` pins `classification_prompt_version` for
+its probe arguments (main's `470bf32517e3861b` until #554, now
+`50109115d01b48a2`): a prompt change must update the pin on purpose,
+with a sentence in the pin's prose. Stand-in models in tests must answer
 per paper (by title: `TitleAnsweringModel` in llm_review.nw), not per
 position, since a retried paper gets a new index in the retry.
 **Tally**: `RequestTally.ask(model, prompt)` counts
@@ -227,7 +228,19 @@ paper" (checked only once exactly one category is left), with the same
 retry and withholding. The prompt's category section and the retry
 reminder state the rule (`_category_status_rule`, fixed wording, so the
 prompt version moves) and say to keep a paper that bears on the claim
-and leave its exclusion to a human. Once the session holds any of
+and leave its exclusion to a human. Since #554 the closing instructions
+state it too (`_closing_category_parts`, `sec:category-in-closing`):
+with categories, the JSON example's entries carry one
+(`["supports-claim", "theme1", "theme2"]`,
+`["off-topic-false-hit", "motivation1"]`: the category that fits only
+that decision) and a guideline repeats "every paper MUST carry exactly
+one category tag" plus `_category_status_rule`; without categories the
+closing part is byte-identical (`CLOSING_WITHOUT_CATEGORIES` test). Why:
+a `--grep` run (244 papers, batches of 50) had 44-50 of every 50
+answered without a category, nearly all discards, so each batch was
+retried. Effect not yet measured live. The retry already sends only the
+unusable papers (one request, examples and their passages again), so
+when nearly all lack the category it is nearly the whole batch. Once the session holds any of
 `AUDIT_CATEGORIES`, the classifier offers all four (and adds them to
 the vocabulary answers are checked against; themes and motivations stay
 the session's own), so every decision has a fitting category; the
@@ -700,7 +713,7 @@ grep=None, excluded_tags=())` adds `grep` (options dict) and
 `grep_template` (probe of four groups: passage, shared reference,
 none found, repeats only, left out, unknown text; `grep_probe_evidence`)
 and `excluded_tags` (case-folded, deduplicated) only when given: the pin
-470bf32517e3861b is unchanged.
+was unchanged by this (#554 moved it later).
 **Record**: `llm_evidence` (in `LLM_AUDIT_FIELDS` and
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; loaded only when a dict; set by
 `apply_llm_decisions` from `LLMBatchResult.evidence`, None for a run
