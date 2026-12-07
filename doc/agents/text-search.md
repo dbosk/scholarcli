@@ -4,7 +4,7 @@
 cli.nw `sec:sessions-grep` the command. Read-only: no request, the
 session file is byte-identical afterwards (tested). Only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
-the `<doikey>.europepmc.txt` of a cached Europe PMC XML, through
+the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
 `write_jats_text` (#526).
 Part B (recording the run in the session, a `sessions decide`
 exclusion label such as `names-absent-fulltext`, tagging) is not built;
@@ -98,7 +98,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Usable full text** (`cached_full_text` → `judge_full_text` →
   `FullText`): PDF by `cached_pdf_for(doi, pdf_url)` (DOI import,
   cached Unpaywall link, pdf_url; NOT PDFs found via S2 or a landing
-  page: those are cached under an unrecorded URL → "no cached PDF").
+  page: those are cached under an unrecorded URL → `no-pdf`).
   Text must be current (`text_is_current`), else `not-extracted` /
   `stale-text` unless `--extract`. Then: not empty (`empty`); ≥
   `MIN_CHARACTERS_PER_PAGE` = 500 non-space characters per page on
@@ -135,7 +135,10 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   `FullText.xml` = `xml_description` (source `europepmc-xml`, path,
   pmcid, sha256 when `pdf_sha256`); `pdf` is None then. `--json`
   `fulltext` gained `xml` (null for PDF texts) and `pages` may be null.
-  Reason `no-pdf` ("no cached PDF") unchanged when neither exists.
+  Reason `no-pdf` when neither exists; its message is now "no cached
+  PDF or XML full text", and `not-extracted`/`stale-text` say "PDF or
+  XML" (names unchanged for --json readers; `llm classify`'s
+  `CLASSIFY_UNKNOWN_REASONS` likewise).
 - **Verdict** (`grep_record` → `GrepRecord`): a group's expression is
   evaluated over the known fields TOGETHER (`group_holds_in`; a term is
   found if it is in any of them), since the review found the false
@@ -246,7 +249,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   None for an unpaged text (`FieldText(..., paged=)` from
   `full_text.pages is not None`, `locator(name, original, paged)`; the
   CLI and llm_review already skip a None page). The XML text puts its
-  references last under a line `References`, so place works unchanged.
+  references after the rest under a line `References`, then appendices
+  under `Appendix` (which ends the reference span), so place works
+  unchanged.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]... [--near N] [--selectivity]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |

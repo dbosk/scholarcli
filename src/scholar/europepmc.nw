@@ -233,14 +233,21 @@ def _create_session(self) -> requests.Session:
 
 The lookup returns the abstract, or [[None]] for every other outcome,
 and leaves in the attributes which outcome it was.
-The search, its cache and its outcomes are those of the lookup of a
-PMCID too (\cref{sec:europepmc-pmcid}), so they are written once, in
-[[_cached_search]], which hands the decoded answer to a reader of what
-it needs ([[abstract_for_doi]] here) and caches what the reader returns
-under a key of its own kind, [[("abstract", doi)]] here.
+The search is the one the lookup of a PMCID makes too
+(\cref{sec:europepmc-pmcid}), and both read their answer from one
+request: [[_search]] keeps what the two need of the search's answer,
+the abstract as sent and the PMCID of an open-access copy, in one cache
+entry under the DOI, with the time it was asked.
+So a fetch of full texts after an enrichment, or the other way round,
+does not send the same request twice.
+The key is the DOI as the PDF cache keys it ([[normalized_pdf_doi]],
+lower case and without a resolver's prefix), so the same paper written
+in two cases is one entry; the query sends the DOI as given, and the
+reading of the answer compares DOIs without case.
 An answer---one record with an abstract, records without one, or no
 record---is cached, the absence of an abstract as [[None]], so a DOI
-Europe PMC does not hold is not asked again on the next run.
+Europe PMC does not hold is not asked again on the next run for its
+abstract.
 A failure is not cached, and [[last_lookup_error]] holds the reason in
 the words of [[network.request_failure_reason]]
 (\cref{sec:request-failure-reason}).
@@ -249,6 +256,10 @@ cannot tell it from an answer, so it must not be cached as one.
 The cache holds the abstract as the service sent it, and it is read
 into plain text when it is returned, as Crossref's is; a different
 reading then needs no new request.
+Before the searches were shared, the abstract was cached alone under
+[[("abstract", doi)]]; such an entry, left by an older version of
+scholar, is still read for the abstract, so an update does not ask
+again for every abstract already looked up.
 
 A DOI holding a double quote cannot be put inside the speech marks of a
 phrase, and the OpenAPI description says nothing about escaping one; we
@@ -270,18 +281,23 @@ def fetch_abstract(self, doi: str | None) -> str | None:
     failed; the last two set `last_lookup_declined` and
     `last_lookup_error`.
     """
-    return abstract_text(
-        self._cached_search(doi, "abstract", abstract_for_doi)
-    )
+    if doi and ("abstract", doi) in self._cache:
+        self.last_lookup_error = None
+        self.last_lookup_declined = None
+        return abstract_text(self._cache[("abstract", doi)])
+    found = self._search(doi)
+    return abstract_text(found["abstract"]) if found else None
 
 
-def _cached_search(self, doi: str | None, kind: str, read):
-    """What `read` takes from Europe PMC's search answer for `doi`.
+def _search(self, doi: str | None, renew=None) -> dict | None:
+    """What Europe PMC's search answers for `doi`, from the cache if held.
 
-    `read(doi, answer)` is given the decoded answer; what it returns is
-    cached under `(kind, doi)` and returned. None, and nothing cached,
-    when there is no DOI, it cannot be asked for (`last_lookup_declined`)
-    or the lookup failed (`last_lookup_error`, also when `read` raises).
+    A dict of the `abstract` (as sent, or None), the `pmcid` of an
+    open-access copy (or None) and the time it was `asked` (seconds
+    since the epoch). A cached entry is used unless `renew(entry)` is
+    true. None, and nothing cached, when there is no DOI, it cannot be
+    asked for (`last_lookup_declined`) or the lookup failed
+    (`last_lookup_error`, also when the answer cannot be read).
     """
     self.last_lookup_error = None
     self.last_lookup_declined = None
@@ -290,10 +306,11 @@ def _cached_search(self, doi: str | None, kind: str, read):
     if '"' in doi:
         self.last_lookup_declined = EUROPEPMC_UNQUOTABLE_DOI
         return None
-    key = (kind, doi)
-    if key in self._cache:
+    key = ("search", normalized_pdf_doi(doi))
+    found = self._cache.get(key)
+    if found is not None and not (renew and renew(found)):
         logger.debug("europepmc: cache hit for DOI %s", doi)
-        return self._cache[key]
+        return found
     try:
         self._limiter.acquire()
         response = self._session.get(
@@ -308,7 +325,12 @@ def _cached_search(self, doi: str | None, kind: str, read):
         )
         self._limiter.record_response(response)
         response.raise_for_status()
-        value = read(doi, response.json())
+        answer = response.json()
+        found = {
+            "abstract": abstract_for_doi(doi, answer),
+            "pmcid": open_access_pmcid_for_doi(doi, answer),
+            "asked": time.time(),
+        }
     except RateLimited as e:
         self.last_lookup_error = e.reason
         return None
@@ -319,8 +341,8 @@ def _cached_search(self, doi: str | None, kind: str, read):
         )
         self.last_lookup_error = network.request_failure_reason(e)
         return None
-    self._cache[key] = value
-    return value
+    self._cache[key] = found
+    return found
 <<constants>>=
 EUROPEPMC_UNQUOTABLE_DOI = "the DOI holds a double quote"
 @
@@ -521,7 +543,7 @@ class TestEuropePMCAbstract:
         with patch.object(_client._session, "get", side_effect=failure):
             assert fetch_abstract(self.DOI) is None
         assert last_lookup_error() == reason
-        assert ("abstract", self.DOI) not in _client._cache
+        assert not _client._cache
         with self._replay() as get:
             assert fetch_abstract(self.DOI)
         assert get.call_count == 1
@@ -530,13 +552,13 @@ class TestEuropePMCAbstract:
         with self._replay({}, status=500):
             assert fetch_abstract(self.DOI) is None
         assert last_lookup_error() == "HTTP 500"
-        assert ("abstract", self.DOI) not in _client._cache
+        assert not _client._cache
 
     def test_answer_without_result_list_is_a_failure(self):
         with self._replay({"hitCount": 1}):
             assert fetch_abstract(self.DOI) is None
         assert last_lookup_error() == "answer without a result list"
-        assert ("abstract", self.DOI) not in _client._cache
+        assert not _client._cache
 
     def test_doi_with_a_quote_is_declined_without_a_request(self):
         with self._replay() as get:
@@ -636,7 +658,7 @@ class TestEuropePMCRecordsAndRefusals:
             assert fetch_abstract(self.DOI) == (
                 "Background First. Second. Third."
             )
-        assert _client._cache[("abstract", self.DOI)] == html
+        assert _client._cache[("search", self.DOI)]["abstract"] == html
 
     def test_a_429_starts_a_cooldown_and_is_tallied(self, refusing_server):
         from scholar import Paper, ratelimit
@@ -727,8 +749,7 @@ request at five a second costs little against the downloads of a fetch.
 \label{sec:europepmc-pmcid}
 
 The lookup is the abstract's (\cref{sec:europepmc-abstract}): the same
-search by DOI, the same cache and the same outcomes, with its own kind
-of key, [[("pmcid", doi)]].
+search by DOI, the same cache entry and the same outcomes.
 Of the results, the first whose [[doi]] is ours, whose [[isOpenAccess]]
 is [[Y]] and whose [[pmcid]] is [[PMC]] and digits gives the PMCID.
 The gate reads [[Y]] as \enquote{in the open-access subset} from the
@@ -738,8 +759,22 @@ paper.
 The PMCID goes into the path of a URL, so a value that is not
 [[PMC]] and digits is not taken, whatever the service sent.
 A result list without such a record is an answer, cached as [[None]]:
-the paper has no open-access copy in Europe PMC, and the next run does
-not ask again.
+the paper has no open-access copy in Europe PMC today.
+Unlike a missing abstract, that answer can change: a paper is deposited
+in PubMed Central some time after it is published, and one under an
+embargo joins the open-access subset when the embargo ends.
+A [[None]] cached forever would keep such a paper from its text for
+good, so the lookup of a PMCID asks again when the [[None]] is older
+than [[EUROPEPMC_RECHECK_SECONDS]], thirty days, and the new answer
+replaces the entry (its abstract too).
+A PMCID found is kept: an open-access copy, once there, stays, and if
+it did not, the fetch of its XML would fail and say so.
+The abstract's lookup does not ask again for an old entry: what it
+needs of the answer was there.
+Thirty days is scholar's choice, not the service's: a fetch of a
+session's texts is rerun after weeks rather than days, and a month is
+short against the delays above while it spares a rerun within the
+month the searches it made.
 
 <<module-level europe pmc interface>>=
 def open_access_pmcid_for_doi(doi: str, answer: dict) -> str | None:
@@ -773,7 +808,17 @@ def open_access_pmcid(self, doi: str | None) -> str | None:
     None also when the lookup failed or was declined; the attributes
     say which, as for `fetch_abstract`.
     """
-    return self._cached_search(doi, "pmcid", open_access_pmcid_for_doi)
+    found = self._search(doi, renew=stale_negative_answer)
+    return found["pmcid"] if found else None
+<<module-level europe pmc interface>>=
+def stale_negative_answer(found: dict) -> bool:
+    """Whether a cached search answer without a PMCID is to be renewed."""
+    asked = found.get("asked") or 0
+    return found.get("pmcid") is None and (
+        time.time() - asked > EUROPEPMC_RECHECK_SECONDS
+    )
+<<constants>>=
+EUROPEPMC_RECHECK_SECONDS = 30 * 24 * 3600  # scholar's choice; see the prose
 @
 
 \subsection{Fetching and checking the XML}
@@ -801,17 +846,51 @@ DOI would answer for that paper in every later search.
 \paragraph{Reading untrusted XML.}
 The XML is parsed with the standard library's [[xml.etree.ElementTree]],
 which parses with Expat; no third-party parser is added.
-Two attacks on XML parsers matter for a document from the network: an
-entity that expands to a huge text (the \enquote{billion laughs}), and
-an external entity that makes the parser read a local file or a URL.
-We do not take the safety of the standard parser on trust; the tests
-below feed it both, and show that Expat refuses the first
-(\enquote{limit on input amplification factor (from DTD and entities)
-breached}, Expat 2.6.3 under Python 3.13 here) and that ElementTree
-does not resolve the second (\enquote{undefined entity}), so either
-document is no text, with the parser's message as the reason.
-If a later Expat lost its protection, those tests would fail, which is
-the place to learn of it.
+The Python documentation's section \enquote{XML security}
+(\url{https://docs.python.org/3/library/xml.html#xml-vulnerabilities},
+read 2026-12-07) says what that is worth: Expat \enquote{does not
+access local files or create network connections} by default, but
+\enquote{Expat versions lower than 2.7.2 may be vulnerable to the
+\enquote{billion laughs}, \enquote{quadratic blowup} and \enquote{large
+tokens} vulnerabilities, or to disproportional use of dynamic memory},
+and which Expat Python uses depends on how it was built (\enquote{Check
+[[pyexpat.EXPAT_VERSION]]}).
+Expat is compiled into the interpreter ([[pyexpat]] is a built-in
+module of the CPython that the development environment uses), so no
+dependency of scholar's can change it: it is the user's Python that
+decides.
+On the maintainer's machine on 2026-12-07 the development environment
+(CPython 3.13.13) reported [[expat_2.6.3]], below that line, and the
+installed scholar (on the system's Python 3.14.4) [[expat_2.7.4]];
+scholar accepts any Python from 3.12 on.
+So the defence does not lean on the version: the refusal below
+protects the users whose Python bundles an Expat older than 2.7.2.
+The package [[defusedxml]] was not added for it: its last stable
+release, 0.7.1, is of 2021-03-08 (PyPI, read 2026-12-07; two
+candidates for 0.8.0 followed in 2023), and the refusal does what is
+needed here.
+The two expansions, the billion laughs (entities nested in entities)
+and the quadratic blowup (one large entity used many times), both need
+entities that the document declares itself, in the internal subset of
+its document type (the part of [[<!DOCTYPE ...>]] in square brackets).
+Europe PMC's articles have none: the recorded one names its DTD by a
+public and a system identifier and declares nothing.
+So a document with an internal subset is refused before it is parsed
+([[check_document_type]]), whatever it declares: Expat's own handler
+for the start of the document type says whether there is a subset,
+before reading it, and the check stops at the root element, so it reads
+only the prolog.
+Doing it through Expat rather than by looking for [[<!ENTITY]] in the
+bytes matters: an XML in UTF-16 (which the parser accepts) has no such
+bytes, and the test below gives one.
+The external entities that the documentation names as the other danger
+need the same subset, so they fall with it; ElementTree would not have
+resolved one anyway.
+The \enquote{large tokens} danger (quadratic time on a huge unfinished
+token, which Expat 2.6.0 guards against, as the same section says) and
+the use of memory are bounded by the size limit above, which counts
+the bytes after [[requests]] has decoded a compressed answer, so a
+compressed body cannot get past it either.
 The same rule makes an article that uses a named entity of its DTD,
 such as [[&nbsp;]], unreadable: the DTD is never fetched, so the name
 is undefined.
@@ -820,13 +899,15 @@ uses only entities that XML itself defines ([[&gt;]] five times and
 [[&lt;]] twice) and characters for the rest; an article that does not
 is no text, with the parser's message, rather than a guess at what the
 name meant.
-The size limit above bounds what is parsed at all.
 
 <<constants>>=
 EUROPEPMC_FULL_TEXT_URL = (
     "https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML"
 )
 EUROPEPMC_XML_MAX_BYTES = 50 * 1024 * 1024
+JATS_INTERNAL_SUBSET = (
+    "the XML declares entities of its own (an internal DTD subset)"
+)
 EUROPEPMC_XML_BLOCK = 64 * 1024
 <<europe pmc client methods>>=
 def _full_text_xml(self, pmcid: str) -> bytes:
@@ -865,9 +946,11 @@ class JATSError(Exception):
 def read_jats(body: bytes) -> ET.Element:
     """The root of the JATS article in `body`.
 
-    Raises `JATSError` when `body` is not XML that parses, not a JATS
-    article, or an article without a body.
+    Raises `JATSError` when `body` is not XML that parses, declares
+    entities of its own (see `check_document_type`), is not a JATS
+    article, or is an article without a body.
     """
+    check_document_type(body)
     try:
         root = ET.fromstring(body)
     except ET.ParseError as error:
@@ -877,6 +960,36 @@ def read_jats(body: bytes) -> ET.Element:
     if root.find("body") is None:
         raise JATSError("the XML holds no body (front matter only)")
     return root
+
+
+def check_document_type(body: bytes) -> None:
+    """Raise `JATSError` if `body` has an internal DTD subset.
+
+    Reads only the prolog: Expat reports the document type, and whether
+    it has an internal subset, before it reads the subset, and the
+    reading stops at the root element.
+    """
+    parser = xml.parsers.expat.ParserCreate()
+
+    def document_type(name, system_id, public_id, has_internal_subset):
+        if has_internal_subset:
+            raise JATSError(JATS_INTERNAL_SUBSET)
+
+    def root_element(name, attributes):
+        raise _PrologRead
+
+    parser.StartDoctypeDeclHandler = document_type
+    parser.StartElementHandler = root_element
+    try:
+        parser.Parse(body, True)
+    except _PrologRead:
+        return
+    except xml.parsers.expat.ExpatError as error:
+        raise JATSError(f"the XML cannot be read ({error})") from None
+
+
+class _PrologRead(Exception):
+    """The root element is reached: the prolog has been checked."""
 
 
 def jats_article_id(article: ET.Element, kind: str) -> str | None:
@@ -905,8 +1018,9 @@ leaves out what describes the article.
   abstract under the heading \enquote{Abstract} (unless it has a title
   of its own); the keywords on one line; the body; the floats that
   JATS may gather after the body ([[floats-group]]); the back matter
-  other than the references (acknowledgements, footnotes, notes,
-  appendices, glossary); and last the references.
+  other than the references and the appendices (acknowledgements,
+  footnotes, notes, supplementary material, glossary); then the
+  references; and last the appendices.
 \item[Left out] the rest of the front matter: journal, authors,
   affiliations, addresses, dates, licence.  A PDF prints them, but they
   are the record's metadata, not the study, and the authors' names and
@@ -932,22 +1046,62 @@ names it, the error that the search's design avoids above all others
 Each row of a table is a paragraph of its own, its cells joined by
 [[" | "]]: a bar is a symbol to the search, so a phrase cannot run from
 one cell into the next, as it could across a plain space.
-A formula keeps its text, and of the alternatives of one formula only
-the MathML, as the reading of abstracts does (\cref{sec:markup-to-text}
-in the utilities).
+Of the alternatives that JATS allows for one thing ([[alternatives]]:
+a table given also as an image, a formula as MathML and as \TeX), one
+is read, since the others say the same again: a table if there is one,
+else the MathML, as the reading of abstracts does
+(\cref{sec:markup-to-text} in the utilities), else the first that is
+not left out, so an image given first does not take the place of the
+table after it.
+Where the text is read on one line---a cell, a heading, a label, a
+keyword, a reference written as running text---it is read by the same
+rules ([[flat_text]]): a [[break]] or a paragraph inside is a space, so
+that \enquote{GPT-4} and \enquote{turbo} on two lines of a cell do not
+become one word, and of an inline formula's alternatives one is read,
+not each after the other.
 
 The layout serves the search's two notions of place.
 Paragraphs, headings and rows are separated by a blank line, which ends
 a sentence for the passages (\cref{sec:textsearch-passages}), so a
 heading is never read as the start of the sentence after it.
 A heading keeps its label: \enquote{2.1. The functions}.
-The references come last, under a line that is only
-\enquote{References}, one reference to a paragraph, with its label;
-that heading is what the search takes for the start of the reference
-list (the last such line in a text, so a body section that happened to
-be called so would not move it), and with nothing after the references
-the place of a match there is \enquote{references} and elsewhere
-\enquote{body}.
+The references come after the rest of the article, under a line that
+is only \enquote{References}, one reference to a paragraph, with its
+label; that heading is what the search takes for the start of the
+reference list (the last such line in a text, so a body section that
+happened to be called so would not move it), so the place of a match
+there is \enquote{references} and before it \enquote{body}.
+A reference list is taken from wherever it stands.
+JATS puts it in the back matter, but Europe PMC does not always: the
+two articles that it served on 2026-11-23 and the maintainers kept for
+a review (from JMIR and from Wiley; a third answer kept that day is
+JSON, not an article) have no back matter at all, and their reference
+list stands in a body section titled
+\enquote{References}, followed by a section \enquote{Associated Data}
+that holds the supplementary materials.
+Read there as paragraphs, as the first version of this reading did,
+the list was a pile of labels
+(\enquote{1. 2. 3. \dots}) before citations run together, and the
+sections after it fell under the heading, so a match in the
+supplementary material counted as one in the references.
+Read as a list wherever it stands, and written last, it is the same
+text as from the back matter.
+A section left with nothing but its heading, as the one titled
+\enquote{References} then is, gives no paragraph, so its heading does
+not stand alone in the body.
+
+The appendices ([[app-group]], [[app]]) come last of all, under a line
+that is only \enquote{Appendix}, each with its own title below it.
+The search ends the reference list at a heading of an appendix
+(\cref{sec:textsearch-passages} in the text search module), so a match
+in an appendix does not count as one in the references; and a search
+that gives an appendix a place of its own, after the references, finds
+it there.
+Acknowledgements, notes and supplementary material stay before the
+references, in the body: they are the authors' words about this study
+(who paid for it, where its data are), which is what a match in the
+body means to a reader of the search, and not appendices, so they do
+not go under that heading.
 The text has no pages, so it has no form feeds, and a passage in it has
 no page; the search then gives none rather than \enquote{page 1}
 (\cref{sec:textsearch-fulltext}).
@@ -960,26 +1114,24 @@ is kept as written.
 
 <<jats reading>>=
 def jats_text(article: ET.Element) -> str:
-    """The text of a JATS article, paragraphs apart, references last."""
-    blocks = []
+    """The text of a JATS article: paragraphs apart, references and
+    appendices last."""
+    blocks, references, appendices = [], [], []
     meta = article.find("front/article-meta")
     if meta is not None:
         blocks += jats_front_blocks(meta)
-    for part in (article.find("body"), article.find("floats-group")):
+    for name in ("body", "floats-group", "back"):
+        part = article.find(name)
         if part is not None:
-            blocks += jats_blocks(part)
-    references = []
-    back = article.find("back")
-    for child in back if back is not None else ():
-        if child.tag == "ref-list":
-            references += jats_references(child)
-        else:
-            blocks += jats_blocks(child)
+            blocks += jats_blocks(part, references, appendices)
     if references:
         blocks += [JATS_REFERENCES_HEADING] + references
+    if appendices:
+        blocks += [JATS_APPENDIX_HEADING] + appendices
     return "\n\n".join(blocks) + "\n"
 <<constants>>=
 JATS_REFERENCES_HEADING = "References"
+JATS_APPENDIX_HEADING = "Appendix"
 @
 
 The front matter gives three things: the title (with its subtitle), the
@@ -1011,8 +1163,27 @@ def jats_front_blocks(meta: ET.Element) -> list[str]:
 
 
 def flat_text(element: ET.Element) -> str:
-    """The text of `element` and all inside it, white space collapsed."""
-    return " ".join("".join(element.itertext()).split())
+    """The text of `element` and all inside it, white space collapsed.
+
+    Read as `jats_blocks` reads it, on one line: a `break` or a block
+    inside is a space, of alternatives one is read, and what is left
+    out of the text is left out here too.
+    """
+    pieces = []
+
+    def walk(node):
+        tag = local_name(node.tag)
+        apart = tag == "break" or tag in JATS_BLOCKS
+        pieces.append(" " if apart else "")
+        pieces.append(node.text or "")
+        for child in chosen_children(node):
+            if local_name(child.tag) not in JATS_LEFT_OUT:
+                walk(child)
+            pieces.append(child.tail or "")
+        pieces.append(" " if apart else "")
+
+    walk(element)
+    return " ".join("".join(pieces).split())
 <<constants>>=
 JATS_ABSTRACT_HEADING = "Abstract"
 JATS_KEYWORDS_HEADING = "Keywords"
@@ -1032,8 +1203,18 @@ Elements are named without their namespace, so MathML's
 [[{http://www.w3.org/1998/Math/MathML}math]] is [[math]].
 
 <<jats reading>>=
-def jats_blocks(element: ET.Element) -> list[str]:
-    """The paragraphs of `element`: text, headings, rows, captions."""
+def jats_blocks(
+    element: ET.Element,
+    references: list[str] | None = None,
+    appendices: list[str] | None = None,
+) -> list[str]:
+    """The paragraphs of `element`: text, headings, rows, captions.
+
+    Given `references`, every reference list found is read into it, not
+    into the paragraphs; given `appendices`, every appendix (`app-group`,
+    `app`) is read into it, as paragraphs of its own.  A section that
+    holds nothing but its heading and such lists gives no paragraph.
+    """
     blocks, line, label = [], [], []
 
     def close():
@@ -1045,6 +1226,17 @@ def jats_blocks(element: ET.Element) -> list[str]:
 
     def walk(node):
         tag = local_name(node.tag)
+        if references is not None and tag == "ref-list":
+            references.extend(jats_references(node))
+            return
+        if appendices is not None and tag in JATS_APPENDICES:
+            appendices.extend(jats_blocks(node, references))
+            return
+        if tag == "sec" and not holds_text(node):
+            for child in node:
+                if local_name(child.tag) not in JATS_HEADINGS:
+                    walk(child)
+            return
         if tag == "label":
             label.append(flat_text(node))
             return
@@ -1075,12 +1267,32 @@ def jats_blocks(element: ET.Element) -> list[str]:
 
 
 def chosen_children(node: ET.Element) -> list[ET.Element]:
-    """The children to read: of `alternatives` only the MathML, if any."""
+    """The children to read: of `alternatives` one, a table or the
+    MathML if there is one, else the first that is not left out."""
     children = list(node)
-    if local_name(node.tag) == "alternatives":
-        maths = [c for c in children if local_name(c.tag) == "math"]
-        return maths[:1] or children[:1]
-    return children
+    if local_name(node.tag) != "alternatives":
+        return children
+    kept = [c for c in children if local_name(c.tag) not in JATS_LEFT_OUT]
+    for preferred in JATS_PREFERRED_ALTERNATIVES:
+        chosen = [c for c in kept if local_name(c.tag) == preferred]
+        if chosen:
+            return chosen[:1]
+    return kept[:1]
+
+
+def holds_text(section: ET.Element) -> bool:
+    """Whether a section holds more than its heading, its reference
+    lists, its appendices and sections that hold no more."""
+    for child in section:
+        tag = local_name(child.tag)
+        if tag in JATS_HEADINGS or tag in JATS_LEFT_OUT:
+            continue
+        if tag in ("ref-list", *JATS_APPENDICES):
+            continue
+        if tag == "sec" and not holds_text(child):
+            continue
+        return True
+    return False
 
 
 def local_name(tag) -> str:
@@ -1097,6 +1309,9 @@ JATS_BLOCKS = frozenset({
     "trans-abstract", "title", "verse-group", "verse-line",
 })
 JATS_CELLS = frozenset({"td", "th"})
+JATS_APPENDICES = ("app-group", "app")
+JATS_HEADINGS = frozenset({"label", "title", "sec-meta"})
+JATS_PREFERRED_ALTERNATIVES = ("table", "math")
 JATS_LEFT_OUT = frozenset({
     "alt-text", "graphic", "inline-graphic", "long-desc", "media",
     "object-id", "permissions",
@@ -1161,7 +1376,7 @@ That source of the text, [[europepmc-xml]], is what the search tells
 of a text that came this way, where it tells the source of a PDF for a
 PDF's text (\cref{sec:textsearch-fulltext}).
 
-The text is kept beside the XML, [[<key>.europepmc.txt]]
+The text is kept beside the XML, [[<key>.europepmc.v1.txt]]
 ([[pdf_text_path]] of the XML), and follows the rules of a PDF's text
 (\cref{sec:pdf-text} in the PDF module): written atomically, under the
 cache's lock, only if the XML is still the file that was read, and used
@@ -1171,12 +1386,26 @@ text stale, and [[sessions grep --extract]] writes it again without a
 request.
 The XML is written atomically under the same lock.
 
+That rule compares the times of two files, so it cannot see that the
+reading above has changed.
+The [[v1]] in the text's name can: it is the version of this reading,
+[[EUROPEPMC_TEXT_VERSION]] of the PDF module (where the cache's layout
+is, \cref{sec:pdf-cache-imports}).
+A change of [[jats_text]] that changes any text raises the version; the
+texts are then looked for under the new name, not found, and written
+again from the XMLs on disk by the next fetch or [[sessions grep
+--extract]], without a request, and the old texts are orphans that
+[[pdf clear]] deletes.
+The test below holds the version and a hash of the text of the
+synthetic article together, so a change of the reading that leaves the
+version fails it, with a message that says to raise the version.
+
 <<full text storage>>=
 def write_jats_text(xml_path: Path) -> Path:
     """Write the text of a cached JATS XML beside it, unless already there.
 
     An existing text not older than the XML is kept. Returns the path of
-    the text (`<key>.europepmc.txt`).
+    the text (`<key>.europepmc.v<N>.txt`, `pdf_text_path`).
 
     Raises:
         JATSError: If the XML cannot be read as a JATS article, or it
@@ -1256,7 +1485,8 @@ nothing, as a cached PDF costs nothing.
 Otherwise the PMCID is looked up, the XML fetched and checked, then
 stored, and its text written.
 A failure is not cached (the next run asks again), and a paper without
-an open-access copy is, by the cache of the PMCID's lookup.
+an open-access copy is, by the cache of the PMCID's lookup, for thirty
+days (\cref{sec:europepmc-pmcid}).
 Every reason is a phrase that reads after \enquote{Europe PMC:} in the
 row of the fetch.
 
@@ -1363,9 +1593,20 @@ article ids, title, authors, an address, abstract and keywords, numbered
 sections with a table and a list in the body, the back matter with
 acknowledgements, footnotes and a reference list of
 [[element-citation]]s under \enquote{References}) and adds what the
-recorded part of that article lacks but JATS allows: a figure, a
-formula with alternatives, a [[mixed-citation]], an appendix, a
-[[floats-group]] and a [[sub-article]].
+recorded part of that article lacks but JATS allows: a figure with an
+alternative text and a long description, a formula with alternatives, a
+cell with a line break and one with an inline formula given twice, a
+table given also as an image and as plain text (the image first), a
+formula given as an image and as \TeX (the image first), a
+[[mixed-citation]],
+an appendix, a [[floats-group]] and a [[sub-article]].
+A second synthetic article,
+[[tests/data/europepmc/synthetic-jats-body-refs.xml]], has the shape of
+the two articles of 2026-11-23 described above: no back matter, the
+reference list in a body section titled \enquote{References} (inside a
+section without a title, as there), followed by a section of associated
+data holding the supplementary material, labelled \enquote{Multimedia
+Appendix 1} as JMIR labels it.
 Its words are invented; its one author is the fictive Tolvan Tolvansson
 at [[example.org]], so that the test can see the authors left out.
 For the real fetch the recorded record is given the synthetic article's
@@ -1379,6 +1620,7 @@ from types import SimpleNamespace
 SYNTHETIC_JATS = (
   Path(__file__).parent / "data" / "europepmc" / "synthetic-jats.xml"
 )
+SYNTHETIC_BODY_REFS = SYNTHETIC_JATS.with_name("synthetic-jats-body-refs.xml")
 SYNTHETIC_DOI = "10.5555/synthetic-jats"
 SYNTHETIC_PMCID = "PMC99999999"
 # Recorded 2026-12-07: the whole body of the 403 answer of
@@ -1513,12 +1755,19 @@ class TestOpenAccessPmcid:
 
 The text of the synthetic article, as the search will read it: the
 title first, on its own line; the abstract and keywords; numbered
-headings; a table's cells, row by row; a figure's caption; the formula's
-MathML only; the back matter; the references last under their heading,
-one to a paragraph, the structured one's parts apart and the running
-one as written.
+headings; a table's cells, row by row, a line break in a cell a space
+and an inline formula once; the table given also as an image and as
+plain text read as a table; the formula given as an image read as \TeX; a figure's caption; the formula's MathML only; the back matter;
+the references after it under their heading, one to a paragraph, the
+structured one's parts apart and the running one as written; and the
+appendix last, under its heading.
 Nothing of the authors, their address, the licence, the reviewer's
-report or the image file.
+report, the image files or the figure's alternative text and long
+description.
+Of the second article, the reference list in the body comes last, as
+one, after the associated data, and the section that held it leaves no
+heading behind; the search's reference list then begins at its heading
+and holds nothing else.
 
 <<test functions>>=
 class TestJatsText:
@@ -1547,11 +1796,15 @@ class TestJatsText:
     assert paragraphs.index("Acknowledgments") > paragraphs.index(
       "4. Discussion")
     heading = paragraphs.index("References")
+    assert paragraphs.count("References") == 1
     assert paragraphs[heading + 1:] == [
       "1. Example A. Evaluating Codex on recursive exercises J. Synth. "
       "Stud. 2025 1 1 10",
       "2. Sample, B. Mental models of the call stack. Synthetic Educ. "
-      "2024, 2, 20-30."]
+      "2024, 2, 20-30.",
+      "Appendix", "Appendix A. The trace form",
+      "Each trace form had one row per call and two columns, one for each "
+      "phase of the call."]
 
   def test_tables_figures_and_formulas(self):
     paragraphs = self.paragraphs()
@@ -1559,23 +1812,53 @@ class TestJatsText:
     assert "Function | Students | Model" in paragraphs
     assert "countdown before | 0.95 | Opus 4.8 baseline" in paragraphs
     assert "Table 2 Kinds of failure on the tree recursion." in paragraphs
-    assert "left subtree only | 12" in paragraphs
+    assert "left subtree only | 12" in paragraphs  # not its image
+    assert "left-subtree-only-12" not in self.text()  # nor its plain text
+    assert "large (t = 4.2)." in self.text()  # not the formula's image
+    assert "countdown both | 0.55 | GPT-4 turbo" in paragraphs
+    assert "sum of squares | x2 | 0.80" in paragraphs
     assert "Figure 1 Phases of a trace." in paragraphs
     assert "s=c/n" in paragraphs
     assert "s = c / n" not in self.text()
-    assert "Appendix A. The trace form" in paragraphs
 
   def test_front_matter_reviews_and_graphics_left_out(self):
     text = self.text()
     for absent in ("Tolvan", "example.org", "Example University",
                    "Journal of Synthetic Studies", "invented text.",
                    "Gemini", "Reviewer report", "synthetic-g001",
-                   "PMC99999999", "\f"):
+                   "synthetic-t002", "crayon", "Crayon", "PMC99999999",
+                   "\f"):
       assert absent not in text
+
+  def test_a_reference_list_in_the_body_is_read_as_one_and_last(self):
+    from scholar.textsearch import reference_span
+
+    text = jats_text(read_jats(SYNTHETIC_BODY_REFS.read_bytes()))
+    paragraphs = text[:-1].split("\n\n")
+    assert paragraphs == [
+      "Screening with a synthetic reference list in the body",
+      "Introduction",
+      "Some publishers deliver their articles to the archive without "
+      "back matter, and the reference list then stands in a section of "
+      "the body 1.",
+      "Footnotes",
+      "Conflicts of interest: none declared in this invented article.",
+      "Associated Data", "Supplementary Materials",
+      "Multimedia Appendix 1 The search strings of the screening.",
+      "References",
+      "1 Example A. A reference list in the body. Synthetic Educ. "
+      "2024;2:20-30. https://example.org/r1",
+      "2 Sample B. Screening tools compared. J Synth Stud. 2025;1:1-10."]
+    start, end = reference_span(text)
+    assert text.index("search strings") < start
+    assert text[start:end].startswith("References\n\n1 Example A.")
 @
 
-Reading refuses what is not a JATS article with a body, and the two
-attacks of the prose: the expanding entity and the external one.
+Reading refuses what is not a JATS article with a body, and any
+document type with an internal subset: the expanding entity and the
+external one of the prose, and a subset in UTF-16, whose bytes hold no
+[[<!ENTITY]] to find; a document type that only names its DTD, as
+Europe PMC's does, is read.
 
 <<test functions>>=
 class TestReadJats:
@@ -1595,7 +1878,7 @@ class TestReadJats:
       for a, b in zip("abcdefg", "bcdefgh")]
     bomb = (f'<?xml version="1.0"?><!DOCTYPE article [{"".join(levels)}]>'
             "<article><body><p>&h;</p></body></article>").encode()
-    with pytest.raises(JATSError, match="amplification"):
+    with pytest.raises(JATSError, match="internal DTD subset"):
       read_jats(bomb)
 
   def test_an_external_entity_is_not_read(self, tmp_path):
@@ -1604,8 +1887,21 @@ class TestReadJats:
     xxe = (f'<?xml version="1.0"?><!DOCTYPE article [<!ENTITY x SYSTEM '
            f'"{secret.as_uri()}">]><article><body><p>&x;</p></body>'
            "</article>").encode()
-    with pytest.raises(JATSError, match="undefined entity"):
+    with pytest.raises(JATSError, match="internal DTD subset"):
       read_jats(xxe)
+
+  def test_a_subset_is_refused_in_any_encoding(self):
+    declared = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE article '
+                '[<!ENTITY a "aaaa">]><article><body><p>&a;</p></body>'
+                "</article>").encode("utf-16")
+    assert b"<!ENTITY" not in declared
+    with pytest.raises(JATSError, match="internal DTD subset"):
+      read_jats(declared)
+
+  def test_a_document_type_without_a_subset_is_read(self):
+    public = (b'<!DOCTYPE article PUBLIC "-//NLM//DTD JATS//EN" '
+              b'"JATS.dtd"><article><body><p>text</p></body></article>')
+    assert read_jats(public).find("body/p").text == "text"
 
   def test_an_article_of_another_doi_is_refused(self):
     article = read_jats(SYNTHETIC_JATS.read_bytes())
@@ -1708,12 +2004,127 @@ class TestFetchFullText:
     assert cached_full_text_xml("10.5555/none") is None
 @
 
+One search answers both lookups, the abstract's and the PMCID's, under
+the DOI in any case; an entry of the abstract left by an older version
+is still read; an answer without an open-access copy is asked again
+once it is older than thirty days, and only by the lookup of a PMCID,
+while a PMCID found is kept.
+The age is set on the cached entry, the state the code reads, rather
+than by patching the clock.
+
+<<test functions>>=
+class TestSharedSearch:
+  """The search shared by the abstract and the PMCID (#526 review)."""
+
+  def answer(self, server, **changes):
+    import json
+
+    record = dict(doi=SYNTHETIC_DOI, pmcid=SYNTHETIC_PMCID, **changes)
+    server.answers["/search"] = (
+      200, "application/json",
+      json.dumps(open_access_answer(**record)).encode())
+
+  def test_one_request_answers_both_lookups(self, europepmc_server):
+    self.answer(europepmc_server, abstractText="An invented abstract.")
+    assert fetch_abstract(SYNTHETIC_DOI.upper()) == "An invented abstract."
+    assert _client.open_access_pmcid(SYNTHETIC_DOI) == SYNTHETIC_PMCID
+    assert europepmc_server.seen == ["/search"]
+
+  def test_an_older_abstract_entry_is_read_without_a_request(
+      self, europepmc_server):
+    _client._cache[("abstract", SYNTHETIC_DOI)] = "<p>Kept from before.</p>"
+    assert fetch_abstract(SYNTHETIC_DOI) == "Kept from before."
+    assert europepmc_server.seen == []
+
+  def test_no_open_copy_is_asked_again_after_thirty_days(
+      self, europepmc_server):
+    key = ("search", SYNTHETIC_DOI)
+    self.answer(europepmc_server, isOpenAccess="N")
+    assert _client.open_access_pmcid(SYNTHETIC_DOI) is None
+    _client._cache[key]["asked"] -= EUROPEPMC_RECHECK_SECONDS - 3600
+    assert _client.open_access_pmcid(SYNTHETIC_DOI) is None
+    assert len(europepmc_server.seen) == 1
+    _client._cache[key]["asked"] -= 2 * 3600
+    assert fetch_abstract(SYNTHETIC_DOI) is None
+    assert len(europepmc_server.seen) == 1
+    self.answer(europepmc_server)
+    assert _client.open_access_pmcid(SYNTHETIC_DOI) == SYNTHETIC_PMCID
+    assert len(europepmc_server.seen) == 2
+    _client._cache[key]["asked"] -= 2 * EUROPEPMC_RECHECK_SECONDS
+    assert _client.open_access_pmcid(SYNTHETIC_DOI) == SYNTHETIC_PMCID
+    assert len(europepmc_server.seen) == 2
+@
+
+The XML's request goes through the limiter: a 429 on it starts a
+cooldown, and the next fetch is refused without a request.
+The text is written only from the XML that was read: when the XML
+changes each time its text is read (the change is injected into
+[[jats_text]], since no real writer can be timed to fall between the
+read and the write), the text is not written, after three attempts.
+
+<<test functions>>=
+class TestFullTextGuards:
+  """The limiter of the XML's request and the check of the XML's
+  identity (#526 review)."""
+
+  def test_a_429_on_the_xml_starts_a_cooldown(self, europepmc_server):
+    xml = f"/{SYNTHETIC_PMCID}/fullTextXML"
+    europepmc_server.answers[xml] = (429, "text/plain", b"")
+    assert fetch_full_text(SYNTHETIC_DOI).problem == (
+      f"{SYNTHETIC_PMCID}: rate limited (HTTP 429)")
+    assert fetch_full_text(SYNTHETIC_DOI).problem.startswith("rate limited")
+    assert europepmc_server.seen.count(xml) == 1
+
+  def test_a_text_is_not_written_from_an_xml_that_keeps_changing(
+      self, europepmc_server, monkeypatch):
+    import scholar.europepmc
+    from scholar.pdf import pdf_text_path
+
+    outcome = fetch_full_text(SYNTHETIC_DOI)
+    outcome.text.unlink()
+    read = []
+
+    def changing(article):
+      read.append(article)
+      outcome.xml.write_bytes(outcome.xml.read_bytes() + b"\n")
+      return "a text of an XML that is gone"
+
+    monkeypatch.setattr(scholar.europepmc, "jats_text", changing)
+    with pytest.raises(JATSError, match="kept changing"):
+      write_jats_text(outcome.xml)
+    assert len(read) == 3
+    assert not pdf_text_path(outcome.xml).exists()
+@
+
+The version of the reading is held to the reading: the hash of the
+texts of the two synthetic articles is the one that version wrote.
+When the reading changes, this test fails, and the fix is to raise
+[[EUROPEPMC_TEXT_VERSION]] in the PDF module and put the new hash here
+(\cref{sec:europepmc-storage}).
+
+<<test functions>>=
+def test_the_version_of_the_reading_is_raised_with_the_reading():
+  import hashlib
+
+  from scholar.pdf import EUROPEPMC_TEXT_VERSION
+
+  texts = "".join(
+    jats_text(read_jats(path.read_bytes()))
+    for path in (SYNTHETIC_JATS, SYNTHETIC_BODY_REFS))
+  digest = hashlib.sha256(texts.encode()).hexdigest()
+  assert (EUROPEPMC_TEXT_VERSION, digest) == (1, (
+    "b9745b918cf2b4caa69440fa053a2243b121b363a1bdba072c14339a234a9b30")), (
+    "The reading of JATS (or a synthetic article) changed: raise "
+    "EUROPEPMC_TEXT_VERSION in pdf.nw and set the new hash here.")
+@
+
 \section{Imports}
 
 The HTTP stack and the shared helpers the other clients use: the cache
 layer, the limiter, the network settings, [[Paper]] and
 [[markup_to_text]].
-The full texts add the standard library's XML parser and the PDF
+The full texts add the standard library's XML parser (and Expat's
+own interface, for the check of the document type) and the PDF
 module's cache layout, lock and text rules; the PDF module imports this
 one only inside a function, so the two do not import each other at
 load time.
@@ -1721,7 +2132,9 @@ load time.
 <<imports>>=
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from dataclasses import dataclass
 from pathlib import Path
 

@@ -208,10 +208,14 @@ account of it.
 - **Europe PMC XML in the PDF cache** (#526, pdf.nw
   `sec:pdf-cache-imports`): `<doikey>.europepmc.xml`
   (`europepmc_xml_path(doi)`, the key of a DOI import) and its text
-  `<doikey>.europepmc.txt` (`pdf_text_path(xml)`), never the names of
-  the DOI's PDF/text. `text_source_path(text)` = the XML for a
-  `.europepmc.txt`, else the PDF; `orphaned_texts` uses it (before, the
-  XML's text would have been an orphan). `clear_pdf_cache` deletes every
+  `<doikey>.europepmc.v<N>.txt` (`pdf_text_path(xml)`; N =
+  `EUROPEPMC_TEXT_VERSION`, the version of `europepmc.jats_text`, since
+  `text_is_current` compares only mtimes: raise it when the reading
+  changes; `test_the_version_of_the_reading_is_raised_with_the_reading`
+  pins a hash of the synthetic texts to it), never the names of the
+  DOI's PDF/text. `text_source_path(text)` = the XML for any
+  `<key>.europepmc.*.txt`, else the PDF; `orphaned_texts` = source gone
+  OR name != `pdf_text_path(source)` (older reading). `clear_pdf_cache` deletes every
   XML (a download), its return value still counts PDFs only;
   `get_pdf_cache_info` adds `europepmc_xml`, `europepmc_xml_bytes`
   (`pdf info` row "Europe PMC full texts").
@@ -229,7 +233,9 @@ account of it.
   TEXT` and, with --text, `text_source` (`pdf` | `europepmc-xml` |
   null) and `pdf_error`; stderr line `K of N sources: no PDF, text from
   Europe PMC (JATS XML, no pages)`. A PDF text now has
-  `text_source="pdf"`.
+  `text_source="pdf"`. A rerun with `--text` tries the PDF routes again
+  before using the cached XML (a PDF may have appeared; tested), so the
+  failing PDF requests are repeated.
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
@@ -499,10 +505,13 @@ switch them off with `scholar.enrich.abstract_source` → None
   500/min). PubMed E-utilities are not added.
 - `cache clear --provider europepmc`, `providers limits` (imports
   europepmc), conftest `fresh_rate_limiters` imports it too (#131).
-- **Shared search** (#526): `_cached_search(doi, kind, read)` holds the
-  search, the `(kind, doi)` cache and the outcomes (declined `"`,
-  failure not cached); `fetch_abstract` = kind `abstract`,
-  `open_access_pmcid` = kind `pmcid`.
+- **Shared search** (#526): `_search(doi, renew=None)` makes the one
+  search for both lookups and caches `{"abstract", "pmcid", "asked"}`
+  under `("search", normalized_pdf_doi(doi))` (declined `"`, failure not
+  cached). `fetch_abstract` reads an older `("abstract", doi)` entry
+  first (pre-#526 caches), never renews. `open_access_pmcid` renews a
+  None PMCID older than `EUROPEPMC_RECHECK_SECONDS` (30 days: PMC
+  deposit delays, embargoes); a PMCID found is kept.
 
 ## Full texts from Europe PMC (#526)
 
@@ -516,7 +525,8 @@ only 200 documented; `isOpenAccess`/`inEPMC`/`inPMC` are undocumented
 strings (recorded "Y"). So: any non-200 or non-JATS answer = no text.
 - `open_access_pmcid_for_doi(doi, answer)`: first result with our DOI
   (casefold), `isOpenAccess == "Y"`, `pmcid` matching `PMC\d+` (it goes
-  into a URL path); none -> None, cached (`("pmcid", doi)`).
+  into a URL path); none -> None, cached in the shared search entry,
+  asked again after 30 days.
 - `fetch_full_text(doi) -> EuropePMCText(text, xml, pmcid, problem)`:
   cached XML first (no request; text rewritten if missing/stale), else
   PMCID lookup, `_full_text_xml` (client session + limiter, streamed,
@@ -528,16 +538,28 @@ strings (recorded "Y"). So: any non-200 or non-JATS answer = no text.
   problems are phrases read after "Europe PMC:" (`no DOI`, `no
   open-access copy`, `PMCxxx: HTTP 404`, `PMCxxx: the XML cannot be
   read (...)`, ...).
-- XML safety: stdlib `ElementTree`/Expat, no defusedxml. Tests prove
-  Expat (2.6.3 here) refuses the billion laughs ("amplification") and
-  that ElementTree does not resolve an external entity ("undefined
-  entity"); named DTD entities (`&nbsp;`) are therefore unreadable
-  (the recorded XML uses only `&gt;`/`&lt;`).
+- XML safety: stdlib `ElementTree`/Expat, no defusedxml (last stable
+  0.7.1, 2021). Python docs "XML security": Expat < 2.7.2 may be open to
+  billion laughs, quadratic blowup, large tokens; Expat is built into
+  the interpreter (dev venv 3.13.13: 2.6.3; pipx on 3.14.4: 2.7.4).
+  So `check_document_type` refuses any internal DTD subset before
+  parsing (Expat's `StartDoctypeDeclHandler`'s `has_internal_subset`,
+  stops at the root; works for UTF-16 too), message `JATS_INTERNAL_SUBSET`;
+  Europe PMC's DOCTYPE has none. The 50 MB cap counts decoded bytes.
+  Named DTD entities (`&nbsp;`) are unreadable (undefined).
 - `jats_text`: title (+subtitle) line, each abstract under "Abstract"
   (unless titled), `Keywords: a; b`, body, `floats-group`, back matter
-  except ref-list, then `References` + one ref per paragraph (label +
-  text; `element-citation` parts space-joined, `mixed-citation` as
-  written). Paragraphs/headings/rows separated by blank lines; labels
+  (ack, notes, supplementary stay here: body), then `References` + one
+  ref per paragraph (label + text; `element-citation` parts
+  space-joined, `mixed-citation` as written), then `Appendix` + the
+  `app-group`/`app` blocks (their own titles kept; for #547's
+  "appendix" place). A `ref-list` is taken from ANYWHERE (JMIR and
+  Wiley put it in a body `sec` "References" with no `<back>`, seen in
+  two articles of 2026-11-23); a `sec` left with only its heading
+  (`holds_text`) gives no paragraph. `alternatives`: table, else MathML,
+  else first not left out (an image first no longer hides the table).
+  `flat_text` (cells, titles, labels, kwd, mixed-citation) reads like
+  the walk: `break`/blocks = space, one alternative. Paragraphs/headings/rows separated by blank lines; labels
   join the next text (`2.1. The functions`, `Table 1 Caption`); table
   rows = `cell | cell` paragraphs (cells KEPT: a name only in a results
   table would otherwise be a false absent); formula: MathML of
@@ -555,7 +577,8 @@ strings (recorded "Y"). So: any non-200 or non-JATS answer = no text.
   authors), recorded PMC 403 body (`RECORDED_PMC_403`), synthetic JATS
   `tests/data/europepmc/synthetic-jats.xml` (fictive author Tolvan
   Tolvansson at example.org; the recorded XML holds real e-mails and is
-  not in the repo).
+  not in the repo) and `synthetic-jats-body-refs.xml` (no back, refs in
+  a body sec, then associated data).
 
 ## Abstracts stored as paragraphs (#290)
 
