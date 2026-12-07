@@ -619,13 +619,26 @@ screening under the `--by` name (`counted_screenings`, the TUI's
 left out of every label count and list (`label_counts` via
 `label_uses_of`; `label_listing(..., uses=)` for the glossary at the
 start and on `g`; `ask_tags`), so a label only the hidden decision
-holds is never named before the verdict. After the reason, the answer
-to a hidden decision is recorded as a screening BEFORE the reveal
+holds is never named before the verdict; nor is it listed as
+"Defined, not in use" when the glossary defines it (`hidden_labels` →
+`label_listing(..., withheld=)`; round 2 of PR #563); `ask_tags` offers
+only counted labels. Without a name (`by` None) no screening counts as
+the user's (another unnamed human's would have revealed the verdict);
+a reveal in this run is remembered in `revealed`, which `is_hidden`
+reads, so an edit after it does not hide again. After the reason, the
+blind answer is shown and confirmed ("Record your blind verdict? [y]es
+/ [e]dit", `confirm_blind`; `e` asks again, still blind, so a slip is
+never recorded), then recorded as a screening BEFORE the reveal
 (`record_blind`: `decision_refusal` check, then `record_screening(d,
 new_screening(kind="human", name=by, status, tags, reason,
 blind=True, blind_basis="decide-i", via="decide-i",
-sample_id=sample_holding))`, saved), so `sessions agreement` counts it
+sample_id=sample_holding))`, saved with the answer's new meanings via
+`store_label_meanings`), so `sessions agreement` counts it
 and an `e`dit cannot erase it; then the machine's verdict is printed.
+A skip/quit after that (`leave`) says "Your blind verdict stays
+recorded as a screening; the decision is left as it was." and the
+closing line adds "N blind screening(s) recorded without a decision
+(skipped after the reveal)."
 Carried tags (`decision_tags(old, changed, answer)` minus the answer's):
 for a hidden decision ALL are dropped by default, category included,
 whatever the status ("Tags of the agent's decision, which you did not
