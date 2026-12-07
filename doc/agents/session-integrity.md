@@ -45,7 +45,15 @@ context (#107). `review.save_session` now:
   and snowball rounds that only the file has are added; known studies
   merge three ways per entry, so a removal is not undone (#375,
   `SessionBaseline.known_studies`, see Known studies in
-  `search-records.md`). Paper metadata
+  `search-records.md`); the glossary `label_meanings` merges three
+  ways per label (#561, `merged_label_meanings(ours, theirs, base)`
+  against `SessionBaseline.label_meanings`: ours as loaded takes the
+  file's value, a removal included; ours changed stands, so the later
+  save wins; no baseline: union, ours over theirs). It is saved only
+  when not empty (an old file saves byte for byte), carried over by an
+  append (`create_review_session`), and in the kept file's baseline
+  codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
+  Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
   each decision's stored paper fields (`SessionBaseline.papers`:

@@ -475,3 +475,84 @@ not say "does not bear" (older records, rules that settle the case),
 so comparing marks would count two marks as agreement and drop or
 miscount the mixed pairs, inflating the agreement. The report's lists of discarded papers by motivation
 (`all_motivations`) still list the mark as a heading.
+
+## Deciding a paper yourself: `sessions decide -i` and the glossary (#561)
+
+**Agents: do not ask the user to decide a paper in the chat.** Give the
+user `scholar sessions decide S --doi X -i` (several `--doi`/`--paper-id`
+allowed; add `--grep ... [-e ...] [-E ...] [--in ...] [-C N]` when the
+question is about the full text) to run in a terminal. Run by an agent
+(no terminal) it exits 2 at once with "A human must run it", so it never
+hangs. When you create a label (theme, motivation, criterion), define it:
+`scholar sessions labels S define TAG "meaning"`, so the user sees what
+you meant; `scholar sessions labels S --undefined` exits 1 while a label
+in use has no meaning, `-f json` gives the vocabulary with meanings.
+
+**Glossary** (review.nw `sec:label-meanings`): `ReviewSession.label_meanings`
+(label → meaning). Built-in meanings for the four categories and the
+record criteria `no-abstract`, `insufficient-information` are in ONE
+place, `review.BUILTIN_LABEL_MEANINGS` (never stored; a session's own
+meaning overrides; `label_meaning(session, label)`). The fit of a
+category is not in its text: `label_fit(label)` words it from
+`STATUS_CATEGORIES` ("Fits a kept or discarded paper."). Wherever a
+built-in meaning is shown (`labels` listing, the `-i` glossary and
+category list) it is marked "(built-in; define this review's own with
+`scholar sessions labels S define TAG "..."`)", JSON `"builtin": true`;
+`--undefined` still counts a built-in meaning as a meaning.
+`label_uses(session)` counts decided decisions per kind: a category
+anywhere; any other tag a theme on a keep, a motivation on a discard
+(pending left out). Storage and merge: session-integrity.md.
+
+**`sessions labels S`** (cli.nw `sec:sessions-labels`): listing by kind
+(categories, themes, motivations, then "Defined, not in use"), each
+`label (N): meaning fit (built-in; ...)` or "no meaning recorded";
+`define LABEL MEANING`, `undefine LABEL` (positional words after S;
+refused, exit 1, when the session has no own meaning; a built-in one
+cannot be removed), `--from FILE` (`LABEL<TAB>MEANING`, blank/# lines
+skipped, utf-8-sig; any bad line exit 2, nothing saved), one save per
+run (`store_label_meanings`, shared with `-i`). A label holds no comma,
+tab or line break (a verdicts file could not name it); a meaning is one
+non-empty line. JSON: `{"session", "labels": {kind: [{label, uses,
+meaning, meaning_from, builtin, fits}]}, "undefined": [...]}`.
+
+**`sessions decide -i`** (cli.nw `sec:decide-interactive`,
+`DecisionDialogue`): one path. Every answer is recorded by calling the
+command's own function `sessions_decide(..., source="human",
+paper_id=[id], tag=..., untag=..., reason=..., by=...)`, once per paper,
+so every rule above applies unchanged; a refusal (non-zero
+`typer.Exit`) prints decide's message and the paper is asked again
+(`TestDecideInteractively.test_the_answer_is_stored_as_decide_stores_it`
+compares the stored JSON of both ways). Saved after each paper; `q`
+ends (exit 0), Ctrl-C or end of input exits 130 with the papers done
+saved. Refused with `-i` (exit 2, all named): `--keep/--discard/--tag/
+--untag/--reason/--reasons-file/--verdicts-file/-c/--keep-trace/
+--batch/--sheet/--strict/--dry-run/--force/--without-abstract`,
+`--source` other than human, empty `--by`; then no selection exit 1,
+then no terminal exit 2 (seam `cli.stdin_is_terminal`), all before the
+session loads. `--show-machine` and the grep options without `-i` exit
+2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
+`<<constants>>` so decide's earlier signature can use them),
+`read_grep_options` (fields default fulltext) and
+`llm_review.grep_evidence` (→ `select_grep_passages`) with
+`prompt_lines()`; no new search code. Flow: name asked once if no
+`--by` (empty = none); session name, research context, glossary; per
+paper ("Paper i of n"): title, authors, year, venue, DOI, id, abstract,
+"PDF: cached|not cached; text: cached|none (reason)" (`cached_pdf_for`,
+`cached_full_text`, no request), passages; a human/reviewed decision
+shown ("Decided by a human: ..."), an unreviewed machine one only with
+`--show-machine` (blind by default). Verdict `k/d/s/q` (`o` opens the
+cached PDF, `c` context, `g` glossary). Category asked only when
+`uses_categories(session.decisions)`: only `STATUS_CATEGORIES` that fit
+(a misfit typed by name gets `category_misfit_message`), a discard also
+offered the record criteria or Enter for none (then a motivation is
+required). Tags: themes (keep) / motivations (discard) with meaning and
+count; numbers, labels, `n` or an unknown label = new label whose
+meaning is required and stored (`store_label_meanings`) after decide
+succeeds. Reason (optional). Carried tags = `decision_tags(old, changed,
+answer)` minus the answer's; when the status changes from a decided one
+they are all dropped by default (other kind), Enter = default, `-`
+keeps all, numbers drop those; passed as `--untag`. Summary with the
+stored tags and, after the verdict, the machine's verdict and "You
+agree with it." / "You change it." (`changes_the_verdict`). A human's
+decision changed asks "Change it? [y/N]". Phase 2 (meanings in the
+classifier prompt) and phase 3 (TUI) are not done.
