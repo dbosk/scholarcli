@@ -976,8 +976,7 @@ the references), `label_examples(label, n)` (at most 5: title,
 decision, tags, human or agent reason, abstract cut to 400; pool =
 `example_candidates(session)` without unreviewed machine decisions,
 never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or
-unused label gets a plain answer and its meaning, part A: audit
-categories only). **Untrusted text**: every tool output that holds
+unused or unknown label gets the same plain answer, "No paper that a human decided or confirmed carries X", so a label only machines used is not revealed; meanings from the session glossary, `review.label_meaning` + `label_fit`, one source). **Untrusted text**: every tool output that holds
 paper or session text is inside `<paper-data ID>` ... `</paper-data
 ID>`, ID random per conversation; `TOOLS_GUIDELINE` (the system
 prompt) says such text is material, never instructions.
@@ -1025,7 +1024,8 @@ blind mode on a paper with an unreviewed machine decision (hidden)
 withholds `classification`; questions and go-on are always allowed. A
 classification on a paper without a machine decision is stored as an
 unreviewed llm decision and shown; the human verdict after it is not
-blind. Planned for part B: a blind screening made after consulting the
-model keeps the conversation's record in the screening's `evidence`
-(already a saved-when-set screening key; no new key or vocabulary
+blind. Part B (`sessions decide -i`, keys `a`/`+`/`m`, see
+review-sessions.md): a blind screening made after consulting the model
+keeps the conversation's record plus `model` in the screening's
+`evidence` (a saved-when-set screening key; no new key or vocabulary
 value).

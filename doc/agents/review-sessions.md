@@ -589,7 +589,28 @@ whole record to share, its text prints only `agent_reason_line` and
 (`revealed`); no screening is recorded for it. An unreviewed machine one only with
 `--show-machine` (blind by default; a paper the human screened before
 is shown with the machine's verdict). Verdict `k/d/s/q` (`o` opens the
-PDF, `c` context, `g` glossary). PDF (`open_paper_pdf`; `--pdf` opens
+PDF, `c` context, `g` glossary; the model with tools, #564 part B: `a`
+asks a question, `+` goes on, `m` classifies, `--model` names it, else
+llm's default; cli.nw "Asking the model"). One `PaperConversation` per
+paper per run (`DecisionDialogue.conversations`), printed through
+`tools_watcher`; each turn runs in a daemon thread (`during_turn`),
+Ctrl-C there calls `stop()` (next tool calls cancelled, one short model
+call, the dialogue goes on; a second Ctrl-C ends it, 130); the thread is
+started inside the try so an early Ctrl-C is a stop. No key stops a
+turn: reading a line would steal the next answer, a key press needs raw
+mode. Allowed turns: `tool_turns_allowed(blind=not show_machine,
+machine_decided=is_hidden(d), show_machine=...)`: under a hidden
+decision questions only ("The model does not classify this paper
+here"). `m` on a pending paper: `conversation.classify(after_lookups=
+save)`, `save_llm_decisions`, the paper added to `revealed` and asked
+again (`ask_verdict` returns "again"), so the human's answer is a
+review (`mark_as_reviewed`), not blind, no screening; on a decided
+paper the model's verdict is shown, not stored. A blind screening after
+questions keeps `evidence = conversation.record() + {"model": id}`
+(`consulted`; `new_screening` docstring widened). A model without tools
+(or unknown): a line, the dialogue goes on. Tests:
+`TestDecideAsksTheModel` (scripted model via the `llm_review.llm` seam;
+stop via `_thread.interrupt_main` from the turn's thread). PDF (`open_paper_pdf`; `--pdf` opens
 it as each paper is shown, once per paper, `o` on demand): cached first
 (`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
 else "Fetching PDF..." and `pdf.fetch_pdf` (= `get_pdf`, error in one
