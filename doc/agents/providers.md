@@ -608,9 +608,10 @@ incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 end, also after a full page; present = continue from it, also after
 a short page; swagger "Absent if no more data exists", confirmed by
 the recording of 2026-12-06; an empty page with `next`
-(`S2_RELATED_EMPTY_PAGE`) or a `next` that is not an int past the
-offset (`S2_RELATED_BAD_NEXT`) is incomplete, not cached; fixtures
-`tests/data/s2`), in pages of 1000
+(`S2_RELATED_EMPTY_PAGE`) or a `next` that is not an int at or past the end of the page
+(`S2_RELATED_BAD_NEXT`) is incomplete, not cached; fixtures
+`tests/data/s2`; lists cached under the old short-page rule are kept, the key
+has no version, because on the recorded answers both rules agree), in pages of 1000
 (`S2_RELATED_PAGE_MAX`, swagger "Must be <= 1000", #499; a limit
 below 1000 is its own page; a 400 whose JSON `error` says "exceed" and
 "maximum size" (swagger Error400: "Response would exceed maximum
