@@ -229,17 +229,24 @@ folds a decision.** `apply_tombstones` only drops an in-memory copy
 under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
 links, provider and `merge_version_of` metadata go to the target).
-A decision the merge added from the file in this save
-(`apply_tombstones(..., added=)`) is dropped only into a target with
-`years_agree` (#537, review.nw text "Every rule above asks whether a
-copy is untouched"): a namesake of another year under the folded-away
-hash id, which a stale process meets in the file as an addition
-(unscreened, no baseline entry, unpaired), used to be dropped into the
-survivor. Only additions: a loaded copy is paired while the file holds
-it, and may rightly go to a target of another year (fold, then the
-target renamed to a preprint years earlier:
-`test_a_loaded_copy_goes_to_a_preprint_of_another_year`; a guard on
-every copy, the first version of the fix, failed it). Years, not all of
+A decision with no entry of its own in this process's baseline
+(`baseline_key is None`: one the merge added from the file in this
+save, which is read without a baseline, or one this process added since
+it loaded) is dropped only into a target with `years_agree` (#537,
+review.nw text "Every rule above asks whether a copy is untouched"): a
+namesake of another year under the folded-away hash id, which a stale
+process meets in the file as an addition (unscreened, no baseline
+entry, unpaired), or added itself (review of #537, seed 5063 of
+appends 0.1/reconciles 0.15: refused append save, reconcile, `sessions
+recover`; `TestATombstoneKeepsANamesakeItsProcessAdded`), used to be
+dropped into the survivor. Only keyless decisions: a loaded copy is
+paired while the file holds it, and may rightly go to a target of
+another year (fold, then the target renamed to a preprint years
+earlier: `test_a_loaded_copy_goes_to_a_preprint_of_another_year`; a
+guard on every copy, the first version of the fix, failed it). The
+first review version passed the merge's additions as `added=`; that
+set is a subset of the keyless ones (removing it from the condition
+passed all of test_review), so the parameter went. Years, not all of
 `plausibly_same_work`: a hash-id copy has no DOI, DOI ids have no
 namesakes. A missing year agrees (tested). Keeping every addition was
 rejected: it would also keep the folded work's own copy coming back.
