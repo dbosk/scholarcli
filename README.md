@@ -67,6 +67,13 @@ abstracts only, where the provider can (OpenAlex and its preprint
 servers, Scopus, Web of Science); Semantic Scholar, DBLP, IEEE, arXiv
 and HAL ignore it with a warning, and the OpenAlex semantic search
 refuses it, as it refuses every filter.
+`--exact` asks OpenAlex (and its preprint servers) for its unstemmed
+search, where words match only as written (`exploitable`: 134,179
+works on 2026-12-07, against 6,975,523 stemmed); the other
+providers ignore it with a warning. OpenAlex is sent a phrase with
+`~N` (`"insecure code"~3`, the words within 3 of each other); scholar
+refuses the other `~N` forms for it, since OpenAlex was not shown to
+apply them (`scholar lint` says why).
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 

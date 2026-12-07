@@ -408,6 +408,13 @@ only"; `scholar syntax` has a "Default Search Fields" table):
   "`<name>: --in title-abstract not supported, ignoring`" and searches
   as usual.
 
+`--exact` (`SearchFilters.exact`, #524) is a filter on the same terms:
+`{"exact": True}` / `exact:1` only when set, `--exact` from
+`filter_flags`, kept in a record only where `HONOURS_EXACT is True`
+(OpenAlex and subclasses), warned about and dropped centrally in
+`search_provider` for the rest (providers.md "OpenAlex: `--exact` and
+`~N` proximity").
+
 ## Search Provenance (`prov found-via`)
 
 Each `ReviewDecision` records the searches that returned its paper in
@@ -691,8 +698,9 @@ ranked -> "not explained", provider unregistered or without
 `search_finds_doi` (`work_question`; `RANKED_LIST` providers never) ->
 "cannot be asked: no restriction to one work is implemented for P",
 filters not rebuildable (`stored_search_filters`, shared with
-`sessions retry`) -> "cannot be explained". `search_in` (`--in`) is part
-of the query: kept in EVERY question (`MissPlan.query_filters`); only
+`sessions retry`) -> "cannot be explained". `search_in` (`--in`) and
+`exact` (`--exact`) are part of the query: kept in EVERY question
+(`MissPlan.query_filters`); only
 the restricting filters (year, OA, venue, citations, type:
 `MissPlan.restricting`, their flags) are left out by steps 3-4 and
 named. Most requests (`most_requests`) = 1 per provider + per record 1
@@ -711,7 +719,7 @@ filters ("returned now; " + `record_then`: failed / broke off / capped
 filters (only if any), 4 `without_group(n)` without them
 (`explain_by_groups`: one group -> `explain_the_only_group`: with
 restricting filters asks the work alone (query None) with the filters
-minus `search_in`; not returned -> "excluded by group 1, the query's
+minus `search_in` and `exact`; not returned -> "excluded by group 1, the query's
 only group, and by the filters (<flags>); group 1: <label>"
 (`EXPLAIN_GROUP_AND_FILTERS`), else / no restricting filters "excluded
 by group 1, the query's only group: <label>"; then `filtered_too`
