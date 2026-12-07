@@ -661,8 +661,13 @@ max_chars=6000, unknown_text="leave", labels)`; labels from
 pattern X", no `-E`). `GrepEvidence` (usable, reason, message,
 sha256, selection) travels in the aligned `paper_quotes` channel, so the
 retry and the refusal halving are unchanged; `_format_paper_to_classify`
-prints `prompt_lines()`: "Text search of the full text (matched words
-between **):", per group "Group N: <label>", `- p.N (body):
+prints `prompt_lines()`: "Text search:", per group "Group N:" (number
+only, #550; the labels are named once above the papers by
+`prompt_groups_lines(options)` in `build_classification_prompt`: "Text
+search of the full text (matched words between **); each paper's text
+search below refers to these groups by number:", then "Group N:
+<label>" lines; options of the first paper with evidence; shown
+whenever some paper has `GrepEvidence`), `- p.N (body):
 "..."`, "- none found", "- only where the text repeats the title or
 abstract", "- K more not shown"; unknown text (abstract
 mode): "Text search: not done, the full text is unknown (<message>);
