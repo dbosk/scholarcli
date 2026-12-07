@@ -29,6 +29,13 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   (exit 2, hint `A\*`): it could never match a text with the star, a
   silent false absent. A short wildcard at a term's end (`gpt-4*`,
   `"Opus 5*"`) is allowed.
+  A `*` after a cluster that normalises to a word and then a symbol
+  (`i` + U+0307, U+0130, `x` + U+0301: the tokens keep the combining
+  mark apart) is refused too (exit 2), with a message naming the
+  cluster (#528); before, the first and last raised AttributeError and
+  the other said "inside a phrase" of a lone word. The prefix is the
+  last word token that ends where the star stands, measured on the
+  normalised text (U+00BD `*` prefixes its `2`: `1`, U+2044, `2`).
 - **Normalisation** (`normalise` → `NormalText(original, text,
   offsets)`): per character cluster NFKC + casefold (ASCII runs:
   `lower()`, fast path), then soft hyphen (+ following white space) and
