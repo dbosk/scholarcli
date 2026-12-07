@@ -608,22 +608,40 @@ positional argument and classify's `--grep` (help shares
 `GREP_QUERY_HELP`). `read_grep_options(texts, patterns, fields_option,
 missing)` -> `GrepOptions(grep, fields)` or `GrepUsageError` (-e joined
 with AND in parentheses, -E groups, --in read, query errors) and
-`warn_of_short_wildcards` are called by both; `sessions grep` now
+`warn_about_the_query` (short wildcards, and `"a b"~N` not applied locally, #524) are called by both; `sessions grep` now
 reports a query error before its --status/listing checks (only the
 order of two simultaneous errors changed). A search is on when any of
 --grep, -e, -E is given (grep takes -E or -e alone, so classify does;
 `TestClassifyGrep.test_both_take_and_refuse_the_same_queries`); --in,
 -C, --per-group, --max-chars, --unknown-text without one, a search with
---full-text or --second-screen, a bad --unknown-text, or an audit
-category in --exclude-tag: exit 2 before loading.
+--full-text, a bad --unknown-text, or an audit category in
+--exclude-tag: exit 2 before loading. **With --second-screen** (#549):
+allowed (also with --ids, which then selects decided papers as before);
+`second_screen_with_llm(..., grep=, text_unknown=)` passes both to the
+classifier (its guard now refuses only grep + use_fulltext); each
+screening stores `evidence` = `batch.evidence[paper id]` (saved when
+set); the CLI builds the search before the second-screen branch and
+prints `print_text_unknown(..., left_as="not screened")` after the dry
+run and the run; remedy `text_search_remedy(..., statuses=("kept",
+"discarded"))` for a second screen. A text-unknown paper gets no
+screening and stays counted in `remaining`; a loop ends with
+NoPaperToSend. `--exclude-tag` reaches a second screen too
+(`second_screen_with_llm(..., excluded_tags=)`, review round of #549;
+before, it was ignored), so its prompt is the first run's. Tests:
+`TestClassifyWithGrep.test_a_second_screen_keeps_the_evidence`,
+`TestExcludedTags.test_a_second_screen_leaves_them_out_too`,
+`TestClassifyGrep.test_a_second_screen_of_listed_ids` (dry run) and
+`test_a_real_second_screen_of_listed_ids` (run: screening with
+evidence, "not screened" count, `--exclude-tag`).
 **Passages** only through textsearch: `cached_full_text(paper,
 pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
-long middle is cut by `passage_cut`, not only near windows; passed to
+long middle is cut by `passage_cuts`, not only near windows, keeping
+a match of every group the passage holds (#548); passed to
 `record_passages` positionally, as `TestSessionsGrep` wraps it with
 `*args`). `select_grep_passages(passages, groups, per_group, max_chars,
 repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
-passages holding it, ordered body before references, then more groups
+passages holding it, ordered body/appendix before references, then more groups
 held first (the method sentence: names + generat* + code*), then text
 order (review round 2026-12-07: text order gave p.1 title passages and
 related-work mentions first); a passage whose every match lies in the
@@ -646,15 +664,24 @@ max_chars=6000, unknown_text="leave", labels)`; labels from
 pattern X", no `-E`). `GrepEvidence` (usable, reason, message,
 sha256, selection) travels in the aligned `paper_quotes` channel, so the
 retry and the refusal halving are unchanged; `_format_paper_to_classify`
-prints `prompt_lines()`: "Text search of the full text (matched words
-between **):", per group "Group N: <label>", `- p.N (body):
+prints `prompt_lines()`: "Text search:", per group "Group N:" (number
+only, #550; the labels are named once above the papers by
+`prompt_groups_lines(options)` in `build_classification_prompt`: "Text
+search of the full text (matched words between **); each paper's text
+search below refers to these groups by number:", then "Group N:
+<label>" lines; options of the first paper with evidence; shown
+whenever some paper has `GrepEvidence`), `- p.N (body):
 "..."`, "- none found", "- only where the text repeats the title or
 abstract", "- K more not shown"; unknown text (abstract
 mode): "Text search: not done, the full text is unknown (<message>);
-judge on the title and abstract." `GREP_GUIDELINE` (also: a
-"(references)" passage names a cited work, not something the study
-used) is appended to the instructions only when some paper has
-`GrepEvidence`.
+judge on the title and abstract." `GREP_GUIDELINE` (also, since
+the #547 review round: judge from the passage itself whether it reports
+the study's own work or cites another; a bibliography entry names a
+cited work; the place in parentheses is guessed from the layout and can
+be wrong, trust the passage. No sentence ties a cited work to a place
+label: `test_the_guideline_trusts_the_passage_over_its_place`) is
+appended to the instructions only when some paper has `GrepEvidence`.
+The labels stay in the prompt as hints and still order the passages.
 `shows_evidence` (readable = usable text, even with none found) and
 `quote_texts` (passages without `**`, for the quote check) replace the
 `if quotes` reads. **Unknown text**: `leave` walks the selection until

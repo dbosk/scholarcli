@@ -200,8 +200,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   meeting one window joined (`joined_passages`, one linear sweep, both
   lists sorted and disjoint; tested by counting reads), near places
   sharing a sentence chain into one passage; with --near a passage's
-  long middle is cut (`passage_cut`: keeps the passage of the first
-  match alone and of the last alone; cut only if the middle is longer
+  long middle is cut (`passage_cuts`: keeps the passage of the first
+  match alone and of the last alone, plus, #548, the sentence (no
+  context) of the first match of each group neither end shows, so
+  every group of `passage.groups` has a match in the text shown; one
+  marker per stretch cut; a stretch is cut only if longer
   than `PASSAGE_SIDE_CHARACTERS` x context; marker `[... C characters,
   W words and M matches left out ...]`; the review saw one passage of
   128,276 characters at N=70 before). Windows (`NearWindow`: field,
@@ -237,7 +240,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   rejected beside `-c` (counts of matches per group).
 - **Passages for the classifier** (#544): `grep_record(..., cut_long=True)`
   / `record_passages(..., cut_long)` cut every passage's long middle
-  with `passage_cut` (otherwise only near windows); default off, the
+  with `passage_cuts` (otherwise only near windows); default off, the
   command's output unchanged. `llm classify --grep` uses it
   (llm-screening.md, "Evidence of a text search").
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
@@ -251,13 +254,35 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   command passes it for -l, -L, --unknown and -c (`with_passages`),
   verdicts/counts/notes unchanged (tested). Place: title, abstract,
   body, references (last heading line "References"/"Bibliography"/...,
-  up to an appendix heading; none → body). Page = form feeds before + 1;
+  up to an appendix heading; none → body), appendix (from that heading
+  on, #547). Appendix headings (`appendix_start`): keyword lines
+  (`APPENDIX_HEADING`: Appendix/Appendices/Supplementary|Supplemental
+  Material(s)|Information), or a lettered heading (`LETTERED_HEADING`:
+  capital letter, optional `.N` parts, then a short title with no
+  `.,:;`; "A. Smith" never matches), judged by
+  `lettered_appendix_start` / `appendix_heading_holds`: letter A first,
+  then B. A heading holds when a later heading is its subsection (A.1;
+  no entry guard), or the next later heading of another letter is the
+  next letter (B) with no `REFERENCE_ENTRY` line between, or, with
+  neither, no `REFERENCE_ENTRY` line follows it to the end (a lone
+  appendix). A later heading of the same label takes what follows; any
+  other letter breaks. `REFERENCE_ENTRY`: `[n]` at line start, doi,
+  arXiv preprint, In Proceedings, a year right after ". " or ", " with
+  a full stop ("Writer. 2025.", "Lee, 2023."), or "(2023)."; prose such
+  as "max tokens 2048." or ", in May 2023." is no entry. Limits: a
+  heading split or with `.`/`:` in its title; a lone A that cites in
+  entry form stays references; a wrapped title "A ..." then a
+  punctuation-free "B ..." with no entry between, or a last entry's
+  wrapped title whose rest has no entry mark, ends the list early
+  (appendix, not references: leans to inclusion); a passage is placed
+  by its first match, so one running from the last entry into the
+  appendix is references. Page = form feeds before + 1;
   None for an unpaged text (`FieldText(..., paged=)` from
   `full_text.pages is not None`, `locator(name, original, paged)`; the
-  CLI and llm_review already skip a None page). The XML text puts its
-  references after the rest under a line `References`, then appendices
-  under `Appendix` (which ends the reference span), so place works
-  unchanged.
+  CLI and llm_review already skip a None page). The XML text (#526)
+  puts its references after the rest under a line `References`, then
+  its appendices under a line `Appendix` (a keyword heading), so their
+  matches are placed `appendix` (tested).
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]... [--near N] [--selectivity]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
