@@ -160,17 +160,23 @@ context (#107). `review.save_session` now:
   added here (no baseline state, session with a baseline) that gives
   no verdict counts as unchanged: the file copy's verdict is taken.
   **File as loaded** (review.nw `sec:file-as-loaded`, #535):
-  `ReviewSession._file_digest` = SHA-256 of the text read
-  (`read_session_file`, also on the save's re-read) or last written
-  (`save_session`); carried by a same-file append, None after a
-  recovery and for built sessions. When the file's digest equals ours
-  (`file_as_loaded`) the merge takes no verdict from the file and gives
-  no "decided by another process" warning, and
-  `yield_to_hand_verdicts` yields nothing; the rest of the merge runs.
+  `ReviewSession._file_digest` = SHA-256 of the text read with
+  universal newlines (`read_session_file`, also on the save's re-read)
+  or last written (`save_session`); carried by a same-file append
+  (`TestFileAsLoaded`), None after a recovery and for built sessions.
+  When the file's digest equals ours (`file_as_loaded`) no decision
+  takes anything from its file copy (`theirs = None`: no verdict, no
+  "decided by another process" warning, no paper fields, links,
+  screenings, abstract records or resets, no
+  `settle_concurrent_screenings`); the rest of the merge (identities,
+  tombstones, records) runs. A verdict-only guard was not enough: with
+  a crosswise pairing the screenings' settling still set our verdict
+  aside (`test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`).
   Covers saves under a lock held since the load or last save
   (`reconcile_session`, the classifier's second save). The derived issue
   is `derived-` + its first 24 hex digits, as before. About 0.25 s per
-  read or write of 57 MB of text (measured on synthetic text). A
+  read or write of 57 MB of text (measured on synthetic text), paid by
+  every `read_session_file`, `ids_held_elsewhere`'s scans included. A
   merge that raises is a refused save (`SessionMergeFailed`, cause
   `merge-failed`: kept file, file unchanged, exit 1, "a fault in
   scholar", report it; traceback at debug). The session kept is the
@@ -210,6 +216,7 @@ context (#107). `review.save_session` now:
   save (#537, open, left out). Tests of #535: `TestReconcileOfAnOlderFile`,
   `test_a_namesake_under_the_loaded_id_is_not_the_work`,
   `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
+  `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
   CLI `test_reconcile_of_an_older_file_keeps_the_verdict`.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),

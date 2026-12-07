@@ -148,9 +148,11 @@ inner `save_session` takes it again), loads fresh, folds every
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
 notes), saves (its save meets the file it loaded, so `file_as_loaded`
-keeps the merge from taking any verdict, and the survivor is paired
-with its file copy under its loaded id, not with the absorbed copy
-under the DOI: #535, see session-integrity.md), and only then moves notes: `move_stranded_notes`
+keeps the merge from taking anything from a file copy, and the
+survivor stays unpaired, kept out of the passes under the DOI by
+`held_under_loaded_id`; both loaded copies count as unchanged gone
+copies, and `pair_renamed_file_copies` pairs only renames, not folds:
+#535, see session-integrity.md), and only then moves notes: `move_stranded_notes`
 moves (or joins, `migrate_paper_id`) every `stranded_notes` entry to the
 new id, except action "shared": another saved session holds the old id
 as a decision's paper id (`ids_held_elsewhere`), and then the note AND
