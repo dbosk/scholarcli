@@ -362,7 +362,19 @@ by `renamed`, design 4.4. The merge's twin (third review, s1/s3/s10):
 in `pair_with_file` a file copy accounts for a gone baseline entry only
 if `fits` (`plausibly_same_work` with the decision of ours that still
 answers for the entry), so a namesake under the old id is added, not
-given to the renamed decision and dropped; and `paper_filled_from`
+given to the renamed decision and dropped. An entry no decision
+answers for by `baseline_key` (an append's decision has none: its
+entry is the built one, `sec:append-baseline`) is answered for by its
+heirs (`heirs_of`: the decisions `current_paper_id` leads its paper id
+to through `renamed`/`folded`; none → any copy fits, as for a decision
+dropped here). #539: an append's decision renamed before its first save
+let another process's namesake under the old hash id count as its gone
+copy. Not mended by giving appended decisions their built keys: the
+#327/#431 rules read a key of one's own as "loaded here" and would drop
+a paper a search brought back; nor by refusing holder-less entries: a
+copy folded away here would come back. Tests
+`TestAnAppendedDecisionAnswersForItsEntry` (with the contrast: the
+work itself appended elsewhere stays renamed, one decision); `paper_filled_from`
 merges two copies of different ids with `merge_version_of`, never
 `merge_with`. In an ours-kept merge (format-1 file), a rename moves the
 identity (`sec:rename-moves-the-identity`): where the file's `renamed`

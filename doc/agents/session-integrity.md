@@ -215,7 +215,11 @@ context (#107). `review.save_session` now:
   21, 64, 97, 147, 244 failed before the #535 fix (nine of 300 did);
   36, 198, 261 lost a namesake under a folded hash id at a later stale
   save (#537, fixed in `apply_tombstones`, see versions-copies-renames.md;
-  kept in `RECONCILE_SEEDS`). Tests of #535: `TestReconcileOfAnOlderFile`,
+  kept in `RECONCILE_SEEDS`). `test_random_runs_with_appends` (#539)
+  adds an append step (`appends=0.1`, default 0 keeps the old draws: a
+  new process runs `create_review_session` on the file with one search
+  result, keeping the loaded baseline and digest; reconciles 0.15).
+  Tests of #535: `TestReconcileOfAnOlderFile`,
   `test_a_namesake_under_the_loaded_id_is_not_the_work`,
   `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
   `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
