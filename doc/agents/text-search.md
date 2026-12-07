@@ -210,6 +210,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   by a fixed record whose AND group holds only across title and
   abstract (`HELD_ACROSS`), also fed to the random comparison. Name: the docs' and the issue's word; `--group-counts` was
   rejected beside `-c` (counts of matches per group).
+- **Passages for the classifier** (#544): `grep_record(..., cut_long=True)`
+  / `record_passages(..., cut_long)` cut every passage's long middle
+  with `passage_cut` (otherwise only near windows); default off, the
+  command's output unchanged. `llm classify --grep` uses it
+  (llm-screening.md, "Evidence of a text search").
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
@@ -227,7 +232,10 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
   -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
   [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
-  parentheses. Default: matched records with passages, then a summary
+  parentheses. `-e`, `-E`, `--in`, `-C` are shared `Annotated` aliases
+  and the query is read by `read_grep_options`, both shared with `llm
+  classify --grep` (cli.nw `sec:grep-shared-options`; a query error is
+  now reported before the --status/listing checks). Default: matched records with passages, then a summary
   line (stdout). `-l`, `-L`, `--unknown`: the bare id, one per line, as
   `grep -l` (#471; the `id<TAB>title` lines of #460 are gone from the
   default), each id once (copies under one id; copies with different
