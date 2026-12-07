@@ -72,8 +72,8 @@ search, where words match only as written (`exploitable`: 134,179
 works on 2026-12-07, against 6,975,523 stemmed); the other
 providers ignore it with a warning. OpenAlex is sent a phrase with
 `~N` (`"insecure code"~3`, the words within 3 of each other); scholar
-refuses the other `~N` forms for it, since OpenAlex was not shown to
-apply them (`scholar lint` says why).
+refuses the other `~N` forms for it: OpenAlex documents them, but its
+answers on 2026-12-07 did not behave so (`scholar lint` says why).
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 

@@ -13,6 +13,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   numbers `scholar lint` gives). Each group's text is re-parsed with
   `QueryParser` into `("term", Term) | ("and"|"or", parts)`;
   side-by-side words are AND (in one field), a phrase keeps order.
+  A phrase with `~N` (`"a b"~3`, OpenAlex proximity, #524) is searched
+  as the phrase: the `~N` is not applied locally (`--near` is the local
+  proximity) and `warn_about_the_query` says so on stderr
+  (`GrepQuery.phrase_proximities`). The phrase's span ends after the
+  `~N`, so its text is taken with query.nw's `phrase_body`, never by
+  slicing off the quotes (that searched `code"~3`, #524 review).
   Refused (`GrepQueryError`, exit 2): unreadable (reason), NOT/ANDNOT
   (would make "absent" mean "has a word"; `-L` is the way), field codes
   and Scopus comparisons (`--in` chooses fields; `\:` for a literal

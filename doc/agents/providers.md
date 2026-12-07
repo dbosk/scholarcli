@@ -303,9 +303,22 @@ AND of the two phrases 1878; tight ~1 1836, ~200 571; spaced ~1 1836
 (three filter rows); no proximity reading of any operand form. Counts
 FALL as N grows, all below the AND: the opposite of proximity. "N
 matched as an AND-ed term" is inference only (shown by x_query for the
-spaced form, not the tight). Wording kept to the evidence: "OpenAlex
-does not show that it applies proximity between two quoted operands" --
-never "treats it as AND". Fuzzy (refused, with and without --exact):
+spaced form, not the tight). Both refused forms ARE documented
+(help.openalex.org/api/searching, read 2026-12-06: "join two quoted
+operands with `~N`" -> "within `N` words of each other, in either
+order"; "Append `~N` to a term to allow up to N character edits"); they
+are refused because the recorded answers contradict the documentation,
+not because they are undocumented. Wording kept to the evidence:
+"OpenAlex documents proximity between two quoted operands, but its
+answers on 2026-12-07 did not behave so" -- never "treats it as AND".
+A `~` after a term without a letter (`10~20`) has its own message
+(`OPENALEX_NUMBER_TILDE_REFUSAL`): no recording shows it. The
+refusals' numbers are hand-copied; `test_every_number_of_a_refusal_is_a_recorded_count`
+checks each against the recording it describes. The refusal runs
+before the exact search is named, so a refused wildcard query gets no
+notice. `sessions grep` searches a phrase with `~N` as the phrase
+(`phrase_body`; its span ends after `~N`, not at the quote) and warns
+on stderr that the `~N` is not applied locally (`--near`). Fuzzy (refused, with and without --exact):
 `search` exploitable 7,023,657 vs exploitable~1 10,173 (fewer, not
 fuzzy-like); `search.exact` 135,152 vs 169,593 (more; might work with
 --exact, not supported). Not
