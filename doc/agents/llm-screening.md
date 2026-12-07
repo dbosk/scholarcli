@@ -268,7 +268,8 @@ Each decision applied by `llm classify` records `llm_model`,
 `classification_prompt_version`, a hash of the prompt built for a fixed
 probe plus the run options and research context; not the session's
 tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
-`llm_abstract_truncated` (#168). They live on `ReviewDecision`, named
+`llm_abstract_truncated` (#168), and `llm_evidence` with `--grep`
+(#544, below). They live on `ReviewDecision`, named
 once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
 the append copy, `decision_state` and the concurrent merge all use; old
 files load them as `None` (unknown) and nothing fills them in later.
@@ -370,7 +371,8 @@ pending=False)`. Tests: `TestClassifyNeedsALookup` (llm_review.nw),
 (cli.nw).
 The per-decision CSV has a column for each, in this order, after
 `source_relabelled` and before `agent_reason` (#281; the later columns
-moved five places, `paper_id` stays last): empty when unset,
+moved five places, `paper_id` stays last; `llm_evidence` is the column
+before `paper_id`, #544): empty when unset,
 `llm_abstract_truncated` as `true`/`false`, the reason as stored (the
 `csv` module quotes commas, quote marks and line breaks).
 
@@ -587,6 +589,123 @@ moved five places, `paper_id` stays last): empty when unset,
   N ..." without seed or interval)
   (other pooled sessions are loaded read-only). Nothing when the
   session has no LLM decisions and no samples.
+
+### Evidence of a text search (#544)
+
+llm_review.nw `sec:grep-evidence`; cli.nw `sec:llm-classify-grep`,
+`sec:grep-shared-options`. `llm classify S --grep Q [-e G]... [-E RE]...
+[--in F] [-C N] [--per-group N] [--max-chars N] [--unknown-text
+leave|abstract] [--exclude-tag T]...` shows each paper, after its
+abstract, the passages the `sessions grep` query finds, group by group.
+**Shared options** (user requirement 2026-12-07): `-e/--group`,
+`-E/--regex`, `--in`, `-C/--context` are module-level `Annotated`
+aliases in cli.nw (`GrepGroupsOption`, `GrepRegexOption`,
+`GrepFieldsOption`, `GrepContextOption`, one definition: flags, help,
+`-C` min 0; Typer copies the OptionInfo per parameter, utils.py 0.29.2),
+used by both commands; defaults stay per parameter (grep: all fields,
+-C 1; classify: None = unset, then fulltext and 1). The query is grep's
+positional argument and classify's `--grep` (help shares
+`GREP_QUERY_HELP`). `read_grep_options(texts, patterns, fields_option,
+missing)` -> `GrepOptions(grep, fields)` or `GrepUsageError` (-e joined
+with AND in parentheses, -E groups, --in read, query errors) and
+`warn_of_short_wildcards` are called by both; `sessions grep` now
+reports a query error before its --status/listing checks (only the
+order of two simultaneous errors changed). A search is on when any of
+--grep, -e, -E is given (grep takes -E or -e alone, so classify does;
+`TestClassifyGrep.test_both_take_and_refuse_the_same_queries`); --in,
+-C, --per-group, --max-chars, --unknown-text without one, a search with
+--full-text or --second-screen, a bad --unknown-text, or an audit
+category in --exclude-tag: exit 2 before loading.
+**Passages** only through textsearch: `cached_full_text(paper,
+pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
+(new keyword, default off, so sessions grep is unchanged: every passage's
+long middle is cut by `passage_cut`, not only near windows; passed to
+`record_passages` positionally, as `TestSessionsGrep` wraps it with
+`*args`). `select_grep_passages(passages, groups, per_group, max_chars,
+repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
+passages holding it, ordered body before references, then more groups
+held first (the method sentence: names + generat* + code*), then text
+order (review round 2026-12-07: text order gave p.1 title passages and
+related-work mentions first); a passage whose every match lies in the
+title or one abstract sentence (`repeats_only`, word for word,
+punctuation/line breaks/marks ignored; a PDF-hyphenated word does not
+match, so such a passage is kept; abstract cut at MAX_ABSTRACT_CHARS)
+is no candidate and counted as `repeats`. Groups take turns, one passage
+a round; a passage over the remaining budget is skipped (next tried); a
+passage of several groups is taken once, listed under each group that
+has room (a full group lists it not), shown in full under the FIRST
+group listing it (lowest number, so the full text always precedes a
+reference), "the same passage as under group N" elsewhere; chars
+counted once. Counts per group `{group, shown, left_out, repeats}`:
+shown = listed under it, left_out = its candidates shown nowhere (a
+passage listed only under another group is not left out), repeats =
+its passages skipped as title/abstract repeats.
+`GrepEvidenceOptions(query, fields, context, per_group=3,
+max_chars=6000, unknown_text="leave", labels)`; labels from
+`prompt_group_label` (cli: `grep_group_label`, but a regex is "the
+pattern X", no `-E`). `GrepEvidence` (usable, reason, message,
+sha256, selection) travels in the aligned `paper_quotes` channel, so the
+retry and the refusal halving are unchanged; `_format_paper_to_classify`
+prints `prompt_lines()`: "Text search of the full text (matched words
+between **):", per group "Group N: <label>", `- p.N (body):
+"..."`, "- none found", "- only where the text repeats the title or
+abstract", "- K more not shown"; unknown text (abstract
+mode): "Text search: not done, the full text is unknown (<message>);
+judge on the title and abstract." `GREP_GUIDELINE` (also: a
+"(references)" passage names a cited work, not something the study
+used) is appended to the instructions only when some paper has
+`GrepEvidence`.
+`shows_evidence` (readable = usable text, even with none found) and
+`quote_texts` (passages without `**`, for the quote check) replace the
+`if quotes` reads. **Unknown text**: `leave` walks the selection until
+`count` usable texts (local, no network), the others go to
+`text_unknown` (`(id, reason)`, out-list and `LLMBatchResult`), none
+usable -> `NoPaperToSend`; `abstract` keeps all, ids in
+`LLMBatchResult.text_fallback`. CLI prints `print_text_unknown` (counts
+by `text_unknown_reason`: `UNKNOWN_REASONS` except not-extracted and
+stale-text, whose grep wording names `--extract`; remedy
+`text_search_remedy`: `scholar sessions grep NAME <the run's query>
+--in fulltext --status pending --extract --unknown | scholar pdf fetch
+--text --session NAME`, or `--unknown-text abstract`; a bare `pdf fetch
+--session` would read stdin) after a dry run's prompt, after a run and
+on NoPaperToSend. **Version**: `classification_prompt_version(...,
+grep=None, excluded_tags=())` adds `grep` (options dict) and
+`grep_template` (probe of four groups: passage, shared reference,
+none found, repeats only, left out, unknown text; `grep_probe_evidence`)
+and `excluded_tags` (case-folded, deduplicated) only when given: the pin
+470bf32517e3861b is unchanged.
+**Record**: `llm_evidence` (in `LLM_AUDIT_FIELDS` and
+`LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; loaded only when a dict; set by
+`apply_llm_decisions` from `LLMBatchResult.evidence`, None for a run
+without search): kind, query, groups (labels), fields, context,
+per_group, max_chars, then sha256 + passages (distinct shown) + counts,
+or `unknown` (reason). In `decision_verdict` via
+`comparable_audit_value` (dict -> canonical JSON, sorted keys).
+`sessions show`: dim "(grep evidence: N passage(s) shown)" / "(grep
+evidence: full text unknown)" (`evidence_mark`; "(earlier llm grep
+evidence: ...)" when `earlier_classifier_trace`, i.e. after an agent's
+`--keep-trace` correction), `--json`
+`llm_evidence` when set. CSV: column `llm_evidence` (canonical JSON)
+just BEFORE `paper_id` (the issue said last; #281's paper_id-last rule
+kept, orchestrator 2026-12-07); the trace columns are
+`review.LLM_TRACE_COLUMNS` (LLM_AUDIT_FIELDS without the evidence).
+**--exclude-tag**: `excluded_tags` drops tags (casefold) from
+themes/motivations/extra tags offered, from examples' tag lines
+(`example_tags(tags, hidden)`, `build_classification_prompt(hidden_tags=)`)
+and from answers (`excluded_tags=NOTE_TAGS | hidden` in parsing);
+categories stay. `rule_only_tags(session, excluded)`: tags (not
+categories/note tags) carried only by agent decisions of one-reason
+batches (one `batch_reason_key`, >= `SHARED_REASON_MIN_RECORDS` paper
+ids); classify warns (yellow, on stderr, so a dry run's stdout is the
+prompt) before every run. The other pre-run lines of classify (held
+back by hand, refused before) still go to stdout. Tests:
+`TestSelectGrepPassages` (recorded excerpt 2609.18298 on simulated
+pages), `TestGrepPassageTurns`, `TestClassifyWithGrep` (real imported
+PDFs with recorded excerpts, `TitleAnsweringModel`), `TestGrepPromptVersion`,
+`TestExcludedTags` (llm_review.nw); `TestClassifyGrep` (cli.nw, on
+`TestSessionsGrep`'s session; shared options compared attribute by
+attribute); review.nw `test_the_evidence_enters_the_verdict_as_canonical_json`,
+`TestLLMAuditFields`, CSV tests.
 
 ### Raw answers of a withheld batch (#422)
 

@@ -285,6 +285,16 @@ class LLMBatchResult:
             even alone; they get no decision (see
             `ask_halving_refusals`)
         refusals: How many of the requests were refused
+        evidence: The record of the text search each paper was shown
+            with (`llm classify --grep`), by paper id, which
+            `apply_llm_decisions` stores as `llm_evidence` (see
+            `GrepEvidence.record`)
+        text_unknown: `(paper id, reason)` of the papers the text
+            search could not read and left pending
+            (`--unknown-text leave`)
+        text_fallback: Ids of the papers sent on their title and
+            abstract because the text search could not read their
+            full text (`--unknown-text abstract`)
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -305,6 +315,9 @@ class LLMBatchResult:
                                     compare=False)
     refused: list[RefusedPaper] = field(default_factory=list)
     refusals: int = 0
+    evidence: dict[str, dict] = field(default_factory=dict)
+    text_unknown: list[tuple[str, str]] = field(default_factory=list)
+    text_fallback: list[str] = field(default_factory=list)
 @
 
 
@@ -1107,6 +1120,7 @@ def abstract_is_truncated(paper: Paper) -> bool:
 def _format_paper_for_prompt(
     decision: ReviewDecision,
     include_abstract: bool = True,
+    hidden_tags: Collection[str] = (),
 ) -> str:
     """
     Format a paper decision for inclusion in the prompt.
@@ -1114,6 +1128,7 @@ def _format_paper_for_prompt(
     Args:
         decision: The review decision containing the paper
         include_abstract: Whether to include the abstract
+        hidden_tags: Tags not shown (`llm classify --exclude-tag`)
 
     Returns:
         Formatted string representation of the paper
@@ -1137,7 +1152,9 @@ def _format_paper_for_prompt(
             abstract = abstract[:EXAMPLE_ABSTRACT_CHARS] + "..."
         lines.append(f"Abstract: {abstract}")
 
-    lines.append(f"Tags: {', '.join(example_tags(decision.tags))}")
+    lines.append(
+        f"Tags: {', '.join(example_tags(decision.tags, hidden_tags))}"
+    )
 
     return "\n".join(lines)
 
@@ -1182,7 +1199,9 @@ def _format_paper_to_classify(
     else:
         lines.append("Abstract: [Not available]")
 
-    if quotes:
+    if isinstance(quotes, GrepEvidence):
+        lines.extend(quotes.prompt_lines())
+    elif quotes:
         lines.append("Supporting passages (full text):")
         for quote in quotes:
             lines.append(f'- p.{quote.page}: "{quote.text}"')
@@ -1217,19 +1236,23 @@ called for the kept and discarded examples alone, and the papers to
 classify are pending and show no tags.
 
 <<llm review prompt construction>>=
-def example_tags(tags: list[str]) -> list[str]:
+def example_tags(
+    tags: list[str], hidden: Collection[str] = ()
+) -> list[str]:
     """Return the tags an example shows in the prompt.
 
-    Note tags are left out, and of the category tags only the deciding
-    (last) one is kept; the other tags keep their order.
+    Note tags and the `hidden` ones (compared case-insensitively) are
+    left out, and of the category tags only the deciding (last) one is
+    kept; the other tags keep their order.
     """
     deciding = max(
         (i for i, t in enumerate(tags) if t in AUDIT_CATEGORIES),
         default=None,
     )
+    left_out = NOTE_TAGS | {t.casefold() for t in hidden}
     return [
         t for i, t in enumerate(tags)
-        if t.casefold() not in NOTE_TAGS
+        if t.casefold() not in left_out
         and (t not in AUDIT_CATEGORIES or i == deciding)
     ]
 @
@@ -1325,6 +1348,7 @@ def build_classification_prompt(
     extra_tags: set[str] | None = None,
     allow_new_tags: bool = False,
     category_tags: set[str] | None = None,
+    hidden_tags: Collection[str] = (),
 ) -> str:
     """
     Construct the LLM prompt for paper classification.
@@ -1345,6 +1369,7 @@ def build_classification_prompt(
             it add one when none fits, instead of forbidding new tags
         category_tags: Audit categories, of which every paper must get
             exactly one; listed apart from the optional theme tags
+        hidden_tags: Tags the examples do not show (`--exclude-tag`)
 
     Returns:
         Complete prompt string for the LLM
@@ -1402,14 +1427,18 @@ def build_classification_prompt(
     if kept_examples:
         sections.append("\n## Examples of KEPT Papers\n")
         for example in kept_examples:
-            sections.append(_format_paper_for_prompt(example))
+            sections.append(
+                _format_paper_for_prompt(example, hidden_tags=hidden_tags)
+            )
             sections.append("")
 
     # Discarded examples
     if discarded_examples:
         sections.append("\n## Examples of DISCARDED Papers\n")
         for example in discarded_examples:
-            sections.append(_format_paper_for_prompt(example))
+            sections.append(
+                _format_paper_for_prompt(example, hidden_tags=hidden_tags)
+            )
             sections.append("")
 
     # Papers to classify
@@ -1456,6 +1485,7 @@ Guidelines:
 - When "Supporting passages" are shown, base your tags on that full-text
   evidence, not only the abstract
 """)
+    <<add the guideline on text search evidence>>
 
     return "\n".join(sections)
 @
@@ -1633,11 +1663,15 @@ def classification_prompt_version(
     use_fulltext: bool,
     max_quotes: int,
     count: int,
+    grep: "GrepEvidenceOptions | None" = None,
+    excluded_tags: Collection[str] = (),
 ) -> str:
     """Return a short hash of the classification procedure.
 
     `examples` names which examples the prompt uses: `"none"`,
-    `"confirmed"` or `"including-unreviewed"`.
+    `"confirmed"` or `"including-unreviewed"`. `grep` (the options of
+    `llm classify --grep`) and `excluded_tags` enter the hash only
+    when given, so a run without them has the version it had before.
     """
     from types import SimpleNamespace
 
@@ -1675,6 +1709,7 @@ def classification_prompt_version(
         "count": count,
         "abstract_chars": [MAX_ABSTRACT_CHARS, EXAMPLE_ABSTRACT_CHARS],
     }
+    <<add the text search and the excluded tags to the procedure>>
     digest = hashlib.sha256(
         json.dumps(procedure, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -2279,6 +2314,9 @@ def classify_papers_with_llm(
     unread_further: list[str] | None = None,
     after_lookups: Callable[[int], None] | None = None,
     retry_refused: bool = False,
+    grep: "GrepEvidenceOptions | None" = None,
+    excluded_tags: Collection[str] = (),
+    text_unknown: list[tuple[str, str]] | None = None,
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -2346,6 +2384,15 @@ def classify_papers_with_llm(
         retry_refused: Also take the pending papers the model's
             provider refused to judge before (`refused_by_classifier`),
             which are left out by default.
+        grep: Show each paper with the passages a text search finds
+            in it (`GrepEvidenceOptions`, `llm classify --grep`)
+            instead of `use_fulltext`'s passages.
+        excluded_tags: Tags left out of the vocabulary offered, of the
+            examples' tag lines and of the answers (`--exclude-tag`).
+        text_unknown: A list to which `(paper id, reason)` of the
+            papers left pending because the text search could not
+            read them is appended, also on a dry run and when nothing
+            is sent.
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -2366,6 +2413,8 @@ def classify_papers_with_llm(
         if not selected:
             raise ValueError("No pending papers to classify")
     shown_papers = before_lookups(pending_copies)
+    <<refuse a text search beside other passages>>
+    <<gather the evidence of a text search>>
 
     to_classify = selected[:count]
     title_tally = TitleLookupTally() if title_lookups is None else title_lookups
@@ -2379,11 +2428,16 @@ def classify_papers_with_llm(
         )
 
     # Optionally extract full-text supporting passages for each paper.
-    paper_quotes = None
-    if use_fulltext and session.research_context:
-        paper_quotes = _gather_supporting_quotes(
-            to_classify, session.research_context, max_quotes
+    def gather_evidence(decisions):
+        if grep is not None:
+            return [grep_evidence_of(decision) for decision in decisions]
+        return _gather_supporting_quotes(
+            decisions, session.research_context, max_quotes
         )
+
+    paper_quotes = None
+    if grep is not None or (use_fulltext and session.research_context):
+        paper_quotes = gather_evidence(to_classify)
 
     <<set apart the papers the model cannot read>>
 
@@ -2407,6 +2461,7 @@ def classify_papers_with_llm(
         discarded_examples = []
 
     <<sort the vocabulary into categories, notes and themes>>
+    <<leave the excluded tags out of the vocabulary>>
 
     # Build prompt: the same fixed parts for the batch and every retry
     def prompt_for(papers_shown, quotes_shown):
@@ -2418,9 +2473,10 @@ def classify_papers_with_llm(
             available_themes=themes - set_apart,
             available_motivations=motivations - set_apart,
             paper_quotes=quotes_shown,
-            extra_tags=set(vocabulary or ()) - set_apart,
+            extra_tags=extra_tags,
             allow_new_tags=allow_new_tags,
             category_tags=categories,
+            hidden_tags=excluded_folded,
         )
 
     prompt = prompt_for(to_classify, paper_quotes)
@@ -2465,7 +2521,8 @@ def classify_papers_with_llm(
     def parse(text: str, papers_shown) -> list[LLMDecision]:
         return parse_llm_response(
             text, papers_shown, allowed_tags=allowed,
-            excluded_tags=NOTE_TAGS, category_tags=categories,
+            excluded_tags=NOTE_TAGS | excluded_folded,
+            category_tags=categories,
         )
 
     <<ask about the batch, halving what the model refuses>>
@@ -2490,10 +2547,21 @@ def classify_papers_with_llm(
         answers_file=answers_file,
         copies=pending_copies,
         passages={
-            decision.paper.id: [quote.text for quote in quotes]
+            decision.paper.id: quote_texts(quotes)
             for decision, quotes in zip(to_classify, paper_quotes or [])
-            if quotes
+            if quote_texts(quotes)
         },
+        evidence={
+            decision.paper.id: quotes.record()
+            for decision, quotes in zip(to_classify, paper_quotes or [])
+            if isinstance(quotes, GrepEvidence)
+        },
+        text_unknown=list(left_for_text),
+        text_fallback=[
+            decision.paper.id
+            for decision, quotes in zip(to_classify, paper_quotes or [])
+            if isinstance(quotes, GrepEvidence) and not quotes.usable
+        ],
         prompt_version=classification_prompt_version(
             research_context=session.research_context,
             vocabulary=vocabulary,
@@ -2506,6 +2574,8 @@ def classify_papers_with_llm(
             use_fulltext=bool(use_fulltext and session.research_context),
             max_quotes=max_quotes,
             count=count,
+            grep=grep,
+            excluded_tags=excluded_tags,
         ),
     )
 @
@@ -2940,7 +3010,8 @@ if not without_abstract:
     head = to_classify
     readable = {
         get_paper_id(d.paper)
-        for d, quotes in zip(head, paper_quotes or []) if quotes
+        for d, quotes in zip(head, paper_quotes or [])
+        if shows_evidence(quotes)
     }
     if enrich_missing:
         <<look up as many further records as were set apart>>
@@ -2969,18 +3040,17 @@ The passages were gathered for the first [[count]] records, before the
 walk, since they decide whether such a record is readable.  The
 records the walk adds from further on get theirs now, so that the
 prompt shows passages for every paper that has them, and the list
-stays aligned with the batch.
+stays aligned with the batch.  The passages are those of
+[[use_fulltext]] or the evidence of a text search ([[grep]],
+\cref{sec:grep-evidence}), whichever the run gathers
+([[gather_evidence]]); a text search's evidence makes a record readable
+when its text was usable ([[shows_evidence]]).
 
 <<gather the passages of the papers added to the batch>>=
 if paper_quotes is not None:
     gathered = {id(d): quotes for d, quotes in zip(head, paper_quotes)}
     added = [d for d in to_classify if id(d) not in gathered]
-    gathered.update(zip(
-        map(id, added),
-        _gather_supporting_quotes(
-            added, session.research_context, max_quotes
-        ),
-    ))
+    gathered.update(zip(map(id, added), gather_evidence(added)))
     paper_quotes = [gathered[id(d)] for d in to_classify]
 <<llm review imports>>=
 from scholar.review import get_paper_id, records_without_completed_lookup
@@ -6816,6 +6886,1071 @@ class TestFullTextClassification:
 @
 
 
+\subsection{Evidence found by a text search}
+\label{sec:grep-evidence}
+
+The passages of [[use_fulltext]] are found by matching the research
+context, sentence by sentence, and three of them are shown.  In a
+review where the deciding fact stands in the full text only, such as
+which language model a study used, those three passages often miss it
+(\url{https://github.com/dbosk/scholarcli/issues/543}).  The reviewer
+usually knows what to look for, and has said it already, as the query
+of [[sessions grep]] that put the record in the tier
+(\cref{sec:sessions-grep} in the command-line chapter).  So
+[[llm classify --grep]] shows the model, after the title and the
+abstract, the passages that query finds, group by group
+(\url{https://github.com/dbosk/scholarcli/issues/544}).
+
+The passages are the text search's own: the full text is the one
+[[cached_full_text]] finds and judges, the passages are those of
+[[grep_record]] with [[passages]], and so their places (body or
+references), pages, merged windows and marks are what
+[[sessions grep]] shows (\cref{sec:textsearch-passages} in the text
+search chapter).  Nothing here finds, merges, places or cuts a passage;
+this section only chooses among them and words them for the prompt.
+Matching is therefore by tokens without stemming, as in the search.
+
+\paragraph{The options of a run.}  They are held together, since the
+prompt, the record on each decision and the prompt version all need
+them.  The labels are the groups as a reader writes them, without the
+parentheses that [[-e]] puts around a group; the command passes them
+([[grep_group_label]]), since it is the one that put the parentheses
+there.
+
+<<llm review constants>>=
+GREP_PER_GROUP = 3
+GREP_MAX_CHARS = 6000
+UNKNOWN_TEXT_CHOICES = ("leave", "abstract")
+GREP_FIELD_NAMES = {
+    "title": "title", "abstract": "abstract", "fulltext": "full text",
+}
+<<llm review llm interaction>>=
+@dataclass(frozen=True)
+class GrepEvidenceOptions:
+    """The text search a classifier run shows its papers with."""
+
+    query: Any
+    fields: tuple[str, ...] = ("fulltext",)
+    context: int = 1
+    per_group: int = GREP_PER_GROUP
+    max_chars: int = GREP_MAX_CHARS
+    unknown_text: str = "leave"
+    labels: tuple[str, ...] | None = None
+
+    def label(self, number: int) -> str:
+        """The text of group `number` as the reader wrote it."""
+        if self.labels is not None:
+            return self.labels[number - 1]
+        return self.query.groups[number - 1].text
+
+    def as_dict(self) -> dict:
+        """The options as JSON-ready data, for the record and the hash."""
+        return {
+            "kind": "grep",
+            "query": self.query.text,
+            "groups": [self.label(g.number) for g in self.query.groups],
+            "fields": list(self.fields),
+            "context": self.context,
+            "per_group": self.per_group,
+            "max_chars": self.max_chars,
+        }
+@
+
+\paragraph{Choosing the passages.}  A query of four groups can find
+dozens of passages in a text, and a batch of ten papers must still fit
+a prompt, so each paper gets at most [[per_group]] passages a group
+and [[max_chars]] characters of passages in all.  Which passages, then?
+Every group should be seen, since the decision usually needs all of
+them (a model used, on code, for security); so the groups take turns,
+one passage each in a round, until each has its share or none is left
+([[select_grep_passages]]).  Taking a group's passages in text order
+until the budget ran out would give the first group all of it.  A
+group's candidates are the passages that hold it, in this order:
+\begin{enumerate}
+\item those of the body before those of the reference list: a model
+  named in the body is used, one named only in a reference is cited,
+  and the reader wants the first;
+\item then those that hold more of the query's groups: a sentence that
+  names a model, says it generated something and says what (code) is
+  most likely the sentence of the method, while a model named alone is
+  as likely a mention in the related work;
+\item then text order.
+\end{enumerate}
+Text order alone gave the first page first, and in the recorded texts
+of the text search chapter the first page's passage was often only the
+title (2609.18298, \emph{A Study of the Reliability of Agentic
+AI-Generated Programs}, gave its title for [[generat*]]).  A passage
+that only repeats the title or the abstract, which the prompt shows
+already, is not a candidate at all ([[repeats_only]], below); it is
+counted, since a group found only there is not a group found nowhere,
+and the prompt must not say \enquote{none found} of it.
+A passage that holds several groups counts for each of them: it is
+listed under each group that has room for it, shown in full under the
+first of them (the blocks are in the query's order, so the full text
+always comes before a line that refers to it), and the later groups
+name it in one line, so that its characters are spent once.  A passage
+that would pass the budget is left out and the next one tried, which
+may be shorter.  What is not shown at all is counted per group, so
+that the prompt can say that more was found and the record can say
+how much; a passage listed only under another group, this one being
+full, is shown, and is not counted.
+
+Long passages are already cut by the text search ([[cut_long]] of
+[[grep_record]], \cref{sec:textsearch-passages}): a word in every
+sentence of a page merges the page into one passage, of which the
+first and the last match's sentences are kept and the middle is
+replaced by a marker.
+
+<<llm review llm interaction>>=
+@dataclass
+class GrepSelection:
+    """The passages chosen per group, and the counts left out.
+
+    `blocks` holds, per group number in the query's order, the chosen
+    passages in candidate order, each with the number of the first
+    group that lists it, under which it is shown in full; `counts` per
+    group the passages listed under it, those not shown at all, and
+    those left out as repeats of the title or abstract.
+    """
+
+    blocks: list[tuple[int, list[tuple[Any, int]]]]
+    counts: list[dict]
+
+    @property
+    def passages(self) -> list:
+        """The chosen passages, each once, in the order of the blocks."""
+        seen: dict[int, Any] = {}
+        for number, listed in self.blocks:
+            for passage, home in listed:
+                if home == number:
+                    seen.setdefault(id(passage), passage)
+        return list(seen.values())
+
+
+def select_grep_passages(
+    passages: list, groups, per_group: int, max_chars: int,
+    repeats: Collection[str] = (),
+) -> GrepSelection:
+    """Choose the passages of a record to show, group by group.
+
+    The groups take turns, one passage each a round, up to `per_group`
+    each and `max_chars` characters in all; a group's candidates are
+    the passages holding it, those outside the references first, then
+    those holding more groups, then in text order. A passage holding
+    several groups counts for each; one that only repeats a text of
+    `repeats` (the title, the abstract) is no candidate.
+    """
+    repeated = {i for i, passage in enumerate(passages)
+                if repeats_only(passage.text, repeats)}
+    order = sorted(
+        (i for i in range(len(passages)) if i not in repeated),
+        key=lambda i: (passages[i].place == "references",
+                       -len(passages[i].groups), i),
+    )
+    position = {i: place for place, i in enumerate(order)}
+    candidates = {
+        group.number: [i for i in order if group.number in passages[i].groups]
+        for group in groups
+    }
+    <<take the groups' passages in turns>>
+    first_listing = {}
+    for number in candidates:
+        for index in listed_by_group[number]:
+            first_listing.setdefault(index, number)
+    blocks = [
+        (number, [(passages[i], first_listing[i])
+                  for i in sorted(listed_by_group[number], key=position.get)])
+        for number in candidates
+    ]
+    counts = [
+        {"group": number, "shown": len(listed_by_group[number]),
+         "left_out": sum(i not in taken_passages for i in candidates[number]),
+         "repeats": sum(number in passages[i].groups for i in repeated)}
+        for number in candidates
+    ]
+    return GrepSelection(blocks, counts)
+@
+
+A round gives each group one passage, the first of its candidates not
+yet taken that fits the budget.  A passage taken is listed under every
+group it holds that has room; a group already full does not list it,
+so that no group shows more than its share.  A candidate taken already
+was therefore listed for this group then, or this group was full and
+still is.  The rounds end when no group took one.
+
+<<take the groups' passages in turns>>=
+listed_by_group: dict[int, list[int]] = {number: [] for number in candidates}
+taken_passages: set[int] = set()
+next_candidate = dict.fromkeys(candidates, 0)
+characters_used, any_taken = 0, True
+while any_taken:
+    any_taken = False
+    for number, own in candidates.items():
+        while (len(listed_by_group[number]) < per_group
+               and next_candidate[number] < len(own)):
+            index = own[next_candidate[number]]
+            next_candidate[number] += 1
+            size = len(passages[index].text)
+            if index in taken_passages or characters_used + size > max_chars:
+                continue
+            characters_used += size
+            taken_passages.add(index)
+            for holder in passages[index].groups:
+                if (holder in listed_by_group
+                        and len(listed_by_group[holder]) < per_group):
+                    listed_by_group[holder].append(index)
+            any_taken = True
+            break
+@
+
+A passage repeats the title or the abstract when every match in it
+stands inside the title's words, or inside the words of one sentence of
+the abstract: the model reads those already, and the passage would
+spend the budget to say nothing new.  The words are compared as words,
+case aside, whatever stands between them (punctuation, a line break, a
+hyphen, the marks of a match), since the text of a PDF breaks lines
+and sets punctuation where the record does not.  A word that the PDF
+hyphenates across a line is two words there, and such a passage is
+kept: a repeat shown costs some characters, a passage withheld could
+cost the deciding fact.  A passage whose context
+holds a match of its own beside the title is kept: that match is new.
+Only the part of the abstract that the prompt shows counts
+([[MAX_ABSTRACT_CHARS]]).
+
+<<llm review llm interaction>>=
+def repeats_only(text: str, repeats: Collection[str]) -> bool:
+    """Whether every match of passage `text` (between `**`) stands in a
+    text of `repeats` or in one of its sentences, word for word."""
+    if "**" not in text:
+        return False
+    remaining = text
+    for repeated in repeats:
+        for sentence in re.split(r"(?<=[.!?])\s+", repeated or ""):
+            words = re.findall(r"\w+", sentence)
+            if not words:
+                continue
+            pattern = (r"(?:\*\*)?" + r"\W*".join(map(re.escape, words))
+                       + r"(?:\*\*)?")
+            remaining = re.sub(pattern, " ", remaining, flags=re.IGNORECASE)
+    return "**" not in remaining
+@
+
+Let's check the turns on a record of the recorded excerpts.  The
+excerpt of 2609.18298 is a real text (\cref{sec:textsearch-recorded}),
+put on simulated pages as the text search's tests do; a query of two
+groups, the model names and the words of the study, finds passages of
+both.  With a share of one passage a group, each group gets one, so
+the second group is not crowded out by the first; with a budget too
+small for any passage, none is shown and all are counted as left out.
+With [[generat*]] as the first group, its first passage in text order
+is the title on page 1; the one shown is the sentence of the method on
+page 2, which holds all three groups.  The order is tested with that
+group first, since a later group's share may already be filled by a
+passage an earlier group took.  Without the order, the title came
+first; with the title and abstract given as repeats, that passage is
+no candidate at all, and a group found only in the title says so.
+
+<<test functions>>=
+class TestSelectGrepPassages:
+  """The groups take turns; a passage counts for each group it holds."""
+
+  def _record(self, query, name="2609.18298"):
+    from test_textsearch import RECORDED, RECORDED_TEXTS, simulated_pages
+    from scholar.textsearch import grep_query, grep_record, judge_full_text
+
+    title, characters, pages, _ = RECORDED_TEXTS[name]
+    excerpt = (RECORDED / f"{name}.txt").read_text(encoding="utf-8")
+    judged = judge_full_text(
+      simulated_pages(excerpt, characters, pages), title)
+    grep = grep_query(query)
+    return grep, grep_record(grep, title, None, judged,
+                             fields=("fulltext",), cut_long=True)
+
+  QUERY = '("Opus 4.8" OR "Opus 5" OR "Opus 5.5") AND (program* OR code*)'
+
+  def test_each_group_gets_its_turn(self):
+    grep, record = self._record(self.QUERY)
+    holding = {g.number: [p for p in record.passages if g.number in p.groups]
+               for g in grep.groups}
+    assert all(holding.values()), "both groups hold in the text"
+    selection = select_grep_passages(record.passages, grep.groups, 1, 10**6)
+    for number, listed in selection.blocks:
+      assert len(listed) == 1
+      [(passage, home)] = listed
+      assert number in passage.groups
+    assert [c["shown"] for c in selection.counts] == [1, 1]
+    assert [c["left_out"] for c in selection.counts] \
+        == [len(holding[1]) - 1, len(holding[2]) - 1]
+
+  def test_nothing_fits_a_tiny_budget(self):
+    grep, record = self._record(self.QUERY)
+    selection = select_grep_passages(record.passages, grep.groups, 3, 10)
+    assert all(listed == [] for _, listed in selection.blocks)
+    assert sum(c["left_out"] for c in selection.counts) \
+        == sum(len(p.groups) for p in record.passages)
+
+  def _three(self, name):
+    from test_textsearch import NAME_GROUP, RECORDED_TEXTS
+    grep, record = self._record(f"({NAME_GROUP}) AND generat* AND code*",
+                                name)
+    return grep, record, RECORDED_TEXTS[name][0]
+
+  def test_a_passage_of_more_groups_comes_first(self):
+    from test_textsearch import NAME_GROUP
+    grep, record = self._record(f"generat* AND ({NAME_GROUP}) AND code*")
+    [first_in_text, *_] = [p for p in record.passages if 1 in p.groups]
+    assert (first_in_text.page, first_in_text.groups) == (1, [1])
+    selection = select_grep_passages(record.passages, grep.groups, 1, 10**6)
+    [(passage, _)] = selection.blocks[0][1]
+    assert passage.groups == [1, 2, 3]
+    assert "**Opus 4.8**" in passage.text
+
+  def test_a_repeat_of_the_title_is_no_candidate(self):
+    grep, record, title = self._three("2609.18298")
+    selection = select_grep_passages(record.passages, grep.groups, 3, 10**6,
+                                     repeats=(title, ""))
+    assert all(p.page != 1 for p in selection.passages)
+    assert selection.counts[1]["repeats"] == 1
+    grep, record, title = self._three("2610.38977")
+    selection = select_grep_passages(record.passages, grep.groups, 3, 10**6,
+                                     repeats=(title,))
+    lines = GrepEvidence(GrepEvidenceOptions(grep), True,
+                         selection=selection).prompt_lines()
+    assert lines[-4:] == [
+      "Group 2: generat*",
+      "- only where the text repeats the title or abstract",
+      "Group 3: code*",
+      "- only where the text repeats the title or abstract",
+    ]
+@
+
+A passage repeats the title when its matches stand inside the title's
+words, however the PDF broke the line or marked the match; one whose
+context holds a match of its own is kept, and so is one without a
+match.
+
+<<test functions>>=
+class TestRepeatsOnly:
+  TITLE = "Vibe Coding and Web Application Security: A Twin-Prompt Study"
+  ABSTRACT = "We study twin prompts. Claude wrote the code of each app."
+
+  def test_the_title_as_a_pdf_sets_it(self):
+    assert repeats_only("**Vibe** **Coding** and Web\nApplication "
+                        "Security: A Twin-Prompt Study 1 Introduction",
+                        [self.TITLE])
+
+  def test_a_sentence_of_the_abstract(self):
+    assert repeats_only("In short: Claude wrote the **code** of each app.",
+                        [self.TITLE, self.ABSTRACT])
+
+  def test_a_match_of_its_own_is_kept(self):
+    assert not repeats_only("Vibe **Coding** and Web Application Security: "
+                            "A Twin-Prompt Study. We **coded** it.",
+                            [self.TITLE])
+    assert not repeats_only("Vibe Coding and Web Application Security",
+                            [self.TITLE])
+@
+
+The order within a group and the sharing are easier to see on passages
+made for the purpose; they are the text search's [[GrepPassage]]s,
+built directly, since only their place, text and groups matter here.
+The body comes before the references; a passage of both groups is
+taken once, counted for both and shown in full under the first; and a
+passage too long for what is left of the budget is passed over for a
+shorter one.  The turns: a budget that holds two passages, and groups
+that each have three that would fit a share of three, give one to each
+group, not two to the first and none to the second.  A group already
+full lists no shared passage more, and does not count it as not shown,
+since another group shows it.  Last, a passage that a later group took
+but an earlier one lists too is shown in full under the earlier one,
+so that the prompt never names a passage before showing it.
+
+<<test functions>>=
+class TestGrepPassageTurns:
+  def _passages(self):
+    from scholar.textsearch import GrepPassage, grep_query
+
+    grep = grep_query("alpha AND beta")
+    return grep, [
+      GrepPassage("fulltext", "references", 9, "R alpha", [1]),
+      GrepPassage("fulltext", "body", 2, "B alpha beta", [1, 2]),
+      GrepPassage("fulltext", "body", 3, "C " + "x" * 100 + " beta", [2]),
+      GrepPassage("fulltext", "body", 4, "D beta", [2]),
+    ]
+
+  def test_body_first_shared_once(self):
+    grep, passages = self._passages()
+    selection = select_grep_passages(passages, grep.groups, 2, 10**6)
+    first, second = selection.blocks
+    assert [(p.text, home) for p, home in first[1]] \
+        == [("B alpha beta", 1), ("R alpha", 1)]
+    assert [(p.text, home) for p, home in second[1]] \
+        == [("B alpha beta", 1), ("C " + "x" * 100 + " beta", 2)]
+    assert selection.counts == [
+      {"group": 1, "shown": 2, "left_out": 0, "repeats": 0},
+      {"group": 2, "shown": 2, "left_out": 1, "repeats": 0}]
+
+  def test_a_long_passage_is_passed_over_for_a_shorter_one(self):
+    grep, passages = self._passages()
+    budget = len("B alpha beta") + len("R alpha") + len("D beta")
+    selection = select_grep_passages(passages, grep.groups, 3, budget)
+    shown = [p.text for p in selection.passages]
+    assert "C " + "x" * 100 + " beta" not in shown
+    assert "D beta" in shown
+
+  def test_a_full_group_lists_no_more(self):
+    from scholar.textsearch import GrepPassage, grep_query
+
+    grep = grep_query("alpha AND beta AND gamma")
+    passages = [
+      GrepPassage("fulltext", "body", 1, "A alpha", [1]),
+      GrepPassage("fulltext", "body", 2, "B beta", [2]),
+      GrepPassage("fulltext", "references", 3, "S beta gamma", [2, 3]),
+    ]
+    selection = select_grep_passages(passages, grep.groups, 1, 10**6)
+    assert [[p.text for p, _ in listed] for _, listed in selection.blocks] \
+        == [["A alpha"], ["B beta"], ["S beta gamma"]]
+    assert [c["left_out"] for c in selection.counts] == [0, 0, 0]
+
+  def test_a_shared_passage_is_shown_before_it_is_named(self):
+    from scholar.textsearch import GrepPassage, grep_query
+
+    grep = grep_query("alpha AND beta")
+    passages = [
+      GrepPassage("fulltext", "body", 1, "A **alpha**", [1]),
+      GrepPassage("fulltext", "references", 9, "S **alpha** **beta**",
+                  [1, 2]),
+    ]
+    selection = select_grep_passages(passages, grep.groups, 2, 10**6)
+    lines = GrepEvidence(GrepEvidenceOptions(grep), True,
+                         selection=selection).prompt_lines()
+    assert lines[1] == "Group 1: alpha"
+    full = lines.index('- p.9 (references): "S **alpha** **beta**"')
+    named = lines.index(
+      "- p.9 (references): the same passage as under group 1")
+    assert full < named
+
+  def test_the_groups_share_a_small_budget(self):
+    from scholar.textsearch import GrepPassage, grep_query
+
+    grep = grep_query("alpha AND beta")
+    passages = [
+      GrepPassage("fulltext", "body", n, f"{word} {n}", [group])
+      for n, (word, group) in enumerate(
+        [("alpha", 1)] * 3 + [("beta-", 2)] * 3)
+    ]
+    selection = select_grep_passages(passages, grep.groups, 3, 15)
+    assert [c["shown"] for c in selection.counts] == [1, 1]
+@
+
+\paragraph{A paper's evidence.}  The full text is the cached one: the
+search never downloads ([[cached_full_text]]), so a paper without a
+cached PDF and a current text (from [[scholar pdf fetch --text]]) has
+no evidence, and neither has a text the search does not trust (too
+short, another work's, \cref{sec:textsearch-fulltext}).  Such a text
+is \emph{unknown}, and an unknown text says nothing about the paper:
+\enquote{none found} would be false.  What becomes of such a paper is
+the run's choice ([[unknown_text]], below).  The evidence remembers
+the text's SHA-256, so that a verdict can be tied to the text it was
+made on, and the counts of what was shown and left out.
+
+<<llm review llm interaction>>=
+@dataclass
+class GrepEvidence:
+    """What a text search found in one paper, for the prompt."""
+
+    options: GrepEvidenceOptions
+    usable: bool
+    reason: str | None = None
+    message: str | None = None
+    sha256: str | None = None
+    selection: GrepSelection | None = None
+
+    <<grep evidence methods>>
+
+
+def grep_evidence(
+    decision: ReviewDecision, options: GrepEvidenceOptions
+) -> GrepEvidence:
+    """Search `decision`'s paper with `options` and choose its passages."""
+    from scholar.textsearch import cached_full_text, grep_record
+
+    paper = decision.paper
+    full_text = None
+    if "fulltext" in options.fields:
+        full_text = cached_full_text(paper, pdf_sha256=False)
+        if not full_text.usable:
+            return GrepEvidence(options, False, full_text.reason,
+                                full_text.message)
+    record = grep_record(
+        options.query, paper.title, paper.abstract, full_text,
+        fields=options.fields, context=options.context, cut_long=True,
+    )
+    return GrepEvidence(
+        options, True,
+        sha256=full_text.sha256 if full_text is not None else None,
+        selection=select_grep_passages(
+            record.passages, options.query.groups, options.per_group,
+            options.max_chars,
+            repeats=(paper.title or "",
+                     (paper.abstract or "")[:MAX_ABSTRACT_CHARS]),
+        ),
+    )
+@
+
+\paragraph{In the prompt.}  The evidence follows the abstract: one
+block a group, headed by its number and the group as written, each
+passage with its
+page and place, as [[sessions grep]] gives them, between quotation
+marks, the matched words between [[**]] as the search marks them.  A
+group that holds nowhere says \enquote{none found}, which is evidence
+in a text the search trusts: the words are not in it.  A group found
+only in passages that repeat the title or the abstract says that
+instead.  A group whose
+passages were all left out for the budget says only how many there
+are.  A passage shared with an earlier group is named by that
+group's number, which is shorter than the group's words and cannot be
+mistaken for a quotation.  A regular expression is labelled as a
+pattern by the command, not by its flag, which means nothing to the
+model.  A paper whose text is unknown, sent on its abstract
+([[--unknown-text abstract]]), says so instead, so that the model does
+not take the missing block for a search that found nothing.
+
+<<grep evidence methods>>=
+def prompt_lines(self) -> list[str]:
+    """The lines that show this evidence to the model."""
+    if not self.usable:
+        return [
+            f"Text search: not done, the full text is unknown "
+            f"({self.message}); judge on the title and abstract."
+        ]
+    fields = ", ".join(
+        GREP_FIELD_NAMES[name] for name in self.options.fields
+    )
+    lines = [f"Text search of the {fields} (matched words between **):"]
+    for (number, listed), count in zip(
+        self.selection.blocks, self.selection.counts
+    ):
+        lines.append(f"Group {number}: {self.options.label(number)}")
+        if not listed and not count["left_out"]:
+            lines.append(
+                "- only where the text repeats the title or abstract"
+                if count["repeats"] else "- none found"
+            )
+        for passage, home in listed:
+            where = f"({passage.place})"
+            if passage.page is not None:
+                where = f"p.{passage.page} {where}"
+            if home == number:
+                lines.append(f'- {where}: "{passage.text}"')
+            else:
+                lines.append(
+                    f"- {where}: the same passage as under group {home}"
+                )
+        if count["left_out"]:
+            lines.append(f"- {count['left_out']} more not shown")
+    return lines
+@
+
+The quote check of the run's reasons (\cref{sec:llm-classify-quotes} in the command-line chapter)
+compares the words a reason quotes with what the model was shown, and
+the marks are no words of the paper, so the passages go to it without
+them.  The record kept on the decision ([[llm_evidence]] in the review
+module) is the run's options with what this paper's search gave: the
+text's SHA-256, or why the text was unknown, the number of passages
+shown (a passage shared by groups once) and the counts per group.
+
+<<grep evidence methods>>=
+def texts(self) -> list[str]:
+    """The passages shown, each once, without the marks of matches."""
+    if self.selection is None:
+        return []
+    return [p.text.replace("**", "") for p in self.selection.passages]
+
+def record(self) -> dict:
+    """The record of this evidence that the decision keeps."""
+    kept = self.options.as_dict()
+    if not self.usable:
+        kept["unknown"] = self.reason
+        return kept
+    if self.sha256 is not None:
+        kept["sha256"] = self.sha256
+    kept["passages"] = len(self.selection.passages)
+    kept["counts"] = [dict(count) for count in self.selection.counts]
+    return kept
+@
+
+The prompt reads its papers' evidence through two small functions,
+since a paper's entry is either the list of [[use_fulltext]]'s
+passages or the evidence of a text search: whether it lets the model
+read the paper (a paper without an abstract is sent when it has
+evidence, \cref{sec:classify-needs-a-lookup}), and the texts for the
+quote check.  A text search lets the model read the paper when its
+text was usable, even if it found nothing: \enquote{none found} in a
+trusted text is evidence.
+
+<<llm review llm interaction>>=
+def shows_evidence(quotes) -> bool:
+    """Whether a paper's passages or text search let the model read it."""
+    if isinstance(quotes, GrepEvidence):
+        return quotes.usable
+    return bool(quotes)
+
+
+def quote_texts(quotes) -> list[str]:
+    """The texts of a paper's passages, for the quote check."""
+    if isinstance(quotes, GrepEvidence):
+        return quotes.texts()
+    return [quote.text for quote in quotes or []]
+@
+
+One guideline explains the blocks.  It says what decides most such
+reviews and what a model reading a passage out of its paper can
+mistake: a passage of the reference list names a cited work, not
+something the study itself used.  It is added only when a paper of the
+prompt has such evidence, so that a prompt without it, and the version
+pinned for it (\cref{sec:prompt-version}), stay as they were.
+
+<<add the guideline on text search evidence>>=
+if any(isinstance(q, GrepEvidence) for q in paper_quotes or []):
+    sections[-1] += GREP_GUIDELINE
+<<llm review constants>>=
+GREP_GUIDELINE = (
+    '- A "Text search" block shows what a search for the review\'s '
+    'words found in the\n  paper\'s text, group by group; "none found" '
+    "means the text was searched and\n  does not have them; a "
+    '"(references)" passage names a cited work, not\n  something the '
+    "study itself used\n"
+)
+@
+
+\paragraph{Unknown texts and the batch.}  With [[unknown_text]]
+[[leave]], the default, a paper whose text is unknown is not sent: it
+stays pending, and the batch takes the next paper instead, so that a
+loop of runs gets past the papers without a text, as it gets past those
+without an abstract (\cref{sec:classify-needs-a-lookup}).  The
+selection is walked in its order until [[count]] papers with a usable
+text are found; the search is local, a few milliseconds a text
+(\enquote{Speed over thousands of texts} in the text search chapter),
+so the walk costs little even past many papers without a PDF.  The
+papers passed over go to the caller's list [[text_unknown]], with
+their reasons, before anything can go wrong, as the unread ones do;
+when the selection holds no paper with a usable text, the run sends
+nothing ([[NoPaperToSend]]).  With [[abstract]], every paper stays in
+the selection, and one whose text is unknown is shown with the line
+that says so and judged on its title and abstract, and named in the
+result's [[text_fallback]].  Its record says why the text was unknown.
+
+<<gather the evidence of a text search>>=
+evidence_of: dict[int, GrepEvidence] = {}
+left_for_text: list[tuple[str, str]] = []
+
+
+def grep_evidence_of(decision: ReviewDecision) -> GrepEvidence:
+    if id(decision) not in evidence_of:
+        evidence_of[id(decision)] = grep_evidence(decision, grep)
+    return evidence_of[id(decision)]
+
+
+if grep is not None and grep.unknown_text == "leave":
+    readable_texts = []
+    for decision in selected:
+        if len(readable_texts) == count:
+            break
+        if grep_evidence_of(decision).usable:
+            readable_texts.append(decision)
+        else:
+            left_for_text.append(
+                (get_paper_id(decision.paper), evidence_of[id(decision)].reason)
+            )
+    if text_unknown is not None:
+        text_unknown.extend(left_for_text)
+    if not readable_texts:
+        raise NoPaperToSend(
+            f"None of the {len(left_for_text)} papers to classify has a "
+            "full text that the text search can read (--unknown-text "
+            "abstract sends them on their abstracts)"
+        )
+    selected = readable_texts
+@
+
+A text search replaces the passages of [[use_fulltext]], and a second
+screen takes no evidence of its own (the command refuses both, with
+status~2, before this is reached).
+
+<<refuse a text search beside other passages>>=
+if grep is not None and (use_fulltext or papers is not None):
+    raise ValueError(
+        "A text search's passages go with neither the full-text "
+        "passages nor a second screen"
+    )
+@
+
+\paragraph{The prompt version.}  A run with a text search shows each
+paper differently and is a different procedure, so its version must
+differ, and so must that of two runs with different queries or
+budgets.  The search's options enter the hash, and so does the
+template of its blocks, built for a probe of four groups that shows
+every kind of line: a passage, a passage shared with an earlier group,
+a group with none found, one found only where the text repeats the
+title or abstract, a count left out, and a paper whose text is
+unknown.  Both enter only when a search is given, as do the excluded
+tags below: the procedure without them is the dictionary it was, and
+the pinned version does not move.  The excluded tags enter case-folded
+and once each, as the vocabulary compares them, so that [[Foo]] and
+[[foo]] are one procedure.
+
+<<add the text search and the excluded tags to the procedure>>=
+if grep is not None:
+    procedure["grep"] = grep.as_dict()
+    procedure["grep_template"] = build_classification_prompt(
+        papers_to_classify=[probe("PAPER"), probe("UNKNOWN")],
+        kept_examples=[], discarded_examples=[],
+        paper_quotes=grep_probe_evidence(),
+    )
+if excluded_tags:
+    procedure["excluded_tags"] = sorted({t.casefold() for t in excluded_tags})
+<<llm review llm interaction>>=
+def grep_probe_evidence() -> list[GrepEvidence]:
+    """The evidence of the prompt version's probe: every kind of line."""
+    from scholar.textsearch import GrepPassage, grep_query
+
+    options = GrepEvidenceOptions(
+        grep_query("ONE AND TWO AND THREE AND FOUR"))
+    shared = GrepPassage("fulltext", "body", 1, "PASSAGE **ONE TWO**", [1, 2])
+    selection = GrepSelection(
+        blocks=[(1, [(shared, 1)]), (2, [(shared, 1)]), (3, []), (4, [])],
+        counts=[{"group": 1, "shown": 1, "left_out": 1, "repeats": 0},
+                {"group": 2, "shown": 1, "left_out": 0, "repeats": 0},
+                {"group": 3, "shown": 0, "left_out": 0, "repeats": 0},
+                {"group": 4, "shown": 0, "left_out": 0, "repeats": 1}],
+    )
+    return [
+        GrepEvidence(options, True, sha256="SHA", selection=selection),
+        GrepEvidence(options, False, "no-pdf", "no cached PDF"),
+    ]
+@
+
+\paragraph{Tags left out of the vocabulary.}  The classifier offers
+every tag of the session's kept and discarded decisions
+([[_collect_available_tags]]), and [[--tag]] can only add to them.
+Some tags are no theme a model should judge by: a rule that discarded
+the records a text search did not match, given with
+[[sessions decide --reason --batch]], leaves its tag (say,
+[[no-fulltext-match]]) on hundreds of decisions, and a model that is
+offered it may give it to a paper on its own judgement.  So
+[[excluded_tags]] leaves tags out of the lists offered, of the
+examples' tag lines (an example whose only tag is left out shows none)
+and of the answers, where a returned one is dropped as a note tag is
+(\cref{sec:classifier-categories}).  Tags are compared without regard
+to case, as the vocabulary is.  The categories stay: every decision
+needs one, and the command refuses to leave one out.
+
+<<leave the excluded tags out of the vocabulary>>=
+excluded_folded = frozenset(t.casefold() for t in excluded_tags)
+themes = {t for t in themes if t.casefold() not in excluded_folded}
+motivations = {t for t in motivations if t.casefold() not in excluded_folded}
+known = {
+    t for t in known if t.casefold() not in excluded_folded or t in categories
+}
+extra_tags = {
+    t for t in set(vocabulary or ()) - set_apart
+    if t.casefold() not in excluded_folded
+}
+@
+
+Which tags should be left out is the reviewer's call, but the session
+can say which ones look like a rule's: tags that only agent decisions
+of one-reason batches carry ([[rule_only_tags]]).  A batch is
+one-reason as the batch check calls it (\cref{sec:batch-check} in the
+review module): all its decisions give one reason, and they are of at
+least [[SHARED_REASON_MIN_RECORDS]] works.  The command warns of such
+tags before the run and names the option, and leaves the choice to the
+reviewer.  Categories and note tags are never named: the categories
+must stay, the note tags are never offered.
+
+<<llm review llm interaction>>=
+def rule_only_tags(
+    session: ReviewSession, excluded: Collection[str] = ()
+) -> list[str]:
+    """The offered tags that only agent decisions of one-reason
+    batches carry, sorted; categories, note tags and `excluded` aside.
+    """
+    from scholar.review import (
+        MACHINE_OF_SOURCE, SHARED_REASON_MIN_RECORDS, batch_reason_key,
+    )
+
+    decided = [
+        d for d in session.decisions
+        if d.status in (DecisionStatus.KEPT, DecisionStatus.DISCARDED)
+    ]
+    batches: dict[str, list[ReviewDecision]] = {}
+    for d in decided:
+        if MACHINE_OF_SOURCE.get(d.source) == "agent" and d.agent_batch:
+            batches.setdefault(d.agent_batch, []).append(d)
+    one_reason = {
+        batch for batch, members in batches.items()
+        if len({batch_reason_key(d.agent_reason) for d in members}) == 1
+        and batch_reason_key(members[0].agent_reason) is not None
+        and len({get_paper_id(d.paper) for d in members})
+        >= SHARED_REASON_MIN_RECORDS
+    }
+    left_aside = {t.casefold() for t in excluded} | NOTE_TAGS
+    carriers: dict[str, bool] = {}
+    for d in decided:
+        by_rule = (MACHINE_OF_SOURCE.get(d.source) == "agent"
+                   and d.agent_batch in one_reason)
+        for tag in d.tags:
+            if tag in AUDIT_CATEGORIES or tag.casefold() in left_aside:
+                continue
+            carriers[tag] = carriers.get(tag, True) and by_rule
+    return sorted(tag for tag, only in carriers.items() if only)
+@
+
+Let's check the evidence in a whole run, with the title-answering
+stand-in model of the retry's tests (\cref{sec:retry-one-paper}) as
+the only stand-in.  Each paper's full text is a real cached text: a
+real import of a PDF made for the test ([[make_pdf]] of the PDF
+module's tests) whose text file holds a recorded excerpt on simulated
+pages (\cref{sec:textsearch-recorded}), so that [[cached_full_text]],
+[[judge_full_text]] and [[grep_record]] run as in [[sessions grep]].
+A third paper has no cached PDF.  Its text is unknown: by default it is
+left pending and counted, and the batch takes the others; with
+[[abstract]] it is sent with the line saying so.  A passage
+merged from a page that names the model in every sentence is cut, as
+[[sessions grep]] cuts only near windows.  The prompt shows each
+group's passages, the guideline line is there, the quote check gets the
+passages without marks, and every decision keeps the record.
+
+<<test functions>>=
+class TestClassifyWithGrep:
+  """`llm classify --grep`: the passages a text search finds (#544)."""
+
+  <<classify with grep test methods>>
+<<classify with grep test methods>>=
+NAMES = ("2609.18298", "2608.20963")
+QUERY = '("Opus 4.8" OR "Opus 5" OR "Opus 5.5") AND (program* OR code*)'
+
+def _session(self, tmp_path, monkeypatch, extra=""):
+  from test_pdf import make_pdf
+  from test_textsearch import RECORDED, RECORDED_TEXTS, simulated_pages
+  from scholar.pdf import import_pdf, pdf_text_path
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path / "data"))
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  session = ReviewSession(query="q", providers=["openalex"],
+                          timestamp=datetime(2026, 12, 7), name="greps",
+                          research_context="Which models write code?")
+  for n, name in enumerate(self.NAMES):
+    title, characters, pages, _ = RECORDED_TEXTS[name]
+    doi = f"10.5555/grep-classify-{n}"
+    pdf = import_pdf(make_pdf(tmp_path / f"{n}.pdf"), doi=doi).path
+    excerpt = (RECORDED / f"{name}.txt").read_text(encoding="utf-8")
+    pdf_text_path(pdf).write_text(
+      simulated_pages(excerpt, characters, pages)
+      + (extra + "\f" if extra and n == 0 else ""), encoding="utf-8")
+    session.decisions.append(ReviewDecision(
+      paper=Paper(title=title, authors=["A. Author"], doi=doi,
+                  abstract=f"An abstract of study {n}."),
+      provider="openalex"))
+  session.decisions.insert(1, ReviewDecision(
+    paper=Paper(title="A study whose PDF nobody fetched",
+                authors=["B. Author"], doi="10.5555/grep-classify-none",
+                abstract="An abstract without a full text."),
+    provider="openalex"))
+  return session
+
+def _options(self, **changes):
+  from scholar.textsearch import grep_query
+  return GrepEvidenceOptions(grep_query(self.QUERY), **changes)
+
+def _answers(self, session):
+  return {d.paper.title: [{"decision": "kept", "tags": ["t"],
+                           "confidence": 0.9,
+                           "reasoning": 'Uses "Opus 4.8" on programs.'}]
+          for d in session.decisions}
+
+def test_the_prompt_shows_each_group(self, tmp_path, monkeypatch):
+  session = self._session(tmp_path, monkeypatch)
+  left: list = []
+  prompt = classify_papers_with_llm(
+    session, count=2, dry_run=True, enrich_missing=False,
+    require_examples=False, grep=self._options(), text_unknown=left)
+  assert left == [("doi:10.5555/grep-classify-none", "no-pdf")]
+  assert "PDF nobody fetched" not in prompt
+  assert prompt.count("Text search of the full text") == 2
+  assert prompt.count(
+    'Group 1: ("Opus 4.8" OR "Opus 5" OR "Opus 5.5")') == 2
+  assert "**Opus 4.8**" in prompt or "**Opus 5" in prompt
+  assert GREP_GUIDELINE in prompt
+  assert "Supporting passages" not in prompt.split("## Instructions")[0]
+
+def test_a_run_keeps_the_record(self, tmp_path, monkeypatch):
+  session = self._session(tmp_path, monkeypatch)
+  model = TitleAnsweringModel(self._answers(session)).install(monkeypatch)
+  options = self._options(per_group=1)
+  batch = classify_papers_with_llm(
+    session, count=2, model_id="stub-model", enrich_missing=False,
+    require_examples=False, grep=options)
+  assert batch.text_unknown == [("doi:10.5555/grep-classify-none", "no-pdf")]
+  updated = apply_llm_decisions(session, batch)
+  assert len(updated) == 2
+  for decision in updated:
+    record = decision.llm_evidence
+    assert record["kind"] == "grep" and record["query"] == self.QUERY
+    assert record["per_group"] == 1 and record["fields"] == ["fulltext"]
+    assert len(record["sha256"]) == 64
+    assert [c["shown"] for c in record["counts"]] == [1, 1]
+    texts = batch.passages[decision.paper.id]
+    assert texts and not any("**" in text for text in texts)
+  assert batch.prompt_version != classification_prompt_version(
+    research_context=session.research_context, vocabulary=None,
+    allow_new_tags=False, examples="none", use_fulltext=False,
+    max_quotes=3, count=2)
+  pending = [d for d in session.decisions if d.status.value == "pending"]
+  assert [d.paper.doi for d in pending] == ["10.5555/grep-classify-none"]
+
+def test_an_unknown_text_can_go_on_its_abstract(self, tmp_path, monkeypatch):
+  session = self._session(tmp_path, monkeypatch)
+  model = TitleAnsweringModel(self._answers(session)).install(monkeypatch)
+  batch = classify_papers_with_llm(
+    session, count=3, model_id="stub-model", enrich_missing=False,
+    require_examples=False, grep=self._options(unknown_text="abstract"))
+  assert batch.text_unknown == []
+  assert batch.text_fallback == ["doi:10.5555/grep-classify-none"]
+  [prompt] = model.prompts
+  assert "Text search: not done, the full text is unknown (no cached " \
+    "PDF); judge on the title and abstract." in prompt
+  updated = apply_llm_decisions(session, batch)
+  fallback = [d for d in updated if d.paper.doi.endswith("none")]
+  assert fallback[0].llm_evidence["unknown"] == "no-pdf"
+  assert "counts" not in fallback[0].llm_evidence
+
+def test_a_long_passage_is_cut(self, tmp_path, monkeypatch):
+  session = self._session(tmp_path, monkeypatch,
+                          extra="We ran Opus 4.8 on the programs. " * 40)
+  evidence = grep_evidence(session.decisions[0], self._options())
+  assert evidence.usable
+  assert any("matches left out" in p.text
+             for p in evidence.selection.passages)
+
+def test_no_text_at_all_sends_nothing(self, tmp_path, monkeypatch):
+  import pytest
+
+  session = self._session(tmp_path, monkeypatch)
+  session.decisions = session.decisions[1:2]
+  left: list = []
+  with pytest.raises(NoPaperToSend):
+    classify_papers_with_llm(
+      session, count=2, dry_run=True, enrich_missing=False,
+      require_examples=False, grep=self._options(), text_unknown=left)
+  assert left == [("doi:10.5555/grep-classify-none", "no-pdf")]
+@
+
+The version moves with the search and its options, and with excluded
+tags, and the run without them keeps its version (the pin above):
+
+<<test functions>>=
+class TestGrepPromptVersion:
+  BASE = dict(research_context="Why?", vocabulary={"a"},
+              allow_new_tags=False, examples="confirmed",
+              use_fulltext=False, max_quotes=3, count=10)
+
+  def test_options_and_excluded_tags_move_it(self):
+    from scholar.textsearch import grep_query
+
+    plain = classification_prompt_version(**self.BASE)
+    assert classification_prompt_version(
+      **self.BASE, grep=None, excluded_tags=()) == plain
+    options = GrepEvidenceOptions(grep_query("a AND b"))
+    versions = {
+      plain,
+      classification_prompt_version(**self.BASE, grep=options),
+      classification_prompt_version(
+        **self.BASE, grep=GrepEvidenceOptions(grep_query("a AND c"))),
+      classification_prompt_version(
+        **self.BASE, grep=GrepEvidenceOptions(grep_query("a AND b"),
+                                              per_group=2)),
+      classification_prompt_version(**self.BASE, excluded_tags={"x"}),
+    }
+    assert len(versions) == 5
+
+  def test_excluded_tags_are_folded(self):
+    assert classification_prompt_version(
+      **self.BASE, excluded_tags={"Foo"}
+    ) == classification_prompt_version(**self.BASE,
+                                       excluded_tags={"foo", "FOO"})
+@
+
+The excluded tags are left out of the lists, of the examples and of
+the answers, on an invented session whose rule batch tagged twelve
+records alike; [[rule_only_tags]] names that tag and no other, and not
+when the batch has fewer works than a one-reason batch needs.  A model
+that returns the left-out tag anyway, in another case, with new tags
+allowed, loses it.
+
+<<test functions>>=
+class TestExcludedTags:
+  def _session(self):
+    session = ReviewSession(query="q", providers=["p"],
+                            timestamp=datetime(2026, 12, 7))
+    for n in range(12):
+      session.decisions.append(ReviewDecision(
+        paper=Paper(title=f"Rule work {n}", authors=["A"],
+                    doi=f"10.5555/rule-{n}"),
+        provider="p", status=DecisionStatus.DISCARDED,
+        tags=["no-fulltext-match"], source=ReviewSource.AGENT_UNREVIEWED,
+        agent_reason="No full-text match.", agent_batch="rule-1"))
+    session.decisions.append(ReviewDecision(
+      paper=Paper(title="Hand work", authors=["A"], doi="10.5555/hand"),
+      provider="p", status=DecisionStatus.KEPT, tags=["llm-study"],
+      source=ReviewSource.HUMAN))
+    session.decisions.append(ReviewDecision(
+      paper=Paper(title="Pending work", authors=["A"],
+                  doi="10.5555/pending", abstract="An abstract."),
+      provider="p"))
+    return session
+
+  def test_rule_only_tags(self):
+    session = self._session()
+    assert rule_only_tags(session) == ["no-fulltext-match"]
+    assert rule_only_tags(session, excluded=["NO-fulltext-match"]) == []
+
+  def test_a_small_batch_is_no_rule(self):
+    from scholar.review import SHARED_REASON_MIN_RECORDS
+
+    session = self._session()
+    del session.decisions[SHARED_REASON_MIN_RECORDS - 1:12]
+    assert rule_only_tags(session) == []
+
+  def test_an_answer_loses_an_excluded_tag(self, monkeypatch):
+    session = self._session()
+    TitleAnsweringModel({"Pending work": [{
+      "decision": "kept", "tags": ["llm-study", "No-Fulltext-Match"],
+      "confidence": 0.9, "reasoning": "Fits."}]}).install(monkeypatch)
+    batch = classify_papers_with_llm(
+      session, count=1, model_id="stub-model", enrich_missing=False,
+      require_examples=False, allow_new_tags=True,
+      excluded_tags={"no-fulltext-match"})
+    [decision] = apply_llm_decisions(session, batch)
+    assert "llm-study" in decision.tags
+    assert not any(t.casefold() == "no-fulltext-match"
+                   for t in decision.tags)
+
+  def test_left_out_of_the_prompt(self):
+    session = self._session()
+    for d in session.decisions[:12]:
+      d.source = ReviewSource.AGENT_REVIEWED
+    plain = classify_papers_with_llm(
+      session, count=1, dry_run=True, enrich_missing=False)
+    assert "no-fulltext-match" in plain
+    excluded = classify_papers_with_llm(
+      session, count=1, dry_run=True, enrich_missing=False,
+      excluded_tags={"No-Fulltext-Match"})
+    assert "no-fulltext-match" not in excluded
+    assert "llm-study" in excluded
+@
+
 \subsection{Zero-shot Classification}
 
 When [[require_examples=False]], we rely on the research context only. This is
@@ -7154,6 +8289,9 @@ def apply_llm_decisions(
             decision.llm_prompt_version = batch_result.prompt_version
             decision.llm_reason = truncate_reason(llm_decision.reasoning)
             decision.llm_abstract_truncated = llm_decision.abstract_truncated
+            decision.llm_evidence = batch_result.evidence.get(
+                llm_decision.paper_id
+            )
 
         # Log info about each paper's review outcome
         status_str = "KEPT" if llm_decision.status == "kept" else "DISCARDED"
