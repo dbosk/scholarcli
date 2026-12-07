@@ -621,25 +621,40 @@ pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
 long middle is cut by `passage_cut`, not only near windows; passed to
 `record_passages` positionally, as `TestSessionsGrep` wraps it with
-`*args`). `select_grep_passages(passages, groups, per_group, max_chars)`
--> `GrepSelection(blocks, counts)`: candidates per group = passages
-holding it, non-references first, text order; groups take turns, one
-passage a round; a passage over the remaining budget is skipped (next
-tried); a passage of several groups is taken once, listed under each
-group that has room, shown in full under the group that took it, a
-reference line ("the same passage as under: G") elsewhere; chars
-counted once. Counts per group `{group, shown, left_out}`.
+`*args`). `select_grep_passages(passages, groups, per_group, max_chars,
+repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
+passages holding it, ordered body before references, then more groups
+held first (the method sentence: names + generat* + code*), then text
+order (review round 2026-12-07: text order gave p.1 title passages and
+related-work mentions first); a passage whose every match lies in the
+title or one abstract sentence (`repeats_only`, word for word,
+punctuation/line breaks/marks ignored; a PDF-hyphenated word does not
+match, so such a passage is kept; abstract cut at MAX_ABSTRACT_CHARS)
+is no candidate and counted as `repeats`. Groups take turns, one passage
+a round; a passage over the remaining budget is skipped (next tried); a
+passage of several groups is taken once, listed under each group that
+has room (a full group lists it not), shown in full under the FIRST
+group listing it (lowest number, so the full text always precedes a
+reference), "the same passage as under group N" elsewhere; chars
+counted once. Counts per group `{group, shown, left_out, repeats}`:
+shown = listed under it, left_out = its candidates shown nowhere (a
+passage listed only under another group is not left out), repeats =
+its passages skipped as title/abstract repeats.
 `GrepEvidenceOptions(query, fields, context, per_group=3,
 max_chars=6000, unknown_text="leave", labels)`; labels from
-`grep_group_label` (cli). `GrepEvidence` (usable, reason, message,
+`prompt_group_label` (cli: `grep_group_label`, but a regex is "the
+pattern X", no `-E`). `GrepEvidence` (usable, reason, message,
 sha256, selection) travels in the aligned `paper_quotes` channel, so the
 retry and the refusal halving are unchanged; `_format_paper_to_classify`
 prints `prompt_lines()`: "Text search of the full text (matched words
-between **):", per group "Passages found by: <label>", `- p.N (body):
-"..."`, "- none found", "- K more not shown"; unknown text (abstract
+between **):", per group "Group N: <label>", `- p.N (body):
+"..."`, "- none found", "- only where the text repeats the title or
+abstract", "- K more not shown"; unknown text (abstract
 mode): "Text search: not done, the full text is unknown (<message>);
-judge on the title and abstract." `GREP_GUIDELINE` is appended to the
-instructions only when some paper has `GrepEvidence`.
+judge on the title and abstract." `GREP_GUIDELINE` (also: a
+"(references)" passage names a cited work, not something the study
+used) is appended to the instructions only when some paper has
+`GrepEvidence`.
 `shows_evidence` (readable = usable text, even with none found) and
 `quote_texts` (passages without `**`, for the quote check) replace the
 `if quotes` reads. **Unknown text**: `leave` walks the selection until
@@ -647,13 +662,18 @@ instructions only when some paper has `GrepEvidence`.
 `text_unknown` (`(id, reason)`, out-list and `LLMBatchResult`), none
 usable -> `NoPaperToSend`; `abstract` keeps all, ids in
 `LLMBatchResult.text_fallback`. CLI prints `print_text_unknown` (counts
-by `UNKNOWN_REASONS`, remedies `scholar pdf fetch --text --session S`
-or `--unknown-text abstract`) after a dry run's prompt, after a run and
+by `text_unknown_reason`: `UNKNOWN_REASONS` except not-extracted and
+stale-text, whose grep wording names `--extract`; remedy
+`text_search_remedy`: `scholar sessions grep NAME <the run's query>
+--in fulltext --status pending --extract --unknown | scholar pdf fetch
+--text --session NAME`, or `--unknown-text abstract`; a bare `pdf fetch
+--session` would read stdin) after a dry run's prompt, after a run and
 on NoPaperToSend. **Version**: `classification_prompt_version(...,
 grep=None, excluded_tags=())` adds `grep` (options dict) and
-`grep_template` (probe of three groups: passage, shared reference,
-none found, left out, unknown text; `grep_probe_evidence`) and
-`excluded_tags` only when given: the pin 470bf32517e3861b is unchanged.
+`grep_template` (probe of four groups: passage, shared reference,
+none found, repeats only, left out, unknown text; `grep_probe_evidence`)
+and `excluded_tags` (case-folded, deduplicated) only when given: the pin
+470bf32517e3861b is unchanged.
 **Record**: `llm_evidence` (in `LLM_AUDIT_FIELDS` and
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; loaded only when a dict; set by
 `apply_llm_decisions` from `LLMBatchResult.evidence`, None for a run
@@ -662,7 +682,9 @@ per_group, max_chars, then sha256 + passages (distinct shown) + counts,
 or `unknown` (reason). In `decision_verdict` via
 `comparable_audit_value` (dict -> canonical JSON, sorted keys).
 `sessions show`: dim "(grep evidence: N passage(s) shown)" / "(grep
-evidence: full text unknown)" (`evidence_mark`), `--json`
+evidence: full text unknown)" (`evidence_mark`; "(earlier llm grep
+evidence: ...)" when `earlier_classifier_trace`, i.e. after an agent's
+`--keep-trace` correction), `--json`
 `llm_evidence` when set. CSV: column `llm_evidence` (canonical JSON)
 just BEFORE `paper_id` (the issue said last; #281's paper_id-last rule
 kept, orchestrator 2026-12-07); the trace columns are
@@ -674,7 +696,9 @@ and from answers (`excluded_tags=NOTE_TAGS | hidden` in parsing);
 categories stay. `rule_only_tags(session, excluded)`: tags (not
 categories/note tags) carried only by agent decisions of one-reason
 batches (one `batch_reason_key`, >= `SHARED_REASON_MIN_RECORDS` paper
-ids); classify warns (yellow) before every run. Tests:
+ids); classify warns (yellow, on stderr, so a dry run's stdout is the
+prompt) before every run. The other pre-run lines of classify (held
+back by hand, refused before) still go to stdout. Tests:
 `TestSelectGrepPassages` (recorded excerpt 2609.18298 on simulated
 pages), `TestGrepPassageTurns`, `TestClassifyWithGrep` (real imported
 PDFs with recorded excerpts, `TitleAnsweringModel`), `TestGrepPromptVersion`,
