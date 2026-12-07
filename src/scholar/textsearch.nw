@@ -83,6 +83,7 @@ The tests read the module whole.
 <<test [[textsearch.py]]>>=
 """Tests for the local text search."""
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,7 @@ from scholar.scholar import Paper
 
 <<textsearch imports>>=
 import bisect
+import functools
 import hashlib
 import re
 import unicodedata
@@ -624,6 +626,27 @@ over characters, which keeps a text of a hundred pages fast.  A run
 takes the ASCII character before it too, so that a combining mark
 written after an ASCII letter (\enquote{e} then U+0301) is normalised
 with its letter.
+The runs are found by a scan for characters outside ASCII
+([[NON_ASCII_RUN]]), and the character before each is added by its
+index.  The first version found them with one pattern that took the
+optional ASCII character itself, \verb|[\x00-\x7f]?[^\x00-\x7f]+|, and so
+tried a match at every character of the text: 3.2~ms for the
+synthetic text of twelve pages that [[bench_text.py]] times (71,829
+characters, 103 runs; the method is given in \enquote{Speed over
+thousands of texts}), against 1.0~ms for the scan and its index.
+The runs are the same, since a run is preceded by an ASCII character
+whenever it does not start the text (the runs are maximal), and that
+character never belongs to the run before.
+
+The map costs a number per character, a list that took 1.5~ms to
+build for that text, and it serves only to show a passage, so
+only a text where something was found needs it.  Normalisation records
+how to build it instead ([[plan]]): each stretch of ASCII, whose
+characters map to themselves, each cluster's output, all of whose
+characters map to the cluster's start, and the places of the deleted
+soft hyphens and zero widths ([[deleted]]).  The map is built from
+that on first use ([[offsets]]), and the text without a match, which
+in the main use is most texts, never builds it.
 
 <<textsearch normalisation>>=
 @dataclass
@@ -631,12 +654,34 @@ class NormalText:
     """A text normalised for matching, with the map back to the original.
 
     `offsets[i]` is the index in `original` of the character that
-    `text[i]` came from; `offsets[len(text)]` is `len(original)`.
+    `text[i]` came from; `offsets[len(text)]` is `len(original)`. The
+    map is built on first use from `plan`: `(first, count, linear)`
+    stretches of the text before the joiners in `deleted` (spans of
+    that text) were taken out.
     """
 
     original: str
     text: str
-    offsets: list[int]
+    plan: list[tuple[int, int, bool]] = field(repr=False)
+    deleted: list[tuple[int, int]] = field(default_factory=list, repr=False)
+
+    @functools.cached_property
+    def offsets(self) -> list[int]:
+        """The index in `original` of each character of `text`, and the end."""
+        offsets = []
+        for first, count, linear in self.plan:
+            if linear:
+                offsets.extend(range(first, first + count))
+            else:
+                offsets.extend([first] * count)
+        if not self.deleted:
+            return offsets
+        kept, position = [], 0
+        for start, end in self.deleted:
+            kept.extend(offsets[position:start])
+            position = end
+        kept.extend(offsets[position:])
+        return kept
 
     def original_span(self, start: int, end: int) -> tuple[int, int]:
         """The span of the original that `text[start:end]` came from."""
@@ -652,22 +697,27 @@ class NormalText:
 
 def normalise(original: str) -> NormalText:
     """`original` in NFKC, case-folded, soft hyphens and zero widths gone."""
-    pieces, offsets = [], []
+    pieces, plan = [], []
     position = 0
-    for run in SPECIAL_RUN.finditer(original):
-        if run.start() > position:
-            pieces.append(original[position : run.start()].lower())
-            offsets.extend(range(position, run.start()))
-        for start, cluster in character_clusters(original, run.start(), run.end()):
+    for run in NON_ASCII_RUN.finditer(original):
+        begin = max(run.start() - 1, position)
+        if begin > position:
+            pieces.append(original[position:begin].lower())
+            plan.append((position, begin - position, True))
+        for start, cluster in character_clusters(original, begin, run.end()):
             out = unicodedata.normalize("NFKC", cluster).casefold()
             if RAISED_OR_LOWERED.match(cluster):
                 out = " " + out
             pieces.append(out)
-            offsets.extend([start] * len(out))
+            plan.append((start, len(out), False))
         position = run.end()
     pieces.append(original[position:].lower())
-    offsets.extend(range(position, len(original) + 1))
-    return delete_joiners(NormalText(original, "".join(pieces), offsets))
+    plan.append((position, len(original) + 1 - position, True))
+    text = "".join(pieces)
+    deleted = [joiner.span() for joiner in JOINERS.finditer(text)]
+    if deleted:
+        text = JOINERS.sub("", text)
+    return NormalText(original, text, plan, deleted)
 
 
 def character_clusters(text: str, start: int, end: int):
@@ -679,22 +729,8 @@ def character_clusters(text: str, start: int, end: int):
             after += 1
         yield index, text[index:after]
         index = after
-
-
-def delete_joiners(normal: NormalText) -> NormalText:
-    """`normal` without soft hyphens (and the space after) and zero widths."""
-    if not JOINERS.search(normal.text):
-        return normal
-    kept, offsets, position = [], [], 0
-    for joiner in JOINERS.finditer(normal.text):
-        kept.append(normal.text[position : joiner.start()])
-        offsets.extend(normal.offsets[position : joiner.start()])
-        position = joiner.end()
-    kept.append(normal.text[position:])
-    offsets.extend(normal.offsets[position:])
-    return NormalText(normal.original, "".join(kept), offsets)
 <<textsearch normalisation>>=
-SPECIAL_RUN = re.compile(r"[\x00-\x7f]?[^\x00-\x7f]+")
+NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
 RAISED_OR_LOWERED = re.compile("[\u00b2\u00b3\u00b9\u2070-\u209f]")
 JOINERS = re.compile(r"\u00ad\s*|[\u200b-\u200d\u2060\ufeff]")
 @
@@ -733,6 +769,64 @@ def test_a_span_ending_inside_a_ligature_keeps_it(self):
   original = "e\ufb03cient"
   normal = normalise(original)
   assert normal.original_span(0, 3) == (0, 2)
+@
+
+The text and the map must be those of the first version, which built
+the map as it went and is kept here as the definition.  They are
+compared on the recorded texts and on short texts with the cases of
+the runs: a run at the start of the text, a combining mark after an
+ASCII letter, two runs one ASCII character apart, soft hyphens with
+white space after them, zero widths, superscripts.  And a text in which
+nothing is found builds no map, even when it is tokenised because the
+term's letters are all in it (\enquote{co-opus48} for [[opus-4-8]]);
+a text where the term is found builds it.
+
+<<normalise test methods>>=
+def _as_first_version(self, original):
+  """The text and map as the first version built them, as it went."""
+  import unicodedata
+  pieces, offsets, position = [], [], 0
+  for run in re.finditer(r"[\x00-\x7f]?[^\x00-\x7f]+", original):
+    pieces.append(original[position:run.start()].lower())
+    offsets.extend(range(position, run.start()))
+    for start, cluster in character_clusters(
+        original, run.start(), run.end()):
+      out = unicodedata.normalize("NFKC", cluster).casefold()
+      out = " " + out if RAISED_OR_LOWERED.match(cluster) else out
+      pieces.append(out)
+      offsets.extend([start] * len(out))
+    position = run.end()
+  pieces.append(original[position:].lower())
+  offsets.extend(range(position, len(original) + 1))
+  text, kept, place = "".join(pieces), [], 0
+  for joiner in JOINERS.finditer(text):
+    kept.extend(offsets[place:joiner.start()])
+    place = joiner.end()
+  return JOINERS.sub("", text), kept + offsets[place:]
+
+@pytest.mark.parametrize("original", [
+  "\u00e9t\u00e9 at the start", "Cafe\u0301 and cre\u0300me", "a\u00e9b\u00e8c",
+  "re\u00ad\n  leased co\u200bde\ufeff", "x\u00b2 CO\u2082 \ufb01rst \u2160",
+  "plain ASCII only", "", "\u00ad", "e\u0301\u0301\u00ad x",
+])
+def test_text_and_map_are_the_first_versions(self, original):
+  normal = normalise(original)
+  assert (normal.text, normal.offsets) == self._as_first_version(original)
+
+def test_recorded_texts_normalise_as_before(self):
+  for path in sorted(RECORDED.glob("*.*")):
+    original = path.read_text(encoding="utf-8")
+    normal = normalise(original)
+    assert (normal.text, normal.offsets) == self._as_first_version(
+      original), path.name
+
+def test_a_text_without_a_match_builds_no_map(self):
+  [term] = grep_query("opus-4-8").groups[0].terms
+  near = FieldText("fulltext", paper_text(body="A co-opus48 run. " * 30))
+  assert near.spans(term) == [] and near._tokens is not None
+  assert "offsets" not in vars(near.normal)
+  hit = FieldText("fulltext", paper_text(body="An Opus 4.8 run. " * 30))
+  assert hit.spans(term) and "offsets" in vars(hit.normal)
 @
 
 
@@ -796,32 +890,9 @@ class Tokens:
     starts: list[int] = field(default_factory=list)
     ends: list[int] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
+    _places: dict | None = field(default=None, repr=False, compare=False)
 
-    def add(self, text: str, word: bool, start: int, gap: str) -> None:
-        self.texts.append(text)
-        self.words.append(word)
-        self.starts.append(start)
-        self.ends.append(start + len(text))
-        self.gaps.append(gap)
-
-
-def text_tokens(text: str) -> Tokens:
-    """The words, symbols and gaps of a normalised `text`."""
-    tokens = Tokens()
-    gap = OPEN
-    for piece in TEXT_TOKEN.finditer(text):
-        kind = piece.lastgroup
-        if kind == "gap":
-            gap = gap_kind(piece.group())
-            continue
-        if kind == "word":
-            for part in WORD_PART.finditer(piece.group()):
-                tokens.add(part.group(), True, piece.start() + part.start(), gap)
-                gap = GLUE
-        else:
-            tokens.add(piece.group(), False, piece.start(), gap)
-        gap = GLUE
-    return tokens
+    <<[[Tokens]] methods>>
 
 
 def gap_kind(gap: str) -> str:
@@ -834,15 +905,61 @@ def gap_kind(gap: str) -> str:
 <<textsearch tokens>>=
 DASHES = "\\-\u2010-\u2015\u2212\u2043\u02d7"
 LINE_END_NOT_SIGN = rf"\u00ac(?=[^\S\n]*\n)"
-TEXT_TOKEN = re.compile(
-    rf"(?P<word>[^\W_]+)"
-    rf"|(?P<gap>(?:[\s{DASHES}._/\ufffe]|{LINE_END_NOT_SIGN})+)"
-    rf"|(?P<symbol>.)",
-    re.DOTALL,
-)
-WORD_PART = re.compile(r"\d+|\D+")
 LINE_END_HYPHEN = re.compile(rf"[{DASHES}\u00ac][^\S\n]*\n")
 JOIN_GAP = re.compile(rf"[{DASHES}._]+")
+@
+
+\paragraph{Reading a long text in one pass.}  A full text has some eight
+thousand tokens (9,368 in the synthetic text of 71,829 characters
+above, the size of a paper of about twelve pages).  The first version read it
+piece by piece: a regular expression for words, gaps and symbols, a
+second one splitting each word at its letters and digits, a test of
+each piece's kind and a call per token that appended to five lists.
+All of that ran in Python per token, 15.4~ms for that text,
+and with a few thousand full texts it was among the largest costs that
+issue~\#521 measured (\url{https://github.com/dbosk/scholarcli/issues/521}).
+
+The tokens are now found by one regular expression that matches tokens
+alone, a word part (a run of digits or of letters) or a symbol, and the
+five lists are built from its matches by comprehensions.  The gaps need
+no matching of their own: every character that is neither a word
+character nor a symbol belongs to a gap, so the text between two
+tokens is exactly the gap between them, and none at all is
+[[GLUE]].  A gap's kind is judged from that text, and since a text
+spells its gaps in few ways (a space, a line end, a full stop and a
+space), each spelling is judged once and remembered
+([[cached_gap_kind]]; the cache is bounded, since a run of blank lines
+can be spelled in many ways).  The word parts are those of the old
+reading: the digits of a word ([[\d+]]) and the runs between them,
+which are word characters that are neither digits nor underscores.  The tokens are the
+same as before, which a test checks on the recorded texts; the reading
+takes 6.4~ms for the text above.
+
+<<textsearch tokens>>=
+def text_tokens(text: str) -> Tokens:
+    """The words, symbols and gaps of a normalised `text`."""
+    matches = list(TOKEN.finditer(text))
+    starts = [match.start() for match in matches]
+    ends = [match.end() for match in matches]
+    gaps = [
+        cached_gap_kind(text[end:start]) if start > end else GLUE
+        for end, start in zip([0] + ends[:-1], starts)
+    ]
+    if starts and starts[0] == 0:
+        gaps[0] = OPEN
+    return Tokens(
+        [match.group() for match in matches],
+        [match.lastindex == 1 for match in matches],
+        starts,
+        ends,
+        gaps,
+    )
+<<textsearch tokens>>=
+TOKEN = re.compile(
+    rf"(\d+|[^\W\d_]+)|(?!{LINE_END_NOT_SIGN})[^\w\s{DASHES}./\ufffe]"
+)
+GAP_SPELLINGS_KEPT = 4096
+cached_gap_kind = functools.lru_cache(maxsize=GAP_SPELLINGS_KEPT)(gap_kind)
 @
 
 The word boundaries the issue asked for follow from the tokens, as
@@ -888,6 +1005,69 @@ def test_pdfium_line_end_marker_is_a_break(self):
   tokens = text_tokens(normalise("re\ufffeleased cor\ufffe\npus").text)
   assert tokens.texts == ["re", "leased", "cor", "pus"]
   assert tokens.gaps[1] == BREAK and tokens.gaps[3] == BREAK
+@
+
+The one-pass reading must give the tokens of the piece-by-piece reading
+it replaced, which is kept here as the definition: the regular
+expression of words, gaps and symbols, each word split at its letters
+and digits.  They are compared on the recorded texts of
+\cref{sec:textsearch-recorded}, on the checkpoint lines, and on short
+texts with the cases of the gaps: a leading gap, a not sign with and
+without its line end, underscores, slashes, U+FFFE, accents and
+superscripts.  Then the cost: a text of two thousand words with one
+spelling of a gap between them judges that gap once.
+
+<<text tokens test methods>>=
+PIECE = re.compile(
+  rf"(?P<word>[^\W_]+)"
+  rf"|(?P<gap>(?:[\s{DASHES}._/\ufffe]|{LINE_END_NOT_SIGN})+)"
+  rf"|(?P<symbol>.)",
+  re.DOTALL,
+)
+
+def _piece_by_piece(self, text):
+  """The tokens as the first version read them, one piece at a time."""
+  texts, words, starts, gaps, gap = [], [], [], [], OPEN
+  for piece in self.PIECE.finditer(text):
+    if piece.lastgroup == "gap":
+      gap = gap_kind(piece.group())
+      continue
+    parts = (re.finditer(r"\d+|\D+", piece.group())
+             if piece.lastgroup == "word" else [None])
+    for part in parts:
+      start = piece.start() + (part.start() if part else 0)
+      texts.append(part.group() if part else piece.group())
+      words.append(part is not None)
+      starts.append(start)
+      gaps.append(gap)
+      gap = GLUE
+  ends = [start + len(text) for start, text in zip(starts, texts)]
+  return texts, words, starts, ends, gaps
+
+@pytest.mark.parametrize("text", [
+  "GPT4o, C++ and opus-4.8 re-\nleased", " -- leading gap",
+  "x \u00ac\nfoo \u00acbar \u00ac  \n", "_a_b_ A/B/C 1.2.3", "a\u00ac",
+  "e.g. (x) [y] \u00ac\n", "caf\u00e9 na\u00efve \u2013 \u201cq\u201d",
+  "x\u00b2 CO\u2082 \ufb01rst", "re\ufffeleased cor\ufffe\npus", "", "a",
+])
+def test_one_pass_reads_as_piece_by_piece(self, text):
+  normal = normalise(text).text
+  tokens = text_tokens(normal)
+  assert (tokens.texts, tokens.words, tokens.starts, tokens.ends,
+          tokens.gaps) == self._piece_by_piece(normal)
+
+def test_recorded_texts_read_as_piece_by_piece(self):
+  for path in sorted(RECORDED.glob("*.*")):
+    normal = normalise(path.read_text(encoding="utf-8")).text
+    tokens = text_tokens(normal)
+    assert (tokens.texts, tokens.words, tokens.starts, tokens.ends,
+            tokens.gaps) == self._piece_by_piece(normal), path.name
+
+def test_a_spelling_of_a_gap_is_judged_once(self):
+  cached_gap_kind.cache_clear()
+  tokens = text_tokens("word " * 2000)
+  assert len(tokens.texts) == 2000
+  assert cached_gap_kind.cache_info().misses == 1
 @
 
 
@@ -949,18 +1129,73 @@ every token is matched whole, so are the term's ends.  The
 search moves on after each match, so that the count of a term is the
 number of places it stands, not of overlapping readings.
 
+The first version tried the term at every token of the text, a few
+Python calls each, for every term that passed the prefilter
+(\cref{sec:textsearch-prefilter}).  A common word passes it in nearly
+every text, and a search of two such words over a few thousand full
+texts spent more time trying them than on anything else
+(\url{https://github.com/dbosk/scholarcli/issues/521}).  Yet a term can
+only begin at a token that its first token can begin at, and
+[[spelled_until]] says which those are: a token whose text is the first
+token's text; for a prefix, any word that starts with it; and, for a
+word, a piece that the text continues across a [[BREAK]], which is a
+proper beginning of the first token's text (\enquote{re} of
+[[released]]) and is followed by a word after a [[BREAK]]: that is the
+one way [[spelled_until]] goes on from a piece shorter than the term
+token, so a beginning followed by anything else fails at once (a
+common word such as \enquote{code} is a beginning of [[codex]]).  A
+symbol's text is never a word's, so the text alone
+tells them apart.  So each text keeps where each of its token texts
+stands ([[places]], built once, at the first term that passes the
+prefilter), the term is tried only at those places, and the search
+moves on after a match as before.  The matches are the same, since a
+token that is not a candidate fails at the first term token whatever
+follows it; a test compares the two ways on the recorded texts.
+
+<<[[Tokens]] methods>>=
+def places(self) -> dict[str, list[int]]:
+    """Each token text and the indices where it stands, built once."""
+    if self._places is None:
+        self._places = {}
+        for index, text in enumerate(self.texts):
+            self._places.setdefault(text, []).append(index)
+    return self._places
 <<textsearch matching>>=
 def term_token_spans(term: Term, tokens: Tokens) -> list[tuple[int, int]]:
     """The `(first, after)` token spans where `term` stands in `tokens`."""
-    spans, index, count = [], 0, len(tokens.texts)
-    while index < count:
+    spans, free = [], 0
+    for index in term_candidates(term, tokens):
+        if index < free:
+            continue
         after = term_ends_at(term, tokens, index)
-        if after is None:
-            index += 1
-        else:
+        if after is not None:
             spans.append((index, after))
-            index = after
+            free = after
     return spans
+
+
+def term_candidates(term: Term, tokens: Tokens) -> list[int]:
+    """The token indices, in order, where `term` may begin."""
+    first, places = term.tokens[0], tokens.places()
+    if not first.word:
+        return list(places.get(first.text, ()))
+    whole = [first.text]
+    if first.prefix:
+        whole += [
+            text
+            for text in places
+            if text.startswith(first.text) and text != first.text
+        ]
+    found = [index for text in whole for index in places.get(text, ())]
+    for size in range(1, len(first.text)):
+        found += [
+            index
+            for index in places.get(first.text[:size], ())
+            if index + 1 < len(tokens.texts)
+            and tokens.gaps[index + 1] == BREAK
+            and tokens.words[index + 1]
+        ]
+    return sorted(found)
 
 
 def term_ends_at(term: Term, tokens: Tokens, index: int) -> int | None:
@@ -1151,6 +1386,72 @@ def test_a_term_not_in_the_squashed_text_is_never_tokenised(self):
   assert field_text._tokens is None
 @
 
+Only the tokens that can begin a term are tried.  A text of two
+thousand words that names the model once tries the term at its few
+candidates, not at every token: once at \enquote{opus}, and at the
+pieces of a word broken at a line end that could begin it
+(\enquote{op}).  A beginning of the term that stands as a word of its
+own is not tried: [[codex]] is tried at \enquote{codex} and at the
+\enquote{co} of \enquote{co-} at a line end, not at the thousand
+\enquote{code}s of a text nor at a \enquote{co} that a space or, after
+a line end, a symbol follows.
+And the matches found from the candidates are the
+matches of trying every token, the way of the first version, which is
+kept here as the definition: compared for the terms of the tests above
+and of the name group on the recorded texts, and on a text made of
+the hard cases (line-end pieces, prefixes, symbols, overlapping
+readings).
+
+<<term matching test methods>>=
+def test_a_term_is_tried_only_where_it_can_begin(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  tried = []
+  real = textsearch.term_ends_at
+  monkeypatch.setattr(textsearch, "term_ends_at",
+                      lambda *args: tried.append(args[2]) or real(*args))
+  text = "plain words here " * 700 + "we used Opus 4.8 and op-\nera"
+  assert found('"Opus 4.8"', text) == ["Opus 4.8"]
+  assert len(tried) == 2
+
+def test_a_beginning_is_tried_only_before_a_break(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  tried = []
+  real = textsearch.term_ends_at
+  monkeypatch.setattr(textsearch, "term_ends_at",
+                      lambda *args: tried.append(args[2]) or real(*args))
+  text = ("the code and more code " * 500
+          + "codex, co-\ndex, co dex, co-\n+dex")
+  assert found("codex", text) == ["codex", "co-\ndex"]
+  assert len(tried) == 2
+
+def _every_index(self, term, tokens):
+  """The matches of trying `term` at every token, as the first version."""
+  spans, index = [], 0
+  while index < len(tokens.texts):
+    after = term_ends_at(term, tokens, index)
+    if after is None:
+      index += 1
+    else:
+      spans.append((index, after))
+      index = after
+  return spans
+
+def test_candidates_find_what_every_index_finds(self):
+  hard = ("re-\nleased re\ufffeleased rel-\neased opus-4-8 Opus 4.8.1 "
+          "o o1 o10 gpt4o gpt-4-0613 pri-\nvacy privacy-aware A* A "
+          "C++11 C + + why? a a a 4o 4 o")
+  queries = [NAME_GROUP, "released OR privac* OR gpt* OR o1 OR 4o",
+             '"a a" OR A\\* OR C++ OR why\\? OR "Opus 4" OR gpt-4']
+  texts = [hard] + [path.read_text(encoding="utf-8")
+                    for path in sorted(RECORDED.glob("*.*"))]
+  for text in texts:
+    tokens = text_tokens(normalise(text).text)
+    for query in queries:
+      for term in grep_query(query).groups[0].terms:
+        assert term_token_spans(term, tokens) == self._every_index(
+          term, tokens), (term.written, text[:40])
+@
+
 
 \section{Regular expressions}
 \label{sec:textsearch-regex}
@@ -1306,13 +1607,36 @@ preprint from one on the published work: a record's [[pdf_url]] may be
 an adopted preprint's (\cref{sec:textsearch-holes}).  The source is
 found by asking which of [[cached_pdf_for]]'s candidates the PDF is, in
 its order, rather than by finding the PDF a second way.
+The SHA-256 is the PDF module's [[remembered_sha256]], which the check
+of an import record uses too: an imported PDF is then read for its hash
+once, not once for the record and again for the description, and a
+file is read again only when its size or time has changed.
+
+The SHA-256 is computed only when it is asked for ([[pdf_sha256]],
+which [[sessions grep]] sets for [[--json]] alone, the one view that
+prints it); without it the description has no [[sha256]].  A PDF costs
+far more to hash than to open, since hashing reads every byte: about
+2.2~ms a megabyte, both on the 75 PDF manuals under
+\texttt{/usr/share/doc} of a Linux system (0.11~MB on average) and on
+synthetic PDFs padded to 3~MB (6.7~ms each), whereas opening one with
+PDFium and counting its pages, as [[usable_cached_pdf]] does, took
+0.2~ms for a manual and 0.08~ms for a synthetic PDF.  These are files
+already in memory, timed by [[bench_pdfs.py]] (the scripts are named
+at the end of the chapter, in \enquote{Speed over thousands of
+texts}); a paper of a few megabytes thus cost as long to hash as its
+text to tokenise.  An imported PDF is still hashed once, by the check
+of its import record.
 
 <<textsearch full text>>=
-def cached_full_text(paper, extract: bool = False) -> "FullText":
+def cached_full_text(
+    paper, extract: bool = False, pdf_sha256: bool = True
+) -> "FullText":
     """The full text of `paper`'s cached PDF, judged; never downloads.
 
     With `extract`, a missing or stale text of a cached PDF is written
     first (`write_pdf_text`); otherwise such a record is unknown.
+    Without `pdf_sha256`, the PDF's description has no `sha256`, and
+    the PDF is not read to hash it.
     """
     from scholar.pdf import (
         PDFTextError,
@@ -1326,7 +1650,7 @@ def cached_full_text(paper, extract: bool = False) -> "FullText":
     pdf = cached_pdf_for(doi, paper.pdf_url or None, paper.url or None)
     if pdf is None:
         return FullText.unknown("no-pdf")
-    described = pdf_description(pdf, doi)
+    described = pdf_description(pdf, doi, pdf_sha256)
     text_path = pdf_text_path(pdf)
     if not text_is_current(text_path, pdf):
         if not extract:
@@ -1347,7 +1671,7 @@ def cached_full_text(paper, extract: bool = False) -> "FullText":
     return judged
 
 
-def pdf_description(pdf, doi: str | None) -> dict:
+def pdf_description(pdf, doi: str | None, with_sha256: bool = True) -> dict:
     """Where the cached PDF `pdf` came from, its path and its SHA-256.
 
     The source is told by provenance, in this order: an import record
@@ -1358,13 +1682,15 @@ def pdf_description(pdf, doi: str | None) -> dict:
     Unpaywall, ...), often the preprint of the published work;
     `doi-key` for a file under the DOI's key that nothing records (it
     is neither an import nor a recorded download); else `pdf-url` (the
-    record's `pdf_url` or `url`, downloaded).
+    record's `pdf_url` or `url`, downloaded). Without `with_sha256`
+    the description has no `sha256`.
     """
     from scholar.pdf import (
         doi_download_of,
         doi_pdf_paths,
         get_cached_pdf_path,
         import_record_of,
+        remembered_sha256,
     )
     from scholar.unpaywall import cached_pdf_link
 
@@ -1383,11 +1709,12 @@ def pdf_description(pdf, doi: str | None) -> dict:
         source = "doi-key"
     else:
         source = "pdf-url"
-    try:
-        sha256 = hashlib.sha256(pdf.read_bytes()).hexdigest()
-    except OSError:
-        sha256 = None
-    described = {"source": source, "path": str(pdf), "sha256": sha256}
+    described = {"source": source, "path": str(pdf)}
+    if with_sha256:
+        try:
+            described["sha256"] = remembered_sha256(pdf)
+        except OSError:
+            described["sha256"] = None
     if via:
         described["via"] = via
     return described
@@ -1930,10 +2257,12 @@ def grep_record(
     full_text: FullText | None = None,
     fields=FIELDS,
     context: int = 1,
+    passages: bool = True,
 ) -> GrepRecord:
     """Match `query` against a record's texts and give the verdict.
 
-    `full_text` is required when `fields` holds "fulltext".
+    `full_text` is required when `fields` holds "fulltext". Without
+    `passages`, the record's passages are not built (an empty list).
     """
     <<the record's fields, known or unknown>>
     <<each group's outcome in the record>>
@@ -2027,6 +2356,12 @@ noted: it is the usual case, an abstract being short (the five chained
 studies of \#440 named their models in the body only), and noting it
 would note nearly every match.
 
+The passages (\cref{sec:textsearch-passages}) come last, and only when
+the caller asks for them ([[passages]]): the listings of
+[[sessions grep]] and its counts print none, and for a word that stands
+on every page, building a text's passages costs more than finding the
+word.  The verdict, the counts and the notes do not depend on them.
+
 <<the record's verdict>>=
 notes = []
 for group, outcome in zip(query.groups, outcomes):
@@ -2048,8 +2383,8 @@ elif all(value == "matched" for value in values):
     verdict = "matched"
 else:
     verdict = "unknown"
-passages = record_passages(texts, true_in, full_text, context)
-return GrepRecord(verdict, outcomes, unknown, passages, notes, full_text)
+shown = record_passages(texts, true_in, full_text, context) if passages else []
+return GrepRecord(verdict, outcomes, unknown, shown, notes, full_text)
 @
 
 Let's check the verdicts on invented records: matched only in the body,
@@ -2134,6 +2469,26 @@ def test_an_abstract_the_full_text_lacks_is_noted(self):
                            "fields": ["abstract"]}]
 @
 
+A record searched without its passages has the verdict, the groups,
+their counts and the notes of one searched with them, and no passage
+is built.
+
+<<grep record test methods>>=
+def test_without_passages_the_rest_is_the_same(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  text = paper_text(body="We ran Opus 4.8 on the tasks. " * 30)
+  query = grep_query("opus-4-8")
+  shown = grep_record(query, TITLE, "We evaluate Opus 4.8.",
+                      judge_full_text(text, TITLE))
+  monkeypatch.setattr(textsearch, "record_passages",
+                      lambda *args: pytest.fail("passages built"))
+  bare = grep_record(query, TITLE, "We evaluate Opus 4.8.",
+                     judge_full_text(text, TITLE), passages=False)
+  assert shown.passages and bare.passages == []
+  assert (bare.verdict, bare.groups, bare.unknown, bare.notes) == (
+    shown.verdict, shown.groups, shown.unknown, shown.notes)
+@
+
 
 \section{Passages}
 \label{sec:textsearch-passages}
@@ -2177,12 +2532,14 @@ class GrepPassage:
         }
 
 
-def passage_spans(text: str, marks, context: int = 1) -> list[tuple]:
+def passage_spans(text: str, marks, context: int = 1, starts=None) -> list[tuple]:
     """Merged `(start, end, marks)` passages around `marks` in `text`.
 
-    `marks` are `(start, end, group number)` spans of matches.
+    `marks` are `(start, end, group number)` spans of matches; `starts`
+    are the text's `sentence_starts`, found here if not given.
     """
-    starts = sentence_starts(text)
+    if starts is None:
+        starts = sentence_starts(text)
     limit = PASSAGE_SIDE_CHARACTERS * max(context, 1)
     passages = []
     for start, end, number in sorted(marks):
@@ -2213,9 +2570,14 @@ def sentence_starts(text: str) -> list[int]:
     ]
 
 
-def passage_text(text: str, begin: int, finish: int, marks) -> str:
-    """The passage `text[begin:finish]`, matches marked, spaces collapsed."""
-    starts = set(sentence_starts(text))
+def passage_text(text: str, begin: int, finish: int, marks, starts=None) -> str:
+    """The passage `text[begin:finish]`, matches marked, spaces collapsed.
+
+    `starts` is the set of the text's `sentence_starts`, found here if
+    not given.
+    """
+    if starts is None:
+        starts = set(sentence_starts(text))
     pieces = ["... " if begin not in starts else ""]
     position = begin
     for start, end in merged_marks(marks):
@@ -2265,6 +2627,17 @@ The page is the number of form feeds before the match, plus one: the
 text marks the end of every page with one
 ([[PAGE_END]], \cref{sec:pdf-text} in the PDF module).
 
+A text's sentences are found once for all its passages, and handed to
+[[passage_spans]] and [[passage_text]].  The first version let
+[[passage_text]] find them again for every passage, to tell whether
+the passage begins and ends at a sentence: a scan of the whole text per
+passage, so that a word used on every page, with dozens of passages in
+each text, cost about 2~ms a passage, more than its search: for the
+57 passages of the 296 times that \enquote{model} stands in the
+synthetic text of [[bench_text.py]], 119~ms, against 3.1~ms with the sentences found
+once
+(\url{https://github.com/dbosk/scholarcli/issues/521}).
+
 <<textsearch passages>>=
 def reference_span(text: str) -> tuple[int, int] | None:
     """The span of the reference list, found from its heading, or None."""
@@ -2292,7 +2665,11 @@ def record_passages(texts, true_in, full_text, context) -> list[GrepPassage]:
         original = field_text.original
         references = reference_span(original) if name == "fulltext" else None
         page_ends = [m.start() for m in PAGE_BREAK.finditer(original)]
-        for begin, finish, inside in passage_spans(original, marks, context):
+        starts = sentence_starts(original)
+        boundaries = set(starts)
+        for begin, finish, inside in passage_spans(
+            original, marks, context, starts
+        ):
             first = min(start for start, _, _ in inside)
             place, page = name, None
             if name == "fulltext":
@@ -2305,7 +2682,7 @@ def record_passages(texts, true_in, full_text, context) -> list[GrepPassage]:
                     name,
                     place,
                     page,
-                    passage_text(original, begin, finish, inside),
+                    passage_text(original, begin, finish, inside, boundaries),
                     sorted({number for _, _, number in inside}),
                 )
             )
@@ -2383,6 +2760,25 @@ def test_an_appendix_ends_the_references(self):
   text = "Body.\nReferences\n[1] A.\nAppendix A: More\nOpus 4.8.\n"
   start, end = reference_span(text)
   assert text[start:end] == "References\n[1] A.\n"
+@
+
+A text's sentences are found once, however many passages it has: a
+paper that names the model on each of its five pages has five
+passages, and its sentences are found once for all of them.
+
+<<passages test methods>>=
+def test_sentences_are_found_once_per_text(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  found_in = []
+  real = textsearch.sentence_starts
+  monkeypatch.setattr(textsearch, "sentence_starts",
+                      lambda text: found_in.append(len(text)) or real(text))
+  text = paper_text(body="Models complete code. " * 30
+                    + "We ran Opus 4.8 once. " + "More code. " * 30)
+  record = grep_record(grep_query("opus-4-8"), TITLE, "",
+                       judge_full_text(text, TITLE))
+  assert len(record.passages) == 5
+  assert found_in == [len(text)]
 @
 
 
@@ -2503,6 +2899,87 @@ absent record is 2610.37888 above.  The main use, exclusion, therefore
 needs the PDFs fetched first ([[scholar pdf fetch --text]]); until then
 the command mostly says unknown, which is what it should say.
 
+\paragraph{Speed over thousands of texts.}  Once the PDFs of that session
+were fetched, about 5,000 of its records had a cached text, and a search
+of its 11,455 pending records ran for more than 14 minutes
+(\url{https://github.com/dbosk/scholarcli/issues/521}).  The cost was
+profiled on a synthetic session instead of the user's: 3,000 records,
+1,454 of them with a cached PDF of 12 pages (a third imported, a third
+downloaded by URL, a third recorded as downloaded for the DOI) and a
+text of 9 to 16 pages, about 50 to 95~KB, with some ligatures, accents,
+dashes and soft hyphens.  Nearly all the time went to the texts, not to
+finding them: under the profiler, reading every text file took
+0.13~s in all and opening the PDFs with PDFium 0.37~s, of a run of
+75~s.  The largest costs were the passages (every
+passage found the sentences of its whole text again), trying each term
+at every token, reading the tokens piece by piece, and the
+normalisation's search for runs of other characters; a word found on
+every page made the first two dominate.  Each is described where it
+was changed: \cref{sec:textsearch-normalise,sec:textsearch-tokens},
+\cref{sec:textsearch-match,sec:textsearch-verdict} and
+\cref{sec:textsearch-passages}.
+
+The times were taken on a laptop (Intel Core i7-8565U, eight logical
+cores, 15~GB of memory, the scratch cache on a memory file system) that
+other work loaded lightly, with a load average of about one.  The base
+version (before issue~\#521) and this one ran one after the other on
+the same session, each query once, with the same output, standard
+error and exit status.  A name group
+([["Opus 4.8" OR gpt-4* OR codex]]) over the pending records took
+33.8~s before and 24.9~s after with [[-L]]; with [[--unknown]] 37.2 and
+25.8~s; with [[--json]] 35.9 and 25.7~s; the default view 36.2 and
+26.5~s.  Two words found in every text ([[model OR students]]) took 170
+and 41.2~s with [[-c]] and 170 and 42.2~s with [[-L]].  The name group
+with [[-e 'evaluation OR benchmark*']] as a second group took 181 and
+41.8~s with [[-l]].  The gain thus depends on the query: about 1.4
+times for a selective name group, whose terms pass the prefilter of
+few texts, and 4 to 5 times for common words, where the passages and
+the trying of every token had dominated.
+
+Hashing was measured apart, on a session of 1,000 records whose 503
+PDFs are padded to 3~MB each ([[make_session.py 1000 0.5 12 3]]),
+comparing the version before this change of the hashing with this
+one.  Without
+[[--json]] the PDFs that have no import record are no longer hashed,
+which saved 2.3 to 3.1~s of 11.5 to 18.3~s per query (the name group
+with [[-L]], 11.5~s before and 9.1~s after, and 477 hashes against 156,
+the imported ones); with [[--json]] both took 12.7~s.
+
+What remains is spent per text on work that reads every character in
+a regular expression or Python.  Timed on the synthetic text of twelve
+pages that [[bench_text.py]] makes (the median of 30 runs of each step,
+on the laptop above), it is tokenising (6.4~ms, only when a term passes
+the prefilter), judging whether the text is usable (5.3~ms: the
+characters without recurring lines, the title in the first pages),
+normalising it (3.1~ms) and squashing it for the prefilter (2.7~ms).
+The time is therefore some fifteen to twenty-five milliseconds a text,
+still far more than reading the text takes, and most of it does not
+depend on the query.
+
+\emph{The case of the issue is not yet reproduced.}  The issue's run,
+more than 14 minutes for about 5,000 texts, took some 170~ms a text or
+more.  Counting the whole run against the texts, the synthetic session
+took 23~ms a text for the name group and 117~ms for the two common
+words before these changes (33.8 and 170~s for 1,454 texts), and takes
+17 and 29~ms now; with PDFs of 3~MB, 18 and 31~ms.  What the
+synthetic session does not cover are the suspects: PDFs of many
+megabytes whose structure PDFium must read to open them (the synthetic
+ones open in 0.08~ms), a cold disk instead of files in memory, and a
+[[scholar pdf fetch]] running at the same time, writing PDFs and texts
+and competing for the disk and the processor.  The user's session and
+cache were not read for this work; the real run will be timed after a
+release.
+
+The scripts are in \texttt{doc/\allowbreak eval/\allowbreak
+textsearch-speed} of Scholar's repository: [[make_session.py]] builds
+the session in a scratch cache (with an optional size to pad the PDFs
+to), [[profile_grep.py]] profiles a search and counts the calls of the
+costly functions, [[compare.sh]] times two versions one after the
+other and compares their output, errors and exit status,
+[[bench_text.py]] times the steps on one text, the first versions of
+the changed ones included, and [[bench_pdfs.py]] times hashing and
+opening the PDFs of a directory.  Each refuses to run unless
+[[SCHOLAR_CACHE_DIR]] and [[SCHOLAR_DATA_DIR]] are set.
 
 \section{The holes}
 \label{sec:textsearch-holes}
@@ -2616,6 +3093,53 @@ def test_the_pdf_is_described(self, tmp_path, monkeypatch):
   assert judged.pdf["source"] == "pdf-url"
   nothing = cached_full_text(Paper(title=TITLE, authors=[], doi="10.5555/no"))
   assert nothing.as_dict()["pdf"] is None
+
+def test_a_pdf_is_read_for_its_hash_once(self, tmp_path, monkeypatch):
+  import pathlib
+  import scholar.pdf as pdf_module
+  from scholar.pdf import get_cached_pdf_path, import_pdf, pdf_text_path
+  held = self._pdf(tmp_path, monkeypatch, "10.5555/held")
+  imported = import_pdf(held, doi="10.5555/imp", replace=True).path
+  url = "https://x.example/by-url.pdf"
+  by_url = get_cached_pdf_path(url)
+  by_url.write_bytes(self._pdf(tmp_path, monkeypatch, "10.5555/u",
+                               text="Other").read_bytes())
+  for pdf in (imported, by_url):
+    pdf_text_path(pdf).write_text(paper_text(), encoding="utf-8")
+  hashed, read = [], []
+  real_hash, real_read = pdf_module.file_sha256, pathlib.Path.read_bytes
+  monkeypatch.setattr(pdf_module, "file_sha256",
+                      lambda p: hashed.append(p.name) or real_hash(p))
+  monkeypatch.setattr(pathlib.Path, "read_bytes",
+                      lambda p: read.append(p.name) or real_read(p))
+  pdf_module.HASHES_SEEN.clear()
+  papers = [Paper(title=TITLE, authors=[], doi="10.5555/imp"),
+            Paper(title=TITLE, authors=[], pdf_url=url)]
+  for _ in range(2):
+    described = [cached_full_text(paper).pdf for paper in papers]
+  assert sorted(hashed) == sorted([imported.name, by_url.name])
+  assert not [name for name in read if name.endswith(".pdf")]
+  assert [d["sha256"] for d in described] == [
+    real_hash(imported), real_hash(by_url)]
+
+def test_the_pdf_is_hashed_only_when_asked(self, tmp_path, monkeypatch):
+  import scholar.pdf as pdf_module
+  from scholar.pdf import get_cached_pdf_path, pdf_text_path
+  made = self._pdf(tmp_path, monkeypatch, "10.5555/a").read_bytes()
+  url = "https://x.example/asked.pdf"
+  pdf = get_cached_pdf_path(url)
+  pdf.write_bytes(made)
+  pdf_text_path(pdf).write_text(paper_text(), encoding="utf-8")
+  hashed = []
+  real = pdf_module.file_sha256
+  monkeypatch.setattr(pdf_module, "file_sha256",
+                      lambda p: hashed.append(p.name) or real(p))
+  pdf_module.HASHES_SEEN.clear()
+  paper = Paper(title=TITLE, authors=[], pdf_url=url)
+  bare = cached_full_text(paper, pdf_sha256=False)
+  assert bare.usable and "sha256" not in bare.pdf and hashed == []
+  assert cached_full_text(paper).pdf["sha256"] == real(pdf)
+  assert hashed == [pdf.name]
 
 def test_a_pdf_without_text_is_empty(self, tmp_path, monkeypatch):
   self._pdf(tmp_path, monkeypatch, "10.5555/scan")

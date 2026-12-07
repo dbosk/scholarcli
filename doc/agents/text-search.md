@@ -33,7 +33,14 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   zero widths deleted; superscript/subscript digits (U+00B2, U+00B3,
   U+00B9, U+2070-U+209F) get a gap BEFORE them (GPT-4 + footnote 1
   would be gpt-41; CO + subscript 2 still finds CO2). `offsets` maps back to the original for passages
-  (`original_span` keeps a ligature whole). Accents kept.
+  (`original_span` keeps a ligature whole). Accents kept. Runs of
+  other characters: `NON_ASCII_RUN` plus the ASCII character before,
+  taken by index (the old `[\x00-\x7f]?[^\x00-\x7f]+` tried a match at
+  every character, #521). `offsets` is a `cached_property` built from
+  `plan` (`(first, count, linear)` stretches) and `deleted` (joiner
+  spans) on first use, so a text without a match never builds it.
+  Tests keep the first version's per-character build as the definition
+  (`_as_first_version`) and compare on the recorded texts.
 - **Tokens** (`text_tokens`): words split at letter/digit (`gpt4o` →
   gpt 4 o), symbols one each, gaps of four kinds (dashes include U+2043, U+02D7; U+00AC only
   before a line end): `GLUE` (none), `JOIN`
@@ -41,7 +48,19 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   joined line-end hyphen), `OPEN` (space, slash, ...). Any gap may stand
   between a term's tokens (Opus 4.8 = Opus-4.8 = opus-4-8 = opus4.8). A
   `BREAK` is read both ways: a gap, or a join a term token is spelled
-  across (`re-\nleased`). Boundaries: each end is a whole token, as
+  across (`re-\nleased`). **One pass** (#521): `TOKEN` matches word
+  parts (`\d+|[^\W\d_]+`) and symbols only; a gap is the text between
+  two tokens (none = GLUE, before the first token at 0 = OPEN), its
+  kind from `cached_gap_kind` (lru, `GAP_SPELLINGS_KEPT` = 4096). Tests
+  keep the piece-by-piece reader as the definition (`_piece_by_piece`).
+  **Candidates** (#521): `term_token_spans` tries a term only at
+  `term_candidates` (from `Tokens.places()`, token text -> indices,
+  built once per text): the first token's text, for a prefix every
+  token text starting with it, and its proper beginnings only where a
+  word follows across a BREAK (`co` of `co-\ndex` for `codex`; the one
+  case `spelled_until` goes on from a shorter piece, so a common word
+  such as `code` is not tried); same greedy skip. Tested equal to trying every index on the
+  recorded texts and a text of hard cases. Boundaries: each end is a whole token, as
   `rg -w` (o1 not in co1d or o10), and nothing more: GPT-4 IS found in
   gpt-4o and gpt-4-0613, Opus 5 in Opus 5.5, Llama 2 in Llama-2-7b-chat.
   **Generic on purpose** (user, 2026-12-05): the first version refused
@@ -109,7 +128,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
   300 characters per side per sentence (`...`); overlapping merged,
-  touching kept apart; matches between `**`. Place: title, abstract,
+  touching kept apart; matches between `**`. A field's
+  `sentence_starts` are found once and handed to `passage_spans` and
+  `passage_text` (the first version re-scanned the whole text per
+  passage, #521). `grep_record(..., passages=False)` builds none; the
+  command passes it for -l, -L, --unknown and -c (`with_passages`),
+  verdicts/counts/notes unchanged (tested). Place: title, abstract,
   body, references (last heading line "References"/"Bibliography"/...,
   up to an appendix heading; none → body). Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
@@ -146,7 +170,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   marks it, DOI key) | url-import (an import record, a link's key) |
   unpaywall-link | doi-download (+ via: the candidate that delivered) |
   doi-key (a file at the DOI key that nothing records) | pdf-url, path, sha256} or null without a PDF; `pdf_description`
-  labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
+  hashes the PDF only when asked (`cached_full_text(pdf_sha256=...)`,
+  set for --json alone; other views' descriptions have no `sha256`, #521)
+  and labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
   unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
   `--with-title`/`-0` without a listing or with -c/--json.
@@ -179,8 +205,32 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
 - **Timing** (synthetic, this machine, 2026-12-05, on b46fa5f, before the fix round): 2,000 records with
   3-page texts, 80 % with a PDF: 8.9 s for a selective name query (`-L`),
   19 s for a common word; 300 records with 10-page texts: 3.4 s and
-  12 s. Most time: normalisation, the squash, the title check, and
-  tokenising fields that pass the prefilter.
+  12 s.
+- **Speed over thousands of texts** (#521, textsearch.nw "Speed over
+  thousands of texts"; scripts in `doc/eval/textsearch-speed/`, each
+  refuses to run without SCHOLAR_CACHE_DIR and SCHOLAR_DATA_DIR):
+  synthetic session (`make_session.py 3000 0.5 12`), 1,454 records with
+  a 12-page PDF and a 9-16-page text (50-95 KB); laptop (i7-8565U, load
+  about 1), base e24988c vs #521 (both commits), output, stderr and exit
+  status identical (`compare.sh`): name group -L 33.8 -> 24.9 s,
+  --unknown 37.2 -> 25.8, --json 35.9 -> 25.7, default 36.2 -> 26.5;
+  `model OR students` -c 170 -> 41.2, -L 170 -> 42.2; two groups -l
+  181 -> 41.8. **Gain by query**: about 1.4x for a selective name group,
+  4-5x for common words. Fixed: passages only where shown, sentence
+  starts once per field, term tried only at `term_candidates`, one-pass
+  tokens, `NON_ASCII_RUN`, lazy `offsets`, PDF hashed once
+  (`remembered_sha256`) and only for --json (an import is still hashed
+  by `import_record_of`). Hashing: ~2.2 ms/MB (`bench_pdfs.py`; 3 MB
+  padded PDFs via `make_session.py 1000 0.5 12 3`: 2.3-3.1 s of
+  11.5-18.3 s saved per query without --json). Left, per text
+  (`bench_text.py`, median of 30): tokens 6.4 ms (only when a term
+  passes the prefilter), `judge_full_text` 5.3, normalise 3.1, squash
+  2.7. **Not reproduced**: the issue's ~170 ms per text (14+ min for
+  ~5,000 texts); synthetic now 17-29 ms (base 23-117 ms). Suspects not
+  covered: MB-sized PDFs with real structure for PDFium to open, a cold
+  disk, a concurrent `pdf fetch`. The real run is to be timed after a
+  release (PR says "Part of #521"); never read the user's session or
+  cache for it. Not done: parallel workers, a cache of judged texts.
 - **Refining a full-text search locally** (#520, user documentation:
   cli.nw `sec:refine-locally`, after `sec:sessions-grep`): search into a
   session of its own, pilot (`sessions grep S names --unknown | shuf -n
@@ -192,7 +242,9 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   December 1, 2026", read 2026-12-06) while `sessions grep` matches
   tokens; a local exclusion is an exclusion by full-text search, record
   the command line (#461). All figures in it are from one case (the
-  issue). Tool gaps, not documented as features: #521 speed, #522
+  issue). Tool gaps, not documented as features: #521 speed (the section's note:
+  grep is faster since #521, about 1.4x for name groups and 4-5x for
+  common words on a synthetic session; the real case not yet timed), #522
   proximity, #523 per-group counts, #524 unstemmed OpenAlex and `~N`;
   update the section when they land. `TestRefiningLocally` (cli.nw) runs
   the steps on the invented session of `TestSessionsGrep`; the fetch
