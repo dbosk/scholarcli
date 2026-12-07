@@ -50,8 +50,13 @@ same model, 2026-11-23): batch of 50 one request, no retry, 34,898 in /
 prompt order is main's (fixed parts, papers, instructions)
 and `TestPromptVersionPinned` pins `classification_prompt_version` for
 its probe arguments (main's `470bf32517e3861b` until #554, now
-`4a2531b950593b73`): a prompt change must update the pin on purpose,
-with a sentence in the pin's prose. Stand-in models in tests must answer
+`25ec9f7d3ecd6575`): a prompt change must update the pin on purpose,
+with a sentence in the pin's prose. #554 moved every run's version
+(the probe always offers the categories): stored decisions keep the
+`llm_prompt_version` they were made under (470bf... for the pin's
+arguments), new ones get the new value, so a session screened before
+and after holds two versions for the same options, and `sessions
+agreement` lists both ("prompt versions of A: ..."). Stand-in models in tests must answer
 per paper (by title: `TitleAnsweringModel` in llm_review.nw), not per
 position, since a retried paper gets a new index in the retry.
 **Tally**: `RequestTally.ask(model, prompt)` counts
@@ -229,13 +234,20 @@ retry and withholding. The prompt's category section and the retry
 reminder state the rule (`_category_status_rule`, fixed wording, so the
 prompt version moves) and say to keep a paper that bears on the claim
 and leave its exclusion to a human. Since #554 the closing instructions
-state it too (`_closing_category_parts`, `sec:category-in-closing`):
+state it too (`_closing_tag_parts`, `sec:category-in-closing`):
 with categories, the JSON example's entries carry one
 (`["supports-claim", "theme1", "theme2"]`,
 `["off-topic-false-hit", "motivation1"]`: the category that fits only
 that decision) and a guideline repeats "every paper MUST carry exactly
-one category tag" plus `_category_status_rule`; without categories (and
-no tag lists) the closing part is byte-identical
+one category tag" plus `_category_status_rule`. With categories the
+placeholders `theme1`/`motivation1` appear only when themes/motivations
+are listed or `allow_new_tags`, and the old "Every discarded paper MUST
+have at least one motivation tag" becomes "A motivation tag is optional
+for a discarded paper; its category is not", left out when no
+motivation is offered (`_closing_tag_parts`): in the real run (only
+categories, no new tags) the entries carry just the category and the
+only MUST is the category rule. Without categories (and no tag lists)
+the closing part is byte-identical
 (`CLOSING_WITHOUT_CATEGORIES` test). Also #554: the guideline "Create
 new tags only when existing ones don't fit" stays only with
 `allow_new_tags` or when no tag list is shown; otherwise it is "Use
