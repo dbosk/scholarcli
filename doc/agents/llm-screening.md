@@ -975,7 +975,7 @@ passage with its `start`), `read_passage(start, length)`,
 the references), `label_examples(label, n)` (at most 5: title,
 decision, tags, human or agent reason, abstract cut to 400; pool =
 `example_candidates(session)` without unreviewed machine decisions,
-never the paper itself or a copy, `same_work_keys`; an unknown or
+never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or
 unused label gets a plain answer and its meaning, part A: audit
 categories only). **Untrusted text**: every tool output that holds
 paper or session text is inside `<paper-data ID>` ... `</paper-data
@@ -1016,7 +1016,16 @@ failed request named by class); `llm classify S --tools --paper-id
 X... --doi D...` (refuses `-n` and every paper-choosing, passage, text
 search, --without-abstract and --retry-refused option when given at
 all, via `typer.Context.get_parameter_source`; refuses decided and
-held-back papers before any model call). Tests: test_llmtools.py
+held-back papers before any model call; saves abstract lookups before the model is asked, as plain classify, #395). Tests: test_llmtools.py
 (scripted `llm.Model` with `supports_tools`, run by llm's own chain
 loop), `TestLLMToolsCommands`; an `integration` test asks the default
-model (not run in the campaign).
+model (not run in the campaign). **Blind rule** (`tool_turns_allowed(blind=, machine_decided=,
+show_machine=)`, one predicate for decide -i and the TUI, #565): only
+blind mode on a paper with an unreviewed machine decision (hidden)
+withholds `classification`; questions and go-on are always allowed. A
+classification on a paper without a machine decision is stored as an
+unreviewed llm decision and shown; the human verdict after it is not
+blind. Planned for part B: a blind screening made after consulting the
+model keeps the conversation's record in the screening's `evidence`
+(already a saved-when-set screening key; no new key or vocabulary
+value).
