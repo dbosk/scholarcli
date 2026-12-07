@@ -234,13 +234,22 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   (`APPENDIX_HEADING`: Appendix/Appendices/Supplementary|Supplemental
   Material(s)|Information), or a lettered heading (`LETTERED_HEADING`:
   capital letter, optional `.N` parts, then a short title with no
-  `.,:;`; "A. Smith" never matches) confirmed by
-  `lettered_appendix_start`: letter A only, a later lettered heading of
-  another label (A.1, B, ...) and no `REFERENCE_ENTRY` line ([n], doi,
-  arXiv preprint, In Proceedings, comma + "2023.") between them.
-  Limits: a lone "A Title" appendix stays references; a wrapped title
-  "A ..." then a punctuation-free "B ..." line with no entry between
-  ends the list early (tested as the known limit); a passage is placed
+  `.,:;`; "A. Smith" never matches), judged by
+  `lettered_appendix_start` / `appendix_heading_holds`: letter A first,
+  then B. A heading holds when a later heading is its subsection (A.1;
+  no entry guard), or the next later heading of another letter is the
+  next letter (B) with no `REFERENCE_ENTRY` line between, or, with
+  neither, no `REFERENCE_ENTRY` line follows it to the end (a lone
+  appendix). A later heading of the same label takes what follows; any
+  other letter breaks. `REFERENCE_ENTRY`: `[n]` at line start, doi,
+  arXiv preprint, In Proceedings, a year right after ". " or ", " with
+  a full stop ("Writer. 2025.", "Lee, 2023."), or "(2023)."; prose such
+  as "max tokens 2048." or ", in May 2023." is no entry. Limits: a
+  heading split or with `.`/`:` in its title; a lone A that cites in
+  entry form stays references; a wrapped title "A ..." then a
+  punctuation-free "B ..." with no entry between, or a last entry's
+  wrapped title whose rest has no entry mark, ends the list early
+  (appendix, not references: leans to inclusion); a passage is placed
   by its first match, so one running from the last entry into the
   appendix is references. Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
