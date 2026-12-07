@@ -194,8 +194,14 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   counts on `term_token_spans`/`pattern_normal_spans`); compared with
   `grep_record` on the smaller queries over 300 seeded random records.
   Monotone: dropping a group moves a verdict only up absent < unknown <
-  matched, so equal counts = no record changed ("dropping it changes
-  nothing"). Name: the docs' and the issue's word; `--group-counts` was
+  matched, so equal counts = no record changed: "dropping it changes
+  nothing" = redundant given the others, NOT "filters nothing" (a group
+  matching no record makes every other group redundant; review of
+  7625cbc). "alone it matches every record" (alone matched = records
+  searched, > 0) = filters nothing (the #520 code group). The guard
+  that each remaining group holds alone in the field (near) is tested
+  by a fixed record whose AND group holds only across title and
+  abstract (`HELD_ACROSS`), also fed to the random comparison. Name: the docs' and the issue's word; `--group-counts` was
   rejected beside `-c` (counts of matches per group).
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
@@ -256,7 +262,10 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   alone A matched, B absent, C unknown; without it ...`, `-E ` before a
   regex, the -e parentheses around the whole group dropped
   (`grep_enclosed`), then the summary line, all on stdout; no record
-  printed, no passage built; exit 0 if the full query matched a record.
+  printed, no passage built (-C, -m ignored, as with -c); exit 0 if the
+  full query matched a record. Without `--selectivity` the output is
+  1bae15a's (19 views compared by the review of 7625cbc; counts equal to
+  2k+1 real runs on 300 random queries).
   Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
   `--with-title`/`-0` without a listing or with -c/--json, `--near`
@@ -342,10 +351,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   16 kept studies (13 usable texts) `--near 70 --in fulltext` gave 9
   matched, 4 absent, 3 unknown (not-near distances 92, 147, 326, 375
   words); `--near 200` 11 matched, 2 absent; cause unchecked (passages
-  not read, two columns not ruled out). Step 4 advises: proximity for
-  concepts sharing a sentence; for "uses model M and measures P" a
-  methods section's length; choose N from the not-near notes of known
-  relevant records with a margin, check the known keeps stay matched.
+  not read, two columns not ruled out). Step 4 advises:
+  how far apart two concepts stand varies by kind of study, so measure
+  it: choose N from the not-near notes of known relevant records with a
+  margin, check the known keeps stay matched (the "proximity suits one
+  sentence" rule and the methods-section cause were dropped as unbacked
+  in the fix round).
   `TestRefiningLocally` (cli.nw) runs
   the steps on the invented session of `TestSessionsGrep`; the fetch
   and the classify run are not run (network, model).
