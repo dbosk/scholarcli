@@ -288,16 +288,27 @@ after the closing quote, not followed by `"`) as one phrase token, value
 written to OpenAlex. Every other `~`/`~N` ending a word (between two
 phrases, spaced or tight; standing apart after a space; fuzzy
 `word~N`) stays unknown syntax for the reader and is refused by the
-provider before any request (`openalex_tilde_refusal`, called by
-`search()` when `CHECKS_TILDES` (semantic: False); error
-`not sent: <reason>`, nothing cached). Evidence (recorded x_query,
+provider before any request (`openalex_tilde_refusal` via
+`_tilde_refusal`, called by `search()` and by `search_finds_doi` (raises
+`WorkQueryFailed`, so explain-miss says "could not be asked") when
+`CHECKS_TILDES` (semantic: False); error `not sent: <reason>`, nothing
+cached). Evidence (recorded x_query,
 2026-12-07): `"insecure code"~3` oql "within 3 words of each other"
 (4713 vs 3053 for the phrase; exact 3034); spaced `"x" ~20 "y"` split
 into three AND-ed filter rows (`~20` a row; search and search.exact);
 tight `"x"~20"y"` one row, oql null, "fuzzy matching (`~`) has no OQL
-form"; both 1494. Wording kept to the evidence: "OpenAlex does not show
-that it applies proximity between two quoted operands" -- never "treats
-it as AND" for the tight form. Fuzzy: not recorded, so refused. Not
+form"; both 1494. Follow-up recordings (same day, eight requests,
+`tests/data/openalex/search-operands-*`, `*-word`, `*-fuzzy1`): plain
+AND of the two phrases 1878; tight ~1 1836, ~200 571; spaced ~1 1836
+(three filter rows); no proximity reading of any operand form. Counts
+FALL as N grows, all below the AND: the opposite of proximity. "N
+matched as an AND-ed term" is inference only (shown by x_query for the
+spaced form, not the tight). Wording kept to the evidence: "OpenAlex
+does not show that it applies proximity between two quoted operands" --
+never "treats it as AND". Fuzzy (refused, with and without --exact):
+`search` exploitable 7,023,657 vs exploitable~1 10,173 (fewer, not
+fuzzy-like); `search.exact` 135,152 vs 169,593 (more; might work with
+--exact, not supported). Not
 verified: that hits satisfy the proximity; `sessions grep --near`
 counts words itself. Lint: unreadable + `provider-code` finding for
 every provider whose registered instance has `CHECKS_TILDES`
