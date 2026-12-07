@@ -490,9 +490,16 @@ in use has no meaning, `-f json` gives the vocabulary with meanings.
 
 **Glossary** (review.nw `sec:label-meanings`): `ReviewSession.label_meanings`
 (label → meaning). Built-in meanings for the four categories and the
-record criteria `no-abstract`, `insufficient-information` are in ONE
+record criteria `no-abstract`, `insufficient-information`, and the mark
+`bears-on-claim` ("Mark: the paper bears on the claim, but the
+exclusion criterion beside it keeps it out."; `label_fit`: a discard
+without a category, beside a criterion that judges the work, per
+`bears_tag_problem`; completed with the criteria) are in ONE
 place, `review.BUILTIN_LABEL_MEANINGS` (never stored; a session's own
-meaning overrides; `label_meaning(session, label)`). The fit of a
+meaning overrides; `label_meaning(session, label)`). An empty meaning
+is refused by `sessions labels`/the dialogue and dropped on load and
+by `read_label_vocabulary`; `glossary_meaning` reads the glossary
+first (no `or` fallback). The fit of a
 category is not in its text: `label_fit(label)` words it from
 `STATUS_CATEGORIES` ("Fits a kept or discarded paper."). Wherever a
 built-in meaning is shown (`labels` listing, the `-i` glossary and
@@ -519,10 +526,14 @@ meaning, meaning_from, builtin, fits}]}, "undefined": [...]}`.
 labels from the session on the line, value plus meaning as help (zsh,
 fish, PowerShell show it; bash values only), cut to 60 characters
 (`COMPLETION_HELP_WIDTH`; Typer wraps help at 80 columns and fish would
-take the tail as a choice), "(built-in)" marked. Options: `sessions
+take the tail as a choice), "(built-in)" marked; the help is rich
+markup to Typer, so the cut meaning is `rich.markup.escape`d after the
+cut ("Loops [/i]" made every Tab exit 1, "[rq1]" vanished). Elsewhere
+meanings are printed as `Text` (`label_line`, the dialogue), never
+parsed. Options: `sessions
 decide --tag` and `sessions screen --tag` (only labels fitting
 `--keep`/`--discard` when on the line: `STATUS_CATEGORIES`, themes for
-keep, motivations and criteria for discard; glossary-only labels in
+keep, motivations, criteria and `bears-on-claim` for discard; glossary-only labels in
 either), `--untag` and `llm classify --tag` (all), `llm classify
 --exclude-tag` (no categories), `llm synthesize --themes` (themes),
 `sessions labels S define|undefine` (undefine: own meanings only).
@@ -560,7 +571,8 @@ paper ("Paper i of n"): title, authors, year, venue, DOI, id, abstract,
 "PDF: cached|not cached; text: cached|none (reason)" (`cached_pdf_for`,
 `cached_full_text`, no request), passages; a human/reviewed decision
 shown ("Decided by a human: ..."), an unreviewed machine one only with
-`--show-machine` (blind by default). Verdict `k/d/s/q` (`o` opens the
+`--show-machine` (blind by default; a paper the human screened before
+is shown with the machine's verdict). Verdict `k/d/s/q` (`o` opens the
 PDF, `c` context, `g` glossary). PDF (`open_paper_pdf`; `--pdf` opens
 it as each paper is shown, once per paper, `o` on demand): cached first
 (`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
@@ -579,12 +591,45 @@ and `scholar.pdf.open_pdf`. Category asked only when
 offered the record criteria or Enter for none (then a motivation is
 required). Tags: themes (keep) / motivations (discard) with meaning and
 count; numbers, labels, `n` or an unknown label = new label whose
-meaning is required and stored (`store_label_meanings`) after decide
-succeeds. Reason (optional). Carried tags = `decision_tags(old, changed,
-answer)` minus the answer's; when the status changes from a decided one
-they are all dropped by default (other kind), Enter = default, `-`
-keeps all, numbers drop those; passed as `--untag`. Summary with the
-stored tags and, after the verdict, the machine's verdict and "You
-agree with it." / "You change it." (`changes_the_verdict`). A human's
-decision changed asks "Change it? [y/N]". Phase 2 (meanings in the
-classifier prompt) and phase 3 (TUI) are not done.
+meaning is required (checked with `label_meaning_problem`) and stored
+(`store_label_meanings`) BEFORE decide is called (a refused call or
+Ctrl-C leaves no label without its meaning). Reason (optional).
+
+Blind review (fix round 1 of PR #563, follows the TUI's rule): a
+decision is hidden (`DecisionDialogue.is_hidden`) when it is decided,
+unreviewed agent/LLM, no `--show-machine`, and no counted human
+screening under the `--by` name (`counted_screenings`, the TUI's
+`reviewer_screening` test). Hidden decisions of the chosen papers are
+left out of every label count and list (`label_counts` via
+`label_uses_of`; `label_listing(..., uses=)` for the glossary at the
+start and on `g`; `ask_tags`), so a label only the hidden decision
+holds is never named before the verdict. After the reason, the answer
+to a hidden decision is recorded as a screening BEFORE the reveal
+(`record_blind`: `decision_refusal` check, then `record_screening(d,
+new_screening(kind="human", name=by, status, tags, reason,
+blind=True, blind_basis="decide-i", via="decide-i",
+sample_id=sample_holding))`, saved), so `sessions agreement` counts it
+and an `e`dit cannot erase it; then the machine's verdict is printed.
+Carried tags (`decision_tags(old, changed, answer)` minus the answer's):
+for a hidden decision ALL are dropped by default, category included,
+whatever the status ("Tags of the agent's decision, which you did not
+see (dropped unless you keep them)", "Keep which?", numbers keep);
+otherwise (seen: `--show-machine`, a human decision, a pending one)
+only the other kind is dropped by default when the status changes,
+Enter = default, `-` keeps all, numbers drop. Passed as `--untag`.
+Summary: stored tags and, for a machine decision, "You agree with it."
+/ "You change it." (`changes_the_verdict` on the tags as stored, what
+`mark_as_reviewed` records). A human's decision changed (with the
+`--untag`ged tags, so a dropped category counts) asks "Change it?
+[y/N]". The record's `human_decided_via` is `decide-i` (new in
+`HUMAN_DECISION_CHANNELS`), set by the dialogue through the context
+variable `cli.HUMAN_CHANNEL` around its `sessions_decide` call (no
+option can claim it). `--strict-quotes` is passed on only with a
+reason. Copies of the paper decided apart (`same_id_pairs`) without
+`--all-copies`: named, "rerun with --all-copies", paper skipped. A
+paper folded/renamed meanwhile: said and skipped (`find`). Options
+count as given unless None/False/empty (`option_given`: `-c 0`, `-C 0`
+count). Parity tests (`_parity`) compare the dialogue's stored
+decision with decide's but for `human_decided_via` and the screenings.
+Phase 2 (meanings in the classifier prompt) and phase 3 (TUI) are not
+done.
