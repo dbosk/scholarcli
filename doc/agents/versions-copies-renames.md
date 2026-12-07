@@ -437,7 +437,8 @@ ids it never loaded). `test_a_verdict_of_ours_keeps_the_decider_s_copy_beside`
 `test_a_new_id_decided_since_keeps_the_verdict_beside`. A gone
 key no renamed decision answers for (folded/dropped here): still
 absorbed (its `llm_refusal` goes to `retired_target`'s decision when
-the fold retired it, #512), a changed copy logged "... was changed by another process
+the fold retired it and `plausibly_same_work`: an older version's
+rewrite can give a namesake the folded copy's identity, #512), a changed copy logged "... was changed by another process
 meanwhile (...), but this process no longer holds it (folded or removed
 here) ..." (the count warning misses a fold of a decided copy; from the
 CLI unreachable for folds, as `reconcile_session` reads, folds and

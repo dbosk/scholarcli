@@ -127,7 +127,9 @@ for every kind of stale copy (fold, chained, rename, retired: a refusal
 does not make a copy screened), `unite_dropped_copy` (the save's
 absorbed copies, the other rename's copy) and `pair_renamed_file_copies`
 (an as-loaded copy dropped beside a renamed decision already paired;
-a file copy of a decision folded here, via `retired_target`); all call
+a file copy of a decision folded here, via `retired_target`, only if
+`plausibly_same_work`, as a format-1 rewrite can give a namesake the
+identity); all call
 `unite_refusal(target, copy)`. Still lost: a gone copy with no retired
 target (dropped unretired, or a format-1 file). A survivor with a
 verdict takes it too; `refused_by_classifier` reads the survivor.
