@@ -614,8 +614,22 @@ order of two simultaneous errors changed). A search is on when any of
 --grep, -e, -E is given (grep takes -E or -e alone, so classify does;
 `TestClassifyGrep.test_both_take_and_refuse_the_same_queries`); --in,
 -C, --per-group, --max-chars, --unknown-text without one, a search with
---full-text or --second-screen, a bad --unknown-text, or an audit
-category in --exclude-tag: exit 2 before loading.
+--full-text, a bad --unknown-text, or an audit category in
+--exclude-tag: exit 2 before loading. **With --second-screen** (#549):
+allowed (also with --ids, which then selects decided papers as before);
+`second_screen_with_llm(..., grep=, text_unknown=)` passes both to the
+classifier (its guard now refuses only grep + use_fulltext); each
+screening stores `evidence` = `batch.evidence[paper id]` (saved when
+set); the CLI builds the search before the second-screen branch and
+prints `print_text_unknown(..., left_as="not screened")` after the dry
+run and the run; remedy `text_search_remedy(..., statuses=("kept",
+"discarded"))` for a second screen. A text-unknown paper gets no
+screening and stays counted in `remaining`; a loop ends with
+NoPaperToSend. `--exclude-tag` does not reach a second screen
+(`second_screen_with_llm` takes no `excluded_tags`; ignored, not
+refused). Tests:
+`TestClassifyWithGrep.test_a_second_screen_keeps_the_evidence`,
+`TestClassifyGrep.test_a_second_screen_of_listed_ids`.
 **Passages** only through textsearch: `cached_full_text(paper,
 pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
