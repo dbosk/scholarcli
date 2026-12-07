@@ -549,8 +549,8 @@ saved. Refused with `-i` (exit 2, all named): `--keep/--discard/--tag/
 --batch/--sheet/--strict/--dry-run/--force/--without-abstract`,
 `--source` other than human, empty `--by`; then no selection exit 1,
 then no terminal exit 2 (seam `cli.stdin_is_terminal`), all before the
-session loads. `--show-machine` and the grep options without `-i` exit
-2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
+session loads. `--show-machine`, `--pdf` and the grep options without
+`-i` exit 2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
 `<<constants>>` so decide's earlier signature can use them),
 `read_grep_options` (fields default fulltext) and
 `llm_review.grep_evidence` (→ `select_grep_passages`) with
@@ -561,7 +561,19 @@ paper ("Paper i of n"): title, authors, year, venue, DOI, id, abstract,
 `cached_full_text`, no request), passages; a human/reviewed decision
 shown ("Decided by a human: ..."), an unreviewed machine one only with
 `--show-machine` (blind by default). Verdict `k/d/s/q` (`o` opens the
-cached PDF, `c` context, `g` glossary). Category asked only when
+PDF, `c` context, `g` glossary). PDF (`open_paper_pdf`; `--pdf` opens
+it as each paper is shown, once per paper, `o` on demand): cached first
+(`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
+else "Fetching PDF..." and `pdf.fetch_pdf` (= `get_pdf`, error in one
+line, so a `PDFRefusedError` is named with its import hint); failures
+(no link or DOI, fetch error, viewer not started) are lines, the paper
+is still decided; a DOI download record with `other_version` is said
+("another version ... (via SOURCE: URL)"). Viewer: `pdf.open_pdf` in a
+daemon thread, joined for `DecisionDialogue.viewer_wait` (2 s), then
+"Opening ..." and the dialogue goes on (xdg-open returned in 0.05 s on
+GNOME/xdg-utils 1.2.1 with a viewer still running, and in generic mode;
+another system's handler might block). Tests stub `scholar.pdf.get_pdf`
+and `scholar.pdf.open_pdf`. Category asked only when
 `uses_categories(session.decisions)`: only `STATUS_CATEGORIES` that fit
 (a misfit typed by name gets `category_misfit_message`), a discard also
 offered the record criteria or Enter for none (then a motivation is
