@@ -229,6 +229,18 @@ folds a decision.** `apply_tombstones` only drops an in-memory copy
 under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
 links, provider and `merge_version_of` metadata go to the target).
+Every kind of drop (fold, chained, renamed, retired) also needs
+`years_agree(copy, target)` (#537, review.nw text "Every rule above
+asks whether a copy is untouched"): a namesake of another year under
+the folded-away hash id, which a stale process meets in the file as an
+addition (unscreened, no baseline entry, unpaired), used to be dropped
+into the survivor. Years, not all of `plausibly_same_work`: a hash-id
+copy has no DOI, and DOI ids have no namesakes (a `TestLinkPlaces`
+test folds one DOI into another by hand). Keeping every addition was
+rejected: it would also keep the folded work's own copy coming back.
+Tests `TestATombstoneKeepsANamesake`, CLI
+`test_reconcile_then_a_stale_save_keeps_a_namesake`, reconcile seeds
+36, 198, 261.
 Every other copy stays beside its target, never copying or dropping a
 decision, and is listed as foldable or conflicting for the next
 reconcile. Races tested with real subprocesses in both save orders.

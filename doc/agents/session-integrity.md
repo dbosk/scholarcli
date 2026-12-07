@@ -213,8 +213,9 @@ context (#107). `review.save_session` now:
   `reconcile_session` step (`reconciles=0.1`; 0 keeps the old draws)
   that must leave each work's non-pending verdicts as they were; seeds
   21, 64, 97, 147, 244 failed before the #535 fix (nine of 300 did);
-  36, 198, 261 lose a namesake under a folded hash id at a later stale
-  save (#537, open, left out). Tests of #535: `TestReconcileOfAnOlderFile`,
+  36, 198, 261 lost a namesake under a folded hash id at a later stale
+  save (#537, fixed in `apply_tombstones`, see versions-copies-renames.md;
+  kept in `RECONCILE_SEEDS`). Tests of #535: `TestReconcileOfAnOlderFile`,
   `test_a_namesake_under_the_loaded_id_is_not_the_work`,
   `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
   `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
