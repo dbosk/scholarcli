@@ -604,7 +604,13 @@ TUI and enrich, read as before). The command calls `start_chain_run`
 first (OpenAlex `forget_chain_sources`). Every paging loop stops as
 incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 `CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
-`limit=None` pages to a short page, in pages of 1000
+`limit=None` pages by the response's `next` (#505: absent = the
+end, also after a full page; present = continue from it, also after
+a short page; swagger "Absent if no more data exists", confirmed by
+the recording of 2026-12-06; an empty page with `next`
+(`S2_RELATED_EMPTY_PAGE`) or a `next` that is not an int past the
+offset (`S2_RELATED_BAD_NEXT`) is incomplete, not cached; fixtures
+`tests/data/s2`), in pages of 1000
 (`S2_RELATED_PAGE_MAX`, swagger "Must be <= 1000", #499; a limit
 below 1000 is its own page; a 400 whose JSON `error` says "exceed" and
 "maximum size" (swagger Error400: "Response would exceed maximum
