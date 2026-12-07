@@ -50,7 +50,7 @@ same model, 2026-11-23): batch of 50 one request, no retry, 34,898 in /
 prompt order is main's (fixed parts, papers, instructions)
 and `TestPromptVersionPinned` pins `classification_prompt_version` for
 its probe arguments (main's `470bf32517e3861b` until #554, now
-`50109115d01b48a2`): a prompt change must update the pin on purpose,
+`4a2531b950593b73`): a prompt change must update the pin on purpose,
 with a sentence in the pin's prose. Stand-in models in tests must answer
 per paper (by title: `TitleAnsweringModel` in llm_review.nw), not per
 position, since a retried paper gets a new index in the retry.
@@ -234,8 +234,13 @@ with categories, the JSON example's entries carry one
 (`["supports-claim", "theme1", "theme2"]`,
 `["off-topic-false-hit", "motivation1"]`: the category that fits only
 that decision) and a guideline repeats "every paper MUST carry exactly
-one category tag" plus `_category_status_rule`; without categories the
-closing part is byte-identical (`CLOSING_WITHOUT_CATEGORIES` test). Why:
+one category tag" plus `_category_status_rule`; without categories (and
+no tag lists) the closing part is byte-identical
+(`CLOSING_WITHOUT_CATEGORIES` test). Also #554: the guideline "Create
+new tags only when existing ones don't fit" stays only with
+`allow_new_tags` or when no tag list is shown; otherwise it is "Use
+only the tags listed above, exactly as written" (it contradicted "do
+not invent new tags"). Why the category:
 a `--grep` run (244 papers, batches of 50) had 44-50 of every 50
 answered without a category, nearly all discards, so each batch was
 retried. Effect not yet measured live. The retry already sends only the
