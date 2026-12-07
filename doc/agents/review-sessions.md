@@ -570,7 +570,23 @@ session loads. `--show-machine`, `--pdf` and the grep options without
 paper ("Paper i of n"): title, authors, year, venue, DOI, id, abstract,
 "PDF: cached|not cached; text: cached|none (reason)" (`cached_pdf_for`,
 `cached_full_text`, no request), passages; a human/reviewed decision
-shown ("Decided by a human: ..."), an unreviewed machine one only with
+shown ("Decided by a human: ...", with the human's OWN reason only:
+`verdict_words` reads `decision_trace(...).decider`, since the trace's
+`reason` gives a confirmed machine decision the machine's reason, which
+leaked before the verdict), then the machine's record kept on it
+(`machine_record_lines`: each non-human `TracePart` of `decision_trace`,
+"The llm's call (m-1, confidence 0.9, batch b-1, at ...): a human
+confirmed/changed its verdict" from `trace.confirmed` (= stored
+`is_example`), or "kept from an earlier call" for a kept trace, "Its
+reason: ..."; then "Screenings, the latest of each screener:" from
+agreement's `screener_verdicts`, named by `screener_spec`, which shows
+the snapshot of the machine's verdict before a change when one was
+taken; only stored fields; `sessions show` has no text form of the
+whole record to share, its text prints only `agent_reason_line` and
+`human_reason_line`). The record comes with the paper under
+`--show-machine`; blind, after the answer (`show_machine_record`,
+`decided_by_hand` only), and with the paper again after an edit
+(`revealed`); no screening is recorded for it. An unreviewed machine one only with
 `--show-machine` (blind by default; a paper the human screened before
 is shown with the machine's verdict). Verdict `k/d/s/q` (`o` opens the
 PDF, `c` context, `g` glossary). PDF (`open_paper_pdf`; `--pdf` opens
