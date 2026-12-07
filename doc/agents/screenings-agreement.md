@@ -12,8 +12,11 @@ Each record has every key of `review.SCREENING_KEYS` (`id` uuid4 hex,
 `confirmed_from`, `confirmed_name`, `status` kept|discarded, `tags`,
 `confidence`, `reason` whole, `at`, `recorded_at`, `prompt_version`,
 `abstract_truncated`, `blind`, `blind_basis` prompt|tui|declared,
-`sample_id`, `batch` (#292), `via`), built by `new_screening` (validates) or
-`decision_snapshot`. `record_screening(decision, record)` first adds a
+`sample_id`, `batch` (#292), `via`), plus `evidence` only when set
+(`SCREENING_KEYS_SAVED_WHEN_SET`; a `llm classify --grep
+--second-screen` verdict's text search record, as `llm_evidence`, #549;
+`_screening_record` accepts it and omits it when None), built by
+`new_screening` (validates) or `decision_snapshot`. `record_screening(decision, record)` first adds a
 snapshot of a *decided* paper's current verdict (`origin: "decision"`,
 `via: "snapshot"`) unless a counted snapshot with the same
 `_snapshot_key` (status, tags, kind, name, confirmed_*, at) exists;
