@@ -380,7 +380,12 @@ answers for by `baseline_key` (an append's decision has none: its
 entry is the built one, `sec:append-baseline`) is answered for by its
 heirs (`heirs_of`: the decisions `current_paper_id` leads its paper id
 to through `renamed`/`folded`; none → any copy fits, as for a decision
-dropped here). #539: an append's decision renamed before its first save
+dropped here or an id still held: `TestAnEntryUnderAHeldIdHasNoHeir`,
+format-1 file, kills the mutant giving heirs under a held id). The copy
+must fit **every** heir (`all`; review of #539: with `any`, a year-less
+heir under the DOI let a 2008 namesake in, `TestAYearlessHeirLetsNoNamesakeIn`);
+cost: a real copy is added as a duplicate when the id holds two works.
+#539: an append's decision renamed before its first save
 let another process's namesake under the old hash id count as its gone
 copy. Not mended by giving appended decisions their built keys: the
 #327/#431 rules read a key of one's own as "loaded here" and would drop
@@ -394,9 +399,17 @@ the session renamed, with no keyed decision, goes to a keyless heir
 (an append's decision) plausibly of the copy's work, so another
 process's verdict on the work under the old id is taken (it was
 absorbed with only the "changed by another process" warning; append
-seed 2233, `TestAnAppendedDecisionTakesAVerdictUnderItsOldId`). Both
-narrowing conditions (keyless; plausible) survive mutation; the prose
-says why they stay; `paper_filled_from`
+seed 2233, `TestAnAppendedDecisionTakesAVerdictUnderItsOldId`). The
+keyless condition is pinned by
+`TestAVerdictUnderTheOldIdGoesToTheKeylessHeir` (without it the keyed
+loaded decision takes the entry and the verdict stays on a fourth
+decision under the old id); the plausibility condition is defensive
+(with `fits` asking every heir no command sequence reaches it). The
+append's carry of deferred loaded decisions (`<<carry the deferred
+loaded decisions no paper took>>`) also covers results the renamed,
+adopted or replaced branches take: `TestAnAppendCarriesADecisionTheResultPassedBy`
+(adopted preprint; the published version's own decision keeps its
+verdict; reconcile finds nothing to fold); `paper_filled_from`
 merges two copies of different ids with `merge_version_of`, never
 `merge_with`. In an ours-kept merge (format-1 file), a rename moves the
 identity (`sec:rename-moves-the-identity`): where the file's `renamed`
