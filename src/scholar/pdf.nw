@@ -1923,7 +1923,9 @@ def download_pdf(
         logger.warning("HTTP error downloading PDF: %s %s",
                       e.response.status_code, e.response.reason)
         if e.response.status_code == REFUSED_STATUS:
-            raise PDFRefusedError(url, refusal_protection(e.response))
+            raise PDFRefusedError(
+                url, refusal_protection(e.response), e.response.url
+            )
         raise PDFDownloadError(
             f"HTTP error {e.response.status_code}: {e.response.reason}\nURL: {url}"
         )
@@ -2037,6 +2039,25 @@ that carries it up: the DOI download that tries several routes, and
 the run that counts its failures (\cref{sec:pdf-fetch}), read it there
 rather than from the message.
 
+A refusal keeps two URLs, since a route may redirect before it is
+refused.
+Semantic Scholar named [[https://doi.org/10.3390/app162111037]] for one
+of the issue's DOIs, and the recording shows the redirect: [[doi.org]]
+answered 302, and MDPI's article page, where it led, answered the 403.
+[[url]] is the route that was asked, the key under which a download of
+it is cached, so it is the URL the import names: an import under it is
+what the next download of that route finds.
+[[refused_at]] is the URL that answered 403 ([[requests]] keeps it as
+the response's [[url]], the last URL of the redirects it followed), and
+its host is the one that refused.
+Judging the host by [[url]] would be wrong twice over: [[doi.org]],
+which only redirects, would count as refusing, so that every later
+[[doi.org]] link, to whatever publisher, would be skipped; and MDPI,
+which did refuse, would be asked again for another file
+(\cref{sec:pdf-other-copies}).
+The JSON of [[pdf fetch]] gives both, so that a script sees where the
+refusal came from as well as what it asked for.
+
 The protection is named only from markers that the recordings show,
 and the refusal is a refusal without them, as for PubMed Central's
 [[/pdf/]] link, whose 403 page (recorded for
@@ -2069,13 +2090,21 @@ received, and the read is bounded as the landing page's is.
 class PDFRefusedError(PDFDownloadError):
     """A route answered HTTP 403: the publisher refused the download.
 
-    `url` is the route, `protection` the bot protection its answer named
-    (a key of `REFUSAL_PROTECTIONS`), or None.
+    `url` is the route, `refused_at` the URL that answered 403 (where
+    a redirect ended; `url` itself without one), `protection` the bot
+    protection its answer named (a key of `REFUSAL_PROTECTIONS`), or
+    None.
     """
 
-    def __init__(self, url: str, protection: str | None = None):
+    def __init__(
+        self,
+        url: str,
+        protection: str | None = None,
+        refused_at: str | None = None,
+    ):
         self.url = url
         self.protection = protection
+        self.refused_at = refused_at or url
         super().__init__(
             f"{self.reason}; if you have access, {import_hint(url=url)}"
             f"\nURL: {url}",
@@ -2129,6 +2158,12 @@ shape, and the Cloudflare page is cut after its title, since the rest
 is the challenge's script with its tokens and the ray id.
 PubMed Central's bare 403 is the one recorded for the Europe PMC tests
 ([[RECORDED_PMC_403]]).
+The stand-in gives each response the URL that was asked, as a real
+host's response has it, not the loopback's, so that a redirect is seen
+to end where it ends.
+The answer of MDPI's article page, where the DOI of another of the
+issue's papers redirected, differs from the PDF's only in the path it
+names.
 A copy of the MDPI answer without its header shows that the page alone
 is enough, through the character references, and one with the header
 and the page cut before its reference that the header alone is.
@@ -2158,6 +2193,9 @@ MDPI_PDF = "https://www.mdpi.com/0718-1876/21/12/449/pdf"
 BIORXIV_PDF = (
   "https://www.biorxiv.org/content/10.64898/2026.11.28.768704v1.full.pdf")
 CHEMRXIV_PDF = "https://chemrxiv.org/doi/pdf/10.26434/chemrxiv.15009834/v1"
+RECORDED_MDPI_PAGE_403 = RECORDED_MDPI_403.replace(
+  b"0718&#45;1876&#47;21&#47;12&#47;449&#47;pdf",
+  b"2076&#45;3417&#47;16&#47;21&#47;11037")
 
 
 class RecordedHosts:
@@ -2225,11 +2263,15 @@ def recorded_hosts(monkeypatch, tmp_path):
   real_send = requests.adapters.HTTPAdapter.send
 
   def send(adapter, request, **kwargs):
-    url = urlsplit(request.url)
-    if any(key.startswith(url.netloc + "/") for key in hosts.answers):
-      request.url = (hosts.base + "/" + url.netloc
-                     + request.url[len(f"{url.scheme}://{url.netloc}"):])
-    return real_send(adapter, request, **kwargs)
+    asked = request.url
+    url = urlsplit(asked)
+    if not any(key.startswith(url.netloc + "/") for key in hosts.answers):
+      return real_send(adapter, request, **kwargs)
+    request.url = (hosts.base + "/" + url.netloc
+                   + asked[len(f"{url.scheme}://{url.netloc}"):])
+    response = real_send(adapter, request, **kwargs)
+    request.url = response.url = asked
+    return response
 
   monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
   yield hosts
@@ -2379,14 +2421,19 @@ def doi_download_record_path(doi: str) -> Path:
 
 
 def record_doi_download(
-    doi: str, path: Path, source: str, url: str
+    doi: str, path: Path, source: str, url: str, other_version: bool = False
 ) -> None:
-    """Note that `path` was downloaded for `doi` from `url`, by `source`."""
+    """Note that `path` was downloaded for `doi` from `url`, by `source`.
+
+    `other_version`: the copy is known to be another version of the
+    work than the published one (a preprint, an accepted manuscript).
+    """
     record = {
         "doi": normalized_pdf_doi(doi),
         "file": path.name,
         "source": source,
         "url": url,
+        "other_version": other_version,
         "recorded_at": utc_now_iso(),
     }
     try:
@@ -2488,14 +2535,14 @@ def download_doi_pdf(
 
     <<the routes of a DOI: candidates, then the other open copies>>
 
-    for source, url in routes():
+    for source, url, other_version in routes():
         if url in tried:
             continue
         tried.add(url)
         try:
             path = download_pdf(url, progress_callback)
             if import_record_of(path) is None:
-                record_doi_download(doi, path, source, url)
+                record_doi_download(doi, path, source, url, other_version)
             return path
         except PDFDownloadError as e:
             reason = str(e).splitlines()[0]
@@ -2532,7 +2579,8 @@ the copies themselves come from [[other_open_copies]], below.
 
 <<the routes of a DOI: candidates, then the other open copies>>=
 def routes():
-    yield from doi_pdf_candidates(doi, progress_callback, s2_lookups)
+    for source, url in doi_pdf_candidates(doi, progress_callback, s2_lookups):
+        yield source, url, False
     if refusals:
         yield from other_open_copies(
             doi, preprint_urls, refusals, progress_callback
@@ -2588,27 +2636,82 @@ only by documented, plain HTTP routes:
   It is one request, through the OpenAlex provider's persistent cache
   and its rate limiter, as the enrichment's lookups go; asked again for
   the same DOI, it costs nothing.
+  Without a key it spends the daily budget that OpenAlex shares among
+  the clients of an address, ten cents a day in the answers recorded
+  for the issue, of which a filtered list request cost a hundredth of
+  a cent and a search a tenth; the cost of a lookup of one work was
+  not recorded.
+  A spent budget fails safely: the 429 starts the provider's cooldown,
+  the lookup gives no locations, and the download goes on to its error
+  or to Europe PMC (\cref{sec:preprint-lookups} in the providers
+  module).
 \end{description}
-Two copies are not tried.
-One on a host that refused already in this download, the hosts read
-anew for each copy, so that a copy refused on the way counts as well.
-The refusal covered the client, as MDPI's did for its article page,
-and asking the host again for another file goes against it and spends
-a request on the likeliest failure.
-And a link already tried in this download.
+Two kinds of copy are not tried.
+A copy on a host that has refused in this download is left out: the
+refusal covered the client, as MDPI's did for its article page, and
+asking the host again for another file goes against it and spends a
+request on the likeliest failure.
+The host is the one that answered 403, after any redirect
+(\cref{sec:pdf-refused}), and the hosts are read anew for each copy,
+so that a copy refused on the way counts as well.
+A link that was already tried in this download is also left out, since
+it would fail as it did.
 The preprint fallback of the enrichment (\cref{preprint-module}) goes
 further, to Crossref's [[has-preprint]] relation and a search by title;
 those adopt the preprint as the record, a decision about the citation
 that a download does not make.
+\paragraph{Another version.}
+A copy found this way need not be the published version: the arXiv
+location recorded for an SSRN paper is a submitted version.
+OpenAlex says which a location holds, in its [[version]]
+(\enquote{Which version this copy holds: [[publishedVersion]],
+[[acceptedVersion]], or [[submittedVersion]]}, the same documentation
+page as above), and a preprint link recorded by deduplication is a
+preprint by its origin.
 The copy taken is recorded as any DOI download is
-([[record_doi_download]]), with OpenAlex and the location's host as the
-candidate that delivered, so [[sessions grep]] says that the text is,
-say, the arXiv copy.
+([[record_doi_download]]), and the name of the route says which copy
+it is: [[OpenAlex (arXiv, submittedVersion)]], or
+[[a recorded preprint (arxiv.org)]]; a location that OpenAlex gives as
+the published version, or without a version, is named by its host
+alone.
+The record also says [[other_version]], which [[pdf fetch]] reports
+(\cref{sec:pdf-fetch}).
+[[sessions grep]] labels such a text as any DOI download,
+[[doi-download]], with [[via]] the route's name, so that its JSON says
+that the passages found are, say, the submitted version on arXiv.
+This differs from the preprint fallback of the enrichment
+(\cref{preprint-module}), which adopts the preprint: it gives the
+record the preprint's DOI and keeps the published one in
+[[published_versions]], since whoever reads the preprint should cite
+it.
+A download changes no record, so the change of version stays in the
+download's record and in [[via]], where the reader of the text meets
+it.
+
+Should a copy from another location be checked for its title before it
+is filed under the DOI?
+It would catch a copy of another work, the one way this route can do
+worse than none.
+It is not done, for three reasons.
+The copies come from the same work: an OpenAlex location is a copy
+that OpenAlex itself merged into the work of this DOI, and a recorded
+preprint was linked by the same normalised title and first author's
+surname (\cref{sec:version-dedup}); the candidates of Unpaywall and Semantic
+Scholar, which are filed without a check, are no safer.
+The check needs a title, and a fetch by DOI has none: [[pdf fetch]]
+judges its texts without one ([[judge_fetched_text]]).
+And a preprint's title may have drifted on the way to publication
+(the deduplication names the case, \cref{sec:version-dedup}), so a
+check against the record's title would turn such a copy away.
+The check runs where it matters instead: [[sessions grep]] judges a
+text with the record's title before it lets the text say that a word
+is absent, and answers \enquote{title not found} for a text that is
+not the work's (\cref{sec:textsearch-fulltext}).
 
 <<pdf download functions>>=
 def refused_hosts(refusals: Iterable["PDFRefusedError"]) -> set[str]:
-    """The hosts (lower-cased) of the routes that refused."""
-    return {urlsplit(refusal.url).netloc.lower() for refusal in refusals}
+    """The hosts (lower-cased) that answered 403, after any redirect."""
+    return {urlsplit(refusal.refused_at).netloc.lower() for refusal in refusals}
 
 
 def other_open_copies(
@@ -2618,8 +2721,8 @@ def other_open_copies(
     progress_callback: Callable[[str], None] | None = None,
 ) -> Iterator[tuple[str, str]]:
     """
-    Yield `(source, url)` for the open copies of `doi` to try after a
-    refusal: `preprint_urls` first, then OpenAlex's open locations with a
+    Yield `(source, url, other_version)` for the open copies of `doi`
+    to try after a refusal: `preprint_urls` first, then OpenAlex's open locations with a
     PDF link. Links on the hosts of `refusals` are left out, read when
     each link comes up, so that a list the caller extends counts.
     Lazy: OpenAlex is asked only when the recorded preprints have been
@@ -2633,7 +2736,7 @@ def other_open_copies(
 
     for url in preprint_urls:
         if wanted(url):
-            yield "a recorded preprint", url
+            yield f"a recorded preprint ({urlsplit(url).netloc})", url, True
     from scholar.providers import get_provider
 
     openalex = get_provider("openalex")
@@ -2644,7 +2747,13 @@ def other_open_copies(
     for location in openalex.get_pdf_locations(doi):
         if wanted(location["pdf_url"]):
             host = location.get("source_name") or "an open location"
-            yield f"OpenAlex ({host})", location["pdf_url"]
+            version = location.get("version")
+            if version and version != PUBLISHED_VERSION:
+                yield f"OpenAlex ({host}, {version})", location["pdf_url"], True
+            else:
+                yield f"OpenAlex ({host})", location["pdf_url"], False
+<<pdf constants>>=
+PUBLISHED_VERSION = "publishedVersion"
 @
 
 The tests run the real download, the real OpenAlex provider and
@@ -2663,9 +2772,21 @@ recorded, so its link answers with bioRxiv's recorded Cloudflare
 challenge, and its URL is made up.
 The OpenAlex provider gets an empty cache of its own for each test,
 since its cache is the process's.
+The redirect is the issue's third example, as recorded: Semantic
+Scholar's [[doi.org]] link answers 302 to MDPI's article page, which
+answers the 403.
+Its OpenAlex locations are made up in the recorded shape
+([[location]]): MDPI's PDF, which must not be asked, and another
+[[doi.org]] link, which must be, since [[doi.org]] did not refuse; it
+leads to a repository copy that is not there.
+The versions are those OpenAlex documents, on the recorded arXiv
+location; the route's name reaches [[sessions grep]]'s description of
+the PDF ([[pdf_description]]) as its [[via]].
 
 <<test functions>>=
 SSRN_DOI = "10.2139/ssrn.6030275"
+MDPI_PAGE = "https://www.mdpi.com/2076-3417/16/21/11037"
+OPEN_COPY_LINK = "https://doi.org/10.5555/open-copy"
 SSRN_LINK = "https://papers.ssrn.com/sol3/6030275.pdf"
 ARXIV_PDF = "https://arxiv.org/pdf/2610.29756"
 
@@ -2687,6 +2808,13 @@ class TestOtherOpenCopies:
       {"Content-Type": "application/json"},
       json.dumps({"id": "https://openalex.org/W1", "doi": doi,
                   "locations": list(locations)}).encode())
+
+  @staticmethod
+  def location(pdf_url, host):
+    """An open location of the recorded shape, of the published version."""
+    return {"is_oa": True, "pdf_url": pdf_url, "landing_page_url": None,
+            "version": "publishedVersion",
+            "source": {"id": "https://openalex.org/S0", "display_name": host}}
 
   @staticmethod
   def candidates(*urls):
@@ -2714,7 +2842,8 @@ class TestOtherOpenCopies:
       "arxiv.org/pdf/2610.29756"]
     downloaded, record = doi_download_of(SSRN_DOI)
     assert downloaded == path
-    assert (record["source"], record["url"]) == ("OpenAlex (arXiv)", ARXIV_PDF)
+    assert (record["source"], record["url"], record["other_version"]) == (
+      "OpenAlex (arXiv, submittedVersion)", ARXIV_PDF, True)
 
   def test_no_other_copy_is_sought_without_a_refusal(self, hosts):
     hosts.answer(MDPI_PDF, 404, {"Content-Type": "text/html"}, b"gone")
@@ -2744,6 +2873,65 @@ class TestOtherOpenCopies:
     assert "chemrxiv.org/doi/pdf/10.26434/chemrxiv.15009834/v3" \
       not in hosts.seen
     assert hosts.seen[-1] == "arxiv.org/pdf/2610.29756"
+
+  def test_a_redirect_is_refused_where_it_ended(self, hosts):
+    doi = "10.3390/app162111037"
+    link, page = f"https://doi.org/{doi}", MDPI_PAGE
+    hosts.answer(link, 302, {"Location": page}, b"")
+    hosts.answer(page, 403, RECORDED_MDPI_HEADERS, RECORDED_MDPI_PAGE_403)
+    self.work(hosts, doi, self.location(page + "/pdf", "Applied Sciences"),
+              self.location(OPEN_COPY_LINK, "A repository"))
+    hosts.answer(OPEN_COPY_LINK, 302,
+                 {"Location": "https://repository.example/copy.pdf"}, b"")
+    hosts.answer("https://repository.example/copy.pdf", 404,
+                 {"Content-Type": "text/html"}, b"gone")
+    with self.candidates(link), pytest.raises(PDFDownloadError) as error:
+      download_doi_pdf(doi)
+    assert hosts.seen == [
+      f"doi.org/{doi}", "www.mdpi.com/2076-3417/16/21/11037",
+      f"api.openalex.org/works/https://doi.org/{doi}",
+      "doi.org/10.5555/open-copy", "repository.example/copy.pdf"]
+    [refusal] = error.value.refusals
+    assert (refusal.url, refusal.refused_at) == (link, page)
+    assert refused_hosts(error.value.refusals) == {"www.mdpi.com"}
+
+  def test_a_link_already_tried_is_not_asked_again(self, hosts):
+    from test_providers import RECORDED_SSRN_ARXIV_LOCATION
+
+    dead = "https://repository.example/dead.pdf"
+    hosts.answer(BIORXIV_PDF, 403, RECORDED_CLOUDFLARE_HEADERS,
+                 RECORDED_CLOUDFLARE_403)
+    hosts.answer(dead, 404, {"Content-Type": "text/html"}, b"gone")
+    self.work(hosts, SSRN_DOI, self.location(dead, "A repository"),
+              RECORDED_SSRN_ARXIV_LOCATION)
+    hosts.serve_pdf(ARXIV_PDF, pdf_document())
+    with self.candidates(BIORXIV_PDF, dead):
+      download_doi_pdf(SSRN_DOI)
+    assert hosts.seen.count("repository.example/dead.pdf") == 1
+    assert hosts.seen[-1] == "arxiv.org/pdf/2610.29756"
+
+  @pytest.mark.parametrize("version, via, other", [
+    ("submittedVersion", "OpenAlex (arXiv, submittedVersion)", True),
+    ("acceptedVersion", "OpenAlex (arXiv, acceptedVersion)", True),
+    ("publishedVersion", "OpenAlex (arXiv)", False),
+    (None, "OpenAlex (arXiv)", False),
+  ])
+  def test_the_fetch_says_which_version(self, hosts, version, via, other):
+    from scholar.textsearch import pdf_description
+    from test_providers import RECORDED_SSRN_ARXIV_LOCATION
+
+    hosts.answer(SSRN_LINK, 403, RECORDED_CLOUDFLARE_HEADERS,
+                 RECORDED_CLOUDFLARE_403)
+    self.work(hosts, SSRN_DOI,
+              dict(RECORDED_SSRN_ARXIV_LOCATION, version=version))
+    hosts.serve_pdf(ARXIV_PDF, pdf_document())
+    with self.candidates(SSRN_LINK):
+      outcome = fetch_pdf(SSRN_DOI, text=True)
+    assert (outcome.error, outcome.via, outcome.other_version) == (
+      None, via, other)
+    assert outcome.text_summary.startswith(f"another version ({via}): ") \
+      == other
+    assert pdf_description(outcome.path, SSRN_DOI)["via"] == via
 
   def test_a_copy_refused_on_the_way_counts(self, hosts):
     from test_providers import (
@@ -2798,7 +2986,8 @@ class TestOtherOpenCopies:
       assert get_pdf(paper).read_bytes() == pdf_document()
     assert hosts.seen == [
       "papers.ssrn.com/sol3/6030275.pdf", "arxiv.org/pdf/2610.29756"]
-    assert doi_download_of(SSRN_DOI)[1]["source"] == "a recorded preprint"
+    assert doi_download_of(SSRN_DOI)[1]["source"] == \
+      "a recorded preprint (arxiv.org)"
 
   def test_the_own_link_refused_and_nothing_else(self, hosts):
     from scholar.scholar import Paper
@@ -4617,6 +4806,9 @@ class PDFFetch:
     Europe PMC's (`path` is then None and `pdf_error` says why there is
     no PDF). `refusals` are the routes that answered HTTP 403 when no
     PDF was had, and `not_found` says that no source named a copy.
+    `via` names the route that delivered a DOI's PDF, when its download
+    record says so, and `other_version` that the copy is another
+    version of the work than the published one.
     """
 
     source: str
@@ -4628,6 +4820,8 @@ class PDFFetch:
     pdf_error: str | None = None
     refusals: tuple = ()
     not_found: bool = False
+    via: str | None = None
+    other_version: bool = False
 
     <<the kind of a failed fetch>>
 
@@ -4646,6 +4840,8 @@ class PDFFetch:
         summary = fetched_text_summary(self.text_check)
         if self.text_source == EUROPEPMC_TEXT_SOURCE:
             return f"{EUROPEPMC_TEXT_SUMMARY}: {summary}"
+        if self.other_version:
+            return f"another version ({self.via}): {summary}"
         return summary
 
 
@@ -4702,6 +4898,7 @@ def fetch_pdf(
     except OSError as error:
         return PDFFetch(named, error=error.strerror or str(error))
     outcome = PDFFetch(named, path=path)
+    <<note the route that delivered a DOI's copy>>
     if text:
         try:
             outcome.text = write_pdf_text(path)
@@ -4715,6 +4912,22 @@ def fetch_pdf(
 <<pdf constants>>=
 FETCH_SCHEMES = ("http", "https")
 PDF_TEXT_SOURCE = "pdf"
+@
+
+A PDF had for a DOI comes with its download record
+([[record_doi_download]]), which names the route that delivered it and
+says whether the copy is another version of the work, as a copy taken
+after a refusal may be (\cref{sec:pdf-other-copies}).
+The outcome carries both, so that the run can tell the user that the
+PDF is, say, the submitted version on arXiv; a PDF that was imported,
+or downloaded by its URL, has no such record, and nothing is said.
+
+<<note the route that delivered a DOI's copy>>=
+doi = request_doi(FetchRequest(named, source))
+downloaded = doi_download_of(doi) if doi else None
+if downloaded and downloaded[0] == path:
+    outcome.via = downloaded[1].get("source")
+    outcome.other_version = bool(downloaded[1].get("other_version"))
 @
 
 \paragraph{Refused, not found, or failed.}
@@ -4754,9 +4967,13 @@ def failure(self) -> str | None:
 
 @property
 def refused(self) -> list[dict]:
-    """The refused routes: `url` and `protection` (None if unnamed)."""
+    """The refused routes: `url`, `refused_at`, `protection` (or None)."""
     return [
-        {"url": refusal.url, "protection": refusal.protection}
+        {
+            "url": refusal.url,
+            "refused_at": refusal.refused_at,
+            "protection": refusal.protection,
+        }
         for refusal in self.refusals
     ]
 <<pdf constants>>=
@@ -5792,9 +6009,9 @@ class TestFetchTextFromEuropePMC:
       f"/articles/{SYNTHETIC_PMCID}/pdf/", "/search",
       f"/{SYNTHETIC_PMCID}/fullTextXML"]
     assert (outcome.path, outcome.error, outcome.failure) == (None, None, None)
-    assert outcome.refused == [{
-      "url": pmc_link.base + f"/articles/{SYNTHETIC_PMCID}/pdf/",
-      "protection": None}]
+    link = pmc_link.base + f"/articles/{SYNTHETIC_PMCID}/pdf/"
+    assert outcome.refused == [
+      {"url": link, "refused_at": link, "protection": None}]
     assert outcome.text_source == "europepmc-xml"
     assert outcome.text == pdf_text_path(europepmc_xml_path(SYNTHETIC_DOI))
     assert outcome.pdf_error.startswith(
