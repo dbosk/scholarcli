@@ -149,7 +149,9 @@ with tools: a question about it, more of the last answer, or a
 classification, which is stored unreviewed for you to confirm or
 change; every tool call is shown with the tokens. While the agent's
 verdict is hidden, the model answers questions but does not classify,
-and your blind screening records that you asked it. One question
+and asking it ends your blind screening of that paper (you are asked
+first): your verdict is then recorded as not blind, with what the model
+read. One question
 without the dialogue: `scholar llm ask my-review --doi 10.5555/example.3
 "Which language did the students use?"`; `llm classify --tools --doi
 ...` classifies named papers this way. `sessions labels` lists the

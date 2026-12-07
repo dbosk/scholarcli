@@ -14659,7 +14659,10 @@ def sessions_show(
         print_show_line(console, (f"Session not found: {name}", "red"))
         raise typer.Exit(1)
 
-    quote_checks = {id(d): reason_quote_checks(d) for d in session.decisions}
+    full_texts: dict = {}
+    quote_checks = {
+        id(d): reason_quote_checks(d, full_texts) for d in session.decisions
+    }
     quote_tally = quote_check_tally(quote_checks.values())
     doubts = {id(d): abstract_doubt(d) for d in session.decisions}
     <<compute the double screen once>>
@@ -30130,7 +30133,10 @@ class DecisionDialogue:
         self.selected: set[str] = set()
         self.revealed: set[str] = set()
         self.blind_screened: set[str] = set()
+        self.unblinded: set[str] = set()
         self.blind_only = 0
+        self.screened_only = 0
+        self.turn_failed = False
         self.decided = 0
 
     <<decision dialogue methods>>
@@ -30179,6 +30185,12 @@ def run(self, paper_ids: list[str]) -> None:
             f" {self.blind_only} blind screening"
             f"{'' if self.blind_only == 1 else 's'} recorded without a "
             "decision (skipped after the reveal)."
+        )
+    if self.screened_only:
+        closing += (
+            f" {self.screened_only} screening"
+            f"{'' if self.screened_only == 1 else 's'} recorded without a "
+            "decision, not blind (you asked the model first)."
         )
     self.console.print(closing)
 
@@ -30234,7 +30246,8 @@ def decide_paper(self, paper_id: str, number: int, total: int) -> str:
             return self.leave(paper_id, verdict)
         answer = self.ask_answer(session, decision, verdict)
         if hidden:
-            if not self.confirm_blind(answer) \
+            if not self.confirm_blind(answer,
+                                      paper_id not in self.unblinded) \
                     or not self.record_blind(paper_id, answer):
                 continue
             self.revealed.add(paper_id)
@@ -30545,25 +30558,34 @@ Which keys a paper allows is the one rule of blind review
 ([[tool_turns_allowed]], \cref{sec:llmtools-blind}).  On a paper whose
 machine decision is hidden ([[is_hidden]]), questions are allowed and a
 classification is not: the paper is classified already, and a second
-machine verdict is what blind mode hides.  The human's verdict is still
-recorded as a blind screening, and when they asked the model before it,
-the screening keeps the conversation's record and the model's id as its
-[[evidence]], so that an analysis of agreement can tell a verdict given
-alone from one given after consulting a model (below, [[record_blind]]).
-On a pending paper a classification is stored as the classifier's
-decision, unreviewed, and the paper is shown again with it: the human's
-answer then confirms or changes it ([[mark_as_reviewed]]), and since
-the human has seen it, the answer is not blind and no blind screening
-is recorded ([[revealed]]).  On a paper decided already, by a human or
-a machine shown with [[--show-machine]], the model's verdict is shown
-but not stored: it would replace a decision, and only the human's
-answer decides here.
+machine verdict is what blind mode hides.  A question can still draw a
+verdict from the model, so the first one on such a paper, before the
+human's verdict, ends its blind screening
+([[tool_turn_ends_blindness]]): the dialogue says so and asks first,
+[[n]] being the default.  After a yes the human's verdict is recorded as
+a screening that is not blind, with the conversation's record and the
+model's id as its [[evidence]] ([[unblinded]], below at
+[[record_blind]]); [[sessions agreement]] then counts it among the
+verdicts made without blinding, never as blind
+([[blind_basis]] in the agreement module).  Once the blind verdict is
+recorded the machine's decision is shown, and a question after it needs
+no warning.  On a pending paper a classification is stored as the
+classifier's decision, unreviewed, and the paper is shown again with
+it: the human's answer then confirms or changes it
+([[mark_as_reviewed]]), and since the human has seen it, the answer is
+not blind and no blind screening is recorded ([[revealed]]).  A paper
+decided already, by a human or a machine shown with [[--show-machine]],
+or one with a copy decided by hand, is not classified
+([[classify_refusal]]): the classifier would store nothing for it, and
+the dialogue says so before anything is sent.
 
 \paragraph{Stopping the model.}  A turn runs in a thread of its own while
 the dialogue waits for it; Ctrl-C then stops the model at its next tool
 call ([[PaperConversation.stop]]): the calls after it are cancelled
 with a message telling the model to answer at once, so the turn ends
-with one short model call and its answer, and the dialogue goes on.  A
+with one short model call and its answer (a model that asks for tools
+again is not called again, \cref{sec:llmtools-budget}), and the
+dialogue goes on.  A
 second Ctrl-C ends the dialogue, as Ctrl-C does elsewhere in it.  The
 stop is Ctrl-C and not a key: a line read from the terminal while the
 model works would take the user's next answer, and a single key press
@@ -30579,19 +30601,21 @@ MODEL_KEYS = {"a": "question", "+": "go-on", "m": "classification"}
 def model_turn(self, key: str, session, decision) -> str | None:
     """Run the model's turn of `key` on `decision`; "again" when a
     classification was stored and the paper is to be asked again."""
-    from scholar.llmtools import tool_turns_allowed
+    from scholar.llmtools import (
+        classify_refusal, tool_turn_ends_blindness, tool_turns_allowed,
+    )
 
     kind = self.MODEL_KEYS[key]
-    allowed = tool_turns_allowed(
-        blind=not self.show_machine,
-        machine_decided=self.is_hidden(decision),
-        show_machine=self.show_machine,
-    )
-    if kind not in allowed:
+    hidden = self.is_hidden(decision)
+    refusal = classify_refusal(session, decision)
+    rule = dict(blind=not self.show_machine, machine_decided=hidden,
+                show_machine=self.show_machine)
+    if kind not in tool_turns_allowed(**rule, pending=refusal is None):
         self.console.print(Text(
-            "The model does not classify this paper here: its machine "
-            "decision is hidden until you give your verdict. Ask the model "
-            "questions (a) instead."), soft_wrap=True)
+            "The model does not classify this paper here: "
+            + ("its machine decision is hidden until you give your verdict"
+               if hidden else refusal)
+            + ". Ask the model questions (a) instead."), soft_wrap=True)
         return None
     conversation = self.conversation_for(session, decision)
     if conversation is None:
@@ -30601,6 +30625,15 @@ def model_turn(self, key: str, session, decision) -> str | None:
     if kind == "go-on" and not conversation.turns:
         self.console.print(Text("Ask the model a question first (a)."))
         return None
+    if tool_turn_ends_blindness(**rule) \
+            and decision.paper.id not in self.unblinded:
+        if self.choose(
+            "Asking the model ends the blind screening of this paper; your "
+            "verdict will be recorded as not blind. Go on? [y/N]:",
+            ("y", "n"), "n",
+        ) != "y":
+            return None
+        self.unblinded.add(decision.paper.id)
     if kind == "question":
         question = self.ask("Your question for the model (Enter for none):")
         if not question:
@@ -30647,6 +30680,7 @@ def during_turn(self, conversation, turn):
     from scholar.llm_review import retry_failure_reason
 
     outcome = {}
+    self.turn_failed = False
 
     def work():
         try:
@@ -30674,6 +30708,7 @@ def during_turn(self, conversation, turn):
                 "Stopping the model at its next tool call (Ctrl-C again "
                 "ends the dialogue)."))
     if "error" in outcome:
+        self.turn_failed = True
         error = outcome["error"]
         reason = (str(error) if isinstance(error, ValueError)
                   else retry_failure_reason(error))
@@ -30688,29 +30723,23 @@ A classification goes through the classifier's path, as [[llm classify
 --tools]] does: the lookups of a missing abstract are saved before the
 model is asked, and the answers are saved by [[save_llm_decisions]],
 which merges what was saved meanwhile and passes by a paper decided
-meanwhile.
+meanwhile.  A classification stopped before the model was asked (a
+Ctrl-C during the lookups) stores nothing, and the dialogue says so.
 
 <<decision dialogue methods>>=
 def model_classifies(self, decision, conversation) -> str | None:
-    """Have the model classify the paper: store it when the paper is
-    pending and return "again"; else show the verdict, unstored."""
+    """Have the model classify the (pending) paper and store its
+    decision; "again" when it was stored."""
     from scholar.llm_review import save_llm_decisions
     from scholar.review import save_session
 
     result = self.during_turn(conversation, lambda: conversation.classify(
         after_lookups=lambda looked_up: save_session(conversation.session)))
     if result is None:
-        return None
-    if decision.status.value != "pending":
-        for verdict in result.decisions:
+        if not self.turn_failed:
             self.console.print(Text(
-                f"The model would decide: {verdict.status} "
-                f"({', '.join(verdict.tags) or 'no tags'}); "
-                f"{verdict.reasoning}"), soft_wrap=True)
-        self.console.print(Text(
-            "Not stored: the paper is decided already, and your answer "
-            "decides it."), soft_wrap=True)
-        self.console.print(Text(conversation.cost_line()), soft_wrap=True)
+                "You stopped the model before it was asked; nothing is "
+                "stored."), soft_wrap=True)
         return None
     updated, _ = save_llm_decisions(self.load(), result)
     print_withheld_papers(self.console, self.load(), result.withheld)
@@ -31077,17 +31106,20 @@ adding the human's, so both stay on record.  The screening carries the
 reason, which a screening may hold ([[new_screening]]), and the sample
 that drew the paper, if any ([[sample_holding]]).  Every hidden copy of
 the paper gets it, since [[--all-copies]] decides them all.  When the
-human asked the model about the paper before the verdict, the screening
-says so: its [[evidence]] (a key a screening keeps when it is given) is
-the conversation's record, the questions, the tool calls and the spans
-read, with the model's id ([[consulted]]).  The verdict stays blind to
-the machine's decision, which the model was never shown, but it was not
-given alone.
+human asked the model about the paper before the verdict
+([[unblinded]]), the screening is recorded as not blind ([[blind]]
+false, no ground), and its [[evidence]] (a key a screening keeps when it
+is given) is the conversation's record, the questions, the tool calls
+and the spans read, with the model's id ([[consulted]]).  The model was
+never shown the machine's decision, but a question may have drawn a
+verdict from it, and a verdict given after the model's is not the
+human's alone.
 
 <<decision dialogue methods>>=
 def record_blind(self, paper_id: str, answer) -> bool:
-    """Record `answer` as the human's blind screening of the hidden
-    decisions of `paper_id`; whether it was."""
+    """Record `answer` as the human's screening of the hidden decisions
+    of `paper_id`, blind unless they asked the model first; whether it
+    was."""
     from scholar.review import (
         decision_refusal, new_screening, record_screening, sample_holding,
     )
@@ -31099,23 +31131,28 @@ def record_blind(self, paper_id: str, answer) -> bool:
         self.console.print(Text(refusal), soft_wrap=True)
         return False
     session = self.load()
+    blind = paper_id not in self.unblinded
     try:
         for decision in session.decisions:
             if decision.paper.id == paper_id and self.is_hidden(decision):
                 record_screening(decision, new_screening(
                     kind="human", name=self.by, status=answer.status.value,
                     tags=list(answer.tags), reason=answer.reason,
-                    recorded_at=utc_now_iso(), blind=True,
-                    blind_basis="decide-i", via="decide-i",
+                    recorded_at=utc_now_iso(), blind=blind,
+                    blind_basis="decide-i" if blind else None,
+                    via="decide-i",
                     sample_id=sample_holding(session, decision),
-                    evidence=self.consulted(paper_id),
+                    evidence=None if blind else self.consulted(paper_id),
                 ))
     except ValueError as error:
         self.console.print(Text(f"Not recorded: {error}"), soft_wrap=True)
         return False
     store_label_meanings(session, dict(answer.meanings))
     self.blind_screened.add(paper_id)
-    self.console.print(Text("Your verdict is recorded as a blind screening."))
+    self.console.print(Text(
+        "Your verdict is recorded as a blind screening." if blind else
+        "Your verdict is recorded as a screening, not blind: you asked the "
+        "model first."))
     return True
 @
 
@@ -31151,16 +31188,17 @@ blind verdict the human never meant.  [[e]] asks the questions again,
 still blind.  After the reveal an edit changes only the decision.
 
 <<decision dialogue methods>>=
-def confirm_blind(self, answer) -> bool:
+def confirm_blind(self, answer, blind: bool = True) -> bool:
     """Show the blind answer; whether to record it (else asked again)."""
-    self.console.rule("Your blind verdict")
+    words = "blind verdict" if blind else "verdict"
+    self.console.rule(f"Your {words}")
     self.console.print(Text(
         f"{answer.status.value}: {', '.join(answer.tags) or '(no tags)'}"))
     if answer.reason:
         self.console.print(Text(f"Reason: {answer.reason}"))
     for label, meaning in answer.meanings.items():
         self.console.print(Text(f"New label {label}: {meaning}"))
-    return self.choose("Record your blind verdict? [y]es / [e]dit:",
+    return self.choose(f"Record your {words}? [y]es / [e]dit:",
                        ("y", "e"), "y") == "y"
 @
 
@@ -31172,7 +31210,12 @@ user is not led to think that nothing was recorded.
 <<decision dialogue methods>>=
 def leave(self, paper_id: str, fate: str) -> str:
     """Return `fate`, saying so if a blind verdict of the paper stays."""
-    if paper_id in self.blind_screened:
+    if paper_id in self.blind_screened and paper_id in self.unblinded:
+        self.screened_only += 1
+        self.console.print(Text(
+            "Your verdict stays recorded as a screening, not blind; the "
+            "decision is left as it was."))
+    elif paper_id in self.blind_screened:
         self.blind_only += 1
         self.console.print(Text(
             "Your blind verdict stays recorded as a screening; the "
@@ -32203,6 +32246,11 @@ command, on the dialogue's invented session, with the model scripted in
 advance as the tools' tests script it (\cref{llmtools-module}): a
 subclass of [[llm.Model]] that reports tool support, whose turns are
 run by [[llm]]'s own loop, and reached through the classifier's seam.
+A question on the hidden paper is asked first: a yes records the
+verdict as not blind, with the conversation, which the agreement
+counts as made without blinding; the default, no, sends nothing and
+keeps the screening blind; and after the blind verdict a question is
+asked without the warning.
 The stop is tested with a real interrupt of the main thread
 ([[_thread.interrupt_main]], what Ctrl-C raises), sent by the model from
 the turn's thread; it waits until the dialogue has stopped the
@@ -32241,16 +32289,23 @@ def _classified(tags=("supports-claim",), reason="It studies novices."):
     "paper_index": 0, "decision": "kept", "tags": list(tags),
     "confidence": 0.8, "reasoning": reason}]})
 
-def test_questions_on_a_hidden_paper_go_into_its_blind_screening(
+def test_a_question_on_a_hidden_paper_ends_its_blind_screening(
   self, tmp_path, monkeypatch
 ):
+  from scholar.agreement import NOT_BLIND, blind_basis
   from test_llmtools import call, tool_outputs
   model, result, text = self._run(
     tmp_path, monkeypatch,
-    "a\nWhat does it study?\nd\n\nwrong-field\n\ny\n\ny\n", self.AGENT_DOI,
+    "a\ny\nWhat does it study?\nd\n\nwrong-field\n\ny\n\ny\n",
+    self.AGENT_DOI,
     [[call("label_examples", label="wrong-field")], "It studies tools."])
   assert result.exit_code == 0, result.output
-  before = text.split("Your verdict is recorded as a blind")[0]
+  assert ("Asking the model ends the blind screening of this paper; your "
+          "verdict will be recorded as not blind. Go on? [y/N]:") in text
+  before = text.split("Your verdict is recorded as a screening, not "
+                      "blind: you asked the model first.")[0]
+  assert "Record your verdict? [y]es / [e]dit:" in before
+  assert "Record your blind verdict?" not in before
   assert "tool call 1/40: label_examples(label='wrong-field')" in before
   assert "It studies tools." in before
   for machine in ("detection-only", "Detects only.", "had decided"):
@@ -32259,12 +32314,37 @@ def test_questions_on_a_hidden_paper_go_into_its_blind_screening(
     assert all(machine not in output
                for output in tool_outputs(model.prompts[1]))
   agent = TestDecideInteractively()._decision("agent")
-  [blind] = [r for r in agent.screenings if r["origin"] == "screen"]
-  assert blind["blind"] is True
-  evidence = blind["evidence"]
+  [screened] = [r for r in agent.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is False and screened.get("blind_basis") is None
+  assert blind_basis(screened) == NOT_BLIND
+  evidence = screened["evidence"]
   assert (evidence["kind"], evidence["model"], evidence["questions"]) == (
     "tools", "scripted-tools", ["What does it study?"])
   assert [c["tool"] for c in evidence["calls"]] == ["label_examples"]
+
+def test_no_keeps_the_screening_blind(self, tmp_path, monkeypatch):
+  model, result, text = self._run(
+    tmp_path, monkeypatch, "a\n\nd\n\nwrong-field\n\ny\n\ny\n",
+    self.AGENT_DOI, ["Never asked."])
+  assert result.exit_code == 0, result.output
+  assert model.prompts == []
+  agent = TestDecideInteractively()._decision("agent")
+  [screened] = [r for r in agent.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is True and "evidence" not in screened
+
+def test_a_question_after_the_blind_verdict_needs_no_warning(
+  self, tmp_path, monkeypatch
+):
+  model, result, text = self._run(
+    tmp_path, monkeypatch,
+    "d\n\nwrong-field\n\ny\n\ne\na\nWhat now?\ns\n", self.AGENT_DOI,
+    ["It is about tools."])
+  assert result.exit_code == 0, result.output
+  assert "ends the blind screening" not in text
+  assert "It is about tools." in text and len(model.prompts) == 1
+  agent = TestDecideInteractively()._decision("agent")
+  [screened] = [r for r in agent.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is True and "evidence" not in screened
 
 def test_a_blind_verdict_given_alone_has_no_evidence(
   self, tmp_path, monkeypatch
@@ -32308,16 +32388,16 @@ def test_a_classification_changed_by_the_human(self, tmp_path, monkeypatch):
     "llm_reviewed", "discarded", ["wrong-field"])
   assert one.screenings == []
 
-def test_a_decided_paper_is_classified_but_not_stored(
-  self, tmp_path, monkeypatch
-):
+def test_a_decided_paper_is_not_classified(self, tmp_path, monkeypatch):
   model, result, text = self._run(
     tmp_path, monkeypatch, "m\ns\n", "10.5555/i-kept",
     [self._classified(reason="A second opinion.")])
   assert result.exit_code == 0, result.output
-  assert "The model would decide: kept (supports-claim); A second " \
-    "opinion." in text
-  assert "Not stored: the paper is decided already" in text
+  assert ("The model does not classify this paper here: "
+          "doi:10.5555/i-kept is decided already (kept); a classification "
+          "is made only of a pending paper. Ask the model questions (a) "
+          "instead.") in text
+  assert model.prompts == []
   kept = TestDecideInteractively()._decision("kept")
   assert (kept.source.value, kept.llm_model) == ("human", None)
 
@@ -48664,11 +48744,11 @@ def llm_classify(
     reads the paper with tools: it searches the cached full text, reads
     passages and sections, sees an outline and examples of a label.
     Every tool call is shown, and every model call with its tokens. A
-    turn may read --max-read characters of new text (200,000) in at
-    most --max-tool-calls calls (40). The decision records what was
-    read; its prompt version is its own. Not with -n, the options that
-    choose papers, --full-text, --without-abstract, --retry-refused or
-    a text search.
+    turn may read --max-read characters (200,000) in at most
+    --max-tool-calls calls (40). The decision records what was read;
+    its prompt version is its own. Not with -n, the options that choose
+    papers, --full-text, --without-abstract, --retry-refused,
+    --include-llm-examples or a text search.
 
     Example:
         scholar llm classify "my review" --count 20
@@ -48995,7 +49075,7 @@ def model_for_tools(console, model_id):
         raise typer.Exit(1)
 @
 
-\paragraph{The limits.}  [[--max-read]] is the budget of new text a turn
+\paragraph{The limits.}  [[--max-read]] is the budget of text a turn
 may read, and [[--max-tool-calls]] a guard against a model that never
 stops (\cref{sec:llmtools-limits}).  The defaults are in the option
 helps as numbers, since the module is imported only when the command
@@ -49018,8 +49098,8 @@ MaxReadOption = Annotated[
     typer.Option(
         "--max-read",
         min=1,
-        help="The characters of new text one turn may read (default "
-        "200,000); text read before in the conversation is free.",
+        help="The characters one turn may read (default 200,000); text "
+        "an earlier turn read is free.",
     ),
 ]
 <<llm command>>=
@@ -49091,7 +49171,7 @@ def llm_ask(
 
     Each run is one question in a new conversation: nothing of it is
     kept, and the answer is not stored. An answer cut short by the
-    turn's limits (--max-read characters of new text, --max-tool-calls
+    turn's limits (--max-read characters, --max-tool-calls
     calls) says so; ask again with a larger --max-read. Quotes in the
     answer found in neither the record nor the full text are listed.
 
@@ -49162,7 +49242,9 @@ def print_paper_answer(console, conversation, answer, cut_short_advice):
     console.print(conversation.cost_line(), markup=False, highlight=False,
                   soft_wrap=True)
 <<say what makes an answer about a paper doubtful>>=
-if answer.stopped:
+if answer.stopped and not answer.text.strip():
+    console.print("[yellow]You stopped the model before it answered.[/yellow]")
+elif answer.stopped:
     console.print("[yellow]You stopped the model; this is what it had.[/yellow]")
 elif answer.cut_short:
     console.print(
@@ -49203,12 +49285,21 @@ that reads chooses its own.  [[--without-abstract]] is refused because
 it is implied: a paper whose full text can be read is sent without an
 abstract, and one without either is left out by the classifier as
 usual.  [[--retry-refused]] is refused because the papers are named:
-one the provider refused before is asked again anyway.  An option is
-refused when it is given at all, its default value included, which the
-command reads from the record of where each value came from that its
-context keeps ([[typer.Context.get_parameter_source]]; Typer bundles its
-own Click, so the context is taken as the command's argument rather than
-from the [[click]] package).
+one the provider refused before is asked again anyway.
+[[--include-llm-examples]] is refused because the model can ask for
+examples itself ([[label_examples]]), which shows only papers a human
+decided or confirmed: unreviewed machine decisions among the prompt's
+examples would contradict what the tool tells it.  [[--model-writing]]
+is accepted, as the plain run accepts it: a classification is an
+analytic task, so both runs take [[--model-analytic]], else [[-m]], and
+neither uses the model for writing; refusing it only here would make the
+two runs differ for nothing.  An option is refused when it is given on
+the command line, its default value included, which the command reads
+from the record of where each value came from that its context keeps
+([[typer.Context.get_parameter_source]]; Typer bundles its own Click, so
+the context is taken as the command's argument rather than from the
+[[click]] package).  A value from a configured default map is no
+option the user typed, so it is not refused.
 
 <<llm command>>=
 CLASSIFY_OPTIONS_NOT_WITH_TOOLS = (
@@ -49232,6 +49323,7 @@ CLASSIFY_OPTIONS_NOT_WITH_TOOLS = (
     ("--per-group", "grep_per_group"),
     ("--max-chars", "grep_max_chars"),
     ("--unknown-text", "unknown_text"),
+    ("--include-llm-examples", "include_llm_examples"),
 )
 
 
@@ -49239,12 +49331,12 @@ def options_given(command_context, names) -> list[str]:
     """The flags of `names` (flag, parameter) given on the command line.
 
     `command_context` is the command's `typer.Context`; a value from a
-    default is not given.
+    default, or from the context's default map, is not given.
     """
     given = []
     for flag, name in names:
         source = command_context.get_parameter_source(name)
-        if source is not None and source.name != "DEFAULT":
+        if source is not None and source.name not in ("DEFAULT", "DEFAULT_MAP"):
             given.append(flag)
     return given
 @
@@ -49310,7 +49402,6 @@ if (
             require_examples=not no_examples,
             vocabulary=set(tag) if tag else None,
             allow_new_tags=allow_new_tags,
-            include_llm_examples=include_llm_examples,
             excluded_tags=frozenset(exclude_tag or ()),
         ),
     )
@@ -49351,10 +49442,19 @@ def classify_with_tools_command(
     model = model_for_tools(console, model_id)
     from scholar.review import save_session
 
+    exclude_tag = classify_options.get("excluded_tags")
+    <<warn of tags only rule batches carry>>
     <<save the lookups before the model is asked>>
+    failed = 0
     for decision in decisions:
         <<classify one paper with tools>>
+    if failed:
+        raise typer.Exit(1)
 @
+
+The tags of the vocabulary that only the agent decisions of one-reason
+batches carry are named before the model is asked, as in the plain run
+(\cref{sec:llm-classify-rule-tags}).
 
 <<refuse what does not go with classifying with tools>>=
 usage = []
@@ -49406,8 +49506,10 @@ what was decided.  A paper without an abstract is looked up before the
 model is asked, and the lookups are saved then, as in the plain run
 (\cref{sec:llm-lookups-saved-first}): a model that fails does not
 cost the next run the same lookups, and the run says that they were
-saved.  What follows the decision is the plain run's report
-for one paper: the reason's quotes
+saved.  A paper whose request fails is a line, with the
+conversation's cost so far, and the run goes on to the next paper; the
+command then ends with status 1.  What follows the decision is the
+plain run's report for one paper: the reason's quotes
 not found in the record or in the text the model could read, the
 requests and tokens, and then the conversation's cost, with the share
 of the text read.
@@ -49435,13 +49537,26 @@ try:
     result = conversation.classify(
         after_lookups=save_the_lookups, **classify_options
     )
-except ValueError as error:
-    console.print(f"[red]Error: {escape(str(error))}[/red]", soft_wrap=True)
+except Exception as error:
+    from scholar.llm_review import retry_failure_reason
+
+    failure = (str(error) if isinstance(error, ValueError)
+               else retry_failure_reason(error))
+    console.print(
+        f"[red]The request for {escape(decision.paper.id)} failed: "
+        f"{escape(failure)}[/red]",
+        soft_wrap=True,
+    )
     <<say that the lookups were saved before the run failed>>
-    raise typer.Exit(1)
+    console.print(conversation.cost_line(), markup=False, highlight=False,
+                  soft_wrap=True)
+    failed += 1
+    continue
 except BaseException:
     <<say that the lookups were saved before the run failed>>
     raise
+if result is None:
+    continue
 answers_not_applied: list[str] = []
 updated, decided_elsewhere = save_llm_decisions(
     session, result, answers_not_applied
@@ -49601,10 +49716,83 @@ def test_classify_with_tools_saves_its_lookups_first(
     failed = runner.invoke(app, ["llm", "classify", "tools", "--tools",
                                  "--paper-id", decision.paper.id,
                                  "--no-examples"])
-  assert isinstance(failed.exception, RuntimeError)
+  assert failed.exit_code == 1, failed.output
   [stored] = load_session("tools").decisions
   assert (stored.abstract_lookup or {}).get("outcome") == "none-found"
-  assert TestLookupsSavedFirst.NOTE in " ".join(failed.output.split())
+  output = " ".join(failed.output.split())
+  assert TestLookupsSavedFirst.NOTE in output
+  assert f"The request for {decision.paper.id} failed: RuntimeError" \
+    in output
+  assert "Turns: 1; model calls: 0;" in output
+
+def test_classify_with_tools_goes_on_after_a_failed_paper(
+  self, tmp_path, monkeypatch
+):
+  import json
+  from scholar.review import (
+    DecisionStatus, ReviewDecision, load_session, save_session,
+  )
+  from scholar.scholar import Paper
+  from test_llmtools import call
+
+  def overloaded(prompt):
+    raise RuntimeError("the service is overloaded (HTTP 529)")
+
+  answer = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "discarded",
+    "tags": ["off-topic-false-hit"], "confidence": 0.9,
+    "reasoning": "Another topic."}]})
+  _, decision = self._setup(tmp_path, monkeypatch, [overloaded, answer])
+  session = load_session("tools")
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title="A second invented paper", authors=["B. Writer"],
+                doi="10.5555/tools-second", abstract="About sorting."),
+    provider="p"))
+  save_session(session)
+  result = runner.invoke(app, ["llm", "classify", "tools", "--tools",
+                               "--paper-id", decision.paper.id,
+                               "--paper-id", "doi:10.5555/tools-second",
+                               "--no-examples", "--no-enrich"])
+  assert result.exit_code == 1, result.output
+  output = " ".join(result.output.split())
+  assert "RuntimeError" in output and "Classified: discarded" in output
+  failed_id = re.search(r"The request for (\S+) failed", output).group(1)
+  statuses = {d.paper.id: d.status for d in load_session("tools").decisions}
+  assert statuses.pop(failed_id) == DecisionStatus.PENDING
+  assert list(statuses.values()) == [DecisionStatus.DISCARDED]
+
+def test_classify_with_tools_dry_run_asks_no_model(
+  self, tmp_path, monkeypatch
+):
+  model, decision = self._setup(tmp_path, monkeypatch, [])
+  result = runner.invoke(app, ["llm", "classify", "tools", "--tools",
+                               "--paper-id", decision.paper.id,
+                               "--no-examples", "--dry-run"])
+  assert result.exit_code == 0, result.output
+  assert "System prompt (dry run):" in result.output
+  assert model.prompts == []
+
+def test_the_options_refused_with_tools_are_the_commands(self):
+  import typer
+  command = typer.main.get_command(app).commands["llm"].commands["classify"]
+  options = {param.name: param.opts for param in command.params}
+  for flag, name in CLASSIFY_OPTIONS_NOT_WITH_TOOLS:
+    assert flag in options[name], (flag, name)
+
+def test_a_default_map_is_no_option_given(self, tmp_path, monkeypatch):
+  from test_llmtools import classifying_steps
+  _, decision = self._setup(tmp_path, monkeypatch, classifying_steps())
+  result = runner.invoke(
+    app, ["llm", "classify", "tools", "--tools", "--paper-id",
+          decision.paper.id, "--no-examples"],
+    default_map={"llm": {"classify": {"count": 7}}})
+  assert result.exit_code == 0, result.output
+  refused = runner.invoke(
+    app, ["llm", "classify", "tools", "--tools", "--paper-id",
+          decision.paper.id, "--include-llm-examples"])
+  assert refused.exit_code == 2
+  assert "--include-llm-examples cannot be used with --tools" \
+    in " ".join(refused.output.split())
 
 
 def test_classify_with_tools_refuses_what_does_not_fit(
@@ -53741,6 +53929,7 @@ if grep_options is not None:
     )
 @
 
+\label{sec:llm-classify-rule-tags}%
 Before the model is asked, the run names the tags of the vocabulary
 that only agent decisions of one-reason batches carry
 ([[rule_only_tags]] in the LLM review module), which are likely a

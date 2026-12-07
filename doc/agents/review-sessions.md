@@ -599,18 +599,29 @@ call, the dialogue goes on; a second Ctrl-C ends it, 130); the thread is
 started inside the try so an early Ctrl-C is a stop. No key stops a
 turn: reading a line would steal the next answer, a key press needs raw
 mode. Allowed turns: `tool_turns_allowed(blind=not show_machine,
-machine_decided=is_hidden(d), show_machine=...)`: under a hidden
-decision questions only ("The model does not classify this paper
-here"). `m` on a pending paper: `conversation.classify(after_lookups=
-save)`, `save_llm_decisions`, the paper added to `revealed` and asked
-again (`ask_verdict` returns "again"), so the human's answer is a
-review (`mark_as_reviewed`), not blind, no screening; on a decided
-paper the model's verdict is shown, not stored. A blind screening after
-questions keeps `evidence = conversation.record() + {"model": id}`
-(`consulted`; `new_screening` docstring widened). A model without tools
-(or unknown): a line, the dialogue goes on. Tests:
+machine_decided=is_hidden(d), show_machine=..., pending=
+classify_refusal(session, d) is None)`: under a hidden decision
+questions only ("The model does not classify this paper here: its
+machine decision is hidden"); a decided or held-back paper is not
+classified either (the refusal's words, nothing sent). The first
+question on a hidden paper before the blind verdict
+(`tool_turn_ends_blindness`) asks "Asking the model ends the blind
+screening of this paper; your verdict will be recorded as not blind.
+Go on? [y/N]" (default n, nothing sent); after y (`unblinded`) the
+verdict is confirmed as "Record your verdict?" and recorded with
+`blind` False, no ground, `evidence = conversation.record() +
+{"model": id}` (`consulted`); `leave` and the closing line count such
+screenings apart. A question after the blind verdict (revealed) needs
+no warning. `m` on a pending paper: `conversation.classify(
+after_lookups=save)`, `save_llm_decisions`, the paper added to
+`revealed` and asked again (`ask_verdict` returns "again"), so the
+human's answer is a review (`mark_as_reviewed`), not blind, no
+screening; a classification stopped before the model was asked says
+so and stores nothing. A model without tools (or unknown): a line, the
+dialogue goes on. Tests:
 `TestDecideAsksTheModel` (scripted model via the `llm_review.llm` seam;
-stop via `_thread.interrupt_main` from the turn's thread). PDF (`open_paper_pdf`; `--pdf` opens
+stop via `_thread.interrupt_main` from the turn's thread; yes/no/after
+the verdict for the blind warning). PDF (`open_paper_pdf`; `--pdf` opens
 it as each paper is shown, once per paper, `o` on demand): cached first
 (`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
 else "Fetching PDF..." and `pdf.fetch_pdf` (= `get_pdf`, error in one
