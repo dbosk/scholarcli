@@ -35,7 +35,8 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   zero widths deleted; superscript/subscript digits (U+00B2, U+00B3,
   U+00B9, U+2070-U+209F) get a gap BEFORE them (GPT-4 + footnote 1
   would be gpt-41; CO + subscript 2 still finds CO2). `offsets` maps back to the original for passages
-  (`original_span` keeps a ligature whole). Accents kept. Runs of
+  (`original_span` keeps a ligature whole). Accents kept (NFKC keeps
+  them: naive does not match naive with a diaeresis). Runs of
   other characters: `NON_ASCII_RUN` plus the ASCII character before,
   taken by index (the old `[\x00-\x7f]?[^\x00-\x7f]+` tried a match at
   every character, #521). `offsets` is a `cached_property` built from
@@ -140,7 +141,10 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   symbols are no words; a line-end hyphen counts as a gap (+1 word). A
   match is placed by its first and last word (a phrase measured from its
   ends); a regex match by the tokens its normalised span touches
-  (bisect on the same `Tokens`; touching none: the token after).
+  (bisect on the same `Tokens`), its first word the first WORD token
+  touched (a leading symbol carries the word before: `#tag`, `\(cve`
+  were one word early before the fix round); touching no word (gap or
+  symbols only): the next word, else the last.
   `FieldText.normal_spans` (cached) feeds `spans` and `word_spans` in
   the same order; nothing is re-tokenised (tested by call counts).
   Fields never counted across (title/abstract are separate texts); with
@@ -154,17 +158,27 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   and on the recorded excerpts (2609.18298: 1 word, xsci: 4,
   2608.20963: 24 because two columns run together). Verdict: all groups
   hold but no window -> absent if coverage complete, else unknown; group
-  outcome still "holds"; group count = near places. Note `not-near`
-  (`field`, `words` = fewest words they come within, `nearest_words`,
-  halving) for each field where all groups hold but never near; such a
-  record's passages are those of all matches. Matched record: passages
-  of near matches only, and passages meeting one window joined
-  (`joined_passages`); windows of consecutive near places sharing a
-  sentence chain into one passage. Windows (`NearWindow`: field, place,
-  page, start/end in the field's original text, groups) are built only
-  with passages (`record_windows`, `locator`). Six recorded excerpts:
-  5.75 characters a word with white space collapsed, so #520's ~400
-  characters ~ 70 words.
+  outcome still "holds"; group count = its NEAR MATCHES (matches in
+  some near place), not the number of windows (tested where they
+  differ). Note `not-near` (`field`, `words` = fewest words they come
+  within, `nearest_words`, halving) for each field where all groups hold
+  but never near; `field`/`words` null when all groups hold but no
+  single field holds every group. Such a record's passages are those of
+  all matches. Matched record: passages of near matches only, passages
+  meeting one window joined (`joined_passages`, one linear sweep, both
+  lists sorted and disjoint; tested by counting reads), near places
+  sharing a sentence chain into one passage; with --near a passage's
+  long middle is cut (`passage_cut`: keeps the passage of the first
+  match alone and of the last alone; cut only if the middle is longer
+  than `PASSAGE_SIDE_CHARACTERS` x context; marker `[... C characters,
+  W words and M matches left out ...]`; the review saw one passage of
+  128,276 characters at N=70 before). Windows (`NearWindow`: field,
+  place, page of the start, start/end in the field's original text; no
+  groups, a window always holds all) merged when they overlap or touch
+  (`merged_windows`), built only with passages (`record_windows`, the
+  field's cached `FieldText.locate`). Six recorded excerpts (551 words,
+  picked around model names): 5.75 characters a word with white space
+  collapsed, so #520's ~400 characters ~ 70 words.
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
