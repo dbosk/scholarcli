@@ -207,6 +207,14 @@ preprintsorg, iacr. Groups are aliases, not registered providers, so
 they never appear in `providers list/check` and provenance stays
 per-server. TechRxiv is a known gap: no API and not in OpenAlex.
 
+`OpenAlexProvider.get_preprint_locations(doi)` (preprint hosts, for
+`preprint.find_preprint`) and `get_pdf_locations(doi)` (every location
+with `is_oa` and a `pdf_url`, for the PDF download after a 403, #527)
+share `_work_locations(kind, doi, pick)`: one `Works()[doi.org URL]`
+request on the limiter, cache key `(kind, CACHE_VERSION, doi)` (two
+keys, so the same DOI asked by both costs two requests), empty list on
+failure, only a work or a 404 cached.
+
 ## OpenAlex: a wildcard goes to the exact search (#412)
 
 providers.nw `sec:openalex-exact` (OpenAlex's page
@@ -624,7 +632,7 @@ constructor sets `pyalex.config.retry_http_codes =
 nothing but turned those statuses into a `RetryError` without a
 response, so no search ever saw a real 429 or 503 body. The per-paper
 lookups (`get_paper_by_doi`, `get_preprint_locations`,
-`search_preprints_by_title`) hand an `HTTPError` to
+`get_pdf_locations`, `search_preprints_by_title`) hand an `HTTPError` to
 `_note_http_error(e, during=...)`, so a 429 there starts a cooldown.
 
 Keys in messages (#159): `network.redact_secrets(text)` hides the
