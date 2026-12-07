@@ -20,6 +20,7 @@ MODULES+=	llm_review.py
 MODULES+=	agreement.py
 MODULES+=	query.py
 MODULES+=	textsearch.py
+MODULES+=	llmtools.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
@@ -42,6 +43,7 @@ DOC+=		llm_review.tex
 DOC+=		agreement.tex
 DOC+=		query.tex
 DOC+=		textsearch.tex
+DOC+=		llmtools.tex
 
 .PHONY: all clean distclean
 
