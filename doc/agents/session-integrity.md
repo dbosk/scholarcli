@@ -143,11 +143,34 @@ context (#107). `review.save_session` now:
   gone here (folded/dropped; a changed one with a warning). Only what
   the join leaves goes to the old passes by paper id (state, then
   place; in both, two decisions with identities only if
-  `plausibly_same_work`); a decision paired there or by
+  `plausibly_same_work`). A decision that answers for its own
+  baseline key, whose loaded paper id (`base.decision_ids[key]`)
+  differs from its paper id now and whose work the file still holds
+  under the loaded id (`held_under_loaded_id`, review.nw
+  `sec:loaded-id-in-the-passes`, #535) stays out of the passes under
+  its new id: its loaded copy is a gone copy (renames:
+  `pair_renamed_file_copies`). Before, `sessions reconcile` on a
+  format-1 file paired the fold's survivor (decided DOI-less copy, now
+  under the DOI) with the file's pending DOI copy by place, took its
+  pending verdict (survivor counted unchanged by its d: key) and its
+  retired identity, no warning; c9cdce8 made the same pairing but its
+  paper-id base key counted ours as changed. A decision paired there or by
   `pair_renamed_file_copies` takes the file's identity (above). Paired
   decisions unite their providers (`united_providers`). A decision
   added here (no baseline state, session with a baseline) that gives
-  no verdict counts as unchanged: the file copy's verdict is taken. A
+  no verdict counts as unchanged: the file copy's verdict is taken.
+  **File as loaded** (review.nw `sec:file-as-loaded`, #535):
+  `ReviewSession._file_digest` = SHA-256 of the text read
+  (`read_session_file`, also on the save's re-read) or last written
+  (`save_session`); carried by a same-file append, None after a
+  recovery and for built sessions. When the file's digest equals ours
+  (`file_as_loaded`) the merge takes no verdict from the file and gives
+  no "decided by another process" warning, and
+  `yield_to_hand_verdicts` yields nothing; the rest of the merge runs.
+  Covers saves under a lock held since the load or last save
+  (`reconcile_session`, the classifier's second save). The derived issue
+  is `derived-` + its first 24 hex digits, as before. About 0.25 s per
+  read or write of 57 MB of text (measured on synthetic text). A
   merge that raises is a refused save (`SessionMergeFailed`, cause
   `merge-failed`: kept file, file unchanged, exit 1, "a fault in
   scholar", report it; traceback at debug). The session kept is the
@@ -179,7 +202,15 @@ context (#107). `review.save_session` now:
   and `TestIdentitiesAtRandom` (seed 495, 300 runs of three processes
   through real saves, with format-1 rewrites; checks no failed save,
   unique ids, no work lost, no verdict lost; fails on the code before
-  the review's fixes).
+  the review's fixes). `test_random_runs_with_reconciles` (#535) adds a
+  `reconcile_session` step (`reconciles=0.1`; 0 keeps the old draws)
+  that must leave each work's non-pending verdicts as they were; seeds
+  21, 64, 97, 147, 244 failed before the #535 fix (nine of 300 did);
+  36, 198, 261 lose a namesake under a folded hash id at a later stale
+  save (#537, open, left out). Tests of #535: `TestReconcileOfAnOlderFile`,
+  `test_a_namesake_under_the_loaded_id_is_not_the_work`,
+  `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
+  CLI `test_reconcile_of_an_older_file_keeps_the_verdict`.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
   keywords, tags united and `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
