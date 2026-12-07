@@ -619,7 +619,8 @@ category in --exclude-tag: exit 2 before loading.
 **Passages** only through textsearch: `cached_full_text(paper,
 pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
-long middle is cut by `passage_cut`, not only near windows; passed to
+long middle is cut by `passage_cuts`, not only near windows, keeping
+a match of every group the passage holds (#548); passed to
 `record_passages` positionally, as `TestSessionsGrep` wraps it with
 `*args`). `select_grep_passages(passages, groups, per_group, max_chars,
 repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =

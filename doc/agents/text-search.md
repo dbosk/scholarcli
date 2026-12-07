@@ -175,8 +175,11 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   meeting one window joined (`joined_passages`, one linear sweep, both
   lists sorted and disjoint; tested by counting reads), near places
   sharing a sentence chain into one passage; with --near a passage's
-  long middle is cut (`passage_cut`: keeps the passage of the first
-  match alone and of the last alone; cut only if the middle is longer
+  long middle is cut (`passage_cuts`: keeps the passage of the first
+  match alone and of the last alone, plus, #548, the sentence (no
+  context) of the first match of each group neither end shows, so
+  every group of `passage.groups` has a match in the text shown; one
+  marker per stretch cut; a stretch is cut only if longer
   than `PASSAGE_SIDE_CHARACTERS` x context; marker `[... C characters,
   W words and M matches left out ...]`; the review saw one passage of
   128,276 characters at N=70 before). Windows (`NearWindow`: field,
@@ -212,7 +215,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   rejected beside `-c` (counts of matches per group).
 - **Passages for the classifier** (#544): `grep_record(..., cut_long=True)`
   / `record_passages(..., cut_long)` cut every passage's long middle
-  with `passage_cut` (otherwise only near windows); default off, the
+  with `passage_cuts` (otherwise only near windows); default off, the
   command's output unchanged. `llm classify --grep` uses it
   (llm-screening.md, "Evidence of a text search").
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
