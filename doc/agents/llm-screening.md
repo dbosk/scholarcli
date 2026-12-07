@@ -608,7 +608,7 @@ positional argument and classify's `--grep` (help shares
 `GREP_QUERY_HELP`). `read_grep_options(texts, patterns, fields_option,
 missing)` -> `GrepOptions(grep, fields)` or `GrepUsageError` (-e joined
 with AND in parentheses, -E groups, --in read, query errors) and
-`warn_of_short_wildcards` are called by both; `sessions grep` now
+`warn_about_the_query` (short wildcards, and `"a b"~N` not applied locally, #524) are called by both; `sessions grep` now
 reports a query error before its --status/listing checks (only the
 order of two simultaneous errors changed). A search is on when any of
 --grep, -e, -E is given (grep takes -E or -e alone, so classify does;
