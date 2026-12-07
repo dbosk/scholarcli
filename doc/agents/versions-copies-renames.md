@@ -288,7 +288,13 @@ repoints snowball `source_papers` (and a chained round's outcome
 sample ids through `folded` and `renamed` (see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
 target, unless `plausibly_same_work` rules it out (a namesake goes to
-`same_id_copies`). The drop guard allows only for decided copies the file holds
+`same_id_copies`), and unless the loaded session holds a decision of
+the result's work under that id (the namesake the reconcile left: the
+result meets it). A loaded decision deferred for a result (its id
+returned) that no result took is carried through after the conversion
+(`taken_loaded`; before, the append lost a namesake under a folded id
+and its save dropped it from the file; append seed 2014,
+`TestAnAppendKeepsANamesakeUnderAFoldedId`, review of #539). The drop guard allows only for decided copies the file holds
 under a tombstoned id that the session no longer holds.
 **Renames** (#319, review.nw `sec:session-renames`):
 `ReviewSession.renamed` (old id -> id the session now holds the paper
