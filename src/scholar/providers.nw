@@ -134,6 +134,7 @@ The test file collects all distributed test chunks:
 import json
 import logging
 import pickle
+from pathlib import Path
 import time
 
 import pytest
@@ -7312,7 +7313,7 @@ for a complete answer and the reason on every path that does not cache:
 the status of a 429 or a rejected key, the limiter's reason, or the
 reason of an HTTP or parse error ([[lookup_failure_reason]]).
 A [[limit]] of [[None]] asks for every work, page after page, until a
-page comes back short.  Should Semantic Scholar refuse a later page,
+page comes back without [[next]].  Should Semantic Scholar refuse a later page,
 for whatever limit of its own, the refusal reaches the loop as an HTTP
 error, so the answer then reads as incomplete with the works fetched so
 far, never as a silent cut.
@@ -7323,6 +7324,36 @@ before ([[CHAIN_REPEATED_PAGE]]) and after [[CHAIN_PAGE_CAP]] pages
 cached; a paper is known by its [[paperId]], or by its title when
 Semantic Scholar has no id for it, as for a reference it could not
 match.
+
+\paragraph{The end of the list is the absent [[next]]}
+The fetch used to take a page shorter than the one asked for as the
+last, and a full page as a reason to ask for the next at
+[[offset]]${}+{}$[[asked]].  Neither is what the endpoint says: its
+swagger description of [[next]] reads \enquote{Absent if no more data
+exists} (\url{https://api.semanticscholar.org/graph/v1/swagger.json},
+as in issue 505), and the answers recorded on 2026-12-06 confirm it.
+A page of 1000 at [[offset]] 0 had the keys [[data]], [[next]] and
+[[offset]], with [[next]] 1000; the page at [[offset]] 2000, with 5
+items, had only [[data]] and [[offset]]: no [[next]] key, and no
+[[null]].
+So the loop goes on from the value of [[next]], not from a sum of its
+own, also after a page shorter than asked for, and ends, as a complete
+answer, when [[next]] is absent (a [[null]] is read the same).
+Two answers the endpoint is not known to give are guarded, each as an
+incomplete answer that is not cached: an empty page with [[next]]
+present ([[S2_RELATED_EMPTY_PAGE]]) and a [[next]] that is not an
+integer at or past the end of the page just read, so not below
+[[offset]] plus the page's items ([[S2_RELATED_BAD_NEXT]]; a [[next]]
+inside the page would fetch works again), both of which would otherwise
+ask the same page for ever or fetch it twice.
+A list cached under the old rule is kept, though its key has no
+version: on the recorded answers both rules agree (a page of 1000 with
+[[next]] 1000 is followed by the next page under either, and the last
+page ends the list under either), so no entry is known to be wrong.
+A [[limit]] reached ends the loop as before, with a complete answer
+as asked for.
+The references endpoint shares the code, and its description of
+[[next]] is the same; only the citations were recorded.
 
 \paragraph{Page size}
 A fetch for every work asks for pages of [[S2_RELATED_PAGE_MAX]] (1000)
@@ -7564,7 +7595,13 @@ def _fetch_related_pages(
             data = response.json()
 
             items = data.get("data", [])
+            more = data.get("next")
             if not items:
+                if more is not None:
+                    # An empty page that says there is more would make
+                    # the loop ask for ever: stop, and say so.
+                    self.last_related_error = S2_RELATED_EMPTY_PAGE
+                    return all_papers, False
                 break
 
             # Extract papers from the response
@@ -7582,10 +7619,7 @@ def _fetch_related_pages(
                     continue
                 all_papers.append(self._convert_paper(paper_data))
 
-            if len(items) < asked:
-                break
-
-            offset += asked
+            <<continue from the [[next]] of an S2 page>>
 
     except RateLimited as e:
         # The limiter already logged the reason once
@@ -7601,6 +7635,17 @@ def _fetch_related_pages(
         return all_papers, False
 
     return all_papers, True
+<<continue from the [[next]] of an S2 page>>=
+if more is None:
+    break
+if type(more) is not int or more < offset + len(items):
+    self.last_related_error = S2_RELATED_BAD_NEXT
+    return all_papers, False
+offset = more
+<<constants>>=
+S2_RELATED_EMPTY_PAGE = "Semantic Scholar sent an empty page and more to come"
+S2_RELATED_BAD_NEXT = (
+    "Semantic Scholar's next is not an offset past this page")
 <<stop when an S2 page brings no new paper>>=
 page_ids = {
     str((item.get(paper_key) or {}).get("paperId")
@@ -7669,16 +7714,13 @@ and an unknown paper reads as not found, never as 0, and is not cached.
 class TestS2ChainOutcome:
   """Semantic Scholar's citation fetch says whether it is whole."""
 
-  def _page(self, count, start=0):
-    return related_response(200, {"data": [
-      {"citingPaper": {"title": f"Citing {start + i}"}}
-      for i in range(count)
-    ]})
+  def _page(self, count, start=0, more=None):
+    return s2_citing_page(count, start, more)
 
   def test_no_limit_pages_to_a_short_page(self):
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=[
-      self._page(1000), self._page(1, 1000),
+      self._page(1000, 0, 1000), self._page(1, 1000),
     ]) as get:
       answer = chain_answer(provider, "10.1/many", "citations")
     assert get.call_count == 2
@@ -7688,7 +7730,7 @@ class TestS2ChainOutcome:
     monkeypatch.setattr(SemanticScholarProvider, "MAX_RETRIES", 0)
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=[
-      self._page(1000), related_response(500),
+      self._page(1000, 0, 1000), related_response(500),
     ]):
       answer = chain_answer(provider, "10.1/cut", "citations")
     assert len(answer.papers) == 1000 and answer.error
@@ -7720,12 +7762,16 @@ outcome: the number of requests made ([[call_count]] of the patched
 or the papers it returned.
 
 <<test functions>>=
-def s2_citing_page(count, start=0):
-  """A page of `count` citing works, numbered from `start`."""
-  return related_response(200, {"data": [
+def s2_citing_page(count, start=0, more=None):
+  """A page of `count` citing works, numbered from `start`; `more` is
+  the page's `next`, left out (as Semantic Scholar does) when None."""
+  body = {"offset": start, "data": [
     {"citingPaper": {"title": f"Citing {start + i}"}}
     for i in range(count)
-  ]})
+  ]}
+  if more is not None:
+    body["next"] = more
+  return related_response(200, body)
 
 
 def strict_replies(*responses):
@@ -7769,7 +7815,7 @@ class TestS2ChainPaging:
   def test_a_repeated_page_stops(self):
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=strict_replies(
-      s2_citing_page(1000), s2_citing_page(1000),
+      s2_citing_page(1000, 0, 1000), s2_citing_page(1000, 0, 2000),
     )):
       answer = chain_answer(provider, "10.1/loop", "citations")
     assert (len(answer.papers), answer.error) == (1000, CHAIN_REPEATED_PAGE)
@@ -7780,7 +7826,7 @@ class TestS2ChainPaging:
     monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
     provider = SemanticScholarProvider(api_key=None)
     with patch.object(provider._session, "get", side_effect=strict_replies(
-      s2_citing_page(1000), s2_citing_page(1000, 1000),
+      s2_citing_page(1000, 0, 1000), s2_citing_page(1000, 1000, 2000),
     )):
       answer = chain_answer(provider, "10.1/many", "citations")
     assert len(answer.papers) == 2000
@@ -7813,7 +7859,9 @@ class TestS2RelatedPageSize:
     def get(url, params=None, **kwargs):
       asked.append((params["limit"], params["offset"]))
       count = max(0, min(params["limit"], total - params["offset"]))
-      return s2_citing_page(count, params["offset"])
+      end = params["offset"] + params["limit"]
+      return s2_citing_page(count, params["offset"],
+                            end if end < total else None)
 
     with patch.object(provider._session, "get", side_effect=get):
       papers = provider.get_paper_citations("10.1/pages", limit)
@@ -7865,22 +7913,22 @@ class TestS2RelatedPageSize:
 
   def test_a_size_refusal_falls_back_to_100(self):
     provider, papers, asked = self.run_with(None, [
-      related_response(400, self.SIZE), s2_citing_page(100),
+      related_response(400, self.SIZE), s2_citing_page(100, 0, 100),
       s2_citing_page(5, 100)])
     assert asked == [(1000, 0), (100, 0), (100, 100)]
     assert len(papers) == 105 and provider.last_related_error is None
 
   def test_a_size_refusal_on_the_second_page_keeps_the_offset(self):
     provider, papers, asked = self.run_with(None, [
-      s2_citing_page(1000), related_response(400, self.SIZE),
-      s2_citing_page(100, 1000), s2_citing_page(0, 1100)])
+      s2_citing_page(1000, 0, 1000), related_response(400, self.SIZE),
+      s2_citing_page(100, 1000, 1100), s2_citing_page(0, 1100)])
     assert asked == [(1000, 0), (1000, 1000), (100, 1000), (100, 1100)]
     assert len(papers) == 1100
 
   def test_a_fallback_at_limit_250_returns_250(self):
     provider, papers, asked = self.run_with(250, [
-      related_response(400, self.SIZE), s2_citing_page(100),
-      s2_citing_page(100, 100), s2_citing_page(50, 200)])
+      related_response(400, self.SIZE), s2_citing_page(100, 0, 100),
+      s2_citing_page(100, 100, 200), s2_citing_page(50, 200)])
     assert asked == [(250, 0), (100, 0), (100, 100), (50, 200)]
     assert len(papers) == 250
 
@@ -7889,20 +7937,19 @@ class TestS2RelatedPageSize:
 
     monkeypatch.setattr(providers_module, "CHAIN_PAGE_CAP", 2)
     provider, papers, asked = self.run_with(None, [
-      related_response(400, self.SIZE), s2_citing_page(100),
-      s2_citing_page(100, 100)])
+      related_response(400, self.SIZE), s2_citing_page(100, 0, 100),
+      s2_citing_page(100, 100, 200)])
     assert asked == [(1000, 0), (100, 0), (100, 100)]
     assert "stopped after 2 pages" in provider.last_related_error
 
   def test_a_last_page_with_untitled_works_asks_on(self):
-    """Untitled works are left out, so a page full against what was
-    asked (5 of the last 5) may leave the limit unmet; it is short only
-    against what was asked, not against the 1000 of a full page."""
-    untitled = related_response(200, {"data": [
+    """Untitled works are left out, so a page of 5 with 2 untitled
+    leaves the limit unmet; its `next` says there is more."""
+    untitled = related_response(200, {"next": 1005, "data": [
       {"citingPaper": {"title": f"Last {i}"}} for i in range(3)
     ] + [{"citingPaper": {"title": ""}}] * 2})
     provider, papers, asked = self.run_with(1005, [
-      s2_citing_page(1000), untitled, s2_citing_page(2, 1005)])
+      s2_citing_page(1000, 0, 1000), untitled, s2_citing_page(2, 1005)])
     assert asked == [(1000, 0), (5, 1000), (2, 1005)]
     assert len(papers) == 1005
 
@@ -7922,6 +7969,136 @@ class TestS2RelatedPageSize:
       related_response(400, body)])
     assert asked == [(1000, 0)]
     assert papers == [] and "400" in provider.last_related_error
+@
+
+Let's verify the end of the list against what Semantic Scholar sent.
+The two answers in [[tests/data/s2]] are the recordings of
+2026-12-06 (the citations of one paper, [[limit]] 1000), cut down to a
+few works (the abstracts of those kept are [[null]], as recorded; the
+author lists are cut to two names), with their keys and their
+[[next]] as recorded: at [[offset]] 0 the keys [[data]], [[next]]
+(1000) and [[offset]]; at [[offset]] 2000, with the last 5 works, only
+[[data]] and [[offset]].
+The first page holds 3 works though 1000 were asked for, so the fetch
+must go on from its [[next]] (a page shorter than asked for was the end
+before), and it must stop at the second, which has none.
+Every recorded [[next]] is [[offset]]${}+{}$[[asked]], so a test with
+a [[next]] of 2000 after the first page (made by changing that field)
+shows that the fetch follows the value and does not add to the offset.
+The replay serves the page by the [[offset]] it is asked for: the
+recorded last page answers the request at 1000, the [[next]] of the
+first.
+Shapes the endpoint was not seen to send (an empty page with
+[[next]], a [[next]] that does not advance) are made from the recorded
+first page by changing that one field, and the references endpoint is
+the recorded page with its works under [[citedPaper]]; a recording of
+those two is not made.
+
+<<test functions>>=
+S2_RECORDED = Path(__file__).parent / "data" / "s2"
+
+
+def s2_recorded(name, **changes):
+  """A recorded Semantic Scholar answer as a mocked response; `changes`
+  replace keys of its body, a value of `...` removes the key."""
+  body = json.loads((S2_RECORDED / name).read_text())["response"]
+  for key, value in changes.items():
+    if value is ...:
+      body.pop(key, None)
+    else:
+      body[key] = value
+  return related_response(200, body)
+
+
+class TestS2RelatedNext:
+  """The fetch follows `next`, and `next` absent is the end."""
+
+  def run(self, replies, limit=None, relation="citations"):
+    provider = SemanticScholarProvider(api_key=None)
+    asked = []
+    queue = list(replies)
+
+    def get(url, params=None, **kwargs):
+      asked.append(params["offset"])
+      return queue.pop(0)
+
+    with patch.object(provider._session, "get", side_effect=get):
+      papers = provider._get_related_papers("DOI:10.1/rec", relation, limit)
+    return provider, papers, asked
+
+  def test_goes_on_from_next_after_a_short_page(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json"),
+      s2_recorded("citations_offset2000.json")])
+    assert asked == [0, 1000]
+    assert len(papers) == 8 and provider.last_related_error is None
+    assert ("citations", "DOI:10.1/rec", None) in provider._cache
+
+  def test_follows_the_value_of_next_not_the_page_size(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json", next=2000),
+      s2_recorded("citations_offset2000.json")])
+    assert asked == [0, 2000] and len(papers) == 8
+
+  def test_stops_at_the_page_without_next(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset2000.json")])
+    assert asked == [0] and len(papers) == 5
+    assert ("citations", "DOI:10.1/rec", None) in provider._cache
+
+  def test_a_null_next_is_the_end_too(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json", next=None)])
+    assert asked == [0] and len(papers) == 3
+
+  def test_a_full_page_without_next_is_the_end(self):
+    """The count is no sign: a page as long as asked for (1000) ends
+    the list when it has no `next`."""
+    provider, papers, asked = self.run([s2_citing_page(1000)])
+    assert asked == [0] and len(papers) == 1000
+    assert provider.last_related_error is None
+    assert ("citations", "DOI:10.1/rec", None) in provider._cache
+
+  def test_a_limit_met_with_next_present_is_whole(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json")], limit=3)
+    assert asked == [0] and len(papers) == 3
+    assert provider.last_related_error is None
+    assert ("citations", "DOI:10.1/rec", 3) in provider._cache
+
+  def test_an_empty_page_with_next_is_incomplete(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json"),
+      s2_recorded("citations_offset0.json", data=[], next=1000)])
+    assert asked == [0, 1000] and len(papers) == 3
+    assert provider.last_related_error == S2_RELATED_EMPTY_PAGE
+    assert not provider._cache
+
+  def test_an_empty_page_without_next_is_whole(self):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset2000.json", data=[])])
+    assert asked == [0] and papers == []
+    assert provider.last_related_error is None
+
+  @pytest.mark.parametrize("more", [0, 1, 2, "1000", 1.5, True])
+  def test_a_next_that_does_not_advance_is_incomplete(self, more):
+    provider, papers, asked = self.run([
+      s2_recorded("citations_offset0.json", next=more)])
+    assert asked == [0] and len(papers) == 3
+    assert provider.last_related_error == S2_RELATED_BAD_NEXT
+    assert not provider._cache
+
+  def test_references_share_the_rule(self):
+    page = s2_recorded("citations_offset0.json")
+    page.json.return_value["data"] = [
+      {"citedPaper": item["citingPaper"]}
+      for item in page.json.return_value["data"]]
+    last = s2_recorded("citations_offset2000.json")
+    last.json.return_value["data"] = [
+      {"citedPaper": item["citingPaper"]}
+      for item in last.json.return_value["data"]]
+    provider, papers, asked = self.run([page, last], relation="references")
+    assert asked == [0, 1000] and len(papers) == 8
 @
 
 Let's verify that a DOI full of characters with a meaning in a URL
