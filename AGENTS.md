@@ -198,6 +198,10 @@ limiters. `scholar.cli` imports Unpaywall lazily, so the fixture imports
 fixture, never at conftest level, #132) before taking its snapshot;
 otherwise the first test to trigger the import lost the registration at
 teardown (#131). No test needs to pop `ratelimit._LIMITERS`.
+The autouse `drop_log_handlers_of_closed_runs` removes, after each
+test, the root stream handlers left on a closed `CliRunner` stream by
+the CLI's `logging.basicConfig(force=True)` (they printed "Logging
+error ... I/O operation on closed file" under `-s`).
 
 Per-test fixtures cannot protect state touched at import or at exit:
 provider caches load when their module is imported (during collection)

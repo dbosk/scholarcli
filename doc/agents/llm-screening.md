@@ -988,7 +988,9 @@ quoted)`, sent by `PaperTools.guarded`): scholar's words outside the
 frame (some are instructions, "answer now"), what they quote (an
 argument, a query's fault) framed; any other exception is sent as its
 class only (no `str(OSError)` with a cache path); an unreadable text is
-named by `unreadable_reason` (no detail, no `--extract` advice).
+named by `unreadable_reason` (no detail, no `--extract` advice), in
+the tools' errors and in the question's "Full text: cannot be read
+(...)" line (`full_text_line`).
 Arguments are checked first (`whole_number`, `text_argument`; llm 0.38
 does not validate them, `_implementation_arguments`), before any
 charge or span; stored call arguments are cut and float-free
@@ -1002,9 +1004,15 @@ full (those that do not fit are left out, whole), and the outline
 (its page list capped to 15 at each end); at most `READ_PER_CALL`
 20,000 a read; `max_calls` (default 40, `--max-tool-calls`) a runaway
 guard. Past a budget the tool answers with an error telling the model
-to answer and say it was cut short; the turn is `cut_short`. A model
-that asks for tools again after being told to answer (cut short or
-stopped, `PaperTools.turn_over`) is not called again: `ToolChainAnswer`
+to answer and say it was cut short; the turn is `cut_short` and
+`turn_told_to_answer`. A partial cut (search passages left out, the
+outline trimmed) marks `cut_short` only, for display: the model got a
+result and its next call is run (review of part B: with `max_read`
+300, a search that dropped a passage ended the turn at the next call
+with an empty answer, and a classification failed "No JSON found";
+tested for ask and classify). A model that asks for tools again after
+being told to answer (budget spent, call limit, or stopped,
+`PaperTools.turn_over`) is not called again: `ToolChainAnswer`
 ends the turn with the last text, and its open calls are sent back
 cancelled as the next turn's `tool_results` (`unanswered`), since a
 provider wants a result for every call. `conversation(chain_limit=
