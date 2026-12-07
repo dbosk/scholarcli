@@ -236,6 +236,75 @@ account of it.
   `text_source="pdf"`. A rerun with `--text` tries the PDF routes again
   before using the cached XML (a PDF may have appeared; tested), so the
   failing PDF requests are repeated.
+- **Refusals, HTTP 403** (#527, pdf.nw `sec:pdf-refused`,
+  `sec:pdf-other-copies`, "Refused, not found, or failed"; cli.nw
+  "Refused, not found, other errors"): `download_pdf` raises
+  `PDFRefusedError(url, protection, refused_at)` (a `PDFDownloadError`)
+  for any 403; `url` = the route asked (the cache/import key, named in
+  the message), `refused_at` = `response.url`, where redirects ended
+  (S2's `doi.org/10.3390/...` 302s to MDPI's page, which 403s). Hosts
+  are judged by `refused_at`: `doi.org` is never marked as refusing
+  unless it answers 403 itself; message "refused by the publisher (HTTP 403[, a Cloudflare
+  challenge | , Akamai's Access Denied]); if you have access, save the
+  PDF from a browser and run `scholar pdf import FILE --url URL`". Not
+  worded as "the paper is open": a 403 from Elsevier/Wiley/T&F may be
+  closed access. `refusal_protection`: `cf-mitigated: challenge` →
+  `cloudflare-challenge` (bioRxiv PDF+JATS, ChemRxiv, Europe PMC render
+  recordings; Cloudflare documents the header); `Akamai-GRN` header, or
+  `errors.edgesuite.net` in the first 8 KB of the page after
+  `html.unescape` (MDPI writes it as `&#46;` references) →
+  `akamai-denied` (MDPI recordings only; no Akamai doc found); else
+  None (PMC's bare 403). No retry, no other headers: never past the
+  protection. Every `PDFDownloadError` has `refusals` (tuple of
+  `PDFRefusedError`); `download_doi_pdf` collects them, ends its message
+  with `If you have access, ... --doi DOI` (by DOI: found by every later
+  lookup), `hint=False` lets `get_pdf` put "The paper's own link: ..."
+  before it. No candidate at all and no refusal → `PDFNotFoundError`
+  (also `resolve_doi_to_pdf`). **Other open copies**, only after a
+  refusal (own `pdf_url` counts, passed as `refused=`) and only after
+  ALL candidates incl. the publisher page (no extra request for DOIs
+  that deliver today): `other_open_copies(doi, preprint_urls,
+  refusals)` yields the record's `preprint_versions` PDF links
+  (`recorded_preprint_urls`, no request; source "a recorded preprint
+  (<host>)"), then `OpenAlexProvider.get_pdf_locations(doi)` (one
+  request, provider cache + limiter; source `OpenAlex (<host>,
+  <version>)` when OpenAlex's `version` is not `publishedVersion`,
+  else `OpenAlex (<host>)`), skipping links tried and hosts that
+  refused (`refused_hosts`, re-read per copy). Budget: without
+  `OPENALEX_API_KEY` this spends the per-address daily budget (the
+  #524/#527 recordings: `X-RateLimit-Limit-USD: 0.1`, a filtered list
+  request cost 0.0001, a search 0.001; a one-work lookup's cost was
+  not recorded); a 429 goes to
+  `_note_http_error` (cooldown/quota block), the lookup returns [] and
+  caches nothing, so it fails safely. **Another version**:
+  `record_doi_download(..., other_version)` stores `other_version` in
+  the `.doi.json` (True for recorded preprints and non-published
+  OpenAlex versions); `PDFFetch.via` (the record's `source` when the
+  path is the DOI's recorded download) and `.other_version`; `pdf
+  fetch` JSON `via`, `other_version`, a stderr "Note: ...: the PDF is
+  another version of the work, from <via>", and with `--text` the
+  summary starts "another version (<via>): ". `sessions grep` labels it
+  `doi-download` with `via` = the route name. The record's identity is
+  not changed (unlike enrich's `find_preprint`, which adopts the
+  preprint and fills `published_versions`). No title check before
+  filing such a copy under the DOI (argued in pdf.nw: same OpenAlex
+  work / exact-title dedup link, no title for a DOI fetch, preprint
+  titles differ; `sessions grep` checks the title at use). Crossref `has-preprint` / title
+  search are NOT used (they adopt a record: enrich's
+  `find_preprint`). Europe PMC with `--text` still comes after (a 403
+  reaches it). `PDFFetch.refusals`, `.not_found`; `.failure` =
+  `refused` > `no-open-copy` > `error` (None if no error; a TEXT row
+  after a refusal is no failure but keeps `.refused`). `pdf fetch`
+  JSON always has `failure` and `refused` ([{url, refused_at,
+  protection}]); stderr
+  line `F of N sources failed: R refused by the publisher (HTTP 403), M
+  no open copy found, E with another error` (zero kinds left out); exit
+  status unchanged. Tests: `recorded_hosts` (pdf.nw) is a loopback for
+  named hosts answering trimmed recorded 403s (ids zeroed, Cloudflare
+  page cut after its title), redirects, and OpenAlex/arXiv, and gives
+  each response the URL asked (not the loopback's); `no_open_locations`
+  seeds OpenAlex's cache so a test with a 403 makes no OpenAlex
+  request (the Europe PMC fetch tests need it).
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
