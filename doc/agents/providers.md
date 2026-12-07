@@ -259,6 +259,80 @@ once per query across servers, exact-search refusal, record and
 found-via line, old stemmed record, integration drift test), query.nw
 `TestOpenAlexNeedsExact`, scholar.nw `TestNoticeOnce`.
 
+## OpenAlex: `--exact` and `~N` proximity (#524)
+
+`--exact` (search and rq) sets `SearchFilters.exact` (scholar.nw
+`sec:search-exact`: an option, not a query marker, because a marker
+would reach every other provider and every query reader; `as_dict`
+`{"exact": True}` and `cache_key` `exact:1` only when set, so old keys
+are unchanged; `filter_flags` renders `--exact`; `sessions retry` and
+`explain-miss` rebuild it, explain-miss keeps it in every question
+like `--in`). `HONOURS_EXACT = True` on `OpenAlexProvider` (pinned
+servers inherit), False on the semantic provider; `applied_filters`
+drops `exact` for every provider without it (`honours_exact`,
+`without_exact`), and `search_provider` warns once per provider
+("`<name>: --exact not supported, ignoring ...`") and asks it without
+`exact` (one place for all providers: unlike `--in` it never depends on
+the query). `_exact_search(query, filters)`: True for `filters.exact`
+or a wildcard; via `OPENALEX_VIA_EXACT` either way; the #412 notice
+only for the wildcard. Recorded 2026-12-07 (keyless, `per-page=3`,
+`select=...`; replayed unchanged from `tests/data/openalex/`, test
+asks `limit=3`): `exploitable` stemmed 6,975,523 vs exact 134,179.
+Tests: providers.nw `TestOpenAlexExactOption`, scholar.nw `TestExact`,
+`TestSearchProviderExact`, cli.nw `TestExactOption`.
+
+`~N` (query.nw `sec:openalex-tildes`, providers.nw
+`sec:openalex-proximity`): the reader takes `"a b"~N` (`~N` directly
+after the closing quote, not followed by `"`) as one phrase token, value
+`~N`; `term_words(token)` gives a phrase's words without it. Sent as
+written to OpenAlex. Every other `~`/`~N` ending a word (between two
+phrases, spaced or tight; standing apart after a space; fuzzy
+`word~N`) stays unknown syntax for the reader and is refused by the
+provider before any request (`openalex_tilde_refusal` via
+`_tilde_refusal`, called by `search()` and by `search_finds_doi` (raises
+`WorkQueryFailed`, so explain-miss says "could not be asked") when
+`CHECKS_TILDES` (semantic: False); error `not sent: <reason>`, nothing
+cached). Evidence (recorded x_query,
+2026-12-07): `"insecure code"~3` oql "within 3 words of each other"
+(4713 vs 3053 for the phrase; exact 3034); spaced `"x" ~20 "y"` split
+into three AND-ed filter rows (`~20` a row; search and search.exact);
+tight `"x"~20"y"` one row, oql null, "fuzzy matching (`~`) has no OQL
+form"; both 1494. Follow-up recordings (same day, eight requests,
+`tests/data/openalex/search-operands-*`, `*-word`, `*-fuzzy1`): plain
+AND of the two phrases 1878; tight ~1 1836, ~200 571; spaced ~1 1836
+(three filter rows); no proximity reading of any operand form. Counts
+FALL as N grows, all below the AND: the opposite of proximity. "N
+matched as an AND-ed term" is inference only (shown by x_query for the
+spaced form, not the tight). Both refused forms ARE documented
+(help.openalex.org/api/searching, read 2026-12-06: "join two quoted
+operands with `~N`" -> "within `N` words of each other, in either
+order"; "Append `~N` to a term to allow up to N character edits"); they
+are refused because the recorded answers contradict the documentation,
+not because they are undocumented. Wording kept to the evidence:
+"OpenAlex documents proximity between two quoted operands, but its
+answers on 2026-12-07 did not behave so" -- never "treats it as AND".
+A `~` after a term without a letter (`10~20`) has its own message
+(`OPENALEX_NUMBER_TILDE_REFUSAL`): no recording shows it. The
+refusals' numbers are hand-copied; `test_every_number_of_a_refusal_is_a_recorded_count`
+checks each against the recording it describes. The refusal runs
+before the exact search is named, so a refused wildcard query gets no
+notice. `sessions grep` searches a phrase with `~N` as the phrase
+(`phrase_body`; its span ends after `~N`, not at the quote) and warns
+on stderr that the `~N` is not applied locally (`--near`). Fuzzy (refused, with and without --exact):
+`search` exploitable 7,023,657 vs exploitable~1 10,173 (fewer, not
+fuzzy-like); `search.exact` 135,152 vs 169,593 (more; might work with
+--exact, not supported). Not
+verified: that hits satisfy the proximity; `sessions grep --near`
+counts words itself. Lint: unreadable + `provider-code` finding for
+every provider whose registered instance has `CHECKS_TILDES`
+(`tilde_refusal_findings`); `phrase-proximity` feature listed only
+where the Phrase cell names `"..."~N` (`PHRASE_PROXIMITY_CELL`,
+`ProviderSyntax.phrase_proximity`: OpenAlex only; S2 bulk reads it too
+per providers.nw `sec:s2-operators`, but its row was left as it was).
+Tests: query.nw `TestOpenAlexTildes`, `TestQueryTokens`; providers.nw
+`TestOpenAlexProximity` (replays, refusals, a test reading the
+recordings the refusal cites, integration drift test).
+
 ## Semantic Search Check (#136)
 
 A keyword search's record cannot show what it missed; a search by
@@ -828,8 +902,10 @@ filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
 `TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint (changed twice: OpenAlex's Notes, #393; its
-Wildcards cell `✓ * ? (exact)` and wildcards note, #412). OpenAlex's
+`syntax` and the lint (changed three times: OpenAlex's Notes, #393; its
+Wildcards cell `✓ * ? (exact)` and wildcards note, #412; its Phrase
+cell `"..." "..."~N`, the stemming note's `--exact` and a proximity
+note, #524). OpenAlex's
 facts (help.openalex.org/api/searching, "Last updated December 1,
 2026", read 2026-12-02): precedence NOT > AND > OR (shown, not used by
 the reader: Scopus's tips page states OR > AND > AND NOT, change
@@ -867,8 +943,8 @@ are split). `openalex_needs_exact(text)`: any `*`/`?` in the text
 (readable or not). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
 The pinned-preprint providers switch too but get no lint rows
-(`PROVIDER_CHECKS` has only `openalex`; #449). Not in the row: OpenAlex's `~N`
-(proximity/edits). `read_query(text) -> QueryStructure`: tokens
+(`PROVIDER_CHECKS` has only `openalex`; #449). OpenAlex's `~N`: see
+"OpenAlex: `--exact` and `~N` proximity" above. `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
 `:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
@@ -892,7 +968,7 @@ help.openalex.org/api/searching, read 2026-12-01, "Words not separated
 by boolean operators are treated as AND");
 lower-case operators are words; unreadable (reason, never guessed):
 unbalanced quotes/parens, unknown syntax (S2's `|`, leading `+`/`-`,
-trailing `~N`, brackets, `=<>` in a word), operators that meet at one
+trailing `~N` except directly after a phrase's closing quote, brackets, `=<>` in a word), operators that meet at one
 level other than all-AND, all-OR, ANDs + one final NOT, or one
 proximity; a NOT (AND NOT, ANDNOT) followed by several items (S2's
 translation negates only the first); a parenthesis adjacent to a term;
