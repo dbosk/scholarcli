@@ -13,6 +13,12 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   numbers `scholar lint` gives). Each group's text is re-parsed with
   `QueryParser` into `("term", Term) | ("and"|"or", parts)`;
   side-by-side words are AND (in one field), a phrase keeps order.
+  A phrase with `~N` (`"a b"~3`, OpenAlex proximity, #524) is searched
+  as the phrase: the `~N` is not applied locally (`--near` is the local
+  proximity) and `warn_about_the_query` says so on stderr
+  (`GrepQuery.phrase_proximities`). The phrase's span ends after the
+  `~N`, so its text is taken with query.nw's `phrase_body`, never by
+  slicing off the quotes (that searched `code"~3`, #524 review).
   Refused (`GrepQueryError`, exit 2): unreadable (reason), NOT/ANDNOT
   (would make "absent" mean "has a word"; `-L` is the way), field codes
   and Scopus comparisons (`--in` chooses fields; `\:` for a literal
@@ -357,8 +363,13 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   the command line (#461). All figures in it are from one case (the
   issue). Tool gaps, not documented as features: #521 speed (the section's note:
   grep is faster since #521, about 1.4x for name groups and 4-5x for
-  common words on a synthetic session; the real case not yet timed),
-  #524 unstemmed OpenAlex and `~N`; update the section when they land.
+  common words on a synthetic session; the real case not yet timed).
+  #524 landed: the stemming caution points to `--exact` (OpenAlex's
+  unstemmed search; exploitable 134,179 vs 6,975,523 stemmed, recorded
+  2026-12-07), and a caution says `"a b"~N` is sent to OpenAlex as
+  proximity while `sessions grep` searches it as the phrase with a
+  stderr note; the local proximity is `--near` between groups
+  (`insecure -e code --near 3`).
   #522 landed: step 4 describes `--near N`, the cautions add that words
   of two columns run together count. #523 landed: step 4 shows
   `--selectivity`. `--near 70` is only the counterpart of #520's 400
