@@ -229,6 +229,30 @@ folds a decision.** `apply_tombstones` only drops an in-memory copy
 under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
 links, provider and `merge_version_of` metadata go to the target).
+A decision with no entry of its own in this process's baseline
+(`baseline_key is None`: one the merge added from the file in this
+save, which is read without a baseline, or one this process added since
+it loaded) is dropped only into a target with `years_agree` (#537,
+review.nw text "Every rule above asks whether a copy is untouched"): a
+namesake of another year under the folded-away hash id, which a stale
+process meets in the file as an addition (unscreened, no baseline
+entry, unpaired), or added itself (review of #537, seed 5063 of
+appends 0.1/reconciles 0.15: refused append save, reconcile, `sessions
+recover`; `TestATombstoneKeepsANamesakeItsProcessAdded`), used to be
+dropped into the survivor. Only keyless decisions: a loaded copy is
+paired while the file holds it, and may rightly go to a target of
+another year (fold, then the target renamed to a preprint years
+earlier: `test_a_loaded_copy_goes_to_a_preprint_of_another_year`; a
+guard on every copy, the first version of the fix, failed it). The
+first review version passed the merge's additions as `added=`; that
+set is a subset of the keyless ones (removing it from the condition
+passed all of test_review), so the parameter went. Years, not all of
+`plausibly_same_work`: a hash-id copy has no DOI, DOI ids have no
+namesakes. A missing year agrees (tested). Keeping every addition was
+rejected: it would also keep the folded work's own copy coming back.
+Tests `TestATombstoneKeepsANamesake`, `TestATombstoneStillDropsCopies`,
+CLI `test_reconcile_then_a_stale_save_keeps_a_namesake`, reconcile
+seeds 36, 198, 261.
 Every other copy stays beside its target, never copying or dropping a
 decision, and is listed as foldable or conflicting for the next
 reconcile. Races tested with real subprocesses in both save orders.
@@ -271,7 +295,13 @@ repoints snowball `source_papers` (and a chained round's outcome
 sample ids through `folded` and `renamed` (see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
 target, unless `plausibly_same_work` rules it out (a namesake goes to
-`same_id_copies`). The drop guard allows only for decided copies the file holds
+`same_id_copies`), and unless the loaded session holds a decision of
+the result's work under that id (the namesake the reconcile left: the
+result meets it). A loaded decision deferred for a result (its id
+returned) that no result took is carried through after the conversion
+(`taken_loaded`; before, the append lost a namesake under a folded id
+and its save dropped it from the file; append seed 2014,
+`TestAnAppendKeepsANamesakeUnderAFoldedId`, review of #539). The drop guard allows only for decided copies the file holds
 under a tombstoned id that the session no longer holds.
 **Renames** (#319, review.nw `sec:session-renames`):
 `ReviewSession.renamed` (old id -> id the session now holds the paper
@@ -345,7 +375,41 @@ by `renamed`, design 4.4. The merge's twin (third review, s1/s3/s10):
 in `pair_with_file` a file copy accounts for a gone baseline entry only
 if `fits` (`plausibly_same_work` with the decision of ours that still
 answers for the entry), so a namesake under the old id is added, not
-given to the renamed decision and dropped; and `paper_filled_from`
+given to the renamed decision and dropped. An entry no decision
+answers for by `baseline_key` (an append's decision has none: its
+entry is the built one, `sec:append-baseline`) is answered for by its
+heirs (`heirs_of`: the decisions `current_paper_id` leads its paper id
+to through `renamed`/`folded`; none → any copy fits, as for a decision
+dropped here or an id still held: `TestAnEntryUnderAHeldIdHasNoHeir`,
+format-1 file, kills the mutant giving heirs under a held id). The copy
+must fit **every** heir (`all`; review of #539: with `any`, a year-less
+heir under the DOI let a 2008 namesake in, `TestAYearlessHeirLetsNoNamesakeIn`);
+cost: a real copy is added as a duplicate when the id holds two works.
+#539: an append's decision renamed before its first save
+let another process's namesake under the old hash id count as its gone
+copy. Not mended by giving appended decisions their built keys: the
+#327/#431 rules read a key of one's own as "loaded here" and would drop
+a paper a search brought back; nor by refusing holder-less entries: a
+copy folded away here would come back. Tests
+`TestAnAppendedDecisionAnswersForItsEntry` (with the contrast: the
+work itself appended elsewhere stays renamed, one decision). The heir
+also stands in `pair_renamed_file_copies` (`<<find the renamed
+decisions an append made>>`, review of #539): a gone key under an id
+the session renamed, with no keyed decision, goes to a keyless heir
+(an append's decision) plausibly of the copy's work, so another
+process's verdict on the work under the old id is taken (it was
+absorbed with only the "changed by another process" warning; append
+seed 2233, `TestAnAppendedDecisionTakesAVerdictUnderItsOldId`). The
+keyless condition is pinned by
+`TestAVerdictUnderTheOldIdGoesToTheKeylessHeir` (without it the keyed
+loaded decision takes the entry and the verdict stays on a fourth
+decision under the old id); the plausibility condition is defensive
+(with `fits` asking every heir no command sequence reaches it). The
+append's carry of deferred loaded decisions (`<<carry the deferred
+loaded decisions no paper took>>`) also covers results the renamed,
+adopted or replaced branches take: `TestAnAppendCarriesADecisionTheResultPassedBy`
+(adopted preprint; the published version's own decision keeps its
+verdict; reconcile finds nothing to fold); `paper_filled_from`
 merges two copies of different ids with `merge_version_of`, never
 `merge_with`. In an ours-kept merge (format-1 file), a rename moves the
 identity (`sec:rename-moves-the-identity`): where the file's `renamed`
