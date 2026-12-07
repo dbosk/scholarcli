@@ -209,6 +209,10 @@ at import time; keep it free of module-level `scholar` imports. It sets
 `LLM_USER_PATH` there too and unsets `LLM_LOAD_PLUGINS` (#367: the
 llm-ollama plugin makes its cache directory when `llm` is imported), so
 a test sees no key, alias or default model of the developer's.
+A live test that must ask the developer's model takes the
+`developer_llm` fixture, which restores the remembered directory
+(`DEVELOPER_LLM_USER_PATH`) for that test only and fails in a test not
+marked `integration` or a run without `--run-live`.
 `test_a_test_run_leaves_the_real_directories_alone` checks this in a
 subprocess with fake `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
 `XDG_CONFIG_HOME`.
