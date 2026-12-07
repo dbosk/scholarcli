@@ -231,3 +231,21 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   disk, a concurrent `pdf fetch`. The real run is to be timed after a
   release (PR says "Part of #521"); never read the user's session or
   cache for it. Not done: parallel workers, a cache of judged texts.
+- **Refining a full-text search locally** (#520, user documentation:
+  cli.nw `sec:refine-locally`, after `sec:sessions-grep`): search into a
+  session of its own, pilot (`sessions grep S names --unknown | shuf -n
+  200 | pdf fetch --text --session S`, then grep the sample for yield,
+  disk and time), fetch the rest if it pays, narrow with `-e`/`-c`/`-C`/
+  `-E` (selectivity of a group = count without minus count with),
+  `-l | llm classify S --ids -`; unknown is never absent. Cautions:
+  OpenAlex stems (help.openalex.org/api/searching, "Last updated
+  December 1, 2026", read 2026-12-06) while `sessions grep` matches
+  tokens; a local exclusion is an exclusion by full-text search, record
+  the command line (#461). All figures in it are from one case (the
+  issue). Tool gaps, not documented as features: #521 speed (the section's note:
+  grep is faster since #521, about 1.4x for name groups and 4-5x for
+  common words on a synthetic session; the real case not yet timed), #522
+  proximity, #523 per-group counts, #524 unstemmed OpenAlex and `~N`;
+  update the section when they land. `TestRefiningLocally` (cli.nw) runs
+  the steps on the invented session of `TestSessionsGrep`; the fetch
+  and the classify run are not run (network, model).
