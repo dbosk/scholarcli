@@ -118,9 +118,28 @@ decided meanwhile; not returned as updated). Deliberately NOT in
 `LLM_AUDIT_FIELDS` (verdict tuple, MACHINE_AUDIT_FIELDS clearing, CSV
 columns, trace): kept like `abstract_lookup` (saved only when set,
 loaded when a dict, copied on append, not in `decision_state`, merge
-keeps the later by `at` via `later_abstract_lookup`; never cleared; a
-fold keeps only the survivor's). `refused_by_classifier(d)`: record set
-and no model verdict since: not `llm_decided_at >= at`, not a decided
+keeps the later by `at` via `later_abstract_lookup`; never cleared).
+Wherever two copies become one, the one that stays takes the later
+record by `at`, also when only the copy that goes away has one (#512,
+review.nw `sec:refusal-at-a-fold`): `reconcile_copies`' fold (unlike
+the abstract lookup, which there is the DOI copy's), `apply_tombstones`
+for every kind of stale copy (fold, chained, rename, retired: a refusal
+does not make a copy screened), `unite_dropped_copy` (the save's
+absorbed copies, the other rename's copy) and `pair_renamed_file_copies`
+(an as-loaded copy dropped beside a renamed decision already paired;
+a file copy of a decision folded here, via `retired_target`, only if
+`plausibly_same_work`, as a format-1 rewrite can give a namesake the
+identity); all call
+`unite_refusal(target, copy)`. Still lost: a gone copy with no retired
+target (dropped unretired, or a format-1 file). A survivor with a
+verdict takes it too; `refused_by_classifier` reads the survivor.
+`refused_by_classifier(d)`: record set
+and no model verdict since: not `llm_decided_at >= at`, and not a
+decided decision with any `llm_decided_at` (#512 review: a person's
+correction, or an agent's with `--keep-trace`, keeps the classifier's
+fields, which a reset or a replacing machine verdict clears, so the
+model judged the work, possibly on a copy folded in; a pending
+decision still needs a time `>= at`), not a decided
 decision whose source is `llm`/`llm_reviewed` (a relayed `sessions
 decide --source llm` without reason leaves `llm_decided_at` None; the
 refusal is only recorded on pending decisions, so the verdict is
