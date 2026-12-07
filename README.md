@@ -143,7 +143,18 @@ human` would save it. `--pdf` opens each paper's PDF in your viewer as
 it is shown (the key `o` opens it on demand). An agent's earlier
 verdict is shown only after yours, which is kept as a blind
 screening, and so is the machine's record kept on a decision a human
-already made (`--show-machine` shows both first). `sessions labels` lists the
+already made (`--show-machine` shows both first). The keys `a`, `+`
+and `m` ask a language model that reads the paper's cached full text
+with tools: a question about it, more of the last answer, or a
+classification, which is stored unreviewed for you to confirm or
+change; every tool call is shown with the tokens. While the agent's
+verdict is hidden, the model answers questions but does not classify,
+and asking it ends your blind screening of that paper (you are asked
+first): your verdict is then recorded as not blind, with what the model
+read. One question
+without the dialogue: `scholar llm ask my-review --doi 10.5555/example.3
+"Which language did the students use?"`; `llm classify --tools --doi
+...` classifies named papers this way. `sessions labels` lists the
 labels in use with their meanings and edits the session's glossary;
 with shell completion installed, Tab after `--tag` offers the session's
 labels (in zsh and fish with their meanings), only those that fit when

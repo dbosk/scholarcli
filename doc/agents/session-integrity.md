@@ -83,9 +83,12 @@ context (#107). `review.save_session` now:
   changed → the three-way rule (ours as loaded → file's list; ours
   changed, file as loaded → ours).
   Decision histories (`found_by`, `relabelled`, `resets`,
-  `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380)
-  are united from the file copy paired with a decision, whatever the
-  decision rules decide. **Decision identities** (#495 phase 2,
+  `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380,
+  `seen_by` of #564: who saw a machine verdict in `decide -i` without
+  screening it, review.nw `sec:seen-by`; not in the decision state, no
+  baseline codec needed, saved only when not empty, carried by an
+  append and a fold) are united from the file copy paired with a
+  decision, whatever the decision rules decide. **Decision identities** (#495 phase 2,
   review.nw `sec:decision-ids`, `sec:copies-in-the-merge`,
   `sec:renamed-pair`): every decision has `decision_id`
   (`"d:"` + 12 lowercase base32 letters of SHA-256 of

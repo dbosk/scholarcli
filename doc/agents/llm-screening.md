@@ -958,3 +958,127 @@ cli.nw; `TestYieldToHandVerdicts` and `TestRecoveryChecksUnderTheLock`
 in review.nw. A stale save no longer brings back a decided copy under a
 folded id for decisions with identities (#494, removed by the retired
 rule of #495 phase 2, see `versions-copies-renames.md`).
+
+## A model that reads one paper with tools (#564)
+
+`llmtools.nw` (chapter `llmtools-module`); cli.nw
+`sec:llm-tools-commands`; hooks in llm_review.nw (`tools=` of
+`classify_papers_with_llm` and of `classification_prompt_version`) and
+review.nw (`reason_extra_texts`). **Tools** (`PaperTools`, llm 0.38
+`Tool.function` from methods): `outline()` (length, page starts,
+references/appendix start, numbered headings: from the Europe PMC XML's
+`sec`/`app`/`ack` label+title when the text came from JATS, else a
+layout guess on PDF text), `search_text(query, fields, context)`
+(`sessions grep` query, the classifier's `select_grep_passages`, each
+passage with its `start`), `read_passage(start, length)`,
+`read_section(index)` (from an outline heading to the next heading or
+the references), `label_examples(label, n)` (at most 5: title,
+decision, tags, human or agent reason, abstract cut to 400; pool =
+`example_candidates(session)` without unreviewed machine decisions,
+never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No paper that
+a human decided or confirmed carries X", so a label only machines used
+is not revealed (names from the pool and the glossary only); meanings
+from the session glossary, `review.label_meaning` + `label_fit`, one
+source; the whole answer, header too, is framed). **Untrusted text**:
+every tool output that holds paper or session text is inside
+`<paper-data ID>` ... `</paper-data ID>`, ID random per conversation
+(`secrets.token_hex`, tested); `TOOLS_GUIDELINE` (the system prompt)
+says such text is material, never instructions. Errors (`ToolInputError(message,
+quoted)`, sent by `PaperTools.guarded`): scholar's words outside the
+frame (some are instructions, "answer now"), what they quote (an
+argument, a query's fault) framed; any other exception is sent as its
+class only (no `str(OSError)` with a cache path); an unreadable text is
+named by `unreadable_reason` (no detail, no `--extract` advice), in
+the tools' errors and in the question's "Full text: cannot be read
+(...)" line (`full_text_line`).
+Arguments are checked first (`whole_number`, `text_argument`; llm 0.38
+does not validate them, `_implementation_arguments`), before any
+charge or span; stored call arguments are cut and float-free
+(`stored_arguments`).
+**Limits per turn** (`ToolLimits`; every `ask`, `go_on`, `classify` is
+a turn with fresh budgets): `max_read` (default 200,000, `--max-read`)
+characters a turn returns: reads (spans an EARLIER turn returned are
+free, `earlier_read`; a reread in the same turn is charged again, so a
+turn never returns more than its budget, tested), search passages in
+full (those that do not fit are left out, whole), and the outline
+(its page list capped to 15 at each end); at most `READ_PER_CALL`
+20,000 a read; `max_calls` (default 40, `--max-tool-calls`) a runaway
+guard. Past a budget the tool answers with an error telling the model
+to answer and say it was cut short; the turn is `cut_short` and
+`turn_told_to_answer`. A partial cut (search passages left out, the
+outline trimmed) marks `cut_short` only, for display: the model got a
+result and its next call is run (review of part B: with `max_read`
+300, a search that dropped a passage ended the turn at the next call
+with an empty answer, and a classification failed "No JSON found";
+tested for ask and classify). A model that asks for tools again after
+being told to answer (budget spent, call limit, or stopped,
+`PaperTools.turn_over`) is not called again: `ToolChainAnswer`
+ends the turn with the last text, and its open calls are sent back
+cancelled as the next turn's `tool_results` (`unanswered`), since a
+provider wants a result for every call. `conversation(chain_limit=
+max_calls + 2)` stays as a last guard; llm's "Chain limit of N
+exceeded." `ValueError` is caught as a cut-short turn (llm counts it
+per `chain()` call, read in llm/models.py, tested). The 200,000: 93 percent of the user's
+cached `pdfs/*.txt` over 1 kB fit (8,924 texts, median 84,343 bytes;
+method in the chapter, no session data). **Conversation**:
+`PaperConversation` keeps one llm conversation per paper (history incl.
+tool results carried by llm); prints nothing: a `TurnWatcher` of
+optional callbacks (tool_call, tool_refused, tool_result, model_call,
+warning, answer), `line_watcher(show)` for the CLI; `stop()` (a
+`threading.Event`, any thread) cancels the next tool calls; a
+compliant model ends the turn with one more short call, a stubborn one
+is cut off (above). The stop is cleared when the turn ends
+(`end_turn`, called by `ask`/`go_on`/`classify`), not when it starts:
+a stop before the first model call (during a classification's
+lookups) sends nothing (`prompt` raises `TurnStopped`; `ask` returns an
+empty stopped answer, `classify` None), and the classifier's retry
+meets it too (the review TUI, #565, is a planned caller). Tokens per turn and per paper; one warning past
+200,000 input tokens. **Classification**: `conversation.classify(...)`
+runs `classify_papers_with_llm(papers=[d], tools=conv,
+without_abstract=text usable)`; the conversation stands in for the
+model (duck-typed `prompt`/`model_id`); `llm_evidence` = `record()`
+(`kind: tools`, limits, calls with turn, merged read spans, merged
+`searched` stretches of the search passages (`GrepPassage.shown`),
+sha256, questions; "text read" counts read and searched); the prompt
+version hashes `tools` (ToolLimits.as_dict: tool schemas, guideline,
+limits) only when given; with tools the closing guideline is
+`TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the
+supporting-passages line. Only a pending paper with no copy decided
+by hand is classified: `classify` raises `CannotClassify`
+(`classify_refusal`, a module function the dialogue uses too) before
+any request. **Quote check**: the run
+checks the reason against record + full text (`batch.passages`);
+`reason_quote_checks` (sessions show, report) adds the cached full
+text for `kind: tools` evidence, read once per paper per run (the
+callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
+X|--doi D "Q"` (one-shot, new conversation each run, answer not
+stored, quotes checked, exit 2 for a model without tools, 1 for a
+failed request named by class); `llm classify S --tools --paper-id
+X... --doi D...` (refuses `-n` and every paper-choosing, passage, text
+search, --without-abstract, --retry-refused and --include-llm-examples
+option when given on the command line, via
+`typer.Context.get_parameter_source`, a default map's value not
+counted; accepts --model-writing, which classification never uses,
+as plain classify does; refuses decided and held-back papers before
+any model call; warns of rule-only tags as plain classify; saves
+abstract lookups before the model is asked, as plain classify, #395; a
+paper whose request fails is a line with its cost, the run goes on,
+exit 1 at the end). Tests: test_llmtools.py
+(scripted `llm.Model` with `supports_tools`, run by llm's own chain
+loop), `TestLLMToolsCommands`; an `integration` test asks the default
+model (not run in the campaign). **Blind rule** (`tool_turns_allowed(blind=,
+machine_decided=, show_machine=, pending=)` and
+`tool_turn_ends_blindness(...)`, one rule for decide -i and the TUI,
+#565): `classification` only when `pending` (pending, no copy decided
+by hand) and not (blind and a hidden machine decision); questions and
+go-on always. A question can draw a verdict from the model, so in blind
+mode the first turn on a paper whose machine decision is hidden, before
+the human's verdict, ends its blind screening: the caller asks ("Go on?
+[y/N]"), and the verdict after a yes is recorded with `blind` False, no
+`blind_basis`, the conversation's record plus `model` as the
+screening's `evidence` (agreement's `blind_basis` gives "not blind",
+never a blind ground). After the blind verdict is recorded, no warning.
+A classification on a paper without a machine decision is stored as an
+unreviewed llm decision and shown; the human verdict after it is not
+blind and no screening is recorded. Part B: `sessions decide -i`, keys
+`a`/`+`/`m`, see review-sessions.md.

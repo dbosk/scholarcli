@@ -589,7 +589,66 @@ whole record to share, its text prints only `agent_reason_line` and
 (`revealed`); no screening is recorded for it. An unreviewed machine one only with
 `--show-machine` (blind by default; a paper the human screened before
 is shown with the machine's verdict). Verdict `k/d/s/q` (`o` opens the
-PDF, `c` context, `g` glossary). PDF (`open_paper_pdf`; `--pdf` opens
+PDF, `c` context, `g` glossary; the model with tools, #564 part B: `a`
+asks a question, `+` goes on, `m` classifies, `--model` names it, else
+llm's default; cli.nw "Asking the model"). One `PaperConversation` per
+paper per run (`DecisionDialogue.conversations`), printed through
+`tools_watcher`; each turn runs in a daemon thread (`during_turn`),
+Ctrl-C there calls `stop()` (next tool calls cancelled, one short model
+call, the dialogue goes on; a second Ctrl-C ends it, 130); the thread is
+started inside the try so an early Ctrl-C is a stop. No key stops a
+turn: reading a line would steal the next answer, a key press needs raw
+mode. Allowed turns: `tool_turns_allowed(blind=not show_machine,
+machine_decided=is_hidden(d), show_machine=..., pending=
+classify_refusal(session, d) is None)`: under a hidden decision
+questions only ("The model does not classify this paper here: its
+machine decision is hidden"); a decided or held-back paper is not
+classified either (the refusal's words, nothing sent). The first
+question on a hidden paper before the blind verdict
+(`tool_turn_ends_blindness`) asks "Asking the model ends the blind
+screening of this paper; your verdict will be recorded as not blind.
+Go on? [y/N]" (default n, nothing sent); the paper joins `unblinded`
+only once a turn was sent (one model call: an empty question, a failed
+turn or one stopped before it was sent keeps it blind, tested); then the
+verdict is confirmed as "Record your verdict?" and recorded with
+`blind` False, no ground, `evidence = conversation.record() +
+{"model": id}` (`consulted`); `leave` and the closing line count such
+screenings apart. A question after the blind verdict (revealed) needs
+no warning. `m` on a pending paper: `conversation.classify(
+excluded_tags=hidden_labels(session), after_lookups=save)` (the
+session's vocabulary and the classifier's defaults, none of `llm
+classify`'s options; labels only the chosen papers' hidden decisions
+hold are excluded, as `--exclude-tag` would), `save_llm_decisions`,
+the paper added to `revealed` and asked again (`ask_verdict` returns
+"again"), so the human's answer is a review (`mark_as_reviewed`), not
+blind, no screening; a classification stopped (before the model was
+asked, or after it, `classify` returning None instead of the JSON
+error) says so and stores nothing. **Seen without a screening**
+(`note_seen`): a question sent on a hidden paper (`how` "asked") and a
+classification shown ("classified") are noted at once on the paper's
+decisions as `seen_by` entries `{name, at, via: "decide-i", how}`
+(review.nw `sec:seen-by`, `seen_record`, `seen_by_names`: entries since
+the last reset), saved; a later run's `is_hidden` treats the decision
+as revealed for that name (not in the run that noted it, `noted_seen`,
+so that run still records the non-blind screening). Before, a skip
+after either left nothing, and the next run hid the decision and took
+the next verdict as blind. Without a name nothing is noted
+(`seen_unnamed`): `leave` says "You consulted the model on this paper
+without a name, which cannot be recorded ..." and the closing line
+counts "N paper(s) skipped after you consulted the model without a
+name". Blind mode hides the machine's verdict, tags and reason, not
+that a machine decision exists ("its machine decision is hidden until
+you give your verdict" is said; the user picks the papers, often
+because an agent decided them; coordinator's ruling on #564). The
+stop is cleared again in `during_turn` once the thread has ended
+(`end_turn`), so a Ctrl-C after the turn's own clear does not stop
+the next question. An answer with no text prints "No answer
+(stopped)." / "No answer (cut short)." (`print_paper_answer`, also
+`llm ask`). A model without tools (or unknown): a line, the dialogue
+goes on. Tests:
+`TestDecideAsksTheModel` (scripted model via the `llm_review.llm` seam;
+stop via `_thread.interrupt_main` from the turn's thread; yes/no/after
+the verdict for the blind warning). PDF (`open_paper_pdf`; `--pdf` opens
 it as each paper is shown, once per paper, `o` on demand): cached first
 (`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
 else "Fetching PDF..." and `pdf.fetch_pdf` (= `get_pdf`, error in one

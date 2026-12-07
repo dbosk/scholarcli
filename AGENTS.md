@@ -61,6 +61,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/query.nw` | Literate source for the query reader and lint |
 | `src/scholar/textsearch.py` | Local text search of a session's records (#446) |
 | `src/scholar/textsearch.nw` | Literate source for the local text search |
+| `src/scholar/llmtools.py` | A model that reads one paper with tools (#564) |
+| `src/scholar/llmtools.nw` | Literate source for the model with tools |
 | `src/scholar/cli.py` | CLI commands and output formatters |
 | `src/scholar/cli.nw` | Literate programming source for CLI |
 | `src/scholar/tutorials/*.nw` | Literate sources of the interactive tutorials (tangle to `*.md`, weave to chapters) |
@@ -142,7 +144,7 @@ In `doc/agents/`.
 | `screen-sheets-tiers.md` | `sessions export -f screen-sheet` (`--batch-size`, `--pending`, `--top`, `--min-providers`, `--rest-sample`), `sessions tier-sample`, `llm classify --top/--tier-sample` | Screen sheet; Screening tier; Sample of the rest |
 | `session-integrity.md` | how a session argument is resolved, `save_session` (merge, lock, refused saves, `sessions recover`), baselines, appends, notes locks, `sessions export`'s staged moves | Session Arguments; Session Integrity |
 | `exports-latex.md` | `bibtex+prov` and `scholar prov`, `search -f csv`, `--spreadsheet-safe`, the LaTeX escapers, cite keys, `.bib` field values, the report, the audit table and `--cited-from` | Provenance Round-Trip; `search -f csv` rows (#300); Spreadsheet-safe CSV (`--spreadsheet-safe`, #285); LaTeX Output: Standalone, Fragment, Audit Table |
-| `llm-screening.md` | `llm_review.nw`: the prompt and its pinned version, vocabulary and categories, the retry and run tally, provider refusals (halving, `llm_refusal`, `--retry-refused`), the audit fields, `llm sample`, second screens, unknown models | Classifier Vocabulary; LLM Screening Record and Review Samples (Samples, Second screen, First tier) |
+| `llm-screening.md` | `llm_review.nw`: the prompt and its pinned version, `llmtools.nw` (a model that reads a paper with tools, `llm ask`, `llm classify --tools`), vocabulary and categories, the retry and run tally, provider refusals (halving, `llm_refusal`, `--retry-refused`), the audit fields, `llm sample`, second screens, unknown models | Classifier Vocabulary; LLM Screening Record and Review Samples (Samples, Second screen, First tier); A model that reads one paper with tools (#564) |
 | `cli-and-documentation.md` | `cli.nw`'s lazy `snowball`/`tuxedo` loading, `scholar tutorial` and its lessons, the part "The methods behind the defaults" and `doc/bibliography.bib` | Snowball and Tuxedo Subcommands (lazy); Interactive Tutorials (`scholar tutorial`); The methods part of the documentation (#310, #311) |
 | `text-search.md` | `textsearch.nw` and `sessions grep`: the query (escapes, refusals), normalisation, tokens and word boundaries, when a full text may say "absent", verdicts, passages, `--json`, the workflow of refining a full-text search locally | Local text search: `scholar sessions grep` (#446, part A); Refining a full-text search locally (#520) |
 
@@ -196,6 +198,10 @@ limiters. `scholar.cli` imports Unpaywall lazily, so the fixture imports
 fixture, never at conftest level, #132) before taking its snapshot;
 otherwise the first test to trigger the import lost the registration at
 teardown (#131). No test needs to pop `ratelimit._LIMITERS`.
+The autouse `drop_log_handlers_of_closed_runs` removes, after each
+test, the root stream handlers left on a closed `CliRunner` stream by
+the CLI's `logging.basicConfig(force=True)` (they printed "Logging
+error ... I/O operation on closed file" under `-s`).
 
 Per-test fixtures cannot protect state touched at import or at exit:
 provider caches load when their module is imported (during collection)
@@ -207,6 +213,10 @@ at import time; keep it free of module-level `scholar` imports. It sets
 `LLM_USER_PATH` there too and unsets `LLM_LOAD_PLUGINS` (#367: the
 llm-ollama plugin makes its cache directory when `llm` is imported), so
 a test sees no key, alias or default model of the developer's.
+A live test that must ask the developer's model takes the
+`developer_llm` fixture, which restores the remembered directory
+(`DEVELOPER_LLM_USER_PATH`) for that test only and fails in a test not
+marked `integration` or a run without `--run-live`.
 `test_a_test_run_leaves_the_real_directories_alone` checks this in a
 subprocess with fake `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
 `XDG_CONFIG_HOME`.
