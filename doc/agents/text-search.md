@@ -179,6 +179,24 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   field's cached `FieldText.locate`). Six recorded excerpts (551 words,
   picked around model names): 5.75 characters a word with white space
   collapsed, so #520's ~400 characters ~ 70 words.
+- **Selectivity** (`--selectivity`, `grep_record(..., selectivity=True)`
+  -> `GrepRecord.alone`/`.without`, one verdict per group; #523;
+  textsearch.nw `sec:textsearch-selectivity`): per group, the verdict of
+  the group alone and of the query without it. Exact from one search: a
+  group's outcome depends only on the group and the record's fields
+  (coverage is the record's), so alone = its outcome, without =
+  `verdict_of` (the three-valued AND, also the main verdict now) of the
+  others. With near: without a group the near condition is asked of the
+  groups left (`verdicts_without`: `near_intervals` on their word places
+  in fields where each holds alone; word places found once per field
+  and group); one group left, or a group alone: no near (the command
+  refuses --near with one group). No term matched again (tested by call
+  counts on `term_token_spans`/`pattern_normal_spans`); compared with
+  `grep_record` on the smaller queries over 300 seeded random records.
+  Monotone: dropping a group moves a verdict only up absent < unknown <
+  matched, so equal counts = no record changed ("dropping it changes
+  nothing"). Name: the docs' and the issue's word; `--group-counts` was
+  rejected beside `-c` (counts of matches per group).
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
@@ -192,7 +210,7 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   body, references (last heading line "References"/"Bibliography"/...,
   up to an appendix heading; none → body). Page = form feeds before + 1.
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
-  [-E REGEX]... [--near N]
+  [-E REGEX]... [--near N] [--selectivity]
   [--in title,abstract,fulltext] [--status S]... [-l|--matched |
   -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
   [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
@@ -231,10 +249,19 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   hashes the PDF only when asked (`cached_full_text(pdf_sha256=...)`,
   set for --json alone; other views' descriptions have no `sha256`, #521)
   and labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
-  unknown_reasons). Usage errors (exit 2): no query, bad `--in` or
+  unknown_reasons; with --selectivity also `groups`: number, kind, text
+  (as in begin, with the parentheses -e added), alone and without, each
+  {matched, absent, unknown}; begin and record objects unchanged).
+  `--selectivity` without --json: one line per group, `group N (text):
+  alone A matched, B absent, C unknown; without it ...`, `-E ` before a
+  regex, the -e parentheses around the whole group dropped
+  (`grep_enclosed`), then the summary line, all on stdout; no record
+  printed, no passage built; exit 0 if the full query matched a record.
+  Usage errors (exit 2): no query, bad `--in` or
   `--status`, two of -l/-L/--unknown, `-c` with -L/--unknown/--json,
   `--with-title`/`-0` without a listing or with -c/--json, `--near`
-  below 1, `--near` with a single group. Without `--near` the output is
+  below 1, `--near` with a single group, `--selectivity` with -c, -l,
+  -L or --unknown, or with a single group. Without `--near` the output is
   the base's (no `near` keys; status, stdout and stderr of 10 views
   compared on a scratch session against 2569387, only the `NEAR/3`
   refusal message changed, by its hint).
@@ -307,10 +334,18 @@ exclusion label such as `names-absent-fulltext`, tagging) is not built;
   issue). Tool gaps, not documented as features: #521 speed (the section's note:
   grep is faster since #521, about 1.4x for name groups and 4-5x for
   common words on a synthetic session; the real case not yet timed),
-  #523 per-group counts, #524 unstemmed OpenAlex and `~N`; update the
-  section when they land. #522 landed: step 4 describes `--near N`, the
-  case paragraph gives `--near 70` (~400 characters, not run on the
-  case), the cautions add that words of two columns run together count.
+  #524 unstemmed OpenAlex and `~N`; update the section when they land.
+  #522 landed: step 4 describes `--near N`, the cautions add that words
+  of two columns run together count. #523 landed: step 4 shows
+  `--selectivity`. `--near 70` is only the counterpart of #520's 400
+  characters, not a default (orchestrator, 2026-12-07): on the review's
+  16 kept studies (13 usable texts) `--near 70 --in fulltext` gave 9
+  matched, 4 absent, 3 unknown (not-near distances 92, 147, 326, 375
+  words); `--near 200` 11 matched, 2 absent; cause unchecked (passages
+  not read, two columns not ruled out). Step 4 advises: proximity for
+  concepts sharing a sentence; for "uses model M and measures P" a
+  methods section's length; choose N from the not-near notes of known
+  relevant records with a margin, check the known keeps stay matched.
   `TestRefiningLocally` (cli.nw) runs
   the steps on the invented session of `TestSessionsGrep`; the fetch
   and the classify run are not run (network, model).
