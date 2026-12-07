@@ -233,7 +233,11 @@ paper" (checked only once exactly one category is left), with the same
 retry and withholding. The prompt's category section and the retry
 reminder state the rule (`_category_status_rule`, fixed wording, so the
 prompt version moves) and say to keep a paper that bears on the claim
-and leave its exclusion to a human. Since #554 the closing instructions
+and leave its exclusion to a human. The categories' built-in meanings
+for humans (`review.BUILTIN_LABEL_MEANINGS`, #561, `sessions labels`,
+`sessions decide -i`) are not in the prompt yet (phase 2 of #561 will
+show meanings there and move the prompt version); their fit is read
+from `STATUS_CATEGORIES` (`label_fit`). Since #554 the closing instructions
 state it too (`_closing_tag_parts`, `sec:category-in-closing`):
 with categories, the JSON example's entries carry one
 (`["supports-claim", "theme1", "theme2"]`,

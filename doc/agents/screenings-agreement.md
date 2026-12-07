@@ -11,7 +11,7 @@ Each record has every key of `review.SCREENING_KEYS` (`id` uuid4 hex,
 `origin` screen|decision, `kind` llm|agent|human, `name`,
 `confirmed_from`, `confirmed_name`, `status` kept|discarded, `tags`,
 `confidence`, `reason` whole, `at`, `recorded_at`, `prompt_version`,
-`abstract_truncated`, `blind`, `blind_basis` prompt|tui|declared,
+`abstract_truncated`, `blind`, `blind_basis` prompt|tui|decide-i|declared,
 `sample_id`, `batch` (#292), `via`), plus `evidence` only when set
 (`SCREENING_KEYS_SAVED_WHEN_SET`; a `llm classify --grep
 --second-screen` verdict's text search record, as `llm_evidence`, #549;
@@ -115,6 +115,21 @@ the latest-record rule hides the first verdict. Only `llm classify
 --second-screen` writes `via: "classify"`; snapshots are `"snapshot"`,
 `sessions screen` `"screen"`. Report surfaces and the screen sheet:
 see "Double screen in the documents" below.
+**`sessions decide -i` blind screening (#561, PR #563 fix round 1).**
+The dialogue hides an unreviewed machine decision (no `--show-machine`,
+no counted human screening under the `--by` name) and records the
+human's answer to it as a screening before the reveal:
+`record_screening(d, new_screening(kind="human", name=by, status,
+tags, reason, blind=True, blind_basis="decide-i", via="decide-i",
+sample_id=sample_holding(...)))`, then saves; the decision itself is
+then recorded through `sessions_decide` (channel
+`human_decided_via="decide-i"`). `decide-i` was added to
+`SCREENING_BLIND_BASES`, `SCREENING_VIAS` and
+`HUMAN_DECISION_CHANNELS`, with wording in `REPORT_BLINDNESS`
+(agreement.nw) and the caption's `blind_bases` (en "blind in Scholar's
+decision dialogue", sv "blint i Scholars beslutsdialog"). Details:
+review-sessions.md (`sessions decide -i`).
+
 **TUI blind review (#253 part D, closes #254's last point; tui.nw
 `sec:tui-blind-review`).** `scholar sessions resume S --blind [--by
 NAME]` (`PaperReviewApp(..., blind=True)`) starts blind mode in
@@ -298,7 +313,7 @@ sentence and show line), `ScreeningOverview.pair_summary(a, b)` →
 (names, numbers) (the `show` line is `Double screening: names:
 numbers`), `resolved_outcomes`, `sorted_outcomes`, `outcome_line`
 (moved from `sessions conflicts`, which calls them; same text),
-`blind_basis(record)` → `prompt`/`tui`/`declared` (blind True with that
+`blind_basis(record)` → `prompt`/`tui`/`decide-i`/`declared` (blind True with that
 ground), `unstated` (blind True, unknown ground), `not blind`,
 `unknown` (None); `ScreenerProfile` counts `snapshots` and `bases`
 (latest verdict per record). **Screened twice** =

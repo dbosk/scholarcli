@@ -127,6 +127,28 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 `sessions resume` opens the review screen (lesson
 `reviewing-in-the-tui`).
 
+To decide a few papers yourself in the terminal, for instance when an
+agent asks you about them, add `-i`:
+
+```bash
+scholar sessions decide my-review --doi 10.5555/example.3 -i
+scholar sessions labels my-review define detection-only "Detects the problem; proposes no remedy."
+```
+
+`-i` shows the research context, the record (with `--grep`, the
+passages a text search finds in the cached full text) and every label
+to choose from with what it means, and asks the verdict, category,
+tags and reason; each answer is saved as `sessions decide --source
+human` would save it. `--pdf` opens each paper's PDF in your viewer as
+it is shown (the key `o` opens it on demand). An agent's earlier
+verdict is shown only after yours, which is kept as a blind
+screening, and so is the machine's record kept on a decision a human
+already made (`--show-machine` shows both first). `sessions labels` lists the
+labels in use with their meanings and edits the session's glossary;
+with shell completion installed, Tab after `--tag` offers the session's
+labels (in zsh and fish with their meanings), only those that fit when
+`--keep` or `--discard` is already on the line.
+
 ## Screening in tiers
 
 ```bash
