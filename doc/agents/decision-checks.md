@@ -221,10 +221,14 @@ rationale: `batch_template_key(row)` replaces the row's own id
 (difflib `find_longest_match`, `autojunk=False`) of >=
 `TEMPLATE_TITLE_WORD_SHARE` = 0.75 of the title's words by `<title>`
 (a run cut mid-word is extended to the word; the span is widened over
-the title's own punctuation next to its first and last copied word,
-`<<widen the span over the title's own punctuation>>`, so
+the title's own punctuation before its first word, only when the run
+starts there, and after its last word, only when the run ends there
+whole, `<<widen the span over the title's own punctuation>>`, so
 "Does feedback help novices?" or "(ROSS 2017)" titles give one key,
-"<title>." not "<title>?."). `is_templated_key`. A
+"<title>." not "<title>?."; a title-final `.`/`!`/`?` is taken in only
+when the reason's sentence ends after it, so "subject is <title>." on
+a title ending in "." keeps its stop; inner punctuation after a run
+that stops short is the reason's). `is_templated_key`. A
 templated group (>= 10 records) is `information` ("Noted: templated,
 accepted as confident or no-abstract discards: …") only when every row
 is `templated_row_accepted` (discarded, no `bears-on-claim`, no category
@@ -240,7 +244,8 @@ human's rows and an agent file without a confidence column are not
 `TEMPLATE_SHARE_MIN_ROWS` = 20 rows; for everyone); otherwise
 refusable "templated: … (confidence range | no confidence given);
 causes" ("N row(s) are not confident off-topic or no-abstract discards
-(confident: 0.9 or more | no confidence given)", "mostly one template:
+(K kept or bearing on the claim; confident: 0.9 or more | no
+confidence given)", `_kept_or_bearing`, "mostly one template:
 N of M rows[ of a run]"), papers = the unaccepted rows (or all). An
 agent's templated category discard WITHOUT a confidence is refused
 (the script required a confidence on every agent row; argued in
