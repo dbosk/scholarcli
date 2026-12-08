@@ -85,8 +85,12 @@ do not have, so they were None). `run_cost_line(batch, withheld_as)` → "Reques
 (per direction: " (reported for k of n requests)" when partial, "out
 not reported" when none of that direction; "tokens: not reported by
 the model" when none at all; after the input, " (of which R read from
-the prompt cache and W written to it)" only when reported,
-`cache_note`); `cli.print_run_cost` prints it last in `llm
+the prompt cache and W written to it)" only when reported and not both 0,
+`cache_note`: 0/0 means the cache was asked but took nothing, e.g. a
+prefix under the model's minimum, 512 tokens on Sonnet 5.5, up to 4,096
+on older models, claude-api skill prompt-caching.md:131-138, so all the
+input was billed in full, which the line without the note says; one 0
+beside a non-zero count is shown); `cli.print_run_cost` prints it last in `llm
 classify` and `rq`, and in the second screen with "no screening
 stored". Nothing is stored in the session; no price is computed.
 Dry runs (`llm classify --dry-run`, also with `--second-screen`) print
@@ -1262,17 +1266,25 @@ the name (tested both ways). Passed to every `chain()`, so `llm ask`,
 `decide -i`, the TUI and `llm classify` (with tools) all use it. The
 plugin marks only the last block of the last message (system a plain
 string, tools unmarked; tested on the plugin's own `build_kwargs`): the
-breakpoint moves forward, each call reads the previous call's input.
+breakpoint moves forward, each call reads the previous call's input
+(a call adds 2-4 positions, well inside the 20-position lookback,
+prompt-caching.md:244-248).
 Across papers nothing is shared (each paper's only entry ends after its
 own text; docs: writes only at a breakpoint, reads only find earlier
 writes); not patched. Classify decision from
 `doc/eval/classify-tools/cache_cost.py` (offline, per-call tokens of
-the #580 runs, Sonnet 5.5, reads 0.05x, writes 1.25x, min 512, 5 min):
+the #580 runs, Sonnet 5.5, reads 0.05x, writes 1.25x, min 512, 5 min
+counted from the start of the request that last wrote or read the
+entry, prompt-caching.md:148; the dollars hold for Sonnet 5.5's prices
+only: reads are about 0.1x on most models, 0.025x on Fable/Mythos 5.1
+and 5.2, prompt-caching.md:144):
 input with tools -10.5 / -20.1 / -43.1 percent (random / full text /
 hard), per paper $0.0150->0.0138, 0.0180->0.0150, 0.0325->0.0211;
 plain (`--no-tools`, one request) +25 percent, so it stays without the
 cache and unchanged. Computed, not measured;
-`record_cache_usage.py` (not run) would record two real calls. No
+`record_cache_usage.py` (not run) would record real calls: a
+question answered with one trivial tool call (a read inside the chain)
+and a follow-up. No
 `--cache/--no-cache` (same answers per the docs, saves on every
 sample); prompt version and audit fields unchanged (the docs: caching
 "has no effect on output token generation"). Tests: `caching_claude`

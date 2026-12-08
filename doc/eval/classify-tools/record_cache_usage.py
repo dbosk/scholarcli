@@ -8,11 +8,17 @@ Run it with scholar's Python, with the user's Anthropic key known to
 llm, and SCHOLAR_CACHE_DIR/SCHOLAR_DATA_DIR pointing at scratch
 directories (scholar itself is not imported).
 
-It asks one question of a made-up text, then a follow-up in the same
-conversation, both with llm-anthropic's `cache` option, as
-scholar.llmtools does. The text is long enough to pass the smallest
-cacheable prefix (512 tokens on Sonnet 5.5), so the first call should
-write the cache and the second read it. OUT.json gets, for each call,
+It asks one question of a made-up text, in a chain with one trivial
+tool (`paragraph`, which returns a paragraph of the text), then a
+follow-up in the same conversation, all with llm-anthropic's `cache`
+option, as scholar.llmtools does. The model is told to call the tool,
+so the question takes two model calls: the second, which sends the
+first call's input again with the tool call and its result after it,
+should read the cache inside the chain, as a classification with tools
+does, and the follow-up should read the whole conversation. The text is
+long enough to pass the smallest cacheable prefix (512 tokens on Sonnet
+5.5), so the first call should write the cache. OUT.json gets, for each
+call,
 what `response.usage()` returns (input, output and the details the
 plugin passes through: with `cache` on, the provider's whole usage but
 input and output tokens), so that the tests
@@ -35,11 +41,32 @@ TEXT = " ".join(
 )
 
 
-def record(response) -> dict:
+def paragraph(number: int) -> str:
+    """Return paragraph `number` (1 to 40) of the text."""
+    return TEXT.split(" Paragraph ")[number - 1]
+
+
+def record(response, step: str) -> dict:
     """What llm reports for one call."""
     usage = response.usage()
-    return {"input": usage.input, "output": usage.output,
+    return {"step": step, "tool_calls": len(response.tool_calls()),
+            "input": usage.input, "output": usage.output,
             "details": usage.details}
+
+
+def ask(conversation, text: str, step: str) -> list[dict]:
+    """One turn as a chain with the tool; a record of each model call."""
+    chain = conversation.chain(
+        text,
+        system="Answer from the text only.",
+        tools=[paragraph],
+        options={"cache": True},
+    )
+    calls = []
+    for response in chain.responses():
+        response.text()
+        calls.append(record(response, step))
+    return calls
 
 
 def main():
@@ -47,21 +74,17 @@ def main():
     model_id = sys.argv[2] if len(sys.argv) > 2 else "anthropic/claude-sonnet-5-5"
     model = llm.get_model(model_id)
     conversation = model.conversation()
-    calls = []
-    first = conversation.prompt(
-        f"{TEXT}\n\nIn which tasks was no flaw found? Answer in one line.",
-        system="Answer from the text only.",
-        cache=True,
+    calls = ask(
+        conversation,
+        f"{TEXT}\n\nFirst call the paragraph tool for paragraph 7, then "
+        "say in one line whether its task had a flaw.",
+        "question with a tool call",
     )
-    first.text()
-    calls.append(record(first))
-    second = conversation.prompt(
-        "And in which was it found most often? One line.",
-        system="Answer from the text only.",
-        cache=True,
+    calls += ask(
+        conversation,
+        "And in which tasks was no flaw found? One line, no tool calls.",
+        "follow-up",
     )
-    second.text()
-    calls.append(record(second))
     with open(out, "w", encoding="utf-8") as file:
         json.dump(
             {

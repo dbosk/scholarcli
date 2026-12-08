@@ -61,7 +61,7 @@ the paper.
 | judge | a Fable agent with `judge-brief.md` (`$EVAL_DIR` is the directory of the working files, `<DIR>` the sample's `judge/`) | `judge-out/<sample>.jsonl` |
 | unblind | `judge-out/unblind.py GRADES.jsonl KEY.json` | the counts in `RESULTS.md` |
 | price the runs with the prompt cache (#581) | `cache_cost.py RUNS.jsonl ... [--read X]` | the table below; offline |
-| record one call with the prompt cache (not yet run) | `record_cache_usage.py OUT.json [MODEL]` | `OUT.json`: what llm reports, two real requests |
+| record calls with the prompt cache (not yet run) | `record_cache_usage.py OUT.json [MODEL]` | `OUT.json`: what llm reports for each real request: a question answered after one call of a trivial tool (a read inside the chain), then a follow-up |
 
 The scripts that use scholar (`copy_fulltexts.py` and the three
 `sample_*`/`add_review_list.py`) run with scholar's Python and with
