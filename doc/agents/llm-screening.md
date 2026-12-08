@@ -1077,7 +1077,8 @@ checks the reason against record + full text (`batch.passages`);
 text for `kind: tools` evidence, read once per paper per run (the
 callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
 X|--doi D "Q"` (one-shot, new conversation each run, answer not
-stored, quotes checked, exit 2 for a model without tools, 1 for a
+stored, quotes checked, told the stored decision unless
+`--without-decision`, #582 below, exit 2 for a model without tools, 1 for a
 failed request named by class); `llm classify` reads with tools by
 default since #580 (next section); `--paper-id X... --doi D...` name
 the papers, with or without tools (refuse `-n`, the paper-choosing
@@ -1205,7 +1206,8 @@ not the paper id, which enrichment may change) for the app's life:
 Lines reach the pane only while `pane.is_attached` (Textual leaves
 `is_mounted` True on a removed widget) and it registered itself
 (`on_mount`/`on_unmount`). Model: `sessions resume --model` (only
-option; `search --review` uses llm's default), looked up at the first
+option of the model's, beside `--without-decision`, #582; `search
+--review` uses llm's default), looked up at the first
 key (`tools_model`); without tools / unknown / any failure: a
 notification (`model_failure`: ValueError's words, else class only).
 A turn runs in a plain daemon thread (not a Textual thread worker: it
@@ -1255,6 +1257,69 @@ meanwhile → "You decided this paper while the model worked; its answer
 is not stored (...)". Tests: `TestModelInTheTUI`
 (tui.nw, `run_test` pilot, `test_llmtools.ScriptedModel` at the
 `llm_review.llm` seam).
+
+**A question about a decided paper (#582; llmtools.nw
+`sec:llmtools-stored`).** The first question that may see it is told the
+paper's stored decision: `stored_classification(decision, full_text,
+frame_id, machine_shown=)` builds "## The Review's Decision on This
+Paper", a framed record (Verdict, Category via `categories_held`,
+Tags, "Decided by: a human" | "the classifier (scholar llm classify)"
+| "an agent (NAME)", ", not reviewed by a human" when unreviewed; for
+the classifier "Model: M; prompt version V; it read the paper with
+tools" (or how it was shown: grep / plain), Confidence, Decided at,
+"Reason:" = the DECIDER's own (`decision_trace(...).decider.reason`,
+never `trace.reason`, which gives a confirmed machine decision the
+machine's), and under a human's decision of a reviewed machine call
+"The human confirmed|changed the verdict of ...:" with the call's facts
+and "Its reason:"), then what the classifier read: `kind: tools` →
+merged read+searched spans as `[start-end] text` from the cached full
+text only when `full_text.sha256 == llm_evidence.sha256` (else "not the
+one it read" / "cannot be read now", no text), framed, cut at
+`STORED_EVIDENCE_MAX` = `GREP_MAX_CHARS` (6000, the classifier's own
+per-paper passage bound) with "cut at ...: N characters more, from
+position P on, are not shown; read_passage reads them"; `kind: grep` →
+the query and fields and the passage count (passages are not stored);
+none → "not recorded beyond the quotes in its reason". Reasons cut at
+`STORED_REASON_MAX` = `MAX_ABSTRACT_CHARS` (4000) with "[cut at ...]".
+Never told: screenings (so a second screener's question shows nothing
+of the first screen), earlier calls kept by `--keep-trace`, the human's
+name (personal data). Hiding: `PaperConversation.ask(question,
+machine_shown=)` per question, the caller's rule: decide -i
+`DecisionDialogue.machine_shown(d)` (one method, also used by
+`show_paper`: a human decision's machine record only with
+`--show-machine` or `revealed`, else `not is_hidden(d)`; both now call
+the module functions `machine_shown_to`/`machine_hidden_from(d, by,
+show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
+command>>`), TUI `not paper_hidden(d)` (read on the app thread in
+`start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
+with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
+nothing revealed or noted), else hidden iff the paper is in
+`sampled_for_review(session)` (the TUI's blind queue, the papers its
+blind mode hides). Not shown → an unreviewed machine decision
+is not told at all; a human's decision without the machine call. Told
+once per conversation (`decision_known`: set when a question carrying
+it made a model call, or after a classification turn that made one, so
+`classify` then `ask` never repeats it; a stopped-before-sent turn
+leaves it untold; a decision hidden at the first question is told with
+the first question after it is shown; a human decision told without
+its hidden machine call is not re-told with it). `PaperAnswer.
+told_decision`; `print_paper_answer` (llm ask, decide -i) prints
+`STORED_DECISION_TOLD`, the TUI pane a dim line. Opt-out
+`with_decision=False` = `--without-decision` (cli.nw `<<constants>>`
+`WithoutDecisionOption`) in `llm ask`, `sessions decide -i` (refused
+without -i, exit 2), `sessions resume`, `search --review` (through
+`run_review(with_decision=)`): for a reading without the stored
+verdict, and for a blind screener who must not see a human's decision
+either. It is checked first (`stored_decision`), so with `--by` it
+still tells nothing. `sessions screen --blind`'s help names `llm ask
+--by NAME` (or `--without-decision`).
+The alternative, continuing the logged llm conversation: llm 0.38 can
+reload a logged thread with its exact messages (`cli.py`
+`load_conversation` → `LogStore.thread_messages`), but only `llm
+prompt`/`llm chat` (and plugins) call `log_to_db`; scholar never does,
+so there is nothing to reload. Tests: test_llmtools.py (decisions made
+by the real classifier path, `classified_paper`), `TestLLMToolsCommands`,
+`TestDecideAsksTheModel` (second screener), `TestModelInTheTUI`.
 
 **Prompt cache (#581; llmtools.nw `sec:llmtools-prompt-cache`).**
 `PaperConversation.options = prompt_cache_options(model)`:

@@ -48,7 +48,9 @@ The chapter goes from the parts to the whole.
   answered with quotes that are checked against the text
   (\cref{sec:llmtools-ask}), and a classification, stored through the
   classifier's own path under a prompt version of its own
-  (\cref{sec:llmtools-classify}).
+  (\cref{sec:llmtools-classify}).  A question about a decided paper is
+  told the review's decision on it, as far as the asker may see it
+  (\cref{sec:llmtools-stored}).
 \end{description}
 The commands that use this module are [[scholar llm ask]] and
 [[scholar llm classify --tools]] (\cref{sec:llm-tools-commands} in the
@@ -2395,7 +2397,8 @@ class PaperConversation:
     `classify`) sees the earlier ones, and each gets fresh budgets of
     reading and of tool calls. `watcher` is told of every tool call,
     model call and answer, as they happen; `stop` stops a turn from
-    any thread.
+    any thread. A question is told the paper's stored decision once,
+    unless `with_decision` is False.
     """
 
     def __init__(
@@ -2411,6 +2414,7 @@ class PaperConversation:
         token_warning: int = PAPER_INPUT_TOKENS_WARNING,
         hidden_works: Collection[str] = (),
         excluded_tags: Collection[str] = (),
+        with_decision: bool = True,
     ):
         refuse_model_without_tools(model)
         self.session = session
@@ -2430,6 +2434,8 @@ class PaperConversation:
         self.turns: list[Turn] = []
         self.token_warning = token_warning
         self.warned = False
+        self.with_decision = with_decision
+        self.decision_known = False
 
     <<paper conversation methods>>
 @
@@ -3049,8 +3055,11 @@ paper's record (title, authors, year, venue, DOI and abstract, in a
 frame, since they too come from others) and whether its full text can be
 read; a text that cannot be read is named by [[unreadable_reason]], so
 that the message of a failed read, with the path of a file in the
-cache, is not sent.  A later question is the question alone; the conversation holds
-the rest.  Each question carries the same instructions: answer from the
+cache, is not sent.  When the paper is decided, the review's decision
+on it follows, as far as the asker may see it, once in a conversation
+(\cref{sec:llmtools-stored}, below).  A later question is the question
+alone, and the decision before it if this is the first question that
+may see it; the conversation holds the rest.  Each question carries the same instructions: answer from the
 paper, with exact quotes in double quotation marks, say when the paper
 does not answer, and say when the tool calls ran out.
 
@@ -3071,15 +3080,40 @@ guess. If your tool calls ran out before you could check, say that your \
 answer was cut short.\
 """
 <<paper conversation methods>>=
-def ask(self, question: str) -> "PaperAnswer":
-    """Ask `question` about the paper, as the next turn."""
+def ask(self, question: str, *, machine_shown: bool = True) -> "PaperAnswer":
+    """Ask `question` about the paper, as the next turn.
+
+    The first question that may see it is told the paper's stored
+    decision; `machine_shown` says whether the machine's verdicts on
+    the paper are shown to the asker now.
+    """
+    stored = self.stored_decision(machine_shown)
     if self.turns:
         text = f"## Question\n\n{question}\n\n{ASK_GUIDELINE}"
+        if stored is not None:
+            text = f"{stored}\n\n{text}"
     else:
         text = question_prompt(
-            self.session, self.decision.paper, question, self.tools
+            self.session, self.decision.paper, question, self.tools, stored
         )
-    return self.question_turn(text, "question", question)
+    answer = self.question_turn(text, "question", question)
+    if stored is not None and answer.turn is not None \
+            and answer.turn.model_calls:
+        self.decision_known = True
+        answer.told_decision = True
+    return answer
+
+
+def stored_decision(self, machine_shown: bool = True) -> str | None:
+    """What the next question would be told of the paper's stored
+    decision; None when nothing (told already, classified here, left
+    out, hidden, or none stored)."""
+    if self.decision_known or not self.with_decision:
+        return None
+    return stored_classification(
+        self.decision, self.tools.full_text, self.tools.frame_id,
+        machine_shown=machine_shown,
+    )
 
 
 def go_on(self) -> "PaperAnswer":
@@ -3124,13 +3158,15 @@ class TurnStopped(Exception):
 
 @dataclass
 class PaperAnswer:
-    """A question's answer, its quotes not found in the paper, its turn."""
+    """A question's answer, its quotes not found in the paper, its turn;
+    `told_decision`: its prompt held the paper's stored decision."""
 
     question: str
     text: str
     unmatched: list[str]
     joined: list = field(default_factory=list)
     turn: Turn | None = None
+    told_decision: bool = False
 
     @property
     def cut_short(self) -> bool:
@@ -3143,8 +3179,12 @@ class PaperAnswer:
         return bool(self.turn and self.turn.stopped)
 
 
-def question_prompt(session, paper, question: str, tools: PaperTools) -> str:
-    """The first turn of a question: the paper, its text, the question."""
+def question_prompt(
+    session, paper, question: str, tools: PaperTools,
+    stored: str | None = None,
+) -> str:
+    """The first turn of a question: the paper, its text, the review's
+    decision on it (`stored`, when told), the question."""
     record = [f"Title: {paper.title}"]
     if paper.authors:
         record.append(f"Authors: {', '.join(paper.authors[:5])}")
@@ -3168,6 +3208,8 @@ def question_prompt(session, paper, question: str, tools: PaperTools) -> str:
         "## The Paper\n\n" + framed("\n".join(record), tools.frame_id)
     )
     sections.append(full_text_line(tools.full_text))
+    if stored is not None:
+        sections.append(stored)
     sections.append(f"## Question\n\n{question}\n\n{ASK_GUIDELINE}")
     return "\n\n".join(sections)
 
@@ -3325,7 +3367,8 @@ def classification_turn(self, *, without_abstract=False, **options):
     try:
         if self.tools.stopped.is_set():
             return None
-        return classify_papers_with_llm(
+        before = len(self.turns)
+        result = classify_papers_with_llm(
             self.session,
             1,
             papers=[self.decision],
@@ -3334,6 +3377,9 @@ def classification_turn(self, *, without_abstract=False, **options):
             hidden_works=self.tools.hidden_works,
             **options,
         )
+        if any(turn.model_calls for turn in self.turns[before:]):
+            self.decision_known = True
+        return result
     except TurnStopped:
         return None
     except ValueError:
@@ -3595,6 +3641,650 @@ def test_the_full_text_is_read_once_per_paper_in_a_run(monkeypatch):
   assert read == [decision.paper.id]
   reason_quote_checks(decision)
   assert len(read) == 2
+@
+
+\subsection{A question about a decided paper}
+\label{sec:llmtools-stored}
+
+A user who has had a paper classified often asks next why: why was it
+kept, what did the model read, does the paper really say what the
+reason quotes (\url{https://github.com/dbosk/scholarcli/issues/582}).
+Within one conversation the question sees the classification, since
+the classification was a turn of it and a later question is the next
+turn.  Across commands it did not: [[llm classify]] and a later [[llm
+ask]] are two processes, and the first prompt of a question held the
+paper and the research context, not the decision.
+
+There were two ways to give it the decision.  One is to go on with the
+conversation in which the classification was made.  The installed
+[[llm]] 0.38 can load a logged conversation with the exact messages
+that were sent and returned, tool calls included ([[load_conversation]]
+in its [[cli.py]] sets [[loaded_messages]] from the log's
+[[thread_messages]]).  But a response is logged only when something
+calls its [[log_to_db]]: the [[llm prompt]] and [[llm chat]]
+commands of the [[llm]] command line do, and so may a plugin, but the Python interface that
+scholar uses does not by itself (read in [[llm/cli.py]] and
+[[llm/models.py]]), and scholar never calls it.  So no classification
+of scholar's is in the log to go on with.  Logging them would write
+every paper's text into the user's [[llm]] log; a plain run of the
+classifier sends several papers in one request, so its conversation is
+not one paper's; and a human's decision has no conversation at all.
+The other way is to tell the model what the review stored: every
+decided paper has a decision, whoever made it, and it holds what a
+question about it needs.  That is the way taken here
+([[stored_classification]]).
+
+\paragraph{Which classification.}  A paper can carry several verdicts:
+its decision, the machine's call that a human confirmed or changed,
+and the screenings of other screeners beside it.  The decision is the
+outcome, the verdict that [[sessions show]], the report and the TUI
+show, so it is the one told, with who made it.  When a human reviewed a
+machine's call, the human's verdict and reason stand, and the machine's
+call follows (its model or agent, its prompt version, how it read, its
+confidence, its reason and what it read), since a question about a
+reviewed paper is often about where the two differ.  Two kinds of
+verdict are left out.  An earlier call that a correction kept in the
+record ([[--keep-trace]]) was overruled, and does not stand.  The
+screenings are other screeners' verdicts, which nothing reads to decide
+the paper (\cref{sec:screenings} in the review module); they are what a
+second screener must not see before their own verdict, and leaving them
+out of every question means a question never shows a second screener
+the first screen.  The human's name is left out too: it is personal
+data and tells the model nothing about the paper, while \enquote{a
+human} says who decided.
+
+\paragraph{What the asker may not see.}  A question in blind review
+must not tell the model what the asker may not see: the model could
+repeat it.  Which verdicts are hidden is the caller's rule
+([[is_hidden]] of [[sessions decide -i]], [[paper_hidden]] of the
+review TUI, the rule of \cref{sec:llmtools-blind} for which turns they
+allow), and the caller passes its answer with each question
+([[machine_shown]]).  When the machine's verdicts are hidden, an
+unreviewed machine decision is not told at all, and a human's decision
+is told without the machine's call under it, as the dialogue of
+[[decide -i]] shows a human's decision before the answer.  [[llm ask]]
+takes the same rules rather than one of its own: a paper of a review
+sample, which the TUI's blind mode hides, is told without the
+machine's verdict, and with [[--by]] the rule of [[decide -i]] for the
+screener named holds (\cref{sec:llm-tools-commands}).
+
+\paragraph{Told once.}  The decision is told with the first question
+that may see it, and then not again: the conversation keeps it.  So a
+blind reviewer's question before the verdict is told nothing, and a
+question after the verdict, once the decision is shown, is told it.
+Nor is it told in a conversation that classified the paper: the model
+made the classification there, so it knows it, and telling it the
+decision stored from its own answer would only repeat it.  A turn
+stopped before its first model call sent nothing, and the decision is
+then still to be told.  One case is left: a human's decision told
+without the machine's call, while that was hidden, is not told again
+when the call is shown later in the same conversation.  That needs a
+blind review of a paper a human decided, a question before the answer
+and another after an edit; the question can ask for the call.
+
+\paragraph{The evidence.}  What a classifier read is in its record
+([[llm_evidence]]).  A classification with tools kept the spans it read
+and the stretches its searches showed, as positions in the full text,
+with the text's hash.  The prompt shows the text of those spans, merged,
+from the cached full text, when that text is the one read (the same
+hash); another text, or none, would put other words at those positions,
+so only how much was read is said.  A run of the classifier with a text
+search ([[--grep]]) kept the search's options and the number of
+passages, not the passages, so the query is told; one without either
+kept nothing beyond its reason, whose quotes are its evidence.
+
+The spans can be long: a model may read whole sections, up to
+[[MAX_READ]] characters a turn.  The passages told are cut at
+[[GREP_MAX_CHARS]] characters, the bound the classifier itself puts on
+the passages of one paper in its prompt (the default of [[llm classify
+--grep --max-chars]], \cref{sec:grep-evidence} in the LLM review
+module): what a run judged enough evidence for one paper in a prompt is
+enough to discuss its decision, and the model can read on with its
+tools.  When they are cut, the prompt says by how much and from which
+position on, so that [[read_passage]] can read the rest.  A reason is
+cut at [[MAX_ABSTRACT_CHARS]], the bound the same prompt puts on the
+abstract: a classifier's reason is shorter already
+([[MAX_REASON_CHARS]]), but an agent's or a human's is not bounded when
+it is stored.
+
+The record and the passages stand in frames, as everything from others
+does in these prompts (\cref{sec:llmtools-frame}): the passages are the
+paper's text, and the reasons are others' words, which can quote it,
+as [[label_examples]] frames the reasons of other decisions.  Scholar's
+own words, how much was read and what was cut, stand outside.
+
+\paragraph{An opt-out.}  Every command that starts such a conversation
+can leave the decision out ([[with_decision]]; the option
+[[--without-decision]] of [[llm ask]], [[sessions decide -i]],
+[[sessions resume]] and [[search --review]]).  It tells nothing of the
+decision, a human's included, whatever the rules above would show.
+Two users need it.  An agent screening a paper blind
+([[sessions screen --blind]]) that reads it with [[llm ask]] passes
+[[--by]] with its name, which hides the machine's verdicts it has not
+screened, or the option, which hides the human's decision too; before
+this change [[llm ask]] told nothing of it, and such a screen could
+use it.  And a user who wants the model's reading of the paper without
+the stored verdict in its prompt, so that the answer cannot have drawn
+on it, asks with the option.
+
+<<llmtools constants>>=
+STORED_EVIDENCE_MAX = GREP_MAX_CHARS
+STORED_REASON_MAX = MAX_ABSTRACT_CHARS
+STORED_HEADING = "## The Review's Decision on This Paper"
+STORED_INTRO = (
+    "The review has decided this paper. Its record stands in the frame "
+    "below; the reasons in it and the passages after it are others' "
+    "words, to check against the paper."
+)
+MACHINE_NAMES = {
+    "llm": "the classifier (scholar llm classify)",
+    "agent": "an agent",
+}
+@
+
+[[stored_classification]] puts the parts together: the verdict, who
+decided it and why, the machine's call under a human's decision when it
+may be shown, and what the classifier read.  It returns [[None]] when
+there is nothing to tell: a pending paper, an unknown source (which
+names no decider), or a machine's decision hidden from the asker.
+
+<<llmtools definitions>>=
+def stored_classification(
+    decision, full_text, frame_id: str, *, machine_shown: bool = True
+) -> str | None:
+    """The review's decision on `decision`'s paper, as a question tells
+    it, or None when there is none to tell.
+
+    `machine_shown`: whether the machine's verdicts on the paper are
+    shown to the asker now. When they are not, an unreviewed machine
+    decision is not told, and a human's is told without the machine's
+    call it reviewed. Screenings are never told.
+    """
+    from scholar.review import REVIEWED_BY_A_HUMAN, decision_trace
+
+    if not decision.is_decided:
+        return None
+    trace = decision_trace(decision)
+    if trace.decider is None:
+        return None
+    by_human = decision.source in REVIEWED_BY_A_HUMAN
+    if not by_human and not machine_shown:
+        return None
+    machine = trace.machine if machine_shown else None
+    record = verdict_lines(decision) + decider_lines(decision, trace)
+    if by_human and machine is not None:
+        record += reviewed_call_lines(decision, trace)
+    sections = [STORED_HEADING, STORED_INTRO,
+                framed("\n".join(record), frame_id)]
+    if machine is not None and machine.kind == "llm":
+        sections += classifier_reading(decision.llm_evidence, full_text,
+                                       frame_id)
+    return "\n\n".join(sections)
+@
+
+The verdict is told as a reviewer reads it: the status, then the
+category apart from the other tags, since a paper holds one category
+([[decision_refusal]]) and it says how the paper bears on the review's
+claim (\cref{sec:label-meanings} in the review module), while the
+other tags are themes, motivations and criteria.
+
+<<llmtools definitions>>=
+def verdict_lines(decision) -> list[str]:
+    """The status, the category and the other tags, one line each."""
+    from scholar.review import categories_held
+
+    lines = [f"Verdict: {decision.status.value}"]
+    categories = categories_held(decision.tags)
+    if categories:
+        lines.append(f"Category: {', '.join(categories)}")
+    others = [tag for tag in decision.tags if tag not in categories]
+    if others:
+        lines.append(f"Tags: {', '.join(others)}")
+    return lines
+@
+
+Who decided is read from the decision's trace ([[decision_trace]], the
+one reader of who decided, why and how sure), so that the reason told
+for a human's decision is the human's own ([[decider]]), as in the
+dialogue of [[decide -i]]: the trace's [[reason]] would give a
+confirmed machine decision the machine's reason, which must not reach
+the model while the machine's call is hidden.  A machine's call is
+told with what identifies it: the classifier's model, its prompt
+version and how it read, or the agent's name, and the confidence and
+time when they are stored.
+
+<<llmtools definitions>>=
+def decider_lines(decision, trace) -> list[str]:
+    """Who decided the paper, and their own reason."""
+    from scholar.review import REVIEWED_BY_A_HUMAN
+
+    decider = trace.decider
+    if decision.source in REVIEWED_BY_A_HUMAN:
+        lines = ["Decided by: a human"]
+    else:
+        lines = [f"Decided by: {machine_name(decider)}, not reviewed by a "
+                 "human"]
+        lines += call_lines(decision, decider)
+    if decider.reason:
+        lines.append(f"Reason: {cut_reason(decider.reason)}")
+    return lines
+
+
+def reviewed_call_lines(decision, trace) -> list[str]:
+    """The machine's call that a human confirmed or changed."""
+    machine = trace.machine
+    done = "confirmed" if trace.confirmed else "changed"
+    lines = [f"The human {done} the verdict of {machine_name(machine)}:"]
+    lines += call_lines(decision, machine)
+    if machine.reason:
+        lines.append(f"Its reason: {cut_reason(machine.reason)}")
+    return lines
+
+
+def machine_name(part) -> str:
+    """The machine of a trace part in words, an agent with its name."""
+    if part.kind == "agent" and part.name:
+        return f"an agent ({part.name})"
+    return MACHINE_NAMES[part.kind]
+
+
+def call_lines(decision, part) -> list[str]:
+    """The facts of a machine's call: model, version, reading, how sure,
+    when."""
+    lines = []
+    if part.kind == "llm":
+        facts = [f"Model: {part.name or 'not recorded'}"]
+        if decision.llm_prompt_version:
+            facts.append(f"prompt version {decision.llm_prompt_version}")
+        facts.append(classifier_read(decision.llm_evidence))
+        lines.append("; ".join(facts))
+    if part.confidence is not None:
+        lines.append(f"Confidence: {part.confidence:g}")
+    if part.at:
+        lines.append(f"Decided at: {part.at}")
+    return lines
+
+
+def classifier_read(evidence) -> str:
+    """How the classifier read the paper, as its record says."""
+    kind = evidence.get("kind") if isinstance(evidence, dict) else None
+    if kind == "tools":
+        return "it read the paper with tools"
+    if kind == "grep":
+        return ("it was shown the title, the abstract and passages a text "
+                "search found")
+    return ("it was shown the title, the abstract and any passages its "
+            "run chose, without tools")
+
+
+def cut_reason(reason: str) -> str:
+    """`reason`, cut at `STORED_REASON_MAX` characters, saying so."""
+    if len(reason) <= STORED_REASON_MAX:
+        return reason
+    return (reason[:STORED_REASON_MAX]
+            + f" [cut at {STORED_REASON_MAX:,} characters]")
+@
+
+What the classifier read comes last, in the words of its record.
+
+<<llmtools definitions>>=
+def classifier_reading(evidence, full_text, frame_id: str) -> list[str]:
+    """What the classifier read, from its record and the full text."""
+    kind = evidence.get("kind") if isinstance(evidence, dict) else None
+    if kind == "tools":
+        return spans_read(evidence, full_text, frame_id)
+    if kind == "grep":
+        return [text_search_line(evidence)]
+    return ["What the classifier read is not recorded beyond the quotes "
+            "in its reason."]
+
+
+def text_search_line(evidence: dict) -> str:
+    """The text search a classifier run showed the paper with."""
+    from scholar.llm_review import GREP_FIELD_NAMES
+
+    fields = " and ".join(GREP_FIELD_NAMES.get(f, f)
+                          for f in evidence.get("fields", []))
+    line = (f"For its classification, it was shown the passages that a "
+            f"text search for {evidence.get('query')} found in the "
+            f"{fields or 'full text'}")
+    if "unknown" in evidence:
+        return (line + f"; but the search could not read the full text "
+                f"({evidence['unknown']}), so it was shown none.")
+    return line + f": {evidence.get('passages', 0)} passage(s)."
+@
+
+The spans of a classification with tools are told with their text,
+each headed by its start and end, in text order, until the bound.
+
+<<llmtools definitions>>=
+def spans_read(evidence: dict, full_text, frame_id: str) -> list[str]:
+    """The spans a classification with tools read, as far as the bound
+    lets them be shown."""
+    if "unknown" in evidence:
+        return [f"The classifier could not read the full text then "
+                f"({evidence['unknown']}); it read the title and abstract."]
+    spans = merged_spans([*evidence.get("read", []),
+                          *evidence.get("searched", [])])
+    if not spans:
+        return ["The classifier read no passage of the full text."]
+    read = sum(end - start for start, end in spans)
+    said = (f"The classifier read {len(spans)} passage"
+            f"{'s' if len(spans) != 1 else ''} of the full text, "
+            f"{read:,} characters")
+    if not full_text.usable:
+        return [said + "; the full text cannot be read now, so they are "
+                "not shown."]
+    if full_text.sha256 != evidence.get("sha256"):
+        return [said + "; the full text cached now is not the one it read, "
+                "so they are not shown."]
+    shown, left, resume = bounded_spans(spans, full_text.text)
+    parts = [said + ", each headed by its start and end position:",
+             framed("\n".join(shown), frame_id)]
+    if left:
+        parts.append(
+            f"The passages are cut at {STORED_EVIDENCE_MAX:,} characters: "
+            f"{left:,} characters more, from position {resume:,} on, are "
+            "not shown; read_passage reads them."
+        )
+    return parts
+
+
+def bounded_spans(spans, text: str):
+    """The spans' texts within `STORED_EVIDENCE_MAX` characters, the
+    characters left out, and the first position not shown."""
+    shown, used, left, resume = [], 0, 0, None
+    for start, end in spans:
+        room = STORED_EVIDENCE_MAX - used
+        if resume is None and room > 0:
+            stop = min(end, start + room)
+            shown.append(f"[{start}-{stop}] {text[start:stop]}")
+            used += stop - start
+            if stop < end:
+                resume, left = stop, end - stop
+        else:
+            if resume is None:
+                resume = start
+            left += end - start
+    return shown, left, resume
+@
+
+The tests make the stored decision as the commands make it: the test
+paper is classified through the classifier's own path, with a model
+that searches and reads, and the answer is saved and the session read
+back ([[classified_paper]]).  Then a new conversation asks about it, as
+[[llm ask]] does.  The first prompt holds the decision's record in a
+frame and the passages the classifier read in another, and its answer
+says that it was told.
+
+<<test functions>>=
+def classified_paper(tmp_path, monkeypatch, steps=None):
+  """The test paper classified through the classifier's own path and
+  saved; the session read back, and the paper's stored decision."""
+  from scholar.llm_review import save_llm_decisions
+  from scholar.review import load_session
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  batch = PaperConversation(
+    session, decision, ScriptedModel(steps or classifying_steps()),
+    full_text=full_text()).classify(vocabulary={"supports-claim"},
+                                    enrich_missing=False)
+  save_llm_decisions(session, batch)
+  session = load_session("tools")
+  return session, session.decisions[0]
+
+
+def asked(session, decision, *questions, text=None, **conversation):
+  """The prompts of `questions` asked in one conversation, and the
+  answers; a question is a text or (text, options of `ask`)."""
+  model = ScriptedModel([f"Answer {n}." for n in range(len(questions))])
+  talk = PaperConversation(session, decision, model,
+                           full_text=full_text() if text is None else text,
+                           frame_id="f1", **conversation)
+  answers = [talk.ask(q[0], **q[1]) if isinstance(q, tuple)
+             else talk.ask(q) for q in questions]
+  return [p.prompt for p in model.prompts], answers
+
+
+def after_the_record(prompt):
+  """What a prompt holds after the paper's record, up to the question."""
+  return prompt.split("Full text:")[1].split("## Question")[0]
+
+
+def test_a_question_is_told_the_stored_classification(
+  tmp_path, monkeypatch
+):
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  [prompt], [answer] = asked(session, stored, "Why was it kept?")
+  told = after_the_record(prompt).split(
+    "## The Review's Decision on This Paper")[1]
+  record = told.split("<paper-data f1>\n")[1].split("</paper-data f1>")[0]
+  for line in ("Verdict: kept", "Category: supports-claim",
+               "Decided by: the classifier (scholar llm classify), not "
+               "reviewed by a human",
+               f"Model: scripted-tools; prompt version "
+               f"{stored.llm_prompt_version}; it read the paper with tools",
+               "Confidence: 0.7",
+               f'Reason: It says "{QUOTED}".'):
+    assert line in record
+  passages = told.split("<paper-data f1>\n")[2]
+  assert QUOTED in passages and passages.startswith("[")
+  assert "The classifier read 2 passages of the full text" in told
+  assert answer.told_decision
+@
+
+The decision is told once in a conversation: a follow-up has it in the
+history already.  Nor is it told after a classification in the same
+conversation: the model made it there, and the decision stored from
+its answer is its own (the TUI stores it on the very decision the
+conversation holds, as [[apply_llm_decisions]] does here).
+
+<<test functions>>=
+def test_it_is_told_once_in_a_conversation(tmp_path, monkeypatch):
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  [first, second], [one, two] = asked(session, stored, "Why?", "And?")
+  assert "## The Review's Decision" in first
+  assert "## The Review's Decision" not in second
+  assert one.told_decision and not two.told_decision
+
+
+def test_a_question_stopped_before_it_was_sent_tells_nothing(
+  tmp_path, monkeypatch
+):
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  model = ScriptedModel(["Answer."])
+  talk = PaperConversation(session, stored, model, full_text=full_text())
+  talk.stop()
+  stopped = talk.ask("Why?")
+  assert stopped.stopped and not stopped.told_decision
+  assert model.prompts == []
+  answer = talk.ask("Why?")
+  assert "## The Review's Decision" in model.prompts[0].prompt
+  assert answer.told_decision
+
+
+def test_a_conversation_that_classified_is_not_told_it(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import apply_llm_decisions
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  model = ScriptedModel(classifying_steps() + ["Because."])
+  talk = PaperConversation(session, decision, model, full_text=full_text())
+  apply_llm_decisions(session, talk.classify(enrich_missing=False))
+  assert decision.status == DecisionStatus.KEPT
+  answer = talk.ask("Why?")
+  assert "## The Review's Decision" not in model.prompts[-1].prompt
+  assert not answer.told_decision
+@
+
+What the asker may not see is not told.  A machine decision hidden
+from the asker is not told at all, neither its verdict nor its reason
+nor what its model read; once it is shown, the next question is told
+it, as a blind reviewer's question after the verdict is.  A human's
+decision is told with the human's verdict and own reason; the call of
+the machine it changed comes with it only when the machine's verdicts
+are shown, and a human who confirmed the machine's verdict without a
+reason of their own is told without one, not with the machine's.  The
+human's name is never told.  An agent's reason longer than the bound
+is cut, and the cut is said.
+
+<<test functions>>=
+def test_a_hidden_machine_decision_is_told_once_shown(
+  tmp_path, monkeypatch
+):
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  [hidden, shown], answers = asked(
+    session, stored, ("Why?", {"machine_shown": False}), "And now?")
+  for word in ("Decision", "kept", "supports-claim", "It says", QUOTED,
+               "scripted-tools"):
+    assert word not in after_the_record(hidden)
+  assert shown.startswith("## The Review's Decision on This Paper")
+  assert [a.told_decision for a in answers] == [False, True]
+
+
+def test_a_human_decision_is_told_without_a_hidden_machine_call(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import mark_as_reviewed
+  from scholar.review import record_human_decision
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  mark_as_reviewed(stored, False, DecisionStatus.DISCARDED,
+                   ["off-topic-false-hit"])
+  record_human_decision(stored, "decide", by="Ada Reviewer",
+                        reason="Only the title is on topic.")
+  [hidden], _ = asked(session, stored, ("Why?", {"machine_shown": False}))
+  [shown], _ = asked(session, stored, "Why?")
+  for prompt in (hidden, shown):
+    told = after_the_record(prompt)
+    assert "Verdict: discarded" in told
+    assert "Category: off-topic-false-hit" in told
+    assert "Decided by: a human" in told
+    assert "Reason: Only the title is on topic." in told
+    assert "Ada Reviewer" not in prompt
+  for machine in ("scripted-tools", "It says", QUOTED, "classifier",
+                  "changed"):
+    assert machine not in after_the_record(hidden)
+  assert ("The human changed the verdict of the classifier (scholar "
+          "llm classify):") in shown
+  assert f'Its reason: It says "{QUOTED}".' in shown
+  assert QUOTED in shown.split("<paper-data f1>\n")[3]
+
+
+def test_a_confirmation_without_a_reason_tells_no_hidden_reason(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import mark_as_reviewed
+  from scholar.review import record_human_decision
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  mark_as_reviewed(stored, True)
+  record_human_decision(stored, "decide", by="Ada Reviewer")
+  [hidden], _ = asked(session, stored, ("Why?", {"machine_shown": False}))
+  told = after_the_record(hidden)
+  assert "Decided by: a human" in told and "Verdict: kept" in told
+  assert "Reason" not in told and "It says" not in told
+
+
+def test_an_agents_decision_names_the_agent():
+  session, decision = session_with_paper()
+  decision.status = DecisionStatus.DISCARDED
+  decision.tags = ["off-topic-false-hit", "loops"]
+  decision.source = ReviewSource.AGENT_UNREVIEWED
+  decision.agent_by = "screening-agent"
+  decision.agent_reason = "About loops, not recursion."
+  decision.llm_confidence = 0.9
+  [prompt], _ = asked(session, decision, "Why?")
+  told = after_the_record(prompt)
+  assert ("Decided by: an agent (screening-agent), not reviewed by a "
+          "human") in told
+  assert "Category: off-topic-false-hit\nTags: loops" in told
+  assert "Confidence: 0.9" in told
+  assert "Reason: About loops, not recursion." in told
+  assert "classifier" not in told
+  decision.agent_reason = "x" * (STORED_REASON_MAX + 1)
+  [prompt], _ = asked(session, decision, "Why?")
+  assert (f"Reason: {'x' * STORED_REASON_MAX} [cut at "
+          f"{STORED_REASON_MAX:,} characters]\n") in prompt
+@
+
+A pending paper has nothing to tell, and a conversation made without
+the decision ([[with_decision]], the commands' [[--without-decision]])
+tells nothing of it.
+
+<<test functions>>=
+def test_a_pending_paper_and_the_opt_out_tell_nothing(
+  tmp_path, monkeypatch
+):
+  session, decision = session_with_paper()
+  [pending], _ = asked(session, decision, "Why?")
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  [without], [answer] = asked(session, stored, "Why?",
+                              with_decision=False)
+  for prompt in (pending, without):
+    assert "## The Review's Decision" not in prompt
+    assert "Verdict" not in prompt
+  assert not answer.told_decision
+@
+
+The passages of a long reading are cut at the bound, and the prompt
+says how much more there is and from where.  The test paper is shorter
+than the bound, so the test lowers it: the model reads two passages,
+the second of which the bound cuts, and a third that it leaves out.
+
+<<test functions>>=
+def test_the_passages_told_are_bounded(tmp_path, monkeypatch):
+  import json
+  import scholar.llmtools as llmtools
+  answer = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept", "tags": ["supports-claim"],
+    "confidence": 0.7, "reasoning": "Read it."}]})
+  session, stored = classified_paper(tmp_path, monkeypatch, [
+    [call("read_passage", start=0, length=600),
+     call("read_passage", start=3000, length=600),
+     call("read_passage", start=4000, length=100)], answer])
+  monkeypatch.setattr(llmtools, "STORED_EVIDENCE_MAX", 800)
+  [prompt], _ = asked(session, stored, "Why?")
+  text = full_text().text
+  passages = prompt.split("<paper-data f1>\n")[3].split(
+    "\n</paper-data f1>")[0]
+  assert passages == (f"[0-600] {text[:600]}\n"
+                      f"[3000-3200] {text[3000:3200]}")
+  assert ("The classifier read 3 passages of the full text, 1,300 "
+          "characters") in prompt
+  assert ("cut at 800 characters: 500 characters more, from position "
+          "3,200 on, are not shown") in prompt
+@
+
+A text that is not the one the classifier read, or none at all, shows
+no passages: their positions would point into another text.  A
+decision of [[llm classify --grep]] keeps the text search's options,
+not its passages, so the query is told, and that the search could not
+read the text when it could not (here no PDF is cached).
+
+<<test functions>>=
+def test_no_passages_from_another_text(tmp_path, monkeypatch):
+  from scholar.textsearch import FullText
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  other = judge_full_text(paper_text().replace("winding", "wound"), TITLE)
+  [changed], _ = asked(session, stored, "Why?", text=other)
+  [missing], _ = asked(session, stored, "Why?",
+                       text=FullText.unknown("no-pdf"))
+  assert "the full text cached now is not the one it read" in changed
+  assert "the full text cannot be read now" in missing
+  for prompt in (changed, missing):
+    assert prompt.count("<paper-data f1>") == 2
+
+
+def test_a_text_search_record_names_its_query(tmp_path, monkeypatch):
+  from scholar.llm_review import GrepEvidenceOptions, grep_evidence
+  from scholar.textsearch import grep_query
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  session, stored = classified_paper(tmp_path, monkeypatch)
+  options = GrepEvidenceOptions(grep_query('"winding phase"'))
+  stored.llm_evidence = grep_evidence(stored, options).record()
+  [prompt], _ = asked(session, stored, "Why?")
+  told = " ".join(after_the_record(prompt).split())
+  assert ('it was shown the passages that a text search for "winding '
+          'phase" found in the full text') in told
+  assert "the search could not read the full text" in told
 @
 
 \subsection{A run's papers, one conversation each}

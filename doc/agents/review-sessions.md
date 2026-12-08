@@ -562,8 +562,8 @@ saved. Refused with `-i` (exit 2, all named): `--keep/--discard/--tag/
 --batch/--sheet/--strict/--dry-run/--force/--without-abstract`,
 `--source` other than human, empty `--by`; then no selection exit 1,
 then no terminal exit 2 (seam `cli.stdin_is_terminal`), all before the
-session loads. `--show-machine`, `--pdf` and the grep options without
-`-i` exit 2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
+session loads. `--show-machine`, `--pdf`, `--model`,
+`--without-decision` and the grep options without `-i` exit 2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
 `<<constants>>` so decide's earlier signature can use them),
 `read_grep_options` (fields default fulltext) and
 `llm_review.grep_evidence` (→ `select_grep_passages`) with
@@ -595,7 +595,14 @@ PDF, `c` context, `g` glossary; the model with tools, #564 part B: `a`
 asks a question, `+` goes on, `m` classifies, `--model` names it, else
 llm's default; cli.nw "Asking the model"). One `PaperConversation` per
 paper per run (`DecisionDialogue.conversations`), printed through
-`tools_watcher`; with an Anthropic model every turn asks for the
+`tools_watcher`; a question is told the paper's stored decision as the
+human may see it (`ask(..., machine_shown=self.machine_shown(d))`; the
+method is also what `show_paper` asks: nothing of a hidden machine
+verdict, a human decision without its machine record until that is
+shown; screenings never; the rule is the module functions
+`machine_hidden_from`/`machine_shown_to`, which `llm ask --by` applies
+too; #582, llm-screening.md "A question about a
+decided paper"), and not with `--without-decision`; with an Anthropic model every turn asks for the
 prompt cache and the token lines name its share (#581, llm-screening.md
 "Prompt cache"); each turn runs in a daemon thread (`during_turn`),
 Ctrl-C there calls `stop()` (next tool calls cancelled, one short model
