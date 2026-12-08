@@ -1032,7 +1032,7 @@ is cut off (above). The stop is cleared when the turn ends
 a stop before the first model call (during a classification's
 lookups) sends nothing (`prompt` raises `TurnStopped`; `ask` returns an
 empty stopped answer, `classify` None), and the classifier's retry
-meets it too (the review TUI, #565, is a planned caller). Tokens per turn and per paper; one warning past
+meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper; one warning past
 200,000 input tokens. **Classification**: `conversation.classify(...)`
 runs `classify_papers_with_llm(papers=[d], tools=conv,
 without_abstract=text usable)`; the conversation stands in for the
@@ -1082,3 +1082,48 @@ A classification on a paper without a machine decision is stored as an
 unreviewed llm decision and shown; the human verdict after it is not
 blind and no screening is recorded. Part B: `sessions decide -i`, keys
 `a`/`+`/`m`, see review-sessions.md.
+
+**In the review TUI (#565; tui.nw `sec:tui-model`).** Paper screen:
+`?` (`question_mark`; `a` is +Refs there) opens `ConversationScreen`
+(the pane: lines kept so far, `Input` focused; Enter asks, `ctrl+g`
+goes on, `ctrl+s` stops, Escape back; Input binds neither ctrl key,
+Textual's Linux driver clears IXON), `m` classifies (decide -i's key).
+One `PaperChat` per decision object (`app.chats`, keyed by `id(d)`,
+not the paper id, which enrichment may change) for the app's life:
+`PaperConversation` + kept `(text, style)` lines + `busy`; not stored.
+Lines reach the pane only while `pane.is_attached` (Textual leaves
+`is_mounted` True on a removed widget) and it registered itself
+(`on_mount`/`on_unmount`). Model: `sessions resume --model` (only
+option; `search --review` uses llm's default), looked up at the first
+key (`tools_model`); without tools / unknown / any failure: a
+notification (`model_failure`: ValueError's words, else class only).
+A turn runs in a plain daemon thread (not a Textual thread worker: it
+runs in the loop's default executor, whose threads Python joins at
+exit, so quitting would wait for the model); the watcher is
+`line_watcher` (same lines as llm ask / decide -i), every line and the
+end go through `app.from_turn` = `call_from_thread`, `RuntimeError`
+(app ended) dropped. The stop is cleared in `finish_turn` on the app
+thread (`end_turn`), where the stop key is also handled and only while
+`busy`, which `finish_turn` clears in the same step: no stale stop
+(tested by wrapping the real `ask` so the thread waits after it
+returned until ctrl+s was pressed). Answer lines (`answer_lines`): the
+text, stopped/cut-short notes, every `checked_quotes` quote marked
+"found in the paper" / "not found in the paper" (`unmatched`) / joined
+note, `cost_line`. Blind: `tool_turns_allowed(blind=app.blind,
+machine_decided=blind_state=="hidden", pending=classify_refusal is
+None)` and `tool_turn_ends_blindness` (one rule); before such a
+question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
+`n`/Escape no, nothing sent); a yes puts the paper's copies in
+`app.unblinded` (id → chat) while the turn runs; `settle_unblinding`
+after it: a model call made → `note_seen(d, "asked")` (`seen_record(...,
+via="tui")` on every copy, `noted_seen` keeps it hidden this run),
+none → blind again. `record_blind_verdict` then records `blind` False,
+no ground, `evidence = consulted(d)` (record + model). Classification:
+`apply_llm_decisions` into the app's session (saved with the TUI's
+normal save on exit, not `save_llm_decisions`), `excluded_tags =
+app.hidden_labels()`, `note_seen(d, "classified")` (no `noted_seen`),
+detail screen recomposed for C or a change; refused (decided, held
+back, hidden) before any request with decide -i's words; `CannotClassify`
+during the turn is shown as a failure. Tests: `TestModelInTheTUI`
+(tui.nw, `run_test` pilot, `test_llmtools.ScriptedModel` at the
+`llm_review.llm` seam).

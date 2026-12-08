@@ -149,7 +149,13 @@ draw); "own" if `made_by_reviewer` (`verdict_screener` kind human,
 name = reviewer; unreachable via the queue today, which holds only
 unreviewed machine decisions); "revealed" if `reviewer_screening` (a
 counted `origin: screen` human screening of that name, also one from
-`sessions screen`); else "hidden". Hidden: row shows `BLIND_MARK`
+`sessions screen`), or if `seen_by_reviewer` (the name in
+`seen_by_names`: a model question or classification seen in decide -i
+or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
+run: stays hidden until the verdict); else "hidden". A revealed paper
+without the reviewer's screening shows `seen_line` (how, via) in the
+"Blind review" block, and K/T/d decide it as outside blind mode (no
+screening). Hidden: row shows `BLIND_MARK`
 ("B"), no status/machine mark/confidence; detail screen omits tags +
 Themes/Motivations heading; `f` refused in blind mode
 (`<<refuse the decision filters in blind mode>>`: every status/source/
@@ -164,8 +170,11 @@ before, in blind mode only non-hidden papers' tags of that status;
 the blind dialog preselects nothing. `blind_verdict(d, status,
 ask_tags, done)` runs first in K/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
-blind=blind_unbroken, blind_basis="tui" if blind_unbroken else None,
-via="tui", sample_id=sample_holding(session, d))` via
+blind=blind_unbroken and not asked, blind_basis="tui" if blind else
+None, via="tui", sample_id=sample_holding(session, d),
+evidence=consulted(d) if asked)`, asked = `id(d)` in `app.unblinded`,
+the reviewer asked the model first, llm-screening.md "In the review
+TUI") via
 `record_screening`, decision untouched, notification with
 `revealed_verdict(d)`), the detail screen stays and shows a "Blind
 review" block (both verdicts, the machine's reason); "own" → warning,

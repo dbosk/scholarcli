@@ -628,7 +628,8 @@ error) says so and stores nothing. **Seen without a screening**
 classification shown ("classified") are noted at once on the paper's
 decisions as `seen_by` entries `{name, at, via: "decide-i", how}`
 (review.nw `sec:seen-by`, `seen_record`, `seen_by_names`: entries since
-the last reset), saved; a later run's `is_hidden` treats the decision
+the last reset; the review TUI notes the same two with `via: "tui"`,
+tui.nw `sec:tui-model`, and its `blind_state` reads them, #565/#570), saved; a later run's `is_hidden` treats the decision
 as revealed for that name (not in the run that noted it, `noted_seen`,
 so that run still records the non-blind screening). Before, a skip
 after either left nothing, and the next run hid the decision and took
