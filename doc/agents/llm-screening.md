@@ -1218,7 +1218,11 @@ summary (Classified N papers, Model, Prompt version, ...) with the run
 line "Requests: N paper(s), one conversation each [+ k retry turn(s)]
 [(r refused)]; model calls: M; tool calls: T; text read: X characters;
 ...; failed: f; tokens: ..." (`run_cost_line` when `conversations`);
-any failed paper -> lookups note if nothing saved, exit 1; interrupt ->
+any failed paper -> lookups note if nothing saved, exit 1; a paper's
+label proposals and notes are applied when its conversation ends
+(answered or failed), so an interrupt loses the interrupted paper's
+writes with its decision (`test_an_interrupt_keeps_the_papers_saved`);
+interrupt ->
 "Saved before the run stopped: N paper(s) read with tools." then
 exit 130 (Typer turns KeyboardInterrupt into `Exit(130)`,
 typer/core.py; no "Aborted!"). Second screen: `second_screen_with_llm(
