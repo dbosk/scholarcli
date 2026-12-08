@@ -116,6 +116,7 @@ language models. This provides a consistent interface regardless of whether
 the user wants to use OpenAI, Anthropic, local models, or other providers.
 
 <<llm review imports>>=
+import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -295,6 +296,14 @@ class LLMBatchResult:
         text_fallback: Ids of the papers sent on their title and
             abstract because the text search could not read their
             full text (`--unknown-text abstract`)
+        conversations: The papers asked about in a conversation of
+            their own, by a model that reads with tools; 0 for a run
+            that sent its papers in one batch (see `merged_batch`)
+        model_calls: The calls to the model in those conversations
+        tool_calls: The tool calls the model made in them
+        read_characters: The characters of text the tools returned
+        failed: `(paper id, reason)` of the papers whose conversation
+            failed; they stay pending
     """
     decisions: list[LLMDecision]
     model_id: str
@@ -318,6 +327,11 @@ class LLMBatchResult:
     evidence: dict[str, dict] = field(default_factory=dict)
     text_unknown: list[tuple[str, str]] = field(default_factory=list)
     text_fallback: list[str] = field(default_factory=list)
+    conversations: int = 0
+    model_calls: int = 0
+    tool_calls: int = 0
+    read_characters: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
 @
 
 
@@ -2395,6 +2409,8 @@ def classify_papers_with_llm(
     excluded_tags: Collection[str] = (),
     text_unknown: list[tuple[str, str]] | None = None,
     tools: "PaperConversation | None" = None,
+    reading: "ReadingWithTools | None" = None,
+    hidden_works: Collection[str] = (),
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -2475,6 +2491,17 @@ def classify_papers_with_llm(
             it with tools (`llmtools.PaperConversation`) instead of a
             model; its record is the decision's evidence, and the full
             text it read is checked for the reason's quotes.
+        reading: Ask about each paper of the batch in a conversation of
+            its own with a model that reads with tools
+            (`llmtools.ReadingWithTools`, the default of `llm
+            classify`); a paper whose cached full text can be read is
+            sent without an abstract too. The result merges the
+            papers' own results, which its callbacks are given as they
+            come.
+        hidden_works: Keys of works (`same_work_keys`) also left out of
+            the examples and of the vocabulary, beside those of
+            `papers`: a run with tools asks about one paper of its
+            batch at a time and hides the whole batch.
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -2523,6 +2550,7 @@ def classify_papers_with_llm(
         paper_quotes = gather_evidence(to_classify)
 
     <<set apart the papers the model cannot read>>
+    <<ask about each paper in a conversation of its own>>
 
     <<hide the papers being screened from the examples and vocabulary>>
     # Gather examples (optional)
@@ -3100,6 +3128,10 @@ if not without_abstract:
         for d, quotes in zip(head, paper_quotes or [])
         if shows_evidence(quotes)
     }
+    if reading is not None:
+        from scholar.llmtools import readable_with_tools
+
+        readable |= readable_with_tools(session, head)
     if enrich_missing:
         <<look up as many further records as were set apart>>
     to_classify, passed_over = fill_batch_past_unread(
@@ -3122,6 +3154,15 @@ if left_unread and not to_classify:
         "full-text passages"
     )
 @
+
+A model that reads with tools can read a record without an abstract
+when its full text is cached and can be read
+(\cref{sec:llmtools-each-paper} in the tools' chapter), so for such a
+run those of the first [[count]] records are readable too.  Only the
+first [[count]] are judged so, as only they are looked up: the further
+records that fill the batch need an abstract or a completed lookup, as
+in any run, and a long selection's cached texts are not all opened to
+fill one batch.
 
 The passages were gathered for the first [[count]] records, before the
 walk, since they decide whether such a record is readable.  The
@@ -4099,12 +4140,18 @@ of the given papers are sent depends on their lookups
 (\cref{sec:classify-needs-a-lookup}), and the papers of the selection
 that are not sent may serve as examples, as they did when the second
 screen passed only its batch.  An ordinary run passes no [[papers]], and [[visible]] is
-the session itself.
+the session itself.  A run with tools asks about its papers one at a
+time, each with [[papers]] holding that paper alone, and passes the
+keys of its whole batch as [[hidden_works]]: in a second screen the
+paper asked about first must not be shown the verdict of another paper
+screened in the same run, which the plain run, asking about the batch
+at once, hides as one of its own (\cref{sec:llmtools-each-paper}).
 
 <<hide the papers being screened from the examples and vocabulary>>=
 visible = session
-if papers is not None:
-    screened = set().union(*(same_work_keys(d.paper) for d in to_classify))
+if papers is not None or hidden_works:
+    screened = set(hidden_works).union(
+        *(same_work_keys(d.paper) for d in to_classify))
     visible = copy.copy(session)
     visible.decisions = [
         d for d in session.decisions
@@ -5676,13 +5723,18 @@ def run_cost_line(
 ) -> str:
     """One line on the requests, withheld papers and tokens of a run."""
     again = len(batch.retried)
-    requests = "Requests: 1 batch"
-    if batch.refusals:
-        <<say how the refused batch was split>>
-    if again:
-        requests += f" + 1 retry of {again} paper" + ("" if again == 1
-                                                      else "s")
+    if batch.conversations:
+        <<say the conversations of a run with tools>>
+    else:
+        requests = "Requests: 1 batch"
+        if batch.refusals:
+            <<say how the refused batch was split>>
+        if again:
+            requests += f" + 1 retry of {again} paper" + ("" if again == 1
+                                                          else "s")
     parts = [requests, f"{withheld_as}: {len(batch.withheld)}"]
+    if batch.failed:
+        parts.append(f"failed: {len(batch.failed)}")
     if batch.refused:
         parts.append(f"refused, not judged by the model: "
                      f"{len(batch.refused)}")
@@ -5712,6 +5764,93 @@ def _token_sum(total: int | None, reported: int, requests: int,
     if reported < requests:
         text += f" (reported for {reported} of {requests} requests)"
     return text
+@
+
+\paragraph{A run with tools.}  A model that reads with tools is asked
+about each paper in a conversation of its own
+(\cref{sec:llmtools-each-paper} in the tools' chapter), so there is no
+batch: the line counts the papers asked, the retries (each a second
+turn of one paper's conversation) and the turns the provider refused.
+Its cost is in more than the requests: each turn may call the model
+several times, once after each round of tool calls, and every call
+sends the conversation so far.  So the line counts the model calls,
+the tool calls and the characters the tools returned, and the tokens
+are those of all the model calls, which is what the provider bills.
+The evaluation behind the default (\cref{sec:llmtools-each-paper})
+found such a run about twice to four times as dear as a plain one, and
+the line lets a user see that on their own papers.  A paper whose
+conversation failed is counted as [[failed]], and the tokens it spent
+before are in the sum.
+
+<<say the conversations of a run with tools>>=
+requests = (
+    f"Requests: {batch.conversations} paper(s), one conversation each"
+)
+if again:
+    requests += f" + {again} retry turn(s)"
+if batch.refusals:
+    requests += f" ({batch.refusals} refused)"
+requests += (
+    f"; model calls: {batch.model_calls}; tool calls: {batch.tool_calls}; "
+    f"text read: {batch.read_characters:,} characters"
+)
+@
+
+The run's line is printed once, for all its papers, so the results of
+the papers' conversations are merged into one: their answers, withheld
+and refused papers, passages and evidence one after another, their
+counts summed.  A token sum stays [[None]] when no conversation
+reported one, as a batch's does.  The prompt version is the first
+paper's; every paper of a run is classified under the same options,
+so all have the one version.  [[unread]], [[title_lookups]] and the
+other counts of the selection are the run's, not a paper's, and the
+caller sets them.
+
+<<llm review llm interaction>>=
+def merged_batch(
+    batches: list[LLMBatchResult],
+    *,
+    model_id: str,
+    conversations: int = 0,
+    failed: list[tuple[str, str]] = (),
+) -> LLMBatchResult:
+    """One result for a run that asked about each paper apart."""
+
+    def summed(name):
+        values = [getattr(b, name) for b in batches
+                  if getattr(b, name) is not None]
+        return sum(values) if values else None
+
+    answered = [b for b in batches if b.decisions or b.withheld]
+    return LLMBatchResult(
+        decisions=[d for b in batches for d in b.decisions],
+        model_id=model_id,
+        timestamp=(answered[-1].timestamp if answered
+                   else datetime.now(timezone.utc).isoformat(
+                       timespec="seconds")),
+        prompt_tokens=summed("prompt_tokens"),
+        completion_tokens=summed("completion_tokens"),
+        withheld=[d for b in batches for d in b.withheld],
+        prompt_version=next(
+            (b.prompt_version for b in batches if b.prompt_version), None
+        ),
+        passages={k: v for b in batches for k, v in b.passages.items()},
+        requests=sum(b.requests for b in batches),
+        retried=[i for b in batches for i in b.retried],
+        input_reported=sum(b.input_reported for b in batches),
+        output_reported=sum(b.output_reported for b in batches),
+        answers_file=next(
+            (b.answers_file for b in batches if b.answers_file), None
+        ),
+        refused=[r for b in batches for r in b.refused],
+        refusals=sum(b.refusals for b in batches),
+        evidence={k: v for b in batches for k, v in b.evidence.items()},
+        conversations=conversations,
+        model_calls=sum(b.model_calls for b in batches),
+        tool_calls=sum(b.tool_calls for b in batches),
+        read_characters=sum(b.read_characters for b in batches),
+        failed=list(failed),
+    )
 @
 
 Let's check the retry and the tally with a stand-in for the model.  It
@@ -8078,21 +8217,62 @@ checks the reason's quotes against, as it checks a text search's
 passages.
 
 <<refuse reading with tools beside other passages>>=
-if tools is not None and (grep is not None or use_fulltext):
+if (tools is not None or reading is not None) and (
+    grep is not None or use_fulltext
+):
     raise ValueError(
         "A model that reads with tools is shown no passages chosen for it"
     )
 <<choose the model, or the paper's conversation with tools>>=
 if tools is not None:
     model = tools
+    turns_before = len(tools.turns)
 else:
     model = resolve_llm_model(llm, selected_model_id)
 <<keep what the model read with tools>>=
 if tools is not None:
+    from scholar.llmtools import tally_turns
+
+    tally_turns(batch, tools.turns[turns_before:])
     for decision in to_classify:
         batch.evidence[decision.paper.id] = tools.record()
         if tools.texts():
             batch.passages[decision.paper.id] = tools.texts()
+@
+
+A run whose model reads with tools ([[reading]]) asks about each
+paper of its batch in a conversation of its own
+(\cref{sec:llmtools-each-paper} in the tools' chapter), once the batch
+is chosen, its lookups made and kept, and the papers nobody can read
+set apart: up to there the run is the plain run, and from there on
+each paper is the classification of one paper with tools, by the same
+function with the conversation standing in for the model (above).  So
+the examples, the vocabulary and the prompt are those of one paper's
+classification, which gathers them itself.  The options that shape the
+prompt go to each paper as they are; the lookups are made, so the
+papers are not looked up again; and whether a paper without an
+abstract is sent was settled by the run's own rule, so each paper is
+sent as the run chose it.  The result merges the papers' results, with
+the run's own counts set on it: the papers passed over, the lookups by
+title and the copies.
+
+<<ask about each paper in a conversation of its own>>=
+if reading is not None:
+    from scholar.llmtools import classify_each_with_tools
+
+    each_paper = classify_each_with_tools(
+        session, to_classify, reading, pending_copies, dry_run=dry_run,
+        vocabulary=vocabulary, allow_new_tags=allow_new_tags,
+        include_llm_examples=include_llm_examples,
+        require_examples=require_examples, excluded_tags=excluded_tags,
+        max_quotes=max_quotes, enrich_missing=False, without_abstract=True,
+    )
+    if dry_run:
+        return each_paper
+    each_paper.unread = left_unread
+    each_paper.title_lookups = title_tally.made - made_before
+    each_paper.copies = pending_copies
+    return each_paper
 @
 
 \paragraph{The prompt version.}  A run with a text search shows each
@@ -13563,6 +13743,7 @@ def llm_screening_sentence(session: ReviewSession) -> str | None:
                 f"; for {truncated} of them the model saw a truncated "
                 "abstract"
             )
+        <<count the decisions read with tools>>
         unversioned = sum(1 for d in recorded if not d.llm_prompt_version)
         if unversioned:
             text += (
@@ -13575,6 +13756,22 @@ def llm_screening_sentence(session: ReviewSession) -> str | None:
             "recorded"
         )
     return text + "."
+@
+
+Since [[llm classify]] reads each paper with tools by default
+(\cref{sec:llmtools-each-paper}), a session holds decisions made both
+ways, and a reader of the report cannot tell them apart by model and
+prompt version alone: the version records the tools, but as a hash.
+So the sentence counts the decisions whose evidence is the record of a
+conversation with tools ([[llm_evidence]] of kind [[tools]]), the
+model having read the paper's text itself rather than only its
+abstract; the others read what they were shown.
+
+<<count the decisions read with tools>>=
+with_tools = sum(1 for d in recorded
+                 if (d.llm_evidence or {}).get("kind") == "tools")
+if with_tools:
+    text += f"; for {with_tools} of them the model read the paper with tools"
 @
 
 The records whose paper the classifier's provider refused to judge
@@ -13772,6 +13969,26 @@ class TestLLMScreeningLatex:
             "3 of the decisions were first made by an LLM (model m-9: 3; "
             "1 prompt version: v1; on 2026-11-27); for 2 of them the "
             "prompt was not recorded."
+        )
+
+    def test_decisions_read_with_tools_are_counted(self):
+        session = ReviewSession(query="q", providers=["p"],
+                                timestamp=datetime(2026, 12, 8))
+        session.decisions = [ReviewDecision(
+            paper=Paper(title=f"T{i}", authors=["A"],
+                        doi=f"10.5555/tools-read-{i}"),
+            provider="p", status=DecisionStatus.KEPT, tags=["t"],
+            source=ReviewSource.LLM_UNREVIEWED, llm_model="m-1",
+            llm_prompt_version="v1",
+            llm_decided_at="2026-12-08T10:00:00+00:00",
+            llm_evidence=evidence,
+        ) for i, evidence in enumerate([
+            {"kind": "tools"}, {"kind": "tools"}, None, {"kind": "grep"},
+        ])]
+        assert llm_screening_sentence(session) == (
+            "4 of the decisions were first made by an LLM (model m-1: 4; "
+            "1 prompt version: v1; on 2026-12-08); for 2 of them the "
+            "model read the paper with tools."
         )
 
     def test_one_decision_is_singular(self):
@@ -15532,6 +15749,7 @@ def second_screen_with_llm(
     grep: "GrepEvidenceOptions | None" = None,
     text_unknown: list[tuple[str, str]] | None = None,
     excluded_tags: Collection[str] = (),
+    reading: "ReadingWithTools | None" = None,
 ) -> SecondScreen | str:
     """Screen decided papers again with the classifier, as a second screener.
 
@@ -15549,6 +15767,10 @@ def second_screen_with_llm(
     `grep` and `text_unknown`: the screener is shown the passages of
     the text search, whose record each screening keeps (`evidence`);
     and `excluded_tags`, left out of the vocabulary and the answers.
+    With `reading` (`llmtools.ReadingWithTools`) the model reads each
+    paper with tools in a conversation of its own, and each paper's
+    screening is recorded before `reading.finished` is called with its
+    result, so that the caller can save it there.
 
     Returns:
         A `SecondScreen`, or the prompt when `dry_run`.
@@ -15578,6 +15800,9 @@ def second_screen_with_llm(
         share_what_was_filled(copies, shown)
         after_lookups(looked_up)
 
+    result = SecondScreen(batch=None, selection=selection,
+                          already_screened=already)
+    <<record each paper's screening as it comes>>
     batch = classify_papers_with_llm(
         session, count=count, model_id=name, enrich_missing=enrich_missing,
         dry_run=dry_run, require_examples=require_examples,
@@ -15588,14 +15813,15 @@ def second_screen_with_llm(
         title_lookup_max=title_lookup_max, title_lookups=title_lookups,
         after_lookups=save_after_sharing if after_lookups else None,
         grep=grep, text_unknown=text_unknown, excluded_tags=excluded_tags,
+        reading=reading,
     )
     share_what_was_filled(copies, shown)
     if dry_run:
         return batch
-    result = SecondScreen(batch=batch, selection=selection,
-                          already_screened=already)
+    result.batch = batch
     <<count the papers left to screen>>
-    <<record the answers as screenings>>
+    if reading is None:
+        record_answers(batch)
     return result
 @
 
@@ -15613,6 +15839,12 @@ with that one line and status~1 like any other failed selection,
 instead of a traceback.
 
 <<resolve the model of the second screen>>=
+if reading is not None:
+    model = reading.model
+    name = model.model_id
+else:
+    <<look up the model of the second screen>>
+<<look up the model of the second screen>>=
 try:
     import llm as llm_module
 except ImportError:
@@ -15667,9 +15899,12 @@ if rescreen:
     result.set_apart = len(apart)
 else:
     left += apart
-result.unreadable = (
-    0 if without_abstract else len(unread_paper_ids(session, left))
-)
+unreadable = set() if without_abstract else unread_paper_ids(session, left)
+if reading is not None and unreadable:
+    from scholar.llmtools import readable_with_tools
+
+    unreadable -= readable_with_tools(session, left)
+result.unreadable = len(unreadable)
 result.remaining = len(left) - result.unreadable
 @
 
@@ -15717,29 +15952,61 @@ model.  A decision a human confirmed is the human's verdict, whichever
 model proposed it, so it is not the same model's.
 
 <<record the answers as screenings>>=
-from scholar.review import new_screening, record_screening, verdict_screener
-from scholar.utils import utc_now_iso
+def record_answers(batch: LLMBatchResult) -> None:
+    from scholar.review import (
+        new_screening, record_screening, verdict_screener,
+    )
+    from scholar.utils import utc_now_iso
 
-recorded_at = utc_now_iso()
-for answer in batch.decisions:
-    for decision in copies.get(answer.paper_id, []):
-        first = verdict_screener(decision)
-        if (first["kind"], first["name"]) == ("llm", batch.model_id):
-            result.same_model.append(decision)
-        screening = new_screening(
-            kind="llm", name=batch.model_id, status=answer.status,
-            tags=list(answer.tags), recorded_at=recorded_at,
-            confidence=answer.confidence,
-            reason=truncate_reason(answer.reasoning), at=batch.timestamp,
-            prompt_version=batch.prompt_version,
-            abstract_truncated=answer.abstract_truncated,
-            blind=True, blind_basis="prompt",
-            sample_id=selection.sample_of.get(id(decision)), via="classify",
-            evidence=batch.evidence.get(answer.paper_id),
-        )
-        if record_screening(decision, screening) is not None:
-            result.snapshots += 1
-        result.screened.append((decision, screening))
+    recorded_at = utc_now_iso()
+    for answer in batch.decisions:
+        for decision in copies.get(answer.paper_id, []):
+            first = verdict_screener(decision)
+            if (first["kind"], first["name"]) == ("llm", batch.model_id):
+                result.same_model.append(decision)
+            screening = new_screening(
+                kind="llm", name=batch.model_id, status=answer.status,
+                tags=list(answer.tags), recorded_at=recorded_at,
+                confidence=answer.confidence,
+                reason=truncate_reason(answer.reasoning),
+                at=batch.timestamp,
+                prompt_version=batch.prompt_version,
+                abstract_truncated=answer.abstract_truncated,
+                blind=True, blind_basis="prompt",
+                sample_id=selection.sample_of.get(id(decision)),
+                via="classify",
+                evidence=batch.evidence.get(answer.paper_id),
+            )
+            if record_screening(decision, screening) is not None:
+                result.snapshots += 1
+            result.screened.append((decision, screening))
+@
+
+A second screen with tools (\cref{sec:llmtools-each-paper} in the
+tools' chapter) records each paper's screening as soon as its
+conversation answers, at that paper's own time, and then hands the
+paper's result to the caller's [[finished]], which saves the session:
+a run interrupted at its fortieth paper keeps 39 screenings.  The run's
+merged result is then not recorded again.  Blindness is the plain
+screen's, paper by paper: the paper's prompt holds no verdict of the
+paper (the classifier hides every record of the work it is given as
+[[papers]], above), and the one tool that shows decisions,
+[[label_examples]], never shows a record of the paper being read, by
+the same keys ([[same_work_keys]], \cref{sec:llmtools-label-examples});
+the other tools read the paper's text.  So [[blind_basis]] stays
+[[prompt]].
+
+<<record each paper's screening as it comes>>=
+<<record the answers as screenings>>
+if reading is not None:
+    caller_finished = reading.finished
+
+    def screen_finished(decision, paper_batch, conversation):
+        record_answers(paper_batch)
+        if caller_finished is not None:
+            caller_finished(decision, paper_batch, conversation)
+
+    reading = dataclasses.replace(reading, finished=screen_finished)
 @
 
 Let's check the second screen with a fake model, through the
