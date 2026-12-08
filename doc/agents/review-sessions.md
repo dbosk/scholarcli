@@ -522,9 +522,44 @@ skipped, utf-8-sig; any bad line exit 2, nothing saved), one save per
 run (`store_label_meanings`, shared with `-i`). A label holds no comma,
 tab or line break (a verdicts file could not name it); a meaning is one
 non-empty line. JSON: `{"session", "labels": {kind: [{label, uses,
-meaning, meaning_from, builtin, fits}]}, "undefined": [...]}`.
+meaning, meaning_from, builtin, fits}]}, "undefined": [...],
+"proposals": [{label, kind, meaning, status, by, model, via,
+prompt_version, at, paper_id}], "notes": [{id, about, text, by, model,
+via, prompt_version, at, paper_id}]}`.
 
-**Label completion** (cli.nw `sec:label-completion`): Tab completes
+**Labels and notes models propose** (#583; review.nw
+`sec:label-proposals`, cli.nw `sec:labels-proposals-answered`):
+`ReviewSession.label_proposals` (label -> record, `status` "proposed"
+or "rejected", `kind` theme or motivation) and `model_notes` (id `n-`
++ 12 hex -> record, `about` "paper" or "review"), written by the tools
+`define_label`/`add_note` (llm-screening.md, "A model that reads one
+paper with tools") and kept apart from `label_meanings`:
+`label_meaning` never reads a proposal, so reports, glossary exports,
+`decide -i`'s glossary, completion, the glossary check and
+`--undefined` treat a proposed label as undefined. Paper notes from
+models live here, not in notes.nw's `paper_notes.json` (global across
+sessions and shown by the TUI in blind mode). Malformed entries are
+dropped on load. A proposal whose label the glossary defines (any
+case, built-ins too, `review.defined_label`) is not open
+(`open_proposals`): a run that loaded the session before the author
+defined the label can merge its proposal in, and the author's meaning
+stands (not listed, not in the JSON, accept/reject refuse it: "The
+glossary defines X already"). `sessions labels S` lists open proposals ("Proposed by
+models": `label (kind; model via command, reading PAPER): meaning`)
+and notes ("Notes from models": `id (about the paper|review; ...):
+text`) after the glossary; rejected ones only in the JSON. Answers:
+`accept LABEL` (meaning into `label_meanings`, proposal dropped; any
+case), `reject LABEL` (status rejected: models are then refused the
+name), `define LABEL MEANING` (author's wording; drops a proposal of
+the label, `store_label_meanings`), `dismiss NOTE_ID`; no open
+proposal or no such note: exit 1, "No changes saved."; wrong word
+count: exit 2; refused on a newer-format file.
+
+**Label completion** (cli.nw `sec:label-completion`): `sessions labels
+S accept|reject` completes the open proposals ("proposed: MEANING"),
+`dismiss` the note ids (with the note's text), read from the file by
+`review.read_model_writing` (no load, the rule of `open_proposals`);
+otherwise Tab completes
 labels from the session on the line, value plus meaning as help (zsh,
 fish, PowerShell show it; bash values only), cut to 60 characters
 (`COMPLETION_HELP_WIDTH`; Typer wraps help at 80 columns and fish would

@@ -291,8 +291,11 @@ links a dropped copy gave its target like all others; providers of
 folded copies are united with `united_providers` (comma-joined, as
 per-provider `found_by` records them). `repoint_paper_ids`
 repoints snowball `source_papers` (and a chained round's outcome
-`source`s, #377), LLM sample `paper_id`s and tier
-sample ids through `folded` and `renamed` (see Renames below);
+`source`s, #377), LLM sample `paper_id`s, tier
+sample ids and the `paper_id` of the models' `label_proposals` and
+`model_notes` (#583, as new records: `repointed_records`, so that
+`session_restorer` puts them back) through `folded` and `renamed`
+(see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
 target, unless `plausibly_same_work` rules it out (a namesake goes to
 `same_id_copies`), and unless the loaded session holds a decision of

@@ -12,8 +12,8 @@ maintainer asked for the same for the model
 paper, a human can ask a model to read it and classify it, or ask it
 questions about the text.  To read, the model needs tools.
 
-This chapter gives it five, each limited to the one paper and to
-reading:
+This chapter gives it seven, each limited to the one paper: five
+read, and two write for the review's author:
 \begin{description}
 \item[ [[outline()]] ] the paper's length, its pages, its headings and
   where its references begin, so that the model knows where to look;
@@ -25,7 +25,12 @@ reading:
 \item[ [[read_section(index)]] ] the section that an entry of the
   outline heads;
 \item[ [[label_examples(label, n)]] ] decided papers of the review that
-  carry a label, as a human made or confirmed them, with their reasons.
+  carry a label, with their reasons: those a human made or confirmed
+  first, then those a machine labelled, marked as such;
+\item[ [[define_label(label, kind, meaning)]] ] proposes a new label of
+  the review with its meaning, for the author to accept;
+\item[ [[add_note(about, text)]] ] leaves the author a note about the
+  paper or the review.
 \end{description}
 The research context, the title, the abstract and the vocabulary of
 labels are in the prompt, not behind a tool: every answer needs them and
@@ -58,18 +63,20 @@ CLI chapter).
 
 Nothing here writes, and nothing makes a request but the model's: the
 full text is the cached one ([[cached_full_text]], which never
-downloads), and a classification is saved by the caller, as for
-[[llm classify]].
+downloads), a classification is saved by the caller, as for
+[[llm classify]], and so are the labels and notes the two writing
+tools keep (\cref{sec:llmtools-writes}).
 
 <<[[llmtools.py]]>>=
 """
 A model that reads one paper with tools: classify it or answer questions.
 
 The tools (outline, search_text, read_passage, read_section,
-label_examples) read the
-paper's cached full text and the session's decided papers; they make no
-request and change nothing. A `PaperConversation` holds one paper's
-turns with an `llm` model.
+label_examples) read the paper's cached full text and the session's
+decided papers; define_label and add_note keep a label proposal or a
+note for the caller to apply (`apply_writes`). None makes a request or
+changes the session. A `PaperConversation` holds one paper's turns
+with an `llm` model.
 """
 <<llmtools imports>>
 <<llmtools constants>>
@@ -97,6 +104,8 @@ from scholar.llm_review import (
     cache_note,
     category_contradicts_status,
     example_candidates,
+    is_confirmed,
+    is_unreviewed_machine,
     response_usage,
     same_work_keys,
     select_grep_passages,
@@ -104,8 +113,13 @@ from scholar.llm_review import (
 )
 from scholar.review import (
     BUILTIN_LABEL_MEANINGS,
+    LABEL_PROPOSAL_KINDS,
+    NOTE_SUBJECTS,
     label_fit,
     label_meaning,
+    label_meaning_problem,
+    label_proposal,
+    open_proposals,
     quote_outcomes,
 )
 from scholar.textsearch import (
@@ -118,6 +132,7 @@ from scholar.textsearch import (
     locator,
     reference_span,
 )
+from scholar.utils import utc_now_iso
 @
 
 <<test [[llmtools.py]]>>=
@@ -390,6 +405,15 @@ def as_dict(self) -> dict:
             MAX_LABEL_EXAMPLES,
             LABEL_EXAMPLE_ABSTRACT_CHARS,
         ],
+        "writes": [
+            LABEL_NAME_MAX,
+            LABEL_MEANING_MAX,
+            NOTE_MAX,
+            MAX_DEFINITIONS_PER_TURN,
+            MAX_NOTES_PER_TURN,
+            MAX_DEFINITIONS_PER_RUN,
+            MAX_NOTES_PER_RUN,
+        ],
     }
 <<llmtools definitions>>=
 def tool_specs() -> list[dict]:
@@ -425,6 +449,23 @@ def test_the_schemas_come_from_the_signatures():
   assert schemas["read_section"]["required"] == ["index"]
   assert schemas["outline"]["properties"] == {}
   assert schemas["label_examples"]["required"] == ["label"]
+  assert schemas["define_label"]["required"] == ["label", "kind", "meaning"]
+  assert schemas["add_note"]["required"] == ["about", "text"]
+
+
+def test_the_writing_tools_and_their_bounds_enter_the_procedure(
+  monkeypatch
+):
+  import scholar.llmtools as llmtools
+  base = ToolLimits().as_dict()
+  assert {"define_label", "add_note"} <= {s["name"] for s in base["tools"]}
+  assert "define_label(label, kind, meaning)" in base["guideline"]
+  for bound in ("LABEL_NAME_MAX", "LABEL_MEANING_MAX", "NOTE_MAX",
+                "MAX_DEFINITIONS_PER_TURN", "MAX_NOTES_PER_TURN",
+                "MAX_DEFINITIONS_PER_RUN", "MAX_NOTES_PER_RUN"):
+    with monkeypatch.context() as changed:
+      changed.setattr(llmtools, bound, getattr(llmtools, bound) + 1)
+      assert ToolLimits().as_dict() != base, bound
 @
 
 
@@ -472,7 +513,14 @@ with its start position;
 - read_passage(start, length): the text from a start position on;
 - read_section(index): the section an outline entry heads;
 - label_examples(label, n): decided papers of the review that carry a \
-label, with the reviewers' reasons.
+label, with the reasons given, those a human made or confirmed first;
+- define_label(label, kind, meaning): propose a new label (a theme or a \
+motivation) when none of the review's fits; you may then use it in your \
+answer. Never use a label in an answer that the review does not have and \
+you did not define;
+- add_note(about, text): leave the review's author a note about this \
+paper or about the review, for instance where the research context or \
+the labels leave a case open.
 Read what you need before you answer. What you may read per request is \
 limited, so outline or search first and read where that points.
 
@@ -548,6 +596,8 @@ TOOL_NAMES = (
     "read_passage",
     "read_section",
     "label_examples",
+    "define_label",
+    "add_note",
 )
 <<llmtools definitions>>=
 class ToolInputError(ValueError):
@@ -602,9 +652,12 @@ def argument_text(value) -> str:
 class PaperTools:
     """The tools of a model that reads one paper of a session.
 
-    Read-only and limited to the paper: its cached full text, its title
-    and abstract, and the session's decided papers for `label_examples`.
-    `watcher` is told of every tool call as it happens.
+    Limited to the paper: its cached full text, its title and abstract,
+    and the session's decided papers for `label_examples`, without the
+    machine decisions `machine_hidden` hides from the reader. The writing
+    tools keep what they write (`proposals`, `notes`) for the caller's
+    `apply_writes`, within `writes`, the run's budget. `watcher` is told
+    of every tool call as it happens.
     """
 
     def __init__(
@@ -618,10 +671,20 @@ class PaperTools:
         *,
         hidden_works: Collection[str] = (),
         excluded_tags: Collection[str] = (),
+        writes: "WriteBudget | None" = None,
+        machine_hidden: Callable | None = None,
     ):
         self.session = session
         self.decision = decision
         self.paper = decision.paper
+        self.machine_hidden = machine_hidden or (lambda decision: False)
+        self.writes = writes if writes is not None else WriteBudget()
+        self.proposals: list[dict] = []
+        self.notes: list[dict] = []
+        self.defined: list[str] = []
+        self.adopted: list[str] = []
+        self.turn_definitions = 0
+        self.turn_notes = 0
         self.hidden_works = frozenset(hidden_works)
         self.excluded_tags = frozenset(t.casefold() for t in excluded_tags)
         self.limits = limits or ToolLimits()
@@ -1600,23 +1663,43 @@ decision, tags, the reason a reviewer gave, and the start of its
 abstract.
 
 The pool is the classifier's own pool of examples
-([[example_candidates]] without unreviewed decisions,
-\cref{sec:example-gathering}): decisions a human made or confirmed, tagged,
-and with a category that fits their decision; those a human corrected
-([[is_example]]) first, as the classifier orders them.  Two kinds of
-decision never appear.  An unreviewed machine decision would give the
-model its own or another model's guess as the ground truth.  And no
-copy of the paper being read, by any of the keys on which two records
-are one work ([[same_work_keys]]: the id, the DOIs of its versions, the
-title with the first author), since its verdict is what is being asked.
+([[example_candidates]], \cref{sec:example-gathering}): decided,
+tagged decisions with a category that fits their decision.  Those a
+human made or confirmed come first, the ones a human corrected
+([[is_example]]) before the others, as the classifier orders them; then
+those a machine made and no human reviewed
+(\url{https://github.com/dbosk/scholarcli/issues/583}).  Before that
+issue the machine's decisions were left out, so that a model would not
+take its own or another model's guess for the ground truth; but in a
+session screened by models that left nothing, and a model could not
+see how an earlier model had drawn a line such as where
+[[new-technique]] ends, which is what makes such a line the same
+across papers.  So they are shown, and each example says who decided
+it: a human, a human reviewing a machine's verdict (confirmed or
+changed), or the classifier or an agent, not reviewed, with the model
+and prompt version or the agent's name.  The model is left to weigh
+them; the guideline says the human ones come first.  The paper being
+read never appears, nor any copy of it, by any of the keys on which two
+records are one work ([[same_work_keys]]: the id, the DOIs of its
+versions, the title with the first author), since its verdict is what
+is being asked.
 That includes the paper's own record: a question ([[llm ask]], and the
 dialogue of [[sessions decide -i]]) may be about a paper a human has
 already decided, which is then in the pool itself.  Its own id is among
 its keys, so the one test of shared keys leaves out the record and all
-its copies; a separate test of identity would add nothing.  A run of
-the classifier that reads its papers with tools one at a time hides
-the works of all of them ([[hidden_works]]), as the plain run hides
-its whole batch (\cref{sec:llmtools-each-paper}).
+its copies; a separate test of identity would add nothing.  A second screen with tools hides the works of all the papers it
+screens ([[hidden_works]]), as the plain run hides its whole batch
+(\cref{sec:llmtools-each-paper}); a first screen hides those it has not
+answered yet.
+
+A machine's decision that the reader may not see now is no example
+either ([[machine_hidden]], the caller's rule): in blind review, a
+review sample, or [[decide -i]] before the human's verdict
+(\cref{sec:llmtools-blind}).  The rule is the caller's because only the
+caller knows the reader; it is asked only of unreviewed machine
+decisions, which are the verdicts blind review hides.  Such a decision
+is left out before anything is counted, so the counts say nothing of
+it, and a label that only it holds is answered as an unknown label is.
 
 Tags the run leaves out of the vocabulary ([[excluded_tags]],
 [[llm classify --exclude-tag]]) are left out here as the plain prompt
@@ -1625,24 +1708,29 @@ rule, not a theme, and a model shown it on the examples may give it on
 its own judgement, the very thing leaving it out prevents.  A label
 left out is answered as one no decided paper carries.
 
-The reason shown is the human's ([[human_reason]]), or the agent's
-when a human confirmed the agent's decision unchanged; a model's own
-reason is never shown, for the same cause as above.  A label with no
-example gets a plain answer saying that no paper a human decided or
-confirmed carries it, and its meaning; an unknown label gets the same
-answer.  The answer does not tell the two apart, and that is on purpose:
-\enquote{no such label} for a label that only unreviewed machine
-decisions hold would tell a model asked during a blind review
-(\cref{sec:llmtools-blind}) that a machine used it, perhaps on this
-very paper.  The label is spelled as the review spells it when a human
+The reason shown for a human's example is the human's
+([[human_reason]]), or the agent's when a human confirmed the agent's
+decision unchanged; for a machine's example, the machine's own, cut as
+a stored reason is cut in a question ([[cut_reason]],
+\cref{sec:llmtools-stored}).  A label with no example gets a plain
+answer saying that no decided paper carries it, and its meaning; an
+unknown label gets the same answer.  The answer does not tell the two
+apart, and that is on purpose: \enquote{no such label} for a label that
+only hidden machine decisions hold would tell a model asked during a
+blind review that a machine used it, perhaps on this very paper.  The label is spelled as the review spells it when a human
 decision or the glossary has it.  Its meaning is the session's glossary
 (\cref{sec:sessions-labels} in the command-line chapter), the one source
 [[sessions decide -i]] and [[sessions labels]] show: the review's own
 meaning, else the built-in one of a category or criterion
 ([[label_meaning]] in the review module), and for those which decision
-it fits ([[label_fit]]).  The whole answer is in a frame, its first line
-too: a meaning is written by a reviewer, and the label as the model
-asked for it is the model's own text.
+it fits ([[label_fit]]).  A label the glossary does not define but a
+model proposed (\cref{sec:llmtools-writes}) is given the proposed
+meaning, marked as a proposal not yet accepted, with the model that
+made it and never the paper it was proposed for
+(\cref{sec:label-proposals}); a rejected proposal gives no meaning.  The
+whole answer is in a frame, its first line too: a meaning is written by
+a reviewer or a model, and the label as the model asked for it is the
+model's own text.
 
 <<llmtools constants>>=
 LABEL_EXAMPLES = 3
@@ -1652,9 +1740,11 @@ LABEL_EXAMPLE_ABSTRACT_CHARS = 400
 def label_examples(self, label: str, n: int = LABEL_EXAMPLES) -> str:
     """Decided papers of this review that carry a label (at most 5).
 
-    Each with its title, decision, tags, the reviewer's reason and the
-    start of its abstract; the papers were decided or confirmed by a
-    human. Also gives the label's meaning when one is recorded.
+    Those a human decided or confirmed come first, then those a machine
+    labelled, each marked with who decided it (with the model and
+    prompt version, or the agent). Each with its title, decision, tags,
+    the reason given and the start of its abstract. Also gives the
+    label's meaning; a meaning a model proposed is marked as such.
     """
     label = text_argument(label, "label")
     n = whole_number(n, "n")
@@ -1662,19 +1752,22 @@ def label_examples(self, label: str, n: int = LABEL_EXAMPLES) -> str:
     own = same_work_keys(self.paper) | self.hidden_works
     candidates = [
         d
-        for d in example_candidates(self.session)
+        for d in example_candidates(self.session, include_unreviewed=True)
         if not category_contradicts_status(d)
         and not same_work_keys(d.paper) & own
+        and not (is_unreviewed_machine(d) and self.machine_hidden(d))
     ]
     names = (
         {tag for d in candidates for tag in d.tags}
         | set(self.session.label_meanings)
         | set(BUILTIN_LABEL_MEANINGS)
+        | {name for name in open_proposals(self.session)
+           if self.proposal_shown(name) is not None}
     )
     known = next(
         (t for t in sorted(names) if t.casefold() == wanted), label.strip()
     )
-    meaning = f"Meaning: {glossary_text(self.session, known)}"
+    meaning = meaning_text(self.session, known, self.proposal_shown(known))
     pool = sorted(
         (
             d
@@ -1682,18 +1775,16 @@ def label_examples(self, label: str, n: int = LABEL_EXAMPLES) -> str:
             if wanted not in self.excluded_tags
             and any(t.casefold() == wanted for t in d.tags)
         ),
-        key=lambda d: 0 if d.is_example else 1,
+        key=lambda d: (0 if d.is_example else 1) if is_confirmed(d) else 2,
     )
     if not pool:
-        return framed(
-            f'No paper that a human decided or confirmed carries "{known}". '
-            f"{meaning}",
-            self.frame_id,
-        )
+        return framed(f'No decided paper carries "{known}". {meaning}',
+                      self.frame_id)
     shown = pool[: min(max(n, 1), MAX_LABEL_EXAMPLES)]
     lines = [
         f'Label "{known}". {meaning} {len(shown)} of {len(pool)} '
-        "decided paper(s) carrying it:"
+        "decided paper(s) carrying it, those a human decided or confirmed "
+        "first:"
     ]
     for number, example in enumerate(shown, 1):
         <<describe one example of the label>>
@@ -1709,17 +1800,66 @@ lines += [
     f"   Decision: {example.status.value}; tags: "
     + ", ".join(t for t in example.tags
                 if t.casefold() not in self.excluded_tags),
+    f"   Decided by: {example_decider(example)}",
     f"   Reason: {example_reason(example) or 'none recorded'}",
     f"   Abstract: {abstract or 'none stored'}",
 ]
 <<llmtools definitions>>=
 def example_reason(decision) -> str | None:
-    """The reason a reviewer gave: the human's, or a confirmed agent's."""
+    """The reason given: the human's, a confirmed agent's, or for an
+    unreviewed machine decision the machine's own, cut."""
+    from scholar.review import decision_trace
+
+    if is_unreviewed_machine(decision):
+        reason = decision_trace(decision).decider.reason
+        return cut_reason(reason) if reason else None
     if decision.human_reason:
         return decision.human_reason
     if source_value(decision) == "agent_reviewed" and not decision.is_example:
         return decision.agent_reason
     return None
+
+
+def example_decider(decision) -> str:
+    """Who decided an example: a human, a human reviewing a machine's
+    verdict, or a machine not reviewed, with its model and version."""
+    from scholar.review import decision_trace
+
+    trace = decision_trace(decision)
+    if not is_unreviewed_machine(decision):
+        if trace.machine is None:
+            return "a human"
+        done = "changed" if decision.is_example else "confirmed"
+        return (f"a human, who {done} the verdict of "
+                f"{machine_facts(decision, trace.machine)}")
+    return (f"{machine_facts(decision, trace.decider)}, not reviewed by a "
+            "human")
+
+
+def machine_facts(decision, part) -> str:
+    """A machine of a trace in words, with the classifier's model and
+    prompt version when they are recorded."""
+    words = machine_name(part)
+    if part.kind == "llm":
+        if part.name:
+            words += f", model {part.name}"
+        if decision.llm_prompt_version:
+            words += f", prompt version {decision.llm_prompt_version}"
+    return words
+
+
+def meaning_text(session, label: str, held) -> str:
+    """The meaning of `label` as `label_examples` gives it: the
+    glossary's, else that of `held`, the proposal the reader may see
+    (`proposal_shown`), when it is open, marked as a proposal."""
+    if label_meaning(session, label) is None:
+        if held is not None and held[1].get("status") == "proposed":
+            return (
+                "Meaning (proposed by a model, "
+                f"{held[1].get('model') or 'not recorded'}, not yet "
+                f"accepted by the review's author): {held[1]['meaning']}"
+            )
+    return f"Meaning: {glossary_text(session, label)}"
 
 
 def glossary_text(session, label: str) -> str:
@@ -1731,8 +1871,10 @@ def glossary_text(session, label: str) -> str:
 The test session holds, besides the paper being read, a human's
 correction with the label, a human's decision with it, an unreviewed
 model decision with it, and a human decision on another version of the
-paper itself (same title and first author, another DOI).  Only the two
-human decisions are examples, the correction first.
+paper itself (same title and first author, another DOI).  The two human
+decisions come first, the correction before the other, then the
+model's, marked with its model and prompt version and with its own
+reason; the version of the paper itself never comes.
 
 <<test functions>>=
 def session_with_examples():
@@ -1750,24 +1892,61 @@ def session_with_examples():
   decided("Corrected", ReviewSource.LLM_REVIEWED, "Loop model, by hand.",
           is_example=True)
   decided("Model guess", ReviewSource.LLM_UNREVIEWED)
+  guess = session.decisions[-1]
+  guess.llm_model, guess.llm_prompt_version = "model-1", "version-1"
+  guess.llm_reason = "Guessed from the abstract."
   decided(TITLE, ReviewSource.HUMAN, "The paper itself.",
           doi="10.5555/tools-preprint", author="T. Tolvansson")
   return session, decision
 
 
-def test_label_examples_come_from_human_decisions_only():
+def test_label_examples_put_the_human_decisions_first():
   session, decision = session_with_examples()
   tools = PaperTools(session, decision, full_text=full_text(),
                      frame_id="f3")
   output = tools.label_examples("Loop-Model", n=9)
   assert output.startswith('<paper-data f3>\nLabel "loop-model". Meaning: '
-                           'none recorded. 2 of 2 decided paper(s)')
+                           'none recorded. 3 of 3 decided paper(s) '
+                           'carrying it, those a human decided or '
+                           'confirmed first:')
   assert output.endswith("\n</paper-data f3>")
   titles = re.findall(r"^\d\. (.*)$", output, re.MULTILINE)
-  assert titles == ["Corrected", "Plain human"]
-  assert "Model guess" not in output and "The paper itself" not in output
+  assert titles == ["Corrected", "Plain human", "Model guess"]
+  assert "The paper itself" not in output
+  deciders = re.findall(r"^   Decided by: (.*)$", output, re.MULTILINE)
+  assert deciders == [
+    "a human, who changed the verdict of the classifier (scholar llm "
+    "classify)",
+    "a human",
+    "the classifier (scholar llm classify), model model-1, prompt "
+    "version version-1, not reviewed by a human",
+  ]
   assert "Reason: Loop model, by hand." in output
-  assert output.count(" [...]") == 2
+  assert "Reason: Guessed from the abstract." in output
+  assert output.count(" [...]") == 3
+
+
+def test_a_machine_example_comes_last_whatever_the_sessions_order():
+  session, decision = session_with_examples()
+  guess = session.decisions[3]
+  session.decisions.remove(guess)
+  session.decisions.insert(0, guess)
+  output = PaperTools(session, decision,
+                      full_text=full_text()).label_examples("loop-model")
+  titles = re.findall(r"^\d\. (.*)$", output, re.MULTILINE)
+  assert titles == ["Corrected", "Plain human", "Model guess"]
+
+
+def test_an_agents_example_names_the_agent():
+  session, decision = session_with_examples()
+  session.decisions[3].source = ReviewSource.AGENT_UNREVIEWED
+  session.decisions[3].agent_by = "screener-a"
+  session.decisions[3].agent_reason = "The agent's reason."
+  output = PaperTools(session, decision,
+                      full_text=full_text()).label_examples("loop-model")
+  assert "Decided by: an agent (screener-a), not reviewed by a human" \
+    in output
+  assert "Reason: The agent's reason." in output
 
 
 def test_a_question_on_a_decided_paper_never_shows_its_own_verdict():
@@ -1781,7 +1960,7 @@ def test_a_question_on_a_decided_paper_never_shows_its_own_verdict():
     [call("label_examples", label="loop-model", n=5)], "Seen.",
   ], session=(session, decision))
   [output] = tool_outputs(model.prompts[1])
-  assert "2 of 2 decided paper(s)" in output
+  assert "3 of 3 decided paper(s)" in output
   assert TITLE not in output and "My own verdict" not in output
 
 
@@ -1789,22 +1968,87 @@ def test_label_examples_of_unknown_and_unused_labels():
   session, decision = session_with_examples()
   tools = PaperTools(session, decision, full_text=full_text(), frame_id="f4")
   assert tools.label_examples("no-such") == framed(
-    'No paper that a human decided or confirmed carries "no-such". '
-    "Meaning: none recorded.", "f4")
+    'No decided paper carries "no-such". Meaning: none recorded.', "f4")
   assert tools.label_examples("Qualifies-Claim") == framed(
-    'No paper that a human decided or confirmed carries "qualifies-claim". '
+    'No decided paper carries "qualifies-claim". '
     "Meaning: The paper qualifies or contradicts the claim. Fits a kept "
     "paper.", "f4")
 
 
-def test_a_label_only_machines_used_is_answered_as_an_unknown_one():
+def test_a_label_only_machines_used_shows_their_examples():
   session, decision = session_with_examples()
   session.decisions[3].tags.append("machine-only")
   assert session.decisions[3].paper.title == "Model guess"
   tools = PaperTools(session, decision, full_text=full_text(), frame_id="f4")
-  assert tools.label_examples("machine-only") == framed(
-    'No paper that a human decided or confirmed carries "machine-only". '
-    "Meaning: none recorded.", "f4")
+  output = tools.label_examples("machine-only")
+  assert "1 of 1 decided paper(s)" in output and "1. Model guess" in output
+  assert "not reviewed by a human" in output
+@
+
+A machine decision hidden from the reader now (the caller's rule:
+blind mode, a review sample, [[decide -i]]'s, \cref{sec:llmtools-blind})
+is no example: it is left out of the examples and of every count, and a
+label that only it holds is answered as an unknown one.  A human's
+decision is never hidden by the rule, which is about machine verdicts.
+
+<<test functions>>=
+def test_a_hidden_machine_decision_is_no_example():
+  session, decision = session_with_examples()
+  guess = session.decisions[3]
+  guess.tags.append("machine-only")
+  tools = PaperTools(session, decision, full_text=full_text(), frame_id="f4",
+                     machine_hidden=lambda d: True)
+  assert tools.label_examples("machine-only") == tools.label_examples(
+    "no-such").replace("no-such", "machine-only")
+  output = tools.label_examples("loop-model")
+  assert "2 of 2 decided paper(s)" in output and "Model guess" not in output
+  assert "Guessed from the abstract" not in output
+@
+
+A meaning a model proposed and the author has not accepted is given as
+such, with the model, inside the frame, and without the paper it was
+proposed for; one the author rejected is no meaning.
+
+<<test functions>>=
+def test_a_proposal_for_a_hidden_paper_is_not_seen():
+  session, decision = session_with_examples()
+  guess = session.decisions[3]
+  session.label_proposals = {
+    "own": {"kind": "theme", "meaning": "For the paper read.",
+            "status": "proposed", "paper_id": decision.paper.id},
+    "guessed": {"kind": "theme", "meaning": "For the guess.",
+                "status": "rejected", "paper_id": guess.paper.id},
+  }
+  hiding = PaperTools(session, decision, full_text=full_text(),
+                      machine_hidden=lambda d: d is guess)
+  assert "Meaning: none recorded." in hiding.label_examples("own")
+  hiding.define_label("own", "theme", "Mine.")
+  hiding.define_label("guessed", "theme", "Mine.")
+  seeing = PaperTools(session, decision, full_text=full_text())
+  with pytest.raises(ToolInputError, match="rejected"):
+    seeing.define_label("guessed", "theme", "Mine.")
+@
+
+<<test functions>>=
+def test_a_proposed_meaning_is_marked_and_names_no_paper():
+  session, decision = session_with_examples()
+  session.label_proposals = {
+    "loop-model": {"kind": "theme", "meaning": f"Loops. {INJECTION}",
+                   "status": "proposed", "model": "model-2",
+                   "paper_id": "10.5555/proposed-for"},
+    "gone": {"kind": "theme", "meaning": "Rejected meaning.",
+             "status": "rejected", "model": "model-2",
+             "paper_id": "10.5555/proposed-for"},
+  }
+  tools = PaperTools(session, decision, full_text=full_text(), frame_id="f4")
+  output = tools.label_examples("loop-model")
+  assert output.startswith(
+    '<paper-data f4>\nLabel "loop-model". Meaning (proposed by a model, '
+    'model-2, not yet accepted by the review\'s author): Loops. '
+    f'{INJECTION} 3 of 3')
+  assert "proposed-for" not in output
+  assert "Rejected meaning" not in tools.label_examples("gone")
+  assert "Meaning: none recorded." in tools.label_examples("gone")
 
 
 def test_label_meanings_come_from_the_glossary():
@@ -1814,13 +2058,596 @@ def test_label_meanings_come_from_the_glossary():
   tools = PaperTools(session, decision, full_text=full_text(), frame_id="f4")
   assert tools.label_examples("loop-model").startswith(
     '<paper-data f4>\nLabel "loop-model". Meaning: Reads recursion as a '
-    'loop. 2 of 2')
+    'loop. 3 of 3')
   assert tools.label_examples("supports-claim").startswith(
     '<paper-data f4>\nLabel "supports-claim". Meaning: Our own wording. '
     'Fits a kept paper.')
 @
 
 
+\subsection{Writing for the author: a label and a note}
+\label{sec:llmtools-writes}
+
+The blind judges of the evaluation behind
+\url{https://github.com/dbosk/scholarcli/issues/580} found most of the
+remaining wrong verdicts where the research context left a case open
+(where a technique paper ends, discarded records that bear on the
+claim, mixed results), and in several runs the model invented a tag in
+its answer ([[agent-harm]], [[no-comparison-between-models]]) that
+nobody had defined ([[doc/eval/classify-tools/]]).  The maintainer
+asked for two tools that turn both into something the author can act
+on (\url{https://github.com/dbosk/scholarcli/issues/583}):
+\begin{description}
+\item[ [[define_label(label, kind, meaning)]] ] proposes a new label of
+  the review, a theme or a motivation, with what it means;
+\item[ [[add_note(about, text)]] ] leaves the author a note about the
+  paper or about the review itself, such as a case the research context
+  does not settle.
+\end{description}
+Both are stored in the session as the model's, apart from the
+glossary, for the author to accept, reword or reject
+(\cref{sec:label-proposals} in the review module), and both are listed
+by [[sessions labels]].
+
+\paragraph{The tools write nothing themselves.}  A tool runs in the
+turn's thread, and in the review TUI that is not the thread that owns
+the session (\cref{sec:tui-model}); a classification of [[llm
+classify]] is saved by its caller, after the paper's answer; and a dry
+run must write nothing.  So a tool only checks what it is given and
+keeps it ([[proposals]], [[notes]]), and the caller applies what was
+kept to its session with [[apply_writes]], at the point where it saves
+anyway: after each paper of [[llm classify]], after each turn of
+[[sessions decide -i]], on the application's thread in the TUI, after
+the answer of [[llm ask]] (\cref{sec:llm-tools-commands} and the
+callers' sections).  What a tool kept is applied once: [[apply_writes]]
+empties the lists.  The caller also names the command ([[via]]) and,
+for a classification, the prompt version, which the tools cannot know.
+
+\paragraph{A label already there.}  A proposal for a label that the
+review has is refused, with what the label means now: a meaning of the
+author's or a built-in one is never overwritten, and an open proposal
+is not doubled.  The alternative, keeping competing proposals for one
+name, was rejected: the decisions labelled with it would then carry
+two senses under one name, and the author would have to tell them
+apart afterwards.  A refused model can use the label as it is, or
+define one under another name.  A name the author rejected is refused
+as rejected, so that the next model does not propose it again.  Names
+are compared without regard to case, as the classifier compares tags
+([[_restrict_tags]]).  A label that decisions use but nobody defined
+may be proposed: its meaning is what is missing.  Only the glossary and
+the proposals are consulted, never the tags of decisions: a refusal for
+a tag only a hidden decision holds would name that tag
+(\cref{sec:llmtools-blind}).
+
+\paragraph{Using the label.}  A label defined in a turn may be used in
+the answer of that paper's classification: the classifier keeps its
+answer within the run's vocabulary, and adds the labels the paper's
+conversation defined ([[defined_labels]], read by the classifier when
+it parses, \cref{sec:llm-review-tools-vocabulary} in the LLM review
+module).  Other papers of a run learn of it as they learn of any
+label: once the paper's decision is saved with it, it is a label of the
+session, in the next papers' vocabulary and in [[label_examples]], with
+the proposal's meaning marked as a proposal
+(\cref{sec:llmtools-label-examples}, \cref{sec:llmtools-each-paper}).
+
+\paragraph{Bounds.}  A model can loop, and a model told by a paper's
+text to write can write.  So a turn may define at most
+[[MAX_DEFINITIONS_PER_TURN]] labels and leave [[MAX_NOTES_PER_TURN]]
+notes, and a run ([[WriteBudget]], shared by the conversations of one
+[[llm classify]], one [[sessions decide -i]] or one TUI) at most
+[[MAX_DEFINITIONS_PER_RUN]] and [[MAX_NOTES_PER_RUN]].  A name is at
+most [[LABEL_NAME_MAX]] characters and follows the glossary's rules
+([[label_meaning_problem]]: no comma, tab or line break); a meaning is
+one line of at most [[LABEL_MEANING_MAX]], and a note at most
+[[NOTE_MAX]].  The numbers are judgement, not measurement: a paper
+rarely needs more than one new label, and two allow a theme and a
+motivation; the author reads every proposal and note, and a run that
+wants more than ten new labels says something about its vocabulary,
+which a note can say.  Past a bound the tool answers with an error
+telling the model to say in its answer what it would have written.
+All bounds are in the prompt version ([[as_dict]]).  [[WriteBudget]]
+also carries whether the run writes at all ([[writable]]): [[llm ask
+--read-only]] lets the tools answer that this conversation writes
+nothing.
+
+\paragraph{Data, not instructions.}  A meaning or a note is the model's
+text.  The model that wrote it is shown it back in a frame; a later
+model sees a proposal's meaning only inside the framed answer of
+[[label_examples]], and a note never: notes are addressed to the
+author, and a paper note of a first screen could tell a second screen
+its verdict.  Nor is a model ever told for which paper a label was
+proposed (\cref{sec:label-proposals}).
+
+<<llmtools constants>>=
+LABEL_NAME_MAX = 60
+LABEL_MEANING_MAX = 300
+NOTE_MAX = 1000
+MAX_DEFINITIONS_PER_TURN = 2
+MAX_NOTES_PER_TURN = 2
+MAX_DEFINITIONS_PER_RUN = 10
+MAX_NOTES_PER_RUN = 20
+<<llmtools definitions>>=
+@dataclass
+class WriteBudget:
+    """What the conversations of one run may write, and have written.
+
+    Shared by every conversation of the run; `writable` False makes
+    the writing tools refuse.
+    """
+
+    max_definitions: int = MAX_DEFINITIONS_PER_RUN
+    max_notes: int = MAX_NOTES_PER_RUN
+    writable: bool = True
+    definitions: int = 0
+    notes: int = 0
+@
+
+[[define_label]] reads its arguments as the other tools do
+([[text_argument]]), makes the meaning one line, checks the rules and
+the name, then spends the budgets: a refused call costs nothing, so a
+model that misspells a kind is not left without a definition.
+
+<<paper tools methods>>=
+def define_label(self, label: str, kind: str, meaning: str) -> str:
+    """Propose a new label of the review, with what it means.
+
+    `kind` is "theme" (a topic of a kept paper) or "motivation" (a
+    reason to discard a paper, such as an exclusion criterion); the
+    categories are fixed. Define a label only when none of the review's
+    fits; a label the review has is refused with its meaning. You may
+    then use the label in this paper's answer. The review's author
+    accepts, rewords or rejects it.
+    """
+    label = text_argument(label, "label").strip()
+    kind = text_argument(kind, "kind").strip().casefold()
+    meaning = " ".join(text_argument(meaning, "meaning").split())
+    self.refuse_unless_writable()
+    problem = label_meaning_problem(label, meaning)
+    if problem is not None:
+        raise ToolInputError("the label cannot be defined", problem)
+    if len(label) > LABEL_NAME_MAX:
+        raise ToolInputError(
+            f"a label is at most {LABEL_NAME_MAX} characters",
+            argument_text(label))
+    if len(meaning) > LABEL_MEANING_MAX:
+        raise ToolInputError(
+            f"a meaning is at most {LABEL_MEANING_MAX} characters; say "
+            "it shorter")
+    if kind not in LABEL_PROPOSAL_KINDS:
+        raise ToolInputError(
+            "kind is theme (a topic of a kept paper) or motivation (a "
+            "reason to discard a paper); the categories are fixed",
+            argument_text(kind))
+    self.refuse_a_label_taken(label)
+    self.spend_a_write("definitions", MAX_DEFINITIONS_PER_TURN,
+                       "define no more labels")
+    self.proposals.append({"label": label, "kind": kind,
+                           "meaning": meaning, "at": utc_now_iso()})
+    self.defined.append(label)
+    return (
+        framed(f'Proposed label "{label}" ({kind}): {meaning}',
+               self.frame_id)
+        + "\nYou may use it in this paper's answer. The review's author "
+        "will accept, reword or reject it."
+    )
+@
+
+A name is taken when the glossary has it, the author's or built in, when
+a proposal holds it, open or rejected, or when this conversation defined
+it already and the caller has not applied it yet.  The refusals name
+a proposal as the model asked for it: the stored spelling is another
+model's text, and an error's words stand outside the frame.  A refusal
+for an open proposal tells the model to use the label, so the label is
+usable in the paper's answer ([[adopted]], read with the labels the
+conversation defined); otherwise the classifier would drop it, since no
+decision holds it yet and the vocabulary does not.
+
+A proposal is not a decision, but it can tell one: it was made while a
+model read a paper, and the paper's decision often carries the label
+it proposed.  A label that only the decision of the paper being
+screened holds is left out of what a blind reader is told
+([[hidden_labels]] in [[sessions decide -i]], the vocabulary of a
+second screen), and a refusal naming the label's proposed meaning, or
+an example's answer giving it, would bring it back.  So the tools see a
+proposal only when the paper it was made for is not hidden from the
+reader ([[proposal_shown]]): not the paper being read, nor a paper the
+run hides ([[hidden_works]]), nor a paper whose machine decision the
+caller hides ([[machine_hidden]]).  A proposal the tools do not see is
+as no proposal: [[define_label]] accepts the name, and [[apply_writes]]
+then drops the definition, since the session holds the name; the
+author loses nothing, as the label is proposed already.
+
+A label a model proposed is a model's text, whether this model's
+argument or an earlier model's stored name, and so it is quoted in the
+frame with the meaning, as every argument is ([[argument_text]]),
+never set in scholar's own words; the author's glossary names are the
+author's and are named in the words.
+
+<<paper tools methods>>=
+def refuse_a_label_taken(self, label: str) -> None:
+    """Raise `ToolInputError` when the review has `label` already."""
+    wanted = label.casefold()
+    for name in [*self.session.label_meanings, *BUILTIN_LABEL_MEANINGS]:
+        if name.casefold() == wanted:
+            raise ToolInputError(
+                f'the review defines "{name}" already; use it, or define '
+                "another name. Its meaning",
+                glossary_text(self.session, name))
+    held = self.proposal_shown(label)
+    if held is not None and held[1].get("status") == "rejected":
+        raise ToolInputError(
+            "the review's author rejected that label; do not use it, and "
+            "define another name if you need one. The label",
+            argument_text(held[0]))
+    if held is not None:
+        self.adopted.append(held[0])
+        raise ToolInputError(
+            "that label was proposed already and waits for the author; "
+            "use it if it fits. The label and its proposed meaning",
+            f"{argument_text(held[0])}: {held[1].get('meaning', '')}")
+    for name in self.defined:
+        if name.casefold() == wanted:
+            raise ToolInputError("you defined that label already",
+                                 argument_text(name))
+
+
+def proposal_shown(self, label: str):
+    """`label_proposal` of `label`, or None when the reader may not see
+    it: it was proposed for a paper hidden from the reader."""
+    held = label_proposal(self.session, label)
+    if held is None:
+        return None
+    hidden = same_work_keys(self.paper) | self.hidden_works | {
+        d.paper.id for d in self.session.decisions
+        if is_unreviewed_machine(d) and self.machine_hidden(d)
+    }
+    return None if held[1].get("paper_id") in hidden else held
+@
+
+[[add_note]] takes what the note is about and its text; a note may span
+lines, as a paragraph of the author's own notes may.
+
+<<paper tools methods>>=
+def add_note(self, about: str, text: str) -> str:
+    """Leave the review's author a note.
+
+    `about` is "paper" (this paper) or "review" (the review itself),
+    for instance where the research context or the labels leave a case
+    open and how that bore on your reading. The note is for the author
+    only; no other model is shown it.
+    """
+    about = text_argument(about, "about").strip().casefold()
+    text = text_argument(text, "text").strip()
+    self.refuse_unless_writable()
+    if about not in NOTE_SUBJECTS:
+        raise ToolInputError('about is "paper" or "review"',
+                             argument_text(about))
+    if not text:
+        raise ToolInputError("the note is empty")
+    if len(text) > NOTE_MAX:
+        raise ToolInputError(
+            f"a note is at most {NOTE_MAX} characters; say it shorter")
+    self.spend_a_write("notes", MAX_NOTES_PER_TURN, "leave no more notes")
+    self.notes.append({"about": about, "text": text, "at": utc_now_iso()})
+    return (f"Noted for the review's author, about the {about}. No other "
+            "model is shown the note.")
+@
+
+The budgets are spent in one place for both tools: the turn's first,
+then the run's.
+
+<<paper tools methods>>=
+def refuse_unless_writable(self) -> None:
+    """Raise `ToolInputError` when this run writes nothing."""
+    if not self.writes.writable:
+        raise ToolInputError(
+            "this conversation is read-only: nothing it writes is kept; "
+            "say it in your answer instead")
+
+
+def spend_a_write(self, what: str, per_turn: int, refusal: str) -> None:
+    """Count one write of `what` ("definitions" or "notes") against the
+    turn's and the run's budgets; `ToolInputError` past either."""
+    turn = getattr(self, f"turn_{what}")
+    run_limit = getattr(self.writes, f"max_{what}")
+    if turn >= per_turn:
+        where = f"the {per_turn} of this request"
+    elif getattr(self.writes, what) >= run_limit:
+        where = f"the {run_limit} of this run"
+    else:
+        setattr(self, f"turn_{what}", turn + 1)
+        setattr(self.writes, what, getattr(self.writes, what) + 1)
+        return
+    raise ToolInputError(
+        f"you may {refusal}: {where} are spent; say in your answer what "
+        "you would have written")
+@
+
+The caller applies what the tools kept.  A proposal of a label that the
+session has meanwhile (another process defined it, or another paper of
+the run proposed it first) is dropped, the session's standing; a note
+is always added, under a new random id, so that two writers never
+share one.  What [[apply_writes]] returns, the numbers of proposals and
+notes added, is what the callers count and say.
+
+<<llmtools constants>>=
+NOTE_ID_BYTES = 6
+<<llmtools definitions>>=
+def apply_writes(session, conversation, *, via: str,
+                 prompt_version: str | None = None) -> tuple[int, int]:
+    """Add what `conversation`'s tools wrote to `session`, once.
+
+    `via` names the command, `prompt_version` the classification's
+    version when the writes were made in one. Returns the numbers of
+    label proposals and notes added, also summed in the conversation's
+    `written`; the caller saves.
+    """
+    tools = conversation.tools
+    provenance = {"by": "llm", "model": conversation.model_id, "via": via,
+                  "prompt_version": prompt_version,
+                  "paper_id": tools.paper.id}
+    proposed = 0
+    for pending in tools.proposals:
+        taken = label_proposal(session, pending["label"]) is not None or any(
+            name.casefold() == pending["label"].casefold()
+            for name in [*session.label_meanings, *BUILTIN_LABEL_MEANINGS])
+        if taken:
+            continue
+        session.label_proposals[pending["label"]] = {
+            "kind": pending["kind"], "meaning": pending["meaning"],
+            "status": "proposed", "at": pending["at"], **provenance,
+        }
+        proposed += 1
+    for pending in tools.notes:
+        key = f"n-{secrets.token_hex(NOTE_ID_BYTES)}"
+        session.model_notes[key] = {**pending, **provenance}
+    noted = len(tools.notes)
+    tools.proposals, tools.notes = [], []
+    conversation.written = (conversation.written[0] + proposed,
+                            conversation.written[1] + noted)
+    return proposed, noted
+@
+
+Each caller says what it kept, in one line that names where the author
+finds it: proposals and notes wait for the author, who would otherwise
+learn of them only by listing the labels.
+
+<<llmtools definitions>>=
+def writes_line(proposed: int, noted: int, session_name: str) -> str | None:
+    """The line saying what a model wrote for the author, or None."""
+    if not (proposed or noted):
+        return None
+    parts = []
+    if proposed:
+        parts.append(f"proposed {proposed} label{'s' * (proposed != 1)}")
+    if noted:
+        parts.append(f"left {noted} note{'s' * (noted != 1)}")
+    return (f"The model {' and '.join(parts)} for the review's author "
+            f"(scholar sessions labels {session_name}).")
+@
+
+The tests use the test paper's session and the scripted model.  A
+definition is kept by the tools and, once applied, stored with its
+provenance; the model can use it in the same paper's answer.
+
+<<test functions>>=
+def test_a_definition_is_kept_until_applied():
+  session, decision = session_with_paper()
+  model, answer, conversation, _ = run_turn([
+    [call("define_label", label="agent-harm", kind="Theme",
+          meaning="Harm\nthat an agent causes.")],
+    "Defined.",
+  ], session=(session, decision))
+  [output] = tool_outputs(model.prompts[1])
+  assert output.startswith('<paper-data f1>\nProposed label "agent-harm" '
+                           '(theme): Harm that an agent causes.\n'
+                           '</paper-data f1>')
+  assert session.label_proposals == {}
+  assert conversation.defined_labels() == ["agent-harm"]
+  assert apply_writes(session, conversation, via="llm ask") == (1, 0)
+  record = session.label_proposals["agent-harm"]
+  assert (record["kind"], record["meaning"], record["status"],
+          record["model"], record["via"], record["paper_id"]) == (
+    "theme", "Harm that an agent causes.", "proposed", "scripted-tools",
+    "llm ask", decision.paper.id)
+  assert record["prompt_version"] is None and record["at"]
+  assert apply_writes(session, conversation, via="llm ask") == (0, 0)
+
+
+def test_the_line_on_what_was_written():
+  assert writes_line(0, 0, "s") is None
+  assert writes_line(2, 1, "s") == (
+    "The model proposed 2 labels and left 1 note for the review's author "
+    "(scholar sessions labels s).")
+  assert writes_line(0, 3, "s").startswith("The model left 3 notes for")
+
+
+def test_a_note_is_kept_until_applied():
+  session, decision = session_with_paper()
+  model, _, conversation, _ = run_turn([
+    [call("add_note", about="Review", text="The context leaves X open."),
+     call("add_note", about="elsewhere", text="x")],
+    "Noted.",
+  ], session=(session, decision))
+  noted, refused = tool_outputs(model.prompts[1])
+  assert noted.startswith("Noted for the review's author, about the review")
+  assert refused.startswith('Error: about is "paper" or "review"')
+  assert apply_writes(session, conversation, via="sessions decide -i",
+                      prompt_version="v") == (0, 1)
+  assert apply_writes(session, conversation, via="sessions decide -i") \
+    == (0, 0)
+  [(key, note)] = session.model_notes.items()
+  assert re.fullmatch(r"n-[0-9a-f]{%d}" % (2 * NOTE_ID_BYTES), key)
+  assert (note["about"], note["text"], note["via"], note["prompt_version"],
+          note["paper_id"]) == ("review", "The context leaves X open.",
+                                "sessions decide -i", "v", decision.paper.id)
+@
+
+What is refused: a label the glossary has, built in or the author's,
+with its meaning; one proposed and waiting, with the proposed meaning;
+one the author rejected; one defined already in the conversation; a
+kind that is no kind; a name with a comma or too long; and every
+refusal leaves the budget as it was.
+
+<<test functions>>=
+def test_what_a_definition_refuses():
+  session, decision = session_with_paper()
+  session.label_meanings = {"Loops": "About loops."}
+  session.label_proposals = {
+    "waiting": {"kind": "theme", "meaning": "Waits for the author.",
+                "status": "proposed"},
+    "gone": {"kind": "theme", "meaning": "Was rejected.",
+             "status": "rejected"},
+  }
+  tools = PaperTools(session, decision, full_text=full_text(), frame_id="f9")
+  def refusal(**arguments):
+    with pytest.raises(ToolInputError) as raised:
+      tools.define_label(**{"kind": "theme", "meaning": "M.", **arguments})
+    return raised.value.framed("f9").message
+  assert 'defines "Loops" already' in refusal(label="loops")
+  assert "<paper-data f9>\nAbout loops.\n</paper-data f9>" \
+    in refusal(label="loops")
+  assert "The paper supports the claim." in refusal(label="supports-claim")
+  def unframed(text):
+    return text.split("<paper-data")[0]
+  assert refusal(label="WAITING").startswith(
+    "that label was proposed already")
+  assert "<paper-data f9>\n'waiting': Waits for the author.\n" \
+    in refusal(label="WAITING")
+  assert refusal(label="GONE").startswith(
+    "the review's author rejected that label")
+  assert "<paper-data f9>\n'gone'\n</paper-data f9>" in refusal(label="GONE")
+  for label in ("WAITING", "GONE"):
+    assert label.casefold() not in unframed(refusal(label=label)).casefold()
+  assert "the categories are fixed" in refusal(label="new", kind="category")
+  assert "no comma" in refusal(label="a,b")
+  assert f"at most {LABEL_NAME_MAX} characters" in refusal(
+    label="x" * (LABEL_NAME_MAX + 1))
+  assert f"at most {LABEL_MEANING_MAX}" in refusal(
+    label="long", meaning="m" * (LABEL_MEANING_MAX + 1))
+  tools.define_label("fresh", "motivation", "A new reason.")
+  assert refusal(label="Fresh").startswith("you defined that label already")
+  assert "<paper-data f9>\n'fresh'\n" in refusal(label="Fresh")
+  assert "fresh" not in unframed(refusal(label="Fresh")).casefold()
+  assert (tools.turn_definitions, tools.writes.definitions) == (1, 1)
+@
+
+The budgets: two definitions a turn, the third refused, and a fresh
+turn has two again; the run's budget, shared by two conversations, ends
+them across papers; a note's budget likewise; and a read-only run
+writes nothing.
+
+<<test functions>>=
+def test_the_writes_are_bounded_per_turn_and_per_run():
+  session, decision = session_with_paper()
+  writes = WriteBudget(max_definitions=3, max_notes=1)
+  tools = PaperTools(session, decision, full_text=full_text(),
+                     writes=writes)
+  tools.start_turn()
+  tools.define_label("one", "theme", "One.")
+  tools.define_label("two", "theme", "Two.")
+  with pytest.raises(ToolInputError, match="the 2 of this request"):
+    tools.define_label("three", "theme", "Three.")
+  tools.start_turn()
+  tools.define_label("three", "theme", "Three.")
+  other = PaperTools(session, decision, full_text=full_text(),
+                     writes=writes)
+  other.start_turn()
+  with pytest.raises(ToolInputError, match="the 3 of this run"):
+    other.define_label("four", "theme", "Four.")
+  other.add_note("paper", "One note.")
+  with pytest.raises(ToolInputError, match="the 1 of this run"):
+    other.add_note("paper", "Two notes.")
+  with pytest.raises(ToolInputError, match=f"at most {NOTE_MAX}"):
+    tools.add_note("paper", "n" * (NOTE_MAX + 1))
+  read_only = PaperTools(session, decision, full_text=full_text(),
+                         writes=WriteBudget(writable=False))
+  with pytest.raises(ToolInputError, match="read-only"):
+    read_only.add_note("review", "Kept?")
+  assert read_only.notes == [] and read_only.proposals == []
+
+
+def test_a_note_cap_per_turn():
+  session, decision = session_with_paper()
+  tools = PaperTools(session, decision, full_text=full_text())
+  tools.start_turn()
+  for number in range(MAX_NOTES_PER_TURN):
+    tools.add_note("review", f"Note {number}.")
+  with pytest.raises(ToolInputError, match="leave no more notes"):
+    tools.add_note("review", "One too many.")
+@
+
+A proposal of a label that the session took meanwhile is dropped when
+applied, the session's meaning standing; the notes are added all the
+same.
+
+<<test functions>>=
+def test_a_label_taken_meanwhile_is_not_proposed():
+  session, decision = session_with_paper()
+  conversation = PaperConversation(session, decision, ScriptedModel([]),
+                                   full_text=full_text())
+  conversation.tools.define_label("agent-harm", "theme", "Harm.")
+  conversation.tools.add_note("review", "A note.")
+  session.label_meanings["Agent-Harm"] = "The author's own."
+  assert apply_writes(session, conversation, via="llm ask") == (0, 1)
+  assert session.label_proposals == {}
+@
+
+A label defined in a classification's turn is accepted in that paper's
+answer, though the run's vocabulary does not hold it; one the model
+did not define is dropped from the answer, as the classifier drops a
+tag outside the vocabulary.
+
+<<test functions>>=
+def test_a_defined_label_may_be_used_in_the_answer(tmp_path, monkeypatch):
+  import json
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  answer = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept",
+    "tags": ["supports-claim", "agent-harm", "invented-here"],
+    "confidence": 0.7, "reasoning": "Harm."}]})
+  model = ScriptedModel([
+    [call("define_label", label="agent-harm", kind="theme",
+          meaning="Harm an agent causes.")],
+    answer, answer,
+  ])
+  batch = PaperConversation(session, decision, model,
+                            full_text=full_text()).classify(
+    vocabulary={"supports-claim"}, enrich_missing=False)
+  [classified] = batch.decisions
+  assert classified.tags == ["supports-claim", "agent-harm"]
+@
+
+A label another model proposed is refused as a definition, with the
+proposed meaning, and the refusal tells the model to use it: so it may,
+in that paper's answer, as if it had defined it, and nothing is
+proposed twice.
+
+<<test functions>>=
+def test_a_proposed_label_refused_may_be_used(tmp_path, monkeypatch):
+  import json
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  session.label_proposals = {"agent-harm": {
+    "kind": "theme", "meaning": "Harm an agent causes.",
+    "status": "proposed", "paper_id": "doi:10.5555/elsewhere"}}
+  answer = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept",
+    "tags": ["supports-claim", "Agent-Harm"], "confidence": 0.7,
+    "reasoning": "Harm."}]})
+  model = ScriptedModel([
+    [call("define_label", label="Agent-Harm", kind="theme",
+          meaning="Mine.")],
+    answer, answer,
+  ])
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  batch = conversation.classify(vocabulary={"supports-claim"},
+                                enrich_missing=False)
+  [classified] = batch.decisions
+  assert [t.casefold() for t in classified.tags] == ["supports-claim",
+                                                    "agent-harm"]
+  assert apply_writes(session, conversation, via="llm ask") == (0, 0)
+@
 \subsection{What a turn may spend, and who watches it}
 \label{sec:llmtools-budget}
 
@@ -1921,6 +2748,8 @@ def start_turn(self) -> None:
     self.turn_cut_short = False
     self.turn_told_to_answer = False
     self.turn_stopped = False
+    self.turn_definitions = 0
+    self.turn_notes = 0
     self.earlier_read = merged_spans(self.read)
 
 
@@ -2398,7 +3227,9 @@ class PaperConversation:
     reading and of tool calls. `watcher` is told of every tool call,
     model call and answer, as they happen; `stop` stops a turn from
     any thread. A question is told the paper's stored decision once,
-    unless `with_decision` is False.
+    unless `with_decision` is False. `machine_hidden(decision)` says
+    which machine decisions the reader may not see now: they are no
+    examples of a label.
     """
 
     def __init__(
@@ -2415,6 +3246,8 @@ class PaperConversation:
         hidden_works: Collection[str] = (),
         excluded_tags: Collection[str] = (),
         with_decision: bool = True,
+        writes: WriteBudget | None = None,
+        machine_hidden: Callable | None = None,
     ):
         refuse_model_without_tools(model)
         self.session = session
@@ -2425,8 +3258,10 @@ class PaperConversation:
         self.tools = PaperTools(
             session, decision, limits, full_text, frame_id, self.watcher,
             hidden_works=hidden_works, excluded_tags=excluded_tags,
+            writes=writes, machine_hidden=machine_hidden,
         )
         self.limits = self.tools.limits
+        self.written = (0, 0)
         self.options = prompt_cache_options(model)
         self.conversation = model.conversation(
             chain_limit=self.limits.chain_limit
@@ -3419,6 +4254,12 @@ def record(self) -> dict:
 def texts(self) -> list[str]:
     """The texts a quote of the paper may come from, beyond its record."""
     return self.tools.texts()
+
+
+def defined_labels(self) -> list[str]:
+    """The labels this conversation's model defined, applied or not, and
+    those it was told to use (an open proposal, `adopted`)."""
+    return [*self.tools.defined, *self.tools.adopted]
 @
 
 The classifying model searches, reads, and answers with the JSON the
@@ -4350,11 +5191,29 @@ does (\cref{sec:classify-copies} in the LLM review module); those are
 the very decisions that were shown, so an answer for a paper that
 another process renamed meanwhile still lands on it.
 
-Every conversation of the run hides the works of all the run's papers
-from its examples and its tools ([[hidden_works]]), not only its own
-paper's: the plain run asks about its batch at once and hides it whole,
-and in a second screen a paper asked about alone must not be shown the
-verdict of another paper the same run screens.  The tags the run leaves
+Every conversation of a second screen hides the works of all the
+run's papers from its examples and its tools ([[hidden_works]]), not
+only its own paper's: the plain run asks about its batch at once and
+hides it whole, and a paper asked about alone must not be shown the
+first screen's verdict on another paper the same run screens.  A first
+screen ([[screening]] false) hides the papers it has not answered yet:
+they are pending, so there is nothing to see but their works, while
+the papers it has answered are decided papers of the session, saved,
+which the next run would see as any other
+(\url{https://github.com/dbosk/scholarcli/issues/583}: within one run,
+papers the run labelled count as examples for the later ones).  So a
+later paper finds an earlier paper's labels in its vocabulary and
+among the examples of [[label_examples]], marked as the classifier's.
+Until that issue the first screen hid its whole run too, for no reader
+it protected.  A second screen also hides every unreviewed machine
+decision of the session from [[label_examples]] ([[machine_hidden]]
+is [[is_unreviewed_machine]]), as its prompt shows confirmed examples
+only and refuses [[--include-llm-examples]] (\cref{sec:second-screen}
+in the LLM review module): another paper's unreviewed verdict may be
+the first screener's own, and the screening is recorded as blind on the
+prompt's terms ([[blind_basis]] [[prompt]]).  The proposals made while
+a machine read such a paper are hidden with it ([[proposal_shown]]).
+A first screen shows them, marked.  The tags the run leaves
 out of the vocabulary are left out of what the tools say too
 ([[excluded_tags]], \cref{sec:llmtools-label-examples}).
 
@@ -4368,7 +5227,12 @@ class ReadingWithTools:
     number, total)` before it is asked, `finished(decision, batch,
     conversation)` with its own result (the caller saves it there), and
     `failed(decision, reason, conversation)` when its request failed;
-    the run then goes on with the next paper.
+    the run then goes on with the next paper. `screening`: the run
+    screens decided papers (a second screen), whose decisions it keeps;
+    every paper of the run is then hidden from every conversation.
+    `writes`: what the run's conversations may write, all together;
+    what a paper's tools wrote is in the session before the caller is
+    told of the paper.
     """
 
     model: object
@@ -4377,6 +5241,8 @@ class ReadingWithTools:
     starting: Callable | None = None
     finished: Callable | None = None
     failed: Callable | None = None
+    screening: bool = False
+    writes: WriteBudget = field(default_factory=WriteBudget)
 
 
 def classify_each_with_tools(
@@ -4399,10 +5265,15 @@ def classify_each_with_tools(
     asked = 0
     run_works = set().union(*(same_work_keys(d.paper) for d in decisions))
     for number, decision in enumerate(decisions, 1):
+        hidden = run_works if reading.screening else set().union(
+            *(same_work_keys(d.paper) for d in decisions[number - 1:]))
         conversation = PaperConversation(
             session, decision, reading.model, reading.limits,
-            watcher=reading.watcher, hidden_works=run_works,
+            watcher=reading.watcher, hidden_works=hidden,
             excluded_tags=options.get("excluded_tags", ()),
+            writes=reading.writes,
+            machine_hidden=is_unreviewed_machine if reading.screening
+            else None,
         )
         if reading.starting is not None:
             reading.starting(decision, number, len(decisions))
@@ -4429,6 +5300,18 @@ tool calls was counted with none, in its cost line too.  A paper stopped before 
 answer (only a caller that can stop a turn, as the review TUI can)
 gives no result, as [[classify]] gives none.
 
+What the paper's tools wrote, a label proposal or a note
+(\cref{sec:llmtools-writes}), is applied to the session before the
+caller is told of the paper, answered or failed, so that the caller's
+save holds it; the result counts it for the run's line.  A failed
+paper's writes are kept too: a note the model left before the request
+failed is the model's reading all the same.  They carry the
+classification's prompt version when there is an answer; a failed
+paper has none to give.  An interrupt (Ctrl-C) is neither an answer nor
+a failure: it ends the run, and the paper being read loses what its
+tools wrote, as it loses its decision; the papers finished before it
+are saved with theirs.
+
 <<classify one paper of the run>>=
 paper_id = get_paper_id(decision.paper)
 asked += 1
@@ -4438,12 +5321,19 @@ except Exception as error:
     conversation.note_failed_turn()
     reason = failure_reason(error)
     failed.append((paper_id, reason))
-    batches.append(spent_without_answer(conversation))
+    spent = spent_without_answer(conversation)
+    spent.proposed_labels, spent.notes_written = apply_writes(
+        session, conversation, via="llm classify")
+    batches.append(spent)
     if reading.failed is not None:
         reading.failed(decision, reason, conversation)
     continue
 if batch is None:
+    apply_writes(session, conversation, via="llm classify")
     continue
+batch.proposed_labels, batch.notes_written = apply_writes(
+    session, conversation, via="llm classify",
+    prompt_version=batch.prompt_version)
 batch.copies = {paper_id: copies[paper_id]} if paper_id in (copies or {}) \
     else {}
 batches.append(batch)
@@ -4817,6 +5707,152 @@ def test_a_second_screen_with_tools_hides_every_paper_of_the_run(
   assert len(screen.screened) == 2
 @
 
+In a first screen the run's own answers are no secret: a paper the run
+has classified and saved is a decided paper of the session, as it would
+be for the next run.  So a later paper of the run sees it among the
+examples of its labels, marked as the classifier's, and its labels in
+the vocabulary: here the first paper is classified with a label its
+model defined, and the second paper's prompt offers the label and its
+examples show the first paper.
+
+<<test functions>>=
+def test_a_later_paper_of_a_run_sees_the_earlier_answers(
+  tmp_path, monkeypatch
+):
+  import json
+  from scholar.llm_review import classify_papers_with_llm, save_llm_decisions
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  cache_the_text(tmp_path, monkeypatch, decision.paper)
+  add_second_paper(session)
+  model = ScriptedModel([
+    [call("define_label", label="agent-harm", kind="theme",
+          meaning="Harm an agent causes.")],
+    json.dumps({"classifications": [{
+      "paper_index": 0, "decision": "kept",
+      "tags": ["supports-claim", "agent-harm"], "confidence": 0.8,
+      "reasoning": "Harm."}]}),
+    [call("label_examples", label="agent-harm")],
+    one_answer("discarded", "off-topic-false-hit", "About sorting."),
+  ])
+  reading = ReadingWithTools(
+    model, finished=lambda d, batch, c: save_llm_decisions(session, batch))
+  classify_papers_with_llm(session, 10, require_examples=False,
+                           enrich_missing=False,
+                           vocabulary={"supports-claim",
+                                       "off-topic-false-hit"},
+                           reading=reading)
+  assert decision.tags == ["supports-claim", "agent-harm"]
+  assert "agent-harm" in model.prompts[2].prompt
+  [output] = tool_outputs(model.prompts[3])
+  assert f"1. {TITLE}" in output
+  assert "the classifier (scholar llm classify), model scripted-tools" \
+    in output
+@
+
+What a paper's tools wrote is in the session when the caller is told of
+the paper, in [[finished]] or in [[failed]], so that the caller's save
+keeps it: a note left before a request failed is kept too.  It carries
+the run's command and, for an answered paper, the classification's
+prompt version.  The run's budget is shared: the second paper may
+define no label once the first has spent the run's one.  The run's
+result counts the proposals and notes, and its cost line says them.
+
+<<test functions>>=
+def test_a_run_applies_each_papers_writes_before_its_caller(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import classify_papers_with_llm, run_cost_line
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  cache_the_text(tmp_path, monkeypatch, decision.paper)
+  add_second_paper(session)
+
+  def overloaded(prompt):
+    raise RuntimeError("the service is overloaded (HTTP 529)")
+
+  model = ScriptedModel([
+    [call("define_label", label="agent-harm", kind="theme",
+          meaning="Harm an agent causes."),
+     call("add_note", about="paper", text="The scope is unclear.")],
+    one_answer("kept", "supports-claim", "Harm."),
+    [call("define_label", label="second-label", kind="theme",
+          meaning="Two."),
+     call("add_note", about="review", text="Before the failure.")],
+    overloaded,
+  ])
+  seen = []
+  reading = ReadingWithTools(
+    model, writes=WriteBudget(max_definitions=1),
+    finished=lambda d, batch, c: seen.append(
+      (dict(session.label_proposals), batch.prompt_version, c.written)),
+    failed=lambda d, reason, c: seen.append(
+      (len(session.model_notes), c.written)))
+  result = classify_papers_with_llm(session, 10, require_examples=False,
+                                    enrich_missing=False, reading=reading)
+  (proposals, version, written), (notes, failed_written) = seen
+  record = proposals["agent-harm"]
+  assert (record["via"], record["prompt_version"]) == ("llm classify",
+                                                       version)
+  assert version is not None and written == (1, 1)
+  assert (notes, failed_written) == (2, (0, 1))
+  assert list(session.label_proposals) == ["agent-harm"]
+  assert "the 1 of this run" in tool_outputs(model.prompts[3])[0]
+  assert (result.proposed_labels, result.notes_written) == (1, 2)
+  assert "labels proposed: 1; notes for the author: 2" \
+    in run_cost_line(result)
+  result.proposed_labels = 0
+  assert "labels proposed: 0; notes for the author: 2" \
+    in run_cost_line(result)
+@
+
+A second screen keeps the first screen's decisions, and it is those
+that the screen must not see: no unreviewed machine decision is an
+example, on the screened paper or on another (the second screen's
+prompt shows confirmed examples only, \cref{sec:second-screen} in the
+LLM review module), while a human's decision on another paper is; and
+a label proposed while a machine read a paper whose decision is
+hidden gives no meaning.
+
+<<test functions>>=
+def test_a_second_screen_hides_the_first_screens_machine_decision(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import second_screen_with_llm
+  session, decision = session_with_examples()
+  decision.status = DecisionStatus.KEPT
+  decision.source = ReviewSource.LLM_UNREVIEWED
+  decision.tags = ["supports-claim", "loop-model"]
+  decision.llm_model, decision.llm_reason = "model-0", "Zanzibar: first."
+  proposal = {"kind": "theme", "status": "proposed", "model": "model-0"}
+  session.label_proposals = {
+    "loop-model": {**proposal, "meaning": "Reads recursion as a loop.",
+                   "paper_id": session.decisions[3].paper.id},
+    "screen-only": {**proposal, "meaning": "Zanzibar's own label.",
+                    "paper_id": decision.paper.id},
+  }
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  model = ScriptedModel([
+    [call("label_examples", label="loop-model", n=5),
+     call("label_examples", label="screen-only"),
+     call("define_label", label="screen-only", kind="theme",
+          meaning="Mine.")],
+    one_answer("discarded", "off-topic-false-hit", "Not about loops."),
+  ])
+  second_screen_with_llm(session, ids=[decision.paper.id],
+                         enrich_missing=False,
+                         reading=ReadingWithTools(model))
+  output, unseen, defined = tool_outputs(model.prompts[1])
+  assert "1. Corrected" in output and "Model guess" not in output
+  assert "Reads recursion as a loop." not in output
+  assert "Guessed from the abstract" not in output
+  assert TITLE not in output and decision.paper.id not in output
+  assert "Meaning: none recorded." in unseen
+  assert defined.startswith("<paper-data")
+  assert session.label_proposals["screen-only"]["meaning"] \
+    == "Zanzibar's own label."
+  for prompt in model.prompts:
+    seen = prompt.prompt + " ".join(tool_outputs(prompt))
+    assert "Zanzibar" not in seen
+@
 Tags left out of the vocabulary ([[--exclude-tag]]) are left out of
 what the tools say too, as the plain prompt leaves them out of its
 examples: a label left out is answered as one no decided paper
@@ -4837,8 +5873,7 @@ def test_the_tools_leave_the_excluded_tags_out(tmp_path, monkeypatch):
                            excluded_tags={"Loop-Model"},
                            reading=ReadingWithTools(model))
   left_out, other = tool_outputs(model.prompts[1])
-  assert 'No paper that a human decided or confirmed carries ' \
-    '"loop-model"' in left_out
+  assert 'No decided paper carries "loop-model"' in left_out
   assert "Corrected" in other and "loop-model" not in other
 @
 

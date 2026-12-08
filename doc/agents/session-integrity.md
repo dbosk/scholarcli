@@ -53,6 +53,21 @@ context (#107). `review.save_session` now:
   when not empty (an old file saves byte for byte), carried over by an
   append (`create_review_session`), and in the kept file's baseline
   codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
+  The models' `label_proposals` and `model_notes` (#583,
+  review-sessions.md "Labels and notes models propose") are merged by
+  the same function per key against `SessionBaseline.label_proposals`
+  and `.model_notes` (whole records compared), saved only when not
+  empty, carried over by an append and in the baseline codec likewise;
+  tested with two writers (`test_two_writers_keep_each_others`,
+  `test_a_rejection_and_a_new_note_meet`). All three sides' records are
+  repointed (`repointed_records`, the merged maps) before they are
+  compared, so a rename's repointing alone is no change of ours and
+  does not outweigh an answer the file holds
+  (`test_the_paper_of_a_proposal_or_note_follows_a_rename`). A
+  proposal whose label the glossary defines (any case, built-ins too:
+  `defined_label`) stays in the file but is not open (`open_proposals`):
+  a run may merge it in after the author defined the label (#583
+  review F2).
   Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
