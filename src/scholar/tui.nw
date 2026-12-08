@@ -5651,6 +5651,7 @@ class PaperChat:
         self.turns_before = 0
         self.pane = None
         self.thread = None
+        self.hidden: set[int] = set()
 
     def add(self, text: str, style: str = "") -> None:
         """Keep a line and show it in the pane, if open; app thread only."""
@@ -5667,6 +5668,7 @@ class PaperChat:
 self.model_id = model_id
 self.with_decision = with_decision
 self.model = None
+self.writes = None
 self.chats: dict[int, PaperChat] = {}
 self.unblinded: dict[int, PaperChat] = {}
 self.noted_seen: set[int] = set()
@@ -5713,15 +5715,18 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
     model = self.model_for_tools()
     if model is None:
         return None
-    from scholar.llmtools import PaperConversation, line_watcher
+    from scholar.llmtools import PaperConversation, WriteBudget, line_watcher
 
+    if self.writes is None:
+        self.writes = WriteBudget()
     chat = PaperChat(decision, None)
     try:
         chat.conversation = PaperConversation(
             self.session, decision, model,
             watcher=line_watcher(
                 lambda line: self.from_turn(chat.add, line)),
-            with_decision=self.with_decision,
+            with_decision=self.with_decision, writes=self.writes,
+            machine_hidden=lambda d: id(d) in chat.hidden,
         )
     except Exception as error:
         self.notify(f"The model cannot read this paper: "
@@ -5833,6 +5838,7 @@ def start_turn(self, chat: PaperChat, kind: str, question: str = "",
     conversation = chat.conversation
     excluded = self.hidden_labels() if kind == "classification" else set()
     shown = not self.paper_hidden(chat.decision)
+    chat.hidden = self.hidden_decisions()
 
     def turn():
         if kind == "question":
@@ -5890,6 +5896,8 @@ def abandon_turns(self) -> None:
         if chat.thread is not None:
             chat.thread.join(max(0.0, deadline - time.monotonic()))
         self.settle_unblinding(chat)
+        if chat.thread is None or not chat.thread.is_alive():
+            self.keep_writes(chat)
 @
 
 \paragraph{Stopping a turn.}  [[ctrl+s]] stops the turn at its next
@@ -5932,6 +5940,8 @@ def finish_turn(self, chat: PaperChat, kind: str, outcome: dict) -> None:
     conversation.tools.end_turn()
     chat.busy = False
     self.settle_unblinding(chat)
+    self.keep_writes(chat, getattr(outcome.get("value"), "prompt_version",
+                                   None))
     from scholar.llm_review import NoPaperToSend
 
     if isinstance(outcome.get("error"), NoPaperToSend):
@@ -5957,6 +5967,49 @@ def tell_turn_end(self, chat: PaperChat, words: str) -> None:
     if chat.pane is None or not chat.pane.is_attached:
         title = chat.decision.paper.title or ""
         self.notify(f"{words} about '{title[:30]}'", markup=False)
+@
+
+\paragraph{What the model wrote.}  The model's tools may propose a
+label or leave the author a note (\cref{sec:llmtools-writes} in the
+tools' chapter).  The tools only keep them, since they run in the
+turn's thread and the session is the application's; [[keep_writes]]
+adds them to the session on the application's thread, first thing when
+a turn ends, whatever its outcome, and says so in the pane.  The
+session is saved when the TUI ends, as its decisions are.  A turn
+that ends during the wait at exit is never shown ([[from_turn]] drops
+its end), so [[abandon_turns]] keeps its writes once its thread has
+ended; a turn still running when the wait is over may write after it,
+and that is lost with the rest of its turn.  A classification's are
+added under its prompt version.  One budget ([[writes]]) is shared by
+the application's conversations.
+
+The label examples leave out the machine decisions blind mode hides
+([[machine_hidden]], \cref{sec:llmtools-label-examples}).  Blind
+mode's state is the application's, and the examples are read in the
+turn's thread, so [[start_turn]] takes a snapshot of the hidden
+decisions on the application's thread ([[hidden_decisions]]), by
+identity, as the chats are kept; a verdict given during the turn
+reveals a decision only for the next turn, which errs on the side of
+hiding.
+
+<<app methods for the model>>=
+def keep_writes(self, chat: PaperChat, prompt_version=None) -> None:
+    """Add what `chat`'s tools wrote to the session; app thread only."""
+    from scholar.llmtools import apply_writes, writes_line
+
+    written = apply_writes(self.session, chat.conversation, via="tui",
+                           prompt_version=prompt_version)
+    line = writes_line(*written, self.session.name or self.session.query)
+    if line is not None:
+        chat.add(line, "dim")
+
+def hidden_decisions(self) -> set[int]:
+    """The decisions whose machine verdict blind mode hides, by id."""
+    if not self.blind:
+        return set()
+    queue = self.blind_queue()
+    return {id(d) for d in self.session.decisions
+            if self.blind_state(d, queue) == "hidden"}
 @
 
 \paragraph{The answer.}  The answer is shown as the model wrote it,
@@ -7102,6 +7155,101 @@ def test_a_call_returning_as_the_tui_ends_is_waited_for(self, monkeypatch):
   assert not chat.thread.is_alive()
   assert len(model.prompts) == 1
   assert [r["how"] for r in session.decisions[0].seen_by] == ["asked"]
+@
+
+The model's label and note are added to the session on the
+application's thread when the turn ends, and the pane says so; the
+session is saved when the TUI ends, as its decisions are.
+
+<<model in the TUI test methods>>=
+def test_the_models_label_and_note_are_kept(self, monkeypatch):
+  from test_llmtools import call
+  self.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls."),
+     call("add_note", about="paper", text="Borderline: a tool paper.")],
+    "It traces calls."])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script)
+  record = session.label_proposals["tracing"]
+  assert (record["via"], record["paper_id"]) == ("tui", "doi:10.5555/model-0")
+  [note] = session.model_notes.values()
+  assert note["text"] == "Borderline: a tool paper."
+  assert "The model proposed 1 label and left 1 note for the review's " \
+    "author (scholar sessions labels q)." \
+    in self.lines(app, session.decisions[0])
+@
+
+A machine decision blind mode hides is no example of a label: asked
+about the human's paper, the model is shown the sampled paper's
+discard under its label only when blind mode is off.
+
+<<model in the TUI test methods>>=
+def test_blind_mode_hides_a_machine_example(self, monkeypatch):
+  from test_llmtools import call, tool_outputs
+  model = self.model(monkeypatch, [
+    [call("label_examples", label="off-topic")], "None.",
+    [call("label_examples", label="off-topic")], "Paper 0.",
+  ])
+
+  async def script(pilot, app):
+    app.push_screen(AbstractScreen(app.session.decisions[2], app.session))
+    await pilot.pause()
+    await pilot.press("question_mark")
+    await self.ask(pilot, app, "Which papers are off-topic?")
+    await self.settle(pilot, app)
+
+  outputs = []
+  for blind in (True, False):
+    self.run(script, session=TestBlindReview.session(), blind=blind)
+    outputs.append(tool_outputs(model.prompts[-1])[0])
+  hidden, shown = outputs
+  assert "Paper 0" not in hidden and "Unrelated to recursion" not in hidden
+  assert "1. Paper 0" in shown
+@
+
+A note left before the TUI ends is kept though the turn's end is never
+shown: the turn ends during the application's wait at exit, when no
+line can be posted, and [[abandon_turns]] applies what it wrote.
+
+<<model in the TUI test methods>>=
+def test_a_note_of_a_turn_ending_at_exit_is_kept(self, monkeypatch):
+  import threading
+  import time
+  from test_llmtools import call
+  started = threading.Event()
+  chats = []
+
+  def late(prompt):
+    started.set()
+    for _ in range(1000):
+      if chats and chats[0].conversation.tools.abandoned:
+        break
+      time.sleep(0.01)
+    time.sleep(0.2)
+    return "It traces calls."
+
+  self.model(monkeypatch, [
+    [call("add_note", about="review", text="Left before the exit.")],
+    late])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await self.until(pilot, started)
+    chats.extend(app.chats.values())
+    await pilot.press("escape", "escape", "q")
+
+  app, session = self.run(script)
+  [chat] = chats
+  assert not chat.thread.is_alive()
+  [note] = session.model_notes.values()
+  assert note["text"] == "Left before the exit."
 @
 
 A classification does not fill a missing abstract from the turn's

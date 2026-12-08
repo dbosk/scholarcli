@@ -30796,6 +30796,7 @@ class DecisionDialogue:
         self.with_decision = with_decision
         self.model = None
         self.conversations: dict = {}
+        self.writes = None
         self.name = name
         self.by = by
         self.show_machine = show_machine
@@ -31356,6 +31357,7 @@ def model_turn(self, key: str, session, decision) -> str | None:
             lambda: conversation.ask(question, machine_shown=shown))
     else:
         answer = self.during_turn(conversation, conversation.go_on)
+    self.keep_writes(conversation)
     sent = len(conversation.turns) > before \
         and conversation.turns[-1].model_calls > 0
     if warned and sent:
@@ -31370,7 +31372,7 @@ def conversation_for(self, session, decision):
     """The paper's conversation with the model, made at its first key;
     None, said in a line, when there is no model that can use tools."""
     from scholar.llmtools import (
-        PaperConversation, ToolsNotSupported, tools_model,
+        PaperConversation, ToolsNotSupported, WriteBudget, tools_model,
     )
 
     held = self.conversations.get(decision.paper.id)
@@ -31386,9 +31388,14 @@ def conversation_for(self, session, decision):
                 f"{words}. The dialogue goes on without the model."),
                 soft_wrap=True)
             return None
-    conversation = PaperConversation(session, decision, self.model,
-                                     watcher=tools_watcher(self.console),
-                                     with_decision=self.with_decision)
+    if self.writes is None:
+        self.writes = WriteBudget()
+    conversation = PaperConversation(
+        session, decision, self.model, watcher=tools_watcher(self.console),
+        with_decision=self.with_decision, writes=self.writes,
+        machine_hidden=lambda d: d.paper.id in self.selected
+        and self.is_hidden(d),
+    )
     self.conversations[decision.paper.id] = conversation
     return conversation
 
@@ -31452,13 +31459,14 @@ below) are left out of what the model may answer and of the examples
 shown, as [[--exclude-tag]] leaves them out: a classification that
 named one would tell the human a label a hidden decision gave.  A
 classification stopped, before the model was asked (a Ctrl-C during
-the lookups) or after, stores nothing, and the dialogue says so.
+the lookups) or after, stores no decision, and the dialogue says so.
 
 <<decision dialogue methods>>=
 def model_classifies(self, decision, conversation) -> str | None:
     """Have the model classify the (pending) paper and store its
     decision; "again" when it was stored."""
     from scholar.llm_review import save_llm_decisions
+    from scholar.llmtools import apply_writes
     from scholar.review import save_session
 
     hidden = self.hidden_labels(self.load())
@@ -31469,11 +31477,16 @@ def model_classifies(self, decision, conversation) -> str | None:
         if not self.turn_failed:
             asked = conversation.turns and conversation.turns[-1].model_calls
             self.console.print(Text(
-                "You stopped the model; nothing is stored." if asked else
-                "You stopped the model before it was asked; nothing is "
-                "stored."), soft_wrap=True)
+                "You stopped the model; no decision is stored." if asked
+                else "You stopped the model before it was asked; nothing "
+                "is stored."), soft_wrap=True)
+        self.keep_writes(conversation)
         return None
-    updated, _ = save_llm_decisions(self.load(), result)
+    session = self.load()
+    written = apply_writes(session, conversation, via="sessions decide -i",
+                           prompt_version=result.prompt_version)
+    updated, _ = save_llm_decisions(session, result)
+    self.say_writes(*written)
     print_withheld_papers(self.console, self.load(), result.withheld)
     print_reason_quote_misses(self.console, updated, result.passages)
     print_run_cost(self.console, result)
@@ -31486,7 +31499,47 @@ def model_classifies(self, decision, conversation) -> str | None:
         "The model's decision is stored, unreviewed; your answer now "
         "confirms or changes it."), soft_wrap=True)
     return "again"
+@
 
+The model's tools may propose a label or leave the author a note
+([[define_label]], [[add_note]], \cref{sec:llmtools-writes} in the
+tools' chapter).  The tools only keep them, since the turn runs in its
+own thread; the dialogue applies them after each turn, to the session
+as saved now, and saves, so that a later quit loses nothing.  A
+classification's are applied to the session its decision is saved to,
+in the same save, under its prompt version; a stopped or failed turn's
+are kept all the same, and a stopped classification says that no
+decision is stored rather than nothing.  One budget ([[writes]]) is
+shared by the run's conversations, so the bounds per run hold across
+its papers.  The label examples leave out the machine decisions the
+dialogue hides from the human, by its own rule ([[machine_hidden]],
+\cref{sec:llmtools-label-examples}): those of the papers chosen for
+the run that [[is_hidden]] hides, the decisions whose labels
+[[hidden_labels]] leaves out.
+
+<<decision dialogue methods>>=
+def keep_writes(self, conversation) -> None:
+    """Save what the model's tools wrote in the turn just ended."""
+    from scholar.llmtools import apply_writes
+    from scholar.review import save_session
+
+    if not (conversation.tools.proposals or conversation.tools.notes):
+        return
+    session = self.load()
+    written = apply_writes(session, conversation, via="sessions decide -i")
+    save_session(session)
+    self.say_writes(*written)
+
+def say_writes(self, proposed: int, noted: int) -> None:
+    """Say what the model wrote for the author, if anything."""
+    from scholar.llmtools import writes_line
+
+    line = writes_line(proposed, noted, self.name)
+    if line is not None:
+        self.console.print(Text(line), soft_wrap=True)
+@
+
+<<decision dialogue methods>>=
 def consulted(self, paper_id: str) -> dict | None:
     """The record of the paper's conversation with the model, with the
     model's id, if the human asked it anything; else None."""
@@ -33292,6 +33345,79 @@ def test_the_call_under_a_humans_decision_is_told_as_shown(
     assert call not in hidden and call in shown, call
 @
 
+A label or a note the model writes during a question is saved after
+the turn, as the dialogue's; one written in a classification is saved
+with the decision, under the classification's prompt version.  The
+dialogue says what was kept and where the author finds it.
+
+<<decide asks the model test methods>>=
+def test_the_models_label_and_note_are_saved_after_the_turn(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+  from test_llmtools import call
+  model, result, text = self._run(
+    tmp_path, monkeypatch, "a\nWhat does it study?\ns\n", "10.5555/i-one",
+    [[call("define_label", label="tracing", kind="theme",
+           meaning="Tracing recursive calls."),
+      call("add_note", about="paper", text="Borderline: a tool paper.")],
+     "It studies tracing."])
+  assert result.exit_code == 0, result.output
+  assert ("The model proposed 1 label and left 1 note for the review's "
+          "author (scholar sessions labels inter).") in text
+  session = load_session("inter")
+  record = session.label_proposals["tracing"]
+  assert (record["via"], record["paper_id"], record["prompt_version"]) \
+    == ("sessions decide -i", "doi:10.5555/i-one", None)
+  [note] = session.model_notes.values()
+  assert note["text"] == "Borderline: a tool paper."
+
+def test_a_label_defined_in_a_classification_is_saved_with_it(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+  from test_llmtools import call
+  model, result, text = self._run(
+    tmp_path, monkeypatch, "m\nk\n1\n\n\n-\ny\n", "10.5555/i-one",
+    [[call("define_label", label="tracing", kind="theme",
+           meaning="Tracing recursive calls.")],
+     self._classified(tags=("supports-claim", "tracing"))])
+  assert result.exit_code == 0, result.output
+  assert "The model proposed 1 label for the review's author" in text
+  session = load_session("inter")
+  one = next(d for d in session.decisions if d.paper.doi == "10.5555/i-one")
+  assert sorted(one.tags) == ["supports-claim", "tracing"]
+  assert session.label_proposals["tracing"]["prompt_version"] \
+    == one.llm_prompt_version
+@
+
+A machine's decision the dialogue hides from the human is no example
+of [[label_examples]] in a question on another paper of the run: the
+agent's discard is chosen for the run, blind, and its label's examples
+leave it out; with [[--show-machine]] it is shown, marked as the
+agent's.
+
+<<decide asks the model test methods>>=
+def test_a_hidden_machine_decision_is_no_example_here(
+  self, tmp_path, monkeypatch
+):
+  from test_llmtools import call, tool_outputs
+  TestDecideInteractively()._session(tmp_path, monkeypatch)
+  steps = [[call("label_examples", label="detection-only")], "None."]
+  model = self._model(monkeypatch, steps + steps)
+  outputs = []
+  for shown in ([], ["--show-machine"]):
+    result = TestDecideInteractively()._decide(
+      "a\nWhich papers detect?\ns\ns\n", "--doi", "10.5555/i-one",
+      "--doi", self.AGENT_DOI, *shown)
+    assert result.exit_code == 0, result.output
+    [output] = tool_outputs(model.prompts[-1])
+    outputs.append(output)
+  hidden, shown = outputs
+  assert "Agent discarded" not in hidden and "Detects only." not in hidden
+  assert "1. Agent discarded" in shown
+  assert "an agent (screener), not reviewed by a human" in shown
+@
 A blind verdict given without asking the model has no evidence, and
 [[m]] on a hidden paper sends nothing.
 
@@ -50327,6 +50453,14 @@ def llm_ask(
                  "as sessions decide -i would show them to this name.",
         ),
     ] = None,
+    read_only: Annotated[
+        bool,
+        typer.Option(
+            "--read-only",
+            help="Let the model write nothing: no label proposals and no "
+                 "notes for the review's author.",
+        ),
+    ] = False,
 ) -> None:
     """
     Ask a model a question about one paper, which it reads with tools.
@@ -50356,7 +50490,10 @@ def llm_ask(
     draw on it (a blind screen, a fresh reading).
 
     Each run is one question in a new conversation: nothing of it is
-    kept, and the answer is not stored. An answer cut short by the
+    kept, and the answer is not stored. The model may propose a new
+    label (define_label) or leave the review's author a note (add_note);
+    those are saved in the session for `scholar sessions labels`, and
+    --read-only lets it write nothing. An answer cut short by the
     turn's limits (--max-read characters, --max-tool-calls
     calls) says so; ask again with a larger --max-read. Quotes in the
     answer found in neither the record nor the full text are listed.
@@ -50366,7 +50503,7 @@ def llm_ask(
           "Which programming language did the students use?"
     """
     from scholar.llm_review import retry_failure_reason
-    from scholar.llmtools import PaperConversation
+    from scholar.llmtools import PaperConversation, WriteBudget
 
     console = Console()
     if (paper_id is None) == (doi is None):
@@ -50390,6 +50527,8 @@ def llm_ask(
         tool_limits(max_tool_calls, max_read),
         watcher=tools_watcher(console),
         with_decision=not without_decision,
+        writes=WriteBudget(writable=not read_only),
+        machine_hidden=machine_hidden_from_asker(session, by),
     )
     console.print(
         f"Asking {conversation.model_id} about {decision.paper.id}: "
@@ -50408,12 +50547,41 @@ def llm_ask(
         )
         console.print(conversation.cost_line(), markup=False,
                       highlight=False, soft_wrap=True)
+        keep_asked_writes(console, session_name, conversation)
         raise typer.Exit(1)
     print_paper_answer(
         console, conversation, answer,
         "Ask again with a larger --max-read; each run starts a new "
         "conversation.",
     )
+    keep_asked_writes(console, session_name, conversation)
+@
+
+The model's tools may propose a label or leave the author a note
+(\cref{sec:llmtools-writes} in the tools' chapter).  The answer is not
+stored, but these are addressed to the author, and a question is where
+a model meets a case the research context leaves open as much as a
+classification is; so they are saved, after the answer, or after the
+failure, since a note left before it is the model's reading all the
+same.  The session is read again for the save, as the dialogue reads
+it, and the save merges what was saved meanwhile.  [[--read-only]] is
+for a question that should leave no trace: its tools refuse to write,
+and say so to the model.
+
+<<llm command helpers>>=
+def keep_asked_writes(console, session_name, conversation) -> None:
+    """Save what the tools of `llm ask` wrote, and say it."""
+    from scholar.llmtools import apply_writes, writes_line
+    from scholar.review import save_session
+
+    if not (conversation.tools.proposals or conversation.tools.notes):
+        return
+    session = open_session_argument(session_name)
+    written = apply_writes(session, conversation, via="llm ask")
+    save_session(session)
+    line = writes_line(*written, session_name)
+    if line is not None:
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
 @
 
 What the asker may see of the machine's verdicts is what the other
@@ -50432,13 +50600,26 @@ def machine_shown_to_asker(session, decision, by) -> bool:
     """Whether `llm ask` tells the machine's verdicts on `decision`: as
     `decide -i --by` shows them to `by`, or, without a name, unless the
     paper is in a review sample (hidden by the TUI's blind mode)."""
+    return not machine_hidden_from_asker(session, by)(decision)
+@
+
+The same rule decides which machine decisions are examples of a label
+for the asker ([[label_examples]], \cref{sec:llmtools-label-examples}):
+one the asker may not be told on its own paper is not shown as another
+paper's example either.  It is made once, as a function of the
+decision, since the examples ask it of every machine decision of the
+session, and the review sample is drawn only once for all of them.
+
+<<llm command helpers>>=
+def machine_hidden_from_asker(session, by):
+    """The rule of `llm ask`, a function of a decision: whether its
+    machine verdict is hidden from the asker `by` (None: no name)."""
     from scholar.llm_review import sampled_for_review
 
     if by is not None:
-        return machine_shown_to(decision, by.strip())
-    return decision.paper.id not in {
-        sampled.paper.id for sampled in sampled_for_review(session)
-    }
+        return lambda decision: not machine_shown_to(decision, by.strip())
+    sampled = {d.paper.id for d in sampled_for_review(session)}
+    return lambda decision: decision.paper.id in sampled
 @
 
 The answer comes first, then what may make it doubtful: that it was cut
@@ -50540,9 +50721,11 @@ them.
 \item[ [[--include-llm-examples]] ] is no way of reading but a choice of
   examples, so implying [[--no-tools]] from it would be a surprise.  It
   is refused with tools, with a hint to [[--no-tools]]: the model's
-  [[label_examples]] tool shows only papers a human decided or confirmed
-  (\cref{sec:llmtools-label-examples}), and unreviewed machine decisions
-  among the prompt's examples would contradict what the tool tells it.
+  [[label_examples]] tool shows the machines' decisions itself, each
+  marked as not reviewed and after those a human made or confirmed
+  (\cref{sec:llmtools-label-examples}); in the prompt they would stand
+  among the examples without that mark.  (Before issue 583 the tool
+  showed only the human ones, and the refusal said so.)
   An old command line with it stops and says why, rather than running a
   procedure the user did not choose.
 \item[ [[--without-abstract]] ] now works with tools: it sends every
@@ -50692,10 +50875,9 @@ elif chosen_passages and read_with_tools:
 if read_with_tools and include_llm_examples:
     usage.append(
         "--include-llm-examples cannot be used with tools: the model's "
-        "label_examples tool shows only papers a human decided or "
-        "confirmed, which unreviewed examples in the prompt would "
-        "contradict. Add --no-tools for the classifier with those "
-        "examples."
+        "label_examples tool shows the machines' decisions itself, "
+        "marked as not reviewed, after the human ones. Add --no-tools "
+        "for the classifier with those examples in its prompt."
     )
 if not read_with_tools and (max_tool_calls is not None
                             or max_read is not None):
@@ -50838,7 +51020,7 @@ def finished(self, decision, batch, conversation):
 
     changed = False
     if self.screening:
-        if batch.decisions:
+        if batch.decisions or any(conversation.written):
             if self.copy_path is None:
                 self.copy_path = keep_copy_before_run(self.session,
                                                       "pre-screen")
@@ -50871,7 +51053,15 @@ def finished(self, decision, batch, conversation):
 
 
 def failed(self, decision, reason, conversation):
+    from scholar.review import keep_copy_before_run, save_session
+
     self.failures += 1
+    if any(conversation.written):
+        if self.copy_path is None:
+            self.copy_path = keep_copy_before_run(
+                self.session, "pre-screen" if self.screening
+                else "pre-classify")
+        save_session(self.session)
     self.console.print(
         f"[red]The request for {escape(decision.paper.id)} failed: "
         f"{escape(reason)}[/red]",
@@ -51096,6 +51286,92 @@ def test_classify_with_tools_stores_the_decision(
   assert "Turns: 1; model calls: 3; tool calls: 2;" in output
 @
 
+A question's model may propose a label and leave a note; they are saved
+after the answer, and after a failed request too, with [[llm ask]] as
+their command; [[--read-only]] makes the tools refuse, and nothing is
+saved.
+
+<<llm tools command test methods>>=
+def test_ask_saves_what_the_model_wrote(self, tmp_path, monkeypatch):
+  from scholar.review import load_session
+  from test_llmtools import call, tool_outputs
+  steps = [
+    [call("define_label", label="winding", kind="theme",
+          meaning="Winding the coil by hand."),
+     call("add_note", about="review", text="The context is silent.")],
+    "It winds by hand.",
+  ]
+  model, decision = self._setup(tmp_path, monkeypatch, steps + steps)
+  result = runner.invoke(app, ["llm", "ask", "tools", "--paper-id",
+                               decision.paper.id, "--read-only", "How?"])
+  assert result.exit_code == 0, result.output
+  refused = tool_outputs(model.prompts[1])
+  assert len(refused) == 2
+  assert all("this conversation is read-only" in r for r in refused)
+  stored = load_session("tools")
+  assert (stored.label_proposals, stored.model_notes) == ({}, {})
+  result = runner.invoke(app, ["llm", "ask", "tools", "--paper-id",
+                               decision.paper.id, "How?"])
+  assert result.exit_code == 0, result.output
+  assert ("The model proposed 1 label and left 1 note for the review's "
+          "author (scholar sessions labels tools).") \
+    in " ".join(result.output.split())
+  stored = load_session("tools")
+  assert stored.label_proposals["winding"]["via"] == "llm ask"
+  [note] = stored.model_notes.values()
+  assert note["text"] == "The context is silent."
+
+def test_ask_saves_a_note_left_before_a_failure(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+  from test_llmtools import call
+
+  def overloaded(prompt):
+    raise RuntimeError("the service is overloaded (HTTP 529)")
+
+  model, decision = self._setup(tmp_path, monkeypatch, [
+    [call("add_note", about="paper", text="Before the failure.")],
+    overloaded,
+  ])
+  result = runner.invoke(app, ["llm", "ask", "tools", "--paper-id",
+                               decision.paper.id, "How?"])
+  assert result.exit_code == 1, result.output
+  [note] = load_session("tools").model_notes.values()
+  assert note["text"] == "Before the failure."
+@
+
+The label examples follow the asker's rule: another paper's unreviewed
+machine decision is an example for an asker without a name, but not
+for one with [[--by]] who has not seen it, as [[sessions decide -i
+--by]] would hide it.
+
+<<llm tools command test methods>>=
+def test_ask_hides_the_examples_the_asker_may_not_see(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import (
+    DecisionStatus, ReviewSource, load_session, save_session,
+  )
+  from test_llmtools import SECOND_TITLE, add_second_paper, call, tool_outputs
+  steps = [[call("label_examples", label="sorting-only")], "None."]
+  model, decision = self._setup(tmp_path, monkeypatch, steps + steps)
+  session = load_session("tools")
+  other = add_second_paper(session)
+  other.status, other.source = (DecisionStatus.DISCARDED,
+                                ReviewSource.LLM_UNREVIEWED)
+  other.tags = ["off-topic-false-hit", "sorting-only"]
+  save_session(session)
+  outputs = []
+  for named in ([], ["--by", "Tester"]):
+    result = runner.invoke(app, ["llm", "ask", "tools", "--paper-id",
+                                 decision.paper.id, *named, "Which?"])
+    assert result.exit_code == 0, result.output
+    [output] = tool_outputs(model.prompts[-1])
+    outputs.append(output)
+  shown, hidden = outputs
+  assert SECOND_TITLE in shown and SECOND_TITLE not in hidden
+@
 A question after a classification, in another run, is told the
 decision that run stored: its verdict, its reason, and the passages
 its model read; the answer says so.  With [[--without-decision]] the
@@ -51277,6 +51553,82 @@ def test_classify_with_tools_goes_on_after_a_failed_paper(
   statuses = {d.paper.id: d.status for d in load_session("tools").decisions}
   assert statuses.pop(failed_id) == DecisionStatus.PENDING
   assert list(statuses.values()) == [DecisionStatus.DISCARDED]
+
+def test_classify_with_tools_keeps_a_label_and_a_note(
+  self, tmp_path, monkeypatch
+):
+  import json
+  from scholar.review import load_session
+  from test_llmtools import call
+  answer = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept",
+    "tags": ["supports-claim", "agent-harm"], "confidence": 0.8,
+    "reasoning": "Harm."}]})
+  _, decision = self._setup(tmp_path, monkeypatch, [
+    [call("define_label", label="agent-harm", kind="theme",
+          meaning="Harm an agent causes."),
+     call("add_note", about="review", text="The context is silent.")],
+    answer,
+  ])
+  result = runner.invoke(app, ["llm", "classify", "tools", "--paper-id",
+                               decision.paper.id, "--no-examples"])
+  assert result.exit_code == 0, result.output
+  output = " ".join(result.output.split())
+  assert "labels proposed: 1; notes for the author: 1" in output
+  stored = load_session("tools")
+  assert stored.decisions[0].tags == ["supports-claim", "agent-harm"]
+  assert stored.label_proposals["agent-harm"]["via"] == "llm classify"
+  [note] = stored.model_notes.values()
+  assert (note["text"], note["paper_id"]) == ("The context is silent.",
+                                              decision.paper.id)
+
+def test_a_note_before_a_failed_request_is_saved(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+  from test_llmtools import call
+
+  def overloaded(prompt):
+    raise RuntimeError("the service is overloaded (HTTP 529)")
+
+  _, decision = self._setup(tmp_path, monkeypatch, [
+    [call("add_note", about="paper", text="Seen before the failure.")],
+    overloaded,
+  ])
+  result = runner.invoke(app, ["llm", "classify", "tools", "--paper-id",
+                               decision.paper.id, "--no-examples"])
+  assert result.exit_code == 1, result.output
+  [note] = load_session("tools").model_notes.values()
+  assert note["text"] == "Seen before the failure."
+
+def test_a_second_screen_without_an_answer_keeps_its_note(
+  self, tmp_path, monkeypatch
+):
+  import json
+  from scholar.review import (
+    DecisionStatus, ReviewSource, load_session, save_session,
+  )
+  from test_llmtools import call
+  untagged = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "discarded", "tags": [],
+    "confidence": 0.8, "reasoning": "No tag."}]})
+  _, decision = self._setup(tmp_path, monkeypatch, [
+    [call("add_note", about="paper", text="A borderline case.")],
+    untagged, untagged,
+  ])
+  session = load_session("tools")
+  session.decisions[0].status = DecisionStatus.DISCARDED
+  session.decisions[0].source = ReviewSource.HUMAN
+  session.decisions[0].tags = ["off-topic-false-hit"]
+  save_session(session)
+  result = runner.invoke(app, ["llm", "classify", "tools",
+                               "--second-screen", "--over", "all",
+                               "--no-examples", "--no-enrich"])
+  assert result.exit_code == 0, result.output
+  stored = load_session("tools")
+  assert stored.decisions[0].screenings == []
+  [note] = stored.model_notes.values()
+  assert note["text"] == "A borderline case."
 
 def test_classify_with_tools_dry_run_asks_no_model(
   self, tmp_path, monkeypatch
