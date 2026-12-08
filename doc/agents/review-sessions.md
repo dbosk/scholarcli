@@ -608,8 +608,11 @@ question on a hidden paper before the blind verdict
 (`tool_turn_ends_blindness`) asks "Asking the model ends the blind
 screening of this paper; your verdict will be recorded as not blind.
 Go on? [y/N]" (default n, nothing sent); the paper joins `unblinded`
-only once a turn was sent (one model call: an empty question, a failed
-turn or one stopped before it was sent keeps it blind, tested); then the
+only once a turn was sent (one model call made, even if the request
+then failed: since the review of PR #574 a turn that failed after a
+model call ends the blind screening too, the TUI's rule, tested; an
+empty question, a turn failed at its first call or one stopped before
+it was sent keeps it blind, tested); then the
 verdict is confirmed as "Record your verdict?" and recorded with
 `blind` False, no ground, `evidence = conversation.record() +
 {"model": id}` (`consulted`); `leave` and the closing line count such
@@ -628,7 +631,8 @@ error) says so and stores nothing. **Seen without a screening**
 classification shown ("classified") are noted at once on the paper's
 decisions as `seen_by` entries `{name, at, via: "decide-i", how}`
 (review.nw `sec:seen-by`, `seen_record`, `seen_by_names`: entries since
-the last reset), saved; a later run's `is_hidden` treats the decision
+the last reset; the review TUI notes the same two with `via: "tui"`,
+tui.nw `sec:tui-model`, and its `blind_state` reads them, #565/#570), saved; a later run's `is_hidden` treats the decision
 as revealed for that name (not in the run that noted it, `noted_seen`,
 so that run still records the non-blind screening). Before, a skip
 after either left nothing, and the next run hid the decision and took
