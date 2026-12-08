@@ -220,17 +220,35 @@ rationale: `batch_template_key(row)` replaces the row's own id
 `doi:10.1/x`) by `<id>` and the longest run of its own title's words
 (difflib `find_longest_match`, `autojunk=False`) of >=
 `TEMPLATE_TITLE_WORD_SHARE` = 0.75 of the title's words by `<title>`
-(a run cut mid-word is extended to the word). `is_templated_key`. A
+(a run cut mid-word is extended to the word; the span is widened over
+the title's own punctuation next to its first and last copied word,
+`<<widen the span over the title's own punctuation>>`, so
+"Does feedback help novices?" or "(ROSS 2017)" titles give one key,
+"<title>." not "<title>?."). `is_templated_key`. A
 templated group (>= 10 records) is `information` ("Noted: templated,
 accepted as confident or no-abstract discards: …") only when every row
 is `templated_row_accepted` (discarded, no `bears-on-claim`, no category
 that bears on the claim; `no-abstract` on a record with `has_abstract
-is False`, else a category and confidence >= `TEMPLATE_ACCEPT_CONFIDENCE`
+is False`, else a category and, unless `BatchRow.confidence_judged` is
+False (a human's row: decide passes `machine_screen`, stored rows
+`part.kind != "human"`), confidence >= `TEMPLATE_ACCEPT_CONFIDENCE`
 = 0.9), `confidences_vary` (mode <= `TEMPLATE_MAX_MODE_SHARE` = 0.9 of
-the rows) and `small_share_of_batch` (<= `TEMPLATE_MAX_BATCH_SHARE` =
-0.5 of a batch of >= `TEMPLATE_SHARE_MIN_ROWS` = 20 rows); otherwise
-refusable "templated: … (confidence range); causes", papers = the
-unaccepted rows (or all). The script's thresholds were kept; its
+the judged confidences; applies only with 2+ judged confidences, so a
+human's rows and an agent file without a confidence column are not
+"one confidence"; PR #584 review F1) and `small_share_of_batch` (<=
+`TEMPLATE_MAX_BATCH_SHARE` = 0.5 of a batch of >=
+`TEMPLATE_SHARE_MIN_ROWS` = 20 rows; for everyone); otherwise
+refusable "templated: … (confidence range | no confidence given);
+causes" ("N row(s) are not confident off-topic or no-abstract discards
+(confident: 0.9 or more | no confidence given)", "mostly one template:
+N of M rows[ of a run]"), papers = the unaccepted rows (or all). An
+agent's templated category discard WITHOUT a confidence is refused
+(the script required a confidence on every agent row; argued in
+`sec:templated-groups`); its no-abstract discards of records without
+one are accepted. Session-wide (`stored_batch_check`), the share is
+judged per stored run (`shared_reason_findings(rows, batch_of=,
+unit=" of a run")`, `_template_shares`): the session is no batch
+(PR #584 F3: 113 of a 123-row run passed as a share of the session). The script's thresholds were kept; its
 duplicate limit of 3 was not (scholar's 10 stands, calibrated above),
 nor its flat-confidence exception for >= 0.9.
 **Runs (#562, review.nw `sec:batch-runs`)**: `run_findings(rows)`, only
@@ -239,13 +257,16 @@ file (never per batch: a batch is a piece of the file, a run would be
 reported twice): > `RUN_MAX_ROWS` = 5 consecutive rows with one
 `_verdict_of` (status, first category) and keys `near_identical` to the
 run's first (difflib ratio >= `RUN_SIMILARITY` = 0.9, `autojunk=False`:
-the default junks frequent characters of reasons of 200+ chars: 769
-of 2000 invented near-identical pairs fell below 0.9, review.nw prose; `real_quick_ratio`/`quick_ratio` first for
-speed). A row without a reason breaks a run. A run whose keys are all
+the default drops characters occurring > n//100+1 times from a string
+of 200+ chars (CPython `__chain_b`); `test_a_long_reason_still_makes_a_run`
+shows a 200+-char pair differing in one early word at < 0.5 with it,
+>= 0.9 without; `real_quick_ratio`/`quick_ratio` first for speed). A row without a reason breaks a run. A run whose keys are all
 one is left to the shared-reason count (deliberate departure from the
 script: 6 equal rows are honest by the calibration, and a run of 10
 would be reported twice). A run mostly of templated keys goes through
-`_templated_finding("run", …)`. Messages say the run's length, verdict,
+`_templated_finding("run", …)`. Messages say the run's length, its file
+lines ("6 consecutive rows (lines 41-46) …", `BatchRow.line`, set by
+`batch_rows_of`), verdict,
 category, first reason and ids, with the remedy line "Re-screen the
 rows named, each record read on its own …" whenever a refusable
 finding is printed.
@@ -273,7 +294,9 @@ session's `label_meanings` plus `BUILTIN_LABEL_MEANINGS`);
 screener uses it: scholar sessions labels S define LABEL "MEANING"
 (or --from FILE) …". Saved without `--strict` (refusing always would
 break scripts that record agents under undefined labels); refused under
-it ("N label(s) not in the session's glossary"). A human is never
+it ("N label(s) not in the session's glossary, on R row(s)"; N
+distinct labels, `unknown_labels`; the listing header says the same).
+A human is never
 checked (`-i` asks for the meaning).
 **Order against the sheet (#562)**: `first_row_out_of_order(rows,
 listed, papers)` → `SheetComparison.out_of_order` (row, the earlier row
@@ -284,9 +307,12 @@ sheet's order" only for a verdicts file (`whole`); `--strict` refuses
 ("N sheet(s) answered out of order"). A reasons file is never held to
 the order.
 **Quote-miss classes (#562, review.nw `sec:quote-miss-classes`)**:
-`quote_miss_class(quote, paper, others)` → `mixup` (found in another
-record of the run, which is named), `paraphrase` (>=
-`QUOTE_PARAPHRASE_WORD_SHARE` = 0.75 of its words in the record) or
+`quote_miss_class(quote, paper, others)` → `mixup` (the parts of the
+quote, split at ellipses, that the own record lacks are all in another
+record of the run, which is named; as the script did; all parts when
+each is own but not in order), `paraphrase` (>=
+`QUOTE_PARAPHRASE_WORD_SHARE` = 0.75 of the missing parts' words in
+the record) or
 `unsupported`; cli `quote_miss_advice` appends "(KIND[, found in ID];
 what to do)" (`QUOTE_MISS_ADVICE`) to the first `QUOTE_PROBLEMS_SHOWN`
 misses that have no affix advice (classing every miss of a large file
