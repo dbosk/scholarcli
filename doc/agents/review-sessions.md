@@ -499,7 +499,9 @@ place, `review.BUILTIN_LABEL_MEANINGS` (never stored; a session's own
 meaning overrides; `label_meaning(session, label)`). An empty meaning
 is refused by `sessions labels`/the dialogue and dropped on load and
 by `read_label_vocabulary`; `glossary_meaning` reads the glossary
-first (no `or` fallback). The fit of a
+first (no `or` fallback). An agent's or classifier's labels given to
+`decide`/`screen` are checked against it (`labels_outside_glossary`,
+#562, decision-checks.md "Glossary check"). The fit of a
 category is not in its text: `label_fit(label)` words it from
 `STATUS_CATEGORIES` ("Fits a kept or discarded paper."). Wherever a
 built-in meaning is shown (`labels` listing, the `-i` glossary and
