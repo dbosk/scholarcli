@@ -216,6 +216,19 @@ screening made while another process reset the paper
 sample's criteria tell, and that queued papers are unreviewed machine
 decisions (prose, `sessions resume` help, notice).
 
+**What the model with tools is told (#582).** A question about a paper
+(`llm ask`, decide -i `a`, TUI `?`) is told its stored decision, but
+never its screenings, and in decide -i and the TUI nothing a blind
+reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
+`is_hidden`, the TUI's `paper_hidden`): a second screener's question on
+a paper they have not screened tells the model nothing of the first
+screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
+`llm ask` has no blind mode and tells the decision like `sessions show`
+shows it; an agent screening blind (`sessions screen --blind`) that
+reads with `llm ask` must pass `--without-decision` (also in decide -i,
+`sessions resume`, `search --review`). Details: llm-screening.md "A
+question about a decided paper".
+
 ### Agreement and conflicts (#253, part B)
 
 `agreement.nw` (new module, chapter after llm_review; reads, never
