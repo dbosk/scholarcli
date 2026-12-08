@@ -1287,9 +1287,15 @@ name (personal data). Hiding: `PaperConversation.ask(question,
 machine_shown=)` per question, the caller's rule: decide -i
 `DecisionDialogue.machine_shown(d)` (one method, also used by
 `show_paper`: a human decision's machine record only with
-`--show-machine` or `revealed`, else `not is_hidden(d)`), TUI `not
-paper_hidden(d)` (read on the app thread in `start_turn`), `llm ask`
-always True (no blind mode). Not shown → an unreviewed machine decision
+`--show-machine` or `revealed`, else `not is_hidden(d)`; both now call
+the module functions `machine_shown_to`/`machine_hidden_from(d, by,
+show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
+command>>`), TUI `not paper_hidden(d)` (read on the app thread in
+`start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
+with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
+nothing revealed or noted), else hidden iff the paper is in
+`sampled_for_review(session)` (the TUI's blind queue, the papers its
+blind mode hides). Not shown → an unreviewed machine decision
 is not told at all; a human's decision without the machine call. Told
 once per conversation (`decision_known`: set when a question carrying
 it made a model call, or after a classification turn that made one, so
@@ -1302,8 +1308,11 @@ told_decision`; `print_paper_answer` (llm ask, decide -i) prints
 `with_decision=False` = `--without-decision` (cli.nw `<<constants>>`
 `WithoutDecisionOption`) in `llm ask`, `sessions decide -i` (refused
 without -i, exit 2), `sessions resume`, `search --review` (through
-`run_review(with_decision=)`): for an agent screening blind with `llm
-ask` (no blind mode there) and a reading without the stored verdict.
+`run_review(with_decision=)`): for a reading without the stored
+verdict, and for a blind screener who must not see a human's decision
+either. It is checked first (`stored_decision`), so with `--by` it
+still tells nothing. `sessions screen --blind`'s help names `llm ask
+--by NAME` (or `--without-decision`).
 The alternative, continuing the logged llm conversation: llm 0.38 can
 reload a logged thread with its exact messages (`cli.py`
 `load_conversation` → `LogStore.thread_messages`), but only `llm

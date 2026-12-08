@@ -157,7 +157,10 @@ nothing you may not see yet; `--without-decision` leaves it out. One
 question
 without the dialogue: `scholar llm ask my-review --doi 10.5555/example.3
 "Which language did the students use?"`, told the paper's decision in
-the same way (an agent screening blind adds `--without-decision`);
+the same way (a machine verdict on a paper of a review sample is not
+told; a screener working blind adds `--by NAME`, which tells only what
+`decide -i --by NAME` would show, or `--without-decision`, which tells
+nothing);
 `llm classify --tools --doi ...` classifies named papers this way. `sessions labels` lists the
 labels in use with their meanings and edits the session's glossary;
 with shell completion installed, Tab after `--tag` offers the session's

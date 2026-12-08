@@ -223,10 +223,13 @@ reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
 `is_hidden`, the TUI's `paper_hidden`): a second screener's question on
 a paper they have not screened tells the model nothing of the first
 screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
-`llm ask` has no blind mode and tells the decision like `sessions show`
-shows it; an agent screening blind (`sessions screen --blind`) that
-reads with `llm ask` must pass `--without-decision` (also in decide -i,
-`sessions resume`, `search --review`). Details: llm-screening.md "A
+`llm ask` hides the machine's verdict on a paper of a review sample
+(`sampled_for_review`, the TUI's blind queue) and otherwise tells the
+decision like `sessions show`; `--by NAME` applies decide -i's rule
+for NAME instead (`machine_shown_to`). An agent screening blind
+(`sessions screen --blind`, whose help says so) that reads with `llm
+ask` passes `--by NAME`, or `--without-decision` to hide everything
+(also in decide -i, `sessions resume`, `search --review`). Details: llm-screening.md "A
 question about a decided paper".
 
 ### Agreement and conflicts (#253, part B)

@@ -599,7 +599,9 @@ paper per run (`DecisionDialogue.conversations`), printed through
 human may see it (`ask(..., machine_shown=self.machine_shown(d))`; the
 method is also what `show_paper` asks: nothing of a hidden machine
 verdict, a human decision without its machine record until that is
-shown; screenings never; #582, llm-screening.md "A question about a
+shown; screenings never; the rule is the module functions
+`machine_hidden_from`/`machine_shown_to`, which `llm ask --by` applies
+too; #582, llm-screening.md "A question about a
 decided paper"), and not with `--without-decision`; with an Anthropic model every turn asks for the
 prompt cache and the token lines name its share (#581, llm-screening.md
 "Prompt cache"); each turn runs in a daemon thread (`during_turn`),
