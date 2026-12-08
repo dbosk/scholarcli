@@ -235,3 +235,6 @@ Part of the documents of a double screen (screenings-agreement.md,
   --tier-sample ID` classifies the draw's still-pending papers
   (`candidates=`); exit 2 with `--second-screen`, `--top`,
   `--min-providers` or an unknown id; exit 1 when none is pending.
+  Since #580 `--top`/`--min-providers`/`--tier-sample` runs read each
+  paper with tools by default (`--no-tools` for the plain batch);
+  the selection is unchanged (llm-screening.md, "Tools by default").

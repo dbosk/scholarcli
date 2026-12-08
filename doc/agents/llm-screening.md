@@ -1056,17 +1056,14 @@ text for `kind: tools` evidence, read once per paper per run (the
 callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
 X|--doi D "Q"` (one-shot, new conversation each run, answer not
 stored, quotes checked, exit 2 for a model without tools, 1 for a
-failed request named by class); `llm classify S --tools --paper-id
-X... --doi D...` (refuses `-n` and every paper-choosing, passage, text
-search, --without-abstract, --retry-refused and --include-llm-examples
-option when given on the command line, via
+failed request named by class); `llm classify` reads with tools by
+default since #580 (next section); `--paper-id X... --doi D...` name
+the papers, with or without tools (refuse `-n`, the paper-choosing
+options and --retry-refused when given on the command line, via
 `typer.Context.get_parameter_source`, a default map's value not
-counted; accepts --model-writing, which classification never uses,
-as plain classify does; refuses decided and held-back papers before
-any model call; warns of rule-only tags as plain classify; saves
-abstract lookups before the model is asked, as plain classify, #395; a
-paper whose request fails is a line with its cost, the run goes on,
-exit 1 at the end). Tests: test_llmtools.py
+counted, `CLASSIFY_OPTIONS_NOT_WITH_NAMED_PAPERS`; named papers are
+the run's candidates, count = their number, retry_refused on; decided
+and held-back papers refused before the model lookup). Tests: test_llmtools.py
 (scripted `llm.Model` with `supports_tools`, run by llm's own chain
 loop), `TestLLMToolsCommands`; an `integration` test asks the default
 model (not run in the campaign). **Blind rule** (`tool_turns_allowed(blind=,
@@ -1085,6 +1082,79 @@ A classification on a paper without a machine decision is stored as an
 unreviewed llm decision and shown; the human verdict after it is not
 blind and no screening is recorded. Part B: `sessions decide -i`, keys
 `a`/`+`/`m`, see review-sessions.md.
+
+**Tools by default (#580; llmtools.nw `sec:llmtools-each-paper`, cli.nw
+"Classifying with tools").** `llm classify` (pending, --count, --top,
+--min-providers, --tier-sample, --ids, --retry-refused, --paper-id/--doi,
+--second-screen) reads every paper with tools, one `PaperConversation`
+a paper; `--tools/--no-tools` (one typer flag, default on; `--tools`
+kept as a no-op for #564 scripts). Reason: the maintainer's evaluation
+(issue #580; plans measurements eval-tools, scripts not in the repo):
+Sonnet 5.5, 95 papers, one blind judge per paper: random 38 vs 36 right,
+with full text 28 vs 27, hard 20/23 vs 13/23; cost/paper $0.015-0.033 vs
+$0.007-0.009 (help says "about 2-4 times"). Mechanism:
+`classify_papers_with_llm(reading=ReadingWithTools(model, limits,
+watcher, starting, finished, failed))` does the plain selection, lookups
+(saved via after_lookups), held-back/refused-before rules and the
+unread walk, then `<<ask about each paper in a conversation of its
+own>>` hands `to_classify` to `llmtools.classify_each_with_tools`: per
+paper `PaperConversation.classification_turn` (= `classify` without the
+pending check, `classify_papers_with_llm(session, 1, papers=[d],
+tools=conv, without_abstract=True, enrich_missing=False)`), its batch
+gets `copies={pid: pending_copies[pid]}`, then `finished(decision,
+batch, conversation)`; an `Exception` -> `failure_reason` (ValueError
+text, else class), `spent_without_answer(conv)` keeps its tokens/calls
+in the tally, `failed(...)`, next paper; `KeyboardInterrupt` ends the
+run (papers before it saved). Result: `merged_batch` (lists
+concatenated, counts summed, token sums None if none reported, prompt
+version the first paper's; run sets unread, title_lookups, copies);
+new `LLMBatchResult` fields `conversations`, `model_calls`,
+`tool_calls`, `read_characters` (`tally_turns`, also set on a single
+classification's batch), `failed`. Prompt version = one paper with
+tools (count 1, `tools` limits), so runs with different -n share it;
+`--no-tools` = plain version, unchanged. Readability: with tools the
+first `count` papers lacking abstract+completed lookup count as
+readable when `cached_full_text(...).usable` (`readable_with_tools`);
+the walk past the head still needs abstract or completed lookup. Dry
+run: each paper's prompt under "--- Paper i of n, in a conversation of
+its own ---" (`dry_run_prompts`), after "System prompt (dry run):" and
+`TOOLS_GUIDELINE`; the model is looked up for a dry run with tools.
+**CLI** (`<<settle how the papers are read>>`, before anything):
+--full-text/--grep/-e/-E imply --no-tools with a yellow line ("the
+model is shown the passages chosen for it and reads no further"),
+refused (exit 2) beside a typed `--tools`; --include-llm-examples
+refused with tools (exit 2, hint --no-tools; label_examples shows only
+human-confirmed papers); --max-read/--max-tool-calls refused without
+tools; --without-abstract works. Model looked up right after the
+session opens (`model_for_tools(..., hint)`), before lookups: no tool
+support -> exit 2 "...; add --no-tools for the classifier that reads
+only what it is shown" (refuse, not fall back: argued in cli.nw), unknown
+-> exit 1. First line `TOOLS_DEFAULT_NOTE` (dim). Per paper
+(`EachPaperWithTools`, its methods are the callbacks): "[i/n] id:
+title", the watcher's lines, "Classified:/Screened: status (tags)" or
+"No usable answer", "Not applied" when decided/folded meanwhile, cut-short
+note, `cost_line()`; saves at once (`save_llm_decisions`, or for a
+second screen `keep_copy_before_run(..., "pre-screen")` once +
+`save_session`), clears the lookups-saved note on save. End: the plain
+summary (Classified N papers, Model, Prompt version, ...) with the run
+line "Requests: N paper(s), one conversation each [+ k retry turn(s)]
+[(r refused)]; model calls: M; tool calls: T; text read: X characters;
+...; failed: f; tokens: ..." (`run_cost_line` when `conversations`);
+any failed paper -> lookups note if nothing saved, exit 1; interrupt ->
+"Saved before the run stopped: N paper(s) read with tools." then
+Click's "Aborted!" (exit 1). Second screen: `second_screen_with_llm(
+reading=)` uses `reading.model`, wraps `finished` to record the
+paper's screening first (`record_answers`, per paper, its own time),
+`blind_basis` stays "prompt" (prompt hides the work's records;
+label_examples never shows the paper or a copy, tested in
+`test_a_second_screen_with_tools_stays_blind`); unreadable count minus
+`readable_with_tools`. Tests: test_llmtools.py (run of two papers,
+saved before the second is asked, failure, readable text, blind
+second screen), `TestLLMToolsCommands` (default, --no-tools exact
+prompt and version, --grep implies, refusals, interrupt, second
+screen). Existing CLI tests of the plain classifier pass `--no-tools`.
+Not done: `--exclude-tag` is not applied to `label_examples` output
+(tags lines show excluded tags; answers still drop them).
 
 **In the review TUI (#565; tui.nw `sec:tui-model`).** Paper screen:
 `?` (`question_mark`; `a` is +Refs there) opens `ConversationScreen`

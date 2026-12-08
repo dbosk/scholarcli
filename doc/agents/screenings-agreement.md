@@ -15,6 +15,11 @@ Each record has every key of `review.SCREENING_KEYS` (`id` uuid4 hex,
 `sample_id`, `batch` (#292), `via`), plus `evidence` only when set
 (`SCREENING_KEYS_SAVED_WHEN_SET`; a `llm classify --grep
 --second-screen` verdict's text search record, as `llm_evidence`, #549;
+since #580 a second screen reads with tools by default: its evidence
+is the conversation's record, `kind: tools`, each paper's screening
+recorded and saved as it is answered, `blind_basis` still `prompt`
+since neither the prompt nor `label_examples` shows the paper's own
+records (llm-screening.md, "Tools by default");
 `_screening_record` accepts it and omits it when None), built by
 `new_screening` (validates) or `decision_snapshot`. `record_screening(decision, record)` first adds a
 snapshot of a *decided* paper's current verdict (`origin: "decision"`,
