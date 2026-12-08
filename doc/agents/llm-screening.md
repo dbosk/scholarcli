@@ -1003,8 +1003,11 @@ reviewed by a human"), a machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
 predicate: decide -i `d.paper.id in selected and is_hidden(d)`, TUI a
 snapshot of blind mode's hidden decisions by `id(d)` taken in
-`start_turn`, llm ask `machine_hidden_from_asker`) is left out before
-any count; never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No decided
+`start_turn`, llm ask `machine_hidden_from_asker`, a second screen
+`is_unreviewed_machine`: every unreviewed machine decision, as its
+prompt shows confirmed examples only; a first screen passes none and
+shows them marked) is left out before any count, and an open proposal
+made while reading such a paper is hidden with it (`proposal_shown`); never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No decided
 paper carries X" (names from the pool, the glossary and the open
 proposals the reader may see); meanings from the session glossary,
 `review.label_meaning` + `label_fit`, one source, else an open
@@ -1222,8 +1225,11 @@ typer/core.py; no "Aborted!"). Second screen: `second_screen_with_llm(
 reading=)` uses `reading.model`, wraps `finished` to record the
 paper's screening first (`record_answers`, per paper, its own time),
 `blind_basis` stays "prompt" (prompt hides the work's records;
-label_examples never shows the paper or a copy, tested in
-`test_a_second_screen_with_tools_stays_blind`); every conversation of a
+label_examples never shows the paper or a copy, nor any unreviewed
+machine decision (#583 review F1: it showed other papers' first-screen
+verdicts), tested in `test_a_second_screen_with_tools_stays_blind` and
+`test_a_second_screen_hides_the_first_screens_machine_decision`);
+every conversation of a
 second screen (`ReadingWithTools.screening`, set by
 `second_screen_with_llm`) hides the works of all the run's papers
 (`hidden_works`: the union of `same_work_keys` over `to_classify`,

@@ -539,7 +539,12 @@ paper with tools") and kept apart from `label_meanings`:
 `--undefined` treat a proposed label as undefined. Paper notes from
 models live here, not in notes.nw's `paper_notes.json` (global across
 sessions and shown by the TUI in blind mode). Malformed entries are
-dropped on load. `sessions labels S` lists open proposals ("Proposed by
+dropped on load. A proposal whose label the glossary defines (any
+case, built-ins too, `review.defined_label`) is not open
+(`open_proposals`): a run that loaded the session before the author
+defined the label can merge its proposal in, and the author's meaning
+stands (not listed, not in the JSON, accept/reject refuse it: "The
+glossary defines X already"). `sessions labels S` lists open proposals ("Proposed by
 models": `label (kind; model via command, reading PAPER): meaning`)
 and notes ("Notes from models": `id (about the paper|review; ...):
 text`) after the glossary; rejected ones only in the JSON. Answers:
