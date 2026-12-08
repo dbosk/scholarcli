@@ -1025,7 +1025,10 @@ method in the chapter, no session data). **Conversation**:
 tool results carried by llm); prints nothing: a `TurnWatcher` of
 optional callbacks (tool_call, tool_refused, tool_result, model_call,
 warning, answer), `line_watcher(show)` for the CLI; `stop()` (a
-`threading.Event`, any thread) cancels the next tool calls; a
+`threading.Event`, any thread) cancels the next tool calls; `abandon()`
+(review of PR #574, for a caller that is ending) also makes
+`turn_over()` true, so the call under way is the last, and `end_turn`
+never clears it (later turns raise `TurnStopped`); a
 compliant model ends the turn with one more short call, a stubborn one
 is cut off (above). The stop is cleared when the turn ends
 (`end_turn`, called by `ask`/`go_on`/`classify`), not when it starts:
@@ -1101,8 +1104,15 @@ A turn runs in a plain daemon thread (not a Textual thread worker: it
 runs in the loop's default executor, whose threads Python joins at
 exit, so quitting would wait for the model); the watcher is
 `line_watcher` (same lines as llm ask / decide -i), every line and the
-end go through `app.from_turn` = `call_from_thread`, `RuntimeError`
-(app ended) dropped. The stop is cleared in `finish_turn` on the app
+end go through `app.from_turn` = `call_later` (Textual 8.2.8:
+`post_message`, thread-safe, False once closing; does not wait), a
+closed loop's `RuntimeError` dropped (it was `call_from_thread`, which
+waits: after the app ended it left "coroutine ... never awaited").
+Quitting mid-turn (review of PR #574): the app's `on_unmount` →
+`abandon_turns`: `conversation.abandon()` for every busy chat, join
+their threads (`chat.thread`) for at most `EXIT_TURN_WAIT` (2 s) in
+all, then `settle_unblinding` (a returned model call is noted as a
+sight before `sessions resume` saves); no model call after the quit. The stop is cleared in `finish_turn` on the app
 thread (`end_turn`), where the stop key is also handled and only while
 `busy`, which `finish_turn` clears in the same step: no stale stop
 (tested by wrapping the real `ask` so the thread waits after it
@@ -1110,20 +1120,30 @@ returned until ctrl+s was pressed). Answer lines (`answer_lines`): the
 text, stopped/cut-short notes, every `checked_quotes` quote marked
 "found in the paper" / "not found in the paper" (`unmatched`) / joined
 note, `cost_line`. Blind: `tool_turns_allowed(blind=app.blind,
-machine_decided=blind_state=="hidden", pending=classify_refusal is
-None)` and `tool_turn_ends_blindness` (one rule); before such a
+machine_decided=paper_hidden(d), pending=classify_refusal is
+None)` (the paper's: any copy hidden; the review of PR #574 found it
+judged per record, so `m` on a pending copy of a sampled paper
+classified it and `?` asked without the dialog) and `tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
 `app.unblinded` (id → chat) while the turn runs; `settle_unblinding`
 after it: a model call made → `note_seen(d, "asked")` (`seen_record(...,
 via="tui")` on every copy, `noted_seen` keeps it hidden this run),
-none → blind again. `record_blind_verdict` then records `blind` False,
+none → blind again; a failure after a model call counts as sent (decide
+-i follows the same rule since PR #574). `record_blind_verdict` then records `blind` False,
 no ground, `evidence = consulted(d)` (record + model). Classification:
 `apply_llm_decisions` into the app's session (saved with the TUI's
 normal save on exit, not `save_llm_decisions`), `excluded_tags =
-app.hidden_labels()`, `note_seen(d, "classified")` (no `noted_seen`),
-detail screen recomposed for C or a change; refused (decided, held
-back, hidden) before any request with decide -i's words; `CannotClassify`
-during the turn is shown as a failure. Tests: `TestModelInTheTUI`
+app.hidden_labels()`, `enrich_missing=False` (decide -i fills
+abstracts; here the lookups would change the session from the turn's
+thread, and `e` enriches; no abstract nor readable text →
+`NoPaperToSend` → "press e to enrich it"), `note_seen(d, "classified")`
+(into `noted_seen` too since PR #574's review: a sampled copy stays
+hidden until the verdict), detail screen recomposed for C or a change;
+refused (decided, held back, hidden) before any request with decide
+-i's words; `classify` checks this only before the request, so
+`take_classification` asks `classify_refusal` again: a paper decided
+meanwhile → "You decided this paper while the model worked; its answer
+is not stored (...)". Tests: `TestModelInTheTUI`
 (tui.nw, `run_test` pilot, `test_llmtools.ScriptedModel` at the
 `llm_review.llm` seam).

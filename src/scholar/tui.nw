@@ -5634,6 +5634,9 @@ removed widget (read in 8.2.8), so it cannot tell a dead pane from a
 live one.
 
 <<tui model helpers>>=
+EXIT_TURN_WAIT = 2.0
+
+
 class PaperChat:
     """The conversation with the model about one decision's paper, as
     the TUI keeps it: the lines shown, whether a turn runs, the pane."""
@@ -5646,6 +5649,7 @@ class PaperChat:
         self.unblinding = False
         self.turns_before = 0
         self.pane = None
+        self.thread = None
 
     def add(self, text: str, style: str = "") -> None:
         """Keep a line and show it in the pane, if open; app thread only."""
@@ -5759,20 +5763,30 @@ turn; its lines are kept and shown when the pane is opened again.
 Nothing in the thread touches a widget.  Every line it produces, the
 watcher's (the tool calls as they are made, the tokens and the
 characters read after each model call, \cref{llmtools-module}) and the
-turn's end, goes through [[from_turn]], which hands it to the
-application's thread with [[call_from_thread]].  Once the application
-has ended, that raises [[RuntimeError]] (\enquote{App is not running},
-read in Textual 8.2.8's [[App.call_from_thread]]), and the line is
+turn's end, goes through [[from_turn]], which posts it to the
+application's thread with [[call_later]], and does not wait.  In
+Textual 8.2.8 (read there) [[call_later]] posts a [[Callback]] event
+with [[post_message]], which is safe from another thread
+([[call_soon_threadsafe]] on the application's loop) and returns
+[[False]] once the application is closing; an event left in the queue
+then is never run ([[on_callback]] returns at once when the
+application is closing).  It was [[call_from_thread]] before the
+review of PR \#574, which waits for the callback to run: a turn that
+ended after the application then made a coroutine that the closed loop
+never ran (Python's warning \enquote{coroutine ... was never awaited}),
+and one that ended while the application was ending, but not yet
+ended, waited for it in vain.  A loop already closed is a
+[[RuntimeError]] (\enquote{Event loop is closed}), and the line is
 dropped: there is no screen to show it on.  The watcher is
 [[line_watcher]], the one [[llm ask]] and [[decide -i]] print through,
 so a tool call reads the same in all three.
 
 <<app methods for the model>>=
 def from_turn(self, callback, *args) -> None:
-    """Run `callback(*args)` on the app's thread, for a turn's thread;
-    dropped once the app has ended."""
+    """Have `callback(*args)` run on the app's thread, for a turn's
+    thread, without waiting; dropped once the app is ending."""
     try:
-        self.call_from_thread(callback, *args)
+        self.call_later(callback, *args)
     except RuntimeError:
         pass
 @
@@ -5809,7 +5823,8 @@ def start_turn(self, chat: PaperChat, kind: str, question: str = "",
             return conversation.ask(question)
         if kind == "go-on":
             return conversation.go_on()
-        return conversation.classify(excluded_tags=excluded)
+        return conversation.classify(excluded_tags=excluded,
+                                     enrich_missing=False)
 
     def work():
         outcome = {}
@@ -5819,8 +5834,46 @@ def start_turn(self, chat: PaperChat, kind: str, question: str = "",
             outcome["error"] = error
         self.from_turn(self.finish_turn, chat, kind, outcome)
 
-    threading.Thread(target=work, daemon=True,
-                     name="scholar-model-turn").start()
+    chat.thread = threading.Thread(target=work, daemon=True,
+                                   name="scholar-model-turn")
+    chat.thread.start()
+@
+
+\paragraph{Quitting during a turn.}  The thread is a daemon, so it does
+not keep the program alive, but it goes on until it ends: before the
+review of PR \#574 a reviewer who quit during a turn left the model to
+be called again after the TUI was gone, while [[sessions resume]]
+saved the session.  So when the application is unmounted, as it ends,
+every running turn is abandoned ([[PaperConversation.abandon]],
+\cref{sec:llmtools-budget}): the model call under way, which cannot be
+interrupted, is its last.  The application then waits for those
+threads, at most [[EXIT_TURN_WAIT]] seconds in all, so that a turn
+whose call has returned is over before the session is saved, and
+lets a turn still waiting for its model run on without it: that turn
+can only end, and posts nothing ([[from_turn]]).  A question that ended
+a blind screening is settled as at a turn's end ([[settle_unblinding]]),
+so that a model call that returned is noted as a sight in the session
+saved next.  A turn's thread changes no session: a question changes
+nothing, and a classification looks nothing up and is stored only by
+[[take_classification]] on the application's thread, which an
+abandoned turn never reaches.
+
+<<app methods for the model>>=
+def on_unmount(self) -> None:
+    self.abandon_turns()
+
+def abandon_turns(self) -> None:
+    """Abandon the running turns as the app ends; wait a little."""
+    import time
+
+    running = [chat for chat in self.chats.values() if chat.busy]
+    for chat in running:
+        chat.conversation.abandon()
+    deadline = time.monotonic() + EXIT_TURN_WAIT
+    for chat in running:
+        if chat.thread is not None:
+            chat.thread.join(max(0.0, deadline - time.monotonic()))
+        self.settle_unblinding(chat)
 @
 
 \paragraph{Stopping a turn.}  [[ctrl+s]] stops the turn at its next
@@ -5863,6 +5916,13 @@ def finish_turn(self, chat: PaperChat, kind: str, outcome: dict) -> None:
     conversation.tools.end_turn()
     chat.busy = False
     self.settle_unblinding(chat)
+    from scholar.llm_review import NoPaperToSend
+
+    if isinstance(outcome.get("error"), NoPaperToSend):
+        chat.add("The model was not asked: the paper has no abstract and "
+                 "no full text it can read; press e to enrich it, then "
+                 "ask again.", "yellow")
+        return
     if "error" in outcome:
         chat.add("The model's request failed: "
                  f"{model_failure(outcome['error'])}", "red")
@@ -5942,7 +6002,13 @@ Blind mode (\cref{sec:tui-blind-review}) hides the machine's verdict of
 a sampled paper until the reviewer's own.  Which turns a paper allows
 is decided by the rule [[decide -i]] follows, called here with blind
 mode's own facts: [[blind]] is blind mode, and the paper's machine
-decision is hidden when [[blind_state]] says so.  A question and going
+decision is hidden when [[blind_state]] says so of any of its copies
+([[paper_hidden]]).  The rule is the paper's, not the record's: a
+pending copy of a sampled paper (copies decided apart, say a record of
+another provider) is not in the sample, so its own state is no state at
+all, yet a classification of it would tell the reviewer the verdict on
+the paper, and a question about it may draw one (the review of PR
+\#574, which found the rule judged per record).  A question and going
 on are always allowed.  A classification is allowed only of a pending
 paper with no copy decided by hand, and never of a hidden one; since a
 hidden paper is a sampled machine decision, and so not pending, the
@@ -5959,9 +6025,21 @@ the answer comes is recorded as not blind too.  When the turn ends,
 model the question, and is noted as a sight of the verdict on the
 paper's decisions ([[note_seen]]); one that made none (it failed, or
 was stopped before it was sent) showed nothing, and the paper is blind
-again, as in [[decide -i]].
+again, as in [[decide -i]].  Since the review of PR \#574 both apply
+the same test of a turn that failed: one model call made is a turn
+sent, whatever happened after it, since the model may have drawn a
+verdict, and the tool calls shown may tell it.
 
 <<app methods for the model>>=
+def paper_hidden(self, decision: ReviewDecision) -> bool:
+    """Whether blind mode hides a machine verdict on `decision`'s paper,
+    on any of its copies."""
+    if not self.blind:
+        return False
+    queue = self.blind_queue()
+    return any(self.blind_state(copy, queue) == "hidden"
+               for copy in self.copies_of(decision))
+
 def ask_model(self, chat: PaperChat, kind: str, question: str = "") -> None:
     """Start a turn of `kind` on `chat`'s paper, if the rules allow it;
     asking first when it would end the paper's blind screening."""
@@ -5974,7 +6052,7 @@ def ask_model(self, chat: PaperChat, kind: str, question: str = "") -> None:
     if kind == "go-on" and not chat.conversation.turns:
         self.notify("Ask the model a question first", severity="warning")
         return
-    hidden = self.blind_state(chat.decision) == "hidden"
+    hidden = self.paper_hidden(chat.decision)
     if kind != "classification" and tool_turn_ends_blindness(
             blind=self.blind, machine_decided=hidden) \
             and id(chat.decision) not in self.unblinded:
@@ -6021,11 +6099,14 @@ a question sent about a hidden paper ([[asked]]) and a classification
 shown ([[classified]]).  It is noted on every copy of the paper, as
 [[decide -i]] notes it, and saved with the TUI's normal save, when the
 review ends.  [[blind_state]] reads it (above), as does [[is_hidden]]
-of [[decide -i]], so a sight in either is a sight in both.  A question
-noted in this run leaves the paper hidden here until the verdict
-([[noted_seen]]), so that the verdict is still recorded, as a screening
-that is not blind; a classification is shown at once, so its paper is
-not kept hidden.  Without a reviewer's name nothing can be noted (blind
+of [[decide -i]], so a sight in either is a sight in both.  A sight
+noted in this run, a question or a classification, leaves the paper's
+hidden copies hidden here until the verdict ([[noted_seen]]), so that
+the verdict is still recorded, as a screening that is not blind.  A
+classification of a copy is shown at once, but a sampled copy of the
+same paper is still the reviewer's to judge; before the review of PR
+\#574 only a question kept it hidden, and a classification of a pending
+copy revealed the sampled one with no verdict recorded.  Without a reviewer's name nothing can be noted (blind
 mode always has one; a classification outside it may not), and the
 caller says so.
 
@@ -6044,8 +6125,7 @@ def note_seen(self, decision: ReviewDecision, how: str) -> bool:
     record = seen_record(self.reviewer, how, utc_now_iso(), via="tui")
     for copy in self.copies_of(decision):
         copy.add_seen(record)
-        if how == "asked":
-            self.noted_seen.add(id(copy))
+        self.noted_seen.add(id(copy))
     return True
 
 def consulted(self, decision: ReviewDecision) -> dict | None:
@@ -6086,16 +6166,27 @@ with the conversation standing in for the model, the session's
 vocabulary and the classifier's defaults.  A paper the rule does not
 allow is refused before anything is sent, in a notification with the
 words of [[decide -i]]: a decided paper or one with a copy decided by
-hand ([[classify_refusal]]), or a hidden one.  A paper decided while
-the turn ran is refused by [[classify]] itself ([[CannotClassify]]),
-which [[finish_turn]] shows as it shows any failure.
+hand ([[classify_refusal]]), or a hidden one.  [[classify]] checks the
+same only before the request, so a paper the reviewer decides while the
+turn runs (the paper screen stays usable under the pane) is caught when
+the answer comes: [[take_classification]] asks [[classify_refusal]]
+again and, if the paper is no longer the model's to decide, stores
+nothing and says that the reviewer decided it meanwhile.
+
+The classification looks nothing up: [[enrich_missing]] is off, unlike
+in [[decide -i]], which fills a missing abstract before it asks and
+saves the lookups at once.  Here the lookups would change the session
+from the turn's thread while the application's thread works with it,
+and the TUI has its own key for them ([[e]], enrichment in a worker of
+its own).  A paper without an abstract or a readable full text is then
+not sent, and the pane says to enrich it first.
 
 <<app methods for the model>>=
 def model_classifies(self, decision: ReviewDecision) -> None:
     """Have the model classify `decision`'s paper, if the rule allows."""
     from scholar.llmtools import classify_refusal, tool_turns_allowed
 
-    hidden = self.blind_state(decision) == "hidden"
+    hidden = self.paper_hidden(decision)
     refusal = classify_refusal(self.session, decision)
     if "classification" not in tool_turns_allowed(
             blind=self.blind, machine_decided=hidden,
@@ -6124,19 +6215,27 @@ shown as blind mode shows a revealed one ([[revealed_verdict]]), with
 its reason, and the detail screen below the pane is drawn again with
 it, for the reviewer to confirm ([[C]]) or change ([[K]], [[T]],
 [[d]]): the human's decision procedure (\cref{sec:tui-human-decision})
-then marks it reviewed.  A classification stopped, or one whose answer
-could not be used, stores nothing and says so.
+then marks it reviewed.  A classification stopped, one of a paper the
+reviewer decided meanwhile, or one whose answer could not be used,
+stores nothing and says so.
 
 <<app methods for the model>>=
 def take_classification(self, chat: PaperChat, result) -> None:
     """Store the model's classification of `chat`'s paper, unreviewed."""
     from scholar.llm_review import apply_llm_decisions
+    from scholar.llmtools import classify_refusal
 
     if result is None:
         chat.add("You stopped the model; nothing is stored."
                  if chat.turn_sent() else
                  "You stopped the model before it was asked; nothing is "
                  "stored.", "yellow")
+        return
+    refusal = classify_refusal(self.session, chat.decision)
+    if refusal is not None:
+        chat.add(chat.conversation.cost_line(), "dim")
+        chat.add("You decided this paper while the model worked; its "
+                 f"answer is not stored ({refusal}).", "yellow")
         return
     updated = apply_llm_decisions(self.session, result)
     self.session._invalidate_cache()
@@ -6755,6 +6854,367 @@ def test_a_sight_noted_in_decide_i_reveals_the_decision(self):
     in seen["alice detail"]
   assert seen["bob"].startswith("B ")
   assert "off-topic" not in seen["bob detail"]
+@
+
+\paragraph{Fixes of the review of PR \#574.}  The tests below come from
+the review's findings, each written to fail before its fix.
+
+The blind rule is the paper's, not the record's.  A pending copy of a
+sampled paper (copies decided apart: here a second record of the
+sampled DOI, from another provider) is not in blind mode's queue, so
+its own state is no state at all; but a classification of it would
+tell the verdict on the paper, and a question about it may draw one.
+So [[m]] on the copy is refused as on the hidden record, and [[?]] on
+it asks first and, after a yes, ends the hidden record's blind
+screening.  The copy is opened by pushing its screen, since blind mode
+lists the sample only.  It comes first in the session: the sample
+filter ([[sampled_for_review]]) takes the last decision of a paper id,
+and the sampled record must be that one to be hidden.
+
+<<model in the TUI test methods>>=
+@staticmethod
+def with_pending_copy():
+  session = TestBlindReview.session()
+  session.decisions.insert(0, ReviewDecision(
+    paper=Paper(title="Paper 0", authors=["Ada Lovelace"],
+                doi="10.5555/blind-0", abstract="Abstract 0, a copy.",
+                year=2020),
+    provider="dblp"))
+  return session
+
+def test_blind_m_on_a_pending_copy_of_a_hidden_paper_is_refused(
+  self, monkeypatch
+):
+  model = self.model(monkeypatch, [self.classified()])
+
+  async def script(pilot, app):
+    app.push_screen(AbstractScreen(app.session.decisions[0], app.session))
+    await pilot.pause()
+    await pilot.press("m")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.with_pending_copy(),
+                          blind=True)
+  copy, sampled = session.decisions[:2]
+  assert model.prompts == []
+  assert any("its machine decision is hidden" in n for n in app.notices)
+  assert sampled.seen_by == copy.seen_by == []
+  assert copy.status == DecisionStatus.PENDING
+
+def test_blind_a_question_on_a_pending_copy_asks_first(self, monkeypatch):
+  model = self.model(monkeypatch, ["It is about tools."])
+  seen = {}
+
+  async def script(pilot, app):
+    copy, sampled = app.session.decisions[:2]
+    app.push_screen(AbstractScreen(copy, app.session))
+    await pilot.pause()
+    await pilot.press("question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    seen["dialog"] = type(app.screen).__name__
+    await pilot.press("y")
+    await self.settle(pilot, app)
+    seen["state"] = app.blind_state(sampled)
+    await pilot.press("escape", "escape", "enter", "K")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.with_pending_copy(),
+                          blind=True)
+  sampled = session.decisions[1]
+  assert seen == {"dialog": "ConfirmModal", "state": "hidden"}
+  assert [(r["name"], r["how"]) for r in sampled.seen_by] \
+    == [("alice", "asked")]
+  [screened] = [r for r in sampled.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is False
+  assert screened["evidence"]["questions"] == ["What does it study?"]
+@
+
+A classification seen in this run keeps a hidden copy hidden until the
+reviewer's verdict, as a question does, and that verdict is recorded,
+not blind.  Here blind mode is switched on after the classification of
+the pending copy ([[b]] on the list), so the sampled record becomes
+hidden only then (blind mode from the start refuses the classification,
+as above).
+
+<<model in the TUI test methods>>=
+def test_a_classification_seen_keeps_a_copy_hidden_until_the_verdict(
+  self, monkeypatch
+):
+  self.model(monkeypatch, [self.classified()])
+  seen = {}
+
+  async def script(pilot, app):
+    copy, sampled = app.session.decisions[:2]
+    app.push_screen(AbstractScreen(copy, app.session))
+    await pilot.pause()
+    await pilot.press("m")
+    await self.settle(pilot, app)
+    await pilot.press("escape", "escape", "b")
+    await pilot.pause()
+    seen["state"] = app.blind_state(sampled)
+    await pilot.press("enter", "K")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.with_pending_copy())
+  copy, sampled = session.decisions[:2]
+  assert copy.source == ReviewSource.LLM_UNREVIEWED
+  assert seen["state"] == "hidden"
+  [screened] = [r for r in sampled.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is False
+@
+
+Quitting during a turn abandons it: no model call is made after the
+quit, the turn's thread ends without touching the ended application
+(no coroutine left unawaited), and the application does not wait for
+it longer than [[EXIT_TURN_WAIT]], here shortened.  The model's first
+call is still running at the quit and returns only afterwards, with a
+tool call that must not be run.
+
+<<model in the TUI test methods>>=
+def test_quitting_mid_turn_abandons_it(self, monkeypatch):
+  import gc
+  import threading
+  import warnings
+  from test_llmtools import call
+  started, go = threading.Event(), threading.Event()
+
+  def slow(prompt):
+    started.set()
+    go.wait(10)
+    return [call("label_examples", label="recursion")]
+
+  model = self.model(monkeypatch, [slow, "Never asked."])
+  monkeypatch.setattr("scholar.tui.EXIT_TURN_WAIT", 0.2)
+  chats = []
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "Slow?")
+    await self.until(pilot, started)
+    chats.extend(app.chats.values())
+    await pilot.press("escape", "escape", "q")
+
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    self.run(script)
+    [chat] = chats
+    abandoned = chat.conversation.tools.stopped.is_set()
+    go.set()
+    chat.thread.join(10)
+    gc.collect()
+  assert abandoned and not chat.thread.is_alive()
+  assert len(model.prompts) == 1
+  assert not [w for w in caught if "never awaited" in str(w.message)]
+@
+
+A model call that returns while the TUI ends is waited for: the turn
+is over before the session is saved, and a question that ended a blind
+screening is noted as a sight, since its tool call may have been shown.
+The model here answers only once the turn is abandoned, and a little
+later, so that a TUI that did not wait would settle the turn first.
+
+<<model in the TUI test methods>>=
+def test_a_call_returning_as_the_tui_ends_is_waited_for(self, monkeypatch):
+  import threading
+  import time
+  from test_llmtools import call
+  started = threading.Event()
+  chats = []
+
+  def late(prompt):
+    started.set()
+    for _ in range(1000):
+      if chats and chats[0].conversation.tools.abandoned:
+        break
+      time.sleep(0.01)
+    time.sleep(0.2)
+    return [call("label_examples", label="recursion")]
+
+  model = self.model(monkeypatch, [late, "Never asked."])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await pilot.press("y")
+    await self.until(pilot, started)
+    chats.extend(app.chats.values())
+    await pilot.press("escape", "escape", "q")
+
+  app, session = self.run(script, session=TestBlindReview.session(),
+                          blind=True)
+  [chat] = chats
+  assert not chat.thread.is_alive()
+  assert len(model.prompts) == 1
+  assert [r["how"] for r in session.decisions[0].seen_by] == ["asked"]
+@
+
+A classification does not fill a missing abstract from the turn's
+thread: [[enrich_missing]] is off, enrichment having its own key.  A
+paper with neither an abstract nor a readable full text is then not
+sent, and the pane says how to get on.
+
+<<model in the TUI test methods>>=
+def test_a_classification_looks_nothing_up(self, monkeypatch):
+  model = self.model(monkeypatch, [self.classified()])
+
+  def no_lookup(*args, **kwargs):
+    raise AssertionError("a lookup from the turn's thread")
+
+  monkeypatch.setattr("scholar.llm_review.fill_missing_abstracts",
+                      no_lookup)
+  session = self.session()
+  session.decisions[0].paper.abstract = None
+
+  async def script(pilot, app):
+    await pilot.press("enter", "m")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script, session=session)
+  assert model.prompts == []
+  assert session.decisions[0].status == DecisionStatus.PENDING
+  assert "press e to enrich it" in self.lines(app, session.decisions[0])
+@
+
+A paper decided by hand while its classification runs keeps the
+human's decision, and the pane says why the model's answer was not
+stored.
+
+<<model in the TUI test methods>>=
+def test_a_paper_decided_while_it_is_classified(self, monkeypatch):
+  import threading
+  started, go = threading.Event(), threading.Event()
+
+  def slow(prompt):
+    started.set()
+    go.wait(10)
+    return self.classified()
+
+  self.model(monkeypatch, [slow])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "m")
+    await self.until(pilot, started)
+    await pilot.press("escape", "K")
+    go.set()
+    await self.settle(pilot, app)
+
+  app, session = self.run(script)
+  decision = session.decisions[0]
+  assert (decision.source, decision.status, decision.llm_model) \
+    == (ReviewSource.HUMAN, DecisionStatus.KEPT, None)
+  assert "You decided this paper while the model worked" \
+    in self.lines(app, decision)
+@
+
+A classification in blind mode leaves out the labels only hidden
+records hold: the sampled record's [[off-topic]] is not in the prompt,
+while the unsampled keep's [[recursion]] is.  The pending paper is
+another than the sampled one.
+
+<<model in the TUI test methods>>=
+def test_a_blind_classification_leaves_hidden_labels_out(
+  self, monkeypatch
+):
+  model = self.model(monkeypatch, [self.classified()])
+  session = TestBlindReview.session()
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title="Paper 9", authors=["Ada Lovelace"],
+                doi="10.5555/blind-9", abstract="Loops in a course.",
+                year=2021),
+    provider="openalex"))
+
+  async def script(pilot, app):
+    app.push_screen(AbstractScreen(app.session.decisions[-1], app.session))
+    await pilot.pause()
+    await pilot.press("m")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script, session=session, blind=True)
+  prompt = model.prompts[0].prompt
+  assert "recursion" in prompt and "off-topic" not in prompt
+  assert session.decisions[-1].source == ReviewSource.LLM_UNREVIEWED
+@
+
+A failed request is a line with its reason.  For blind review what
+counts is whether the model saw the question, a model call made: after
+one, the failure still ends the paper's blind screening (the rule
+[[decide -i]] follows too, since the review of PR \#574); a request
+that failed at its first call showed the model nothing, and the paper
+stays blind.
+
+<<model in the TUI test methods>>=
+@staticmethod
+def failing(prompt):
+  raise RuntimeError("provider down")
+
+def test_a_failed_request_after_a_model_call_ends_blindness(
+  self, monkeypatch
+):
+  from test_llmtools import call
+  self.model(monkeypatch, [[call("label_examples", label="recursion")],
+                           self.failing])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await pilot.press("y")
+    await self.settle(pilot, app)
+    await pilot.press("escape", "K")
+    await pilot.pause()
+
+  app, session = self.run(script, session=TestBlindReview.session(),
+                          blind=True)
+  decision = session.decisions[0]
+  assert "The model's request failed: RuntimeError" \
+    in self.lines(app, decision)
+  assert [r["how"] for r in decision.seen_by] == ["asked"]
+  [screened] = [r for r in decision.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is False
+
+def test_a_request_failed_at_its_first_call_keeps_blindness(
+  self, monkeypatch
+):
+  self.model(monkeypatch, [self.failing])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await pilot.press("y")
+    await self.settle(pilot, app)
+    await pilot.press("escape", "K")
+    await pilot.pause()
+
+  app, session = self.run(script, session=TestBlindReview.session(),
+                          blind=True)
+  decision = session.decisions[0]
+  assert "The model's request failed: RuntimeError" \
+    in self.lines(app, decision)
+  assert decision.seen_by == []
+  [screened] = [r for r in decision.screenings if r["origin"] == "screen"]
+  assert screened["blind"] is True and "evidence" not in screened
+@
+
+A model name [[llm]] does not know is a notification, with the words of
+[[resolve_llm_model]].
+
+<<model in the TUI test methods>>=
+def test_an_unknown_model_is_a_notice(self, monkeypatch):
+  import scholar.llm_review as llm_review
+  from types import SimpleNamespace
+
+  def get_model(*names):
+    raise KeyError(f"Unknown model: {names[0]}")
+
+  monkeypatch.setattr(llm_review, "llm",
+                      SimpleNamespace(get_model=get_model), raising=False)
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+
+  app, _ = self.run(script, model_id="nope")
+  assert app.chats == {}
+  assert any(n.startswith("No model: Unknown model: nope")
+             for n in app.notices)
 @
 
 \section{Report Generation}

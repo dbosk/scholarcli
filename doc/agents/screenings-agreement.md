@@ -152,7 +152,8 @@ counted `origin: screen` human screening of that name, also one from
 `sessions screen`), or if `seen_by_reviewer` (the name in
 `seen_by_names`: a model question or classification seen in decide -i
 or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
-run: stays hidden until the verdict); else "hidden". A revealed paper
+run, a question or, since the review of PR #574, a classification of a
+copy: stays hidden until the verdict); else "hidden". A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and K/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
