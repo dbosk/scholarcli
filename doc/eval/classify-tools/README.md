@@ -34,7 +34,9 @@ Three samples, all from the review sessions named in the scripts
 3. 23 hard papers (`hard/sample_hard.py`, then
    `hard/add_review_list.py`). They are the papers the user decided,
    the papers whose stored reason calls them borderline, and the
-   user's list of papers to review again.
+   user's list of papers to review again. That list is the user's own
+   selection, so it is not shipped: the script reads it from a JSON
+   file given as its last argument.
 
 Each sample was graded by one blind judge, a Fable agent working to
 `judge-brief.md`. The judge saw only the redacted input and the papers'

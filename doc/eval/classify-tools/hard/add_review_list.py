@@ -5,13 +5,15 @@ to the hard sample's scratch cache):
 
     SCHOLAR_CACHE_DIR=SCRATCH python add_review_list.py SAMPLE.json \
         FULLTEXTS.json LIVE_SESSION.json BACKUP.json.gz REAL_PDF_DIR \
-        REFERENCE.json
+        REFERENCE.json LIST.json
 
-The list: 12 papers of insecure-code-recent-fulltext (5 already in the
+LIST.json holds the list, {"papers": [...], "agent_read": [...]}; it is
+not shipped, since it is the user's selection from the session. The list:
+12 papers of insecure-code-recent-fulltext (5 already in the
 sample as user-decided). For the papers an agent re-decided after reading the
 full text (AGENT_READ), arm A is the classifier's decision before that,
 taken from the backup made just before the agent read them; the agent's
-decision goes to AGENT_REFERENCE.json (a second reference, not gold). For the
+decision goes to REFERENCE.json (a second reference, not gold). For the
 others, arm A is the live stored decision. Papers already in the sample
 only get the group "review-list".
 """
@@ -29,21 +31,21 @@ from scholar.scholar import Paper  # noqa: E402
 from scholar.textsearch import cached_full_text  # noqa: E402
 
 SESSION = "insecure-code-recent-fulltext"
-LIST = [
-    "doi:10.48550/arxiv.2607.14340", "doi:10.48550/arxiv.2611.28436",
-    "doi:10.1007/978-3-032-45753-0_9", "doi:10.48550/arxiv.2611.01181",
-    "doi:10.48550/arxiv.2610.38977",
-    "doi:10.5281/zenodo.22994584", "doi:10.48550/arxiv.2611.25339",
-    "doi:10.5281/zenodo.24374714",
-    "doi:10.5281/zenodo.24169185", "doi:10.48550/arxiv.2609.07754",
-    "doi:10.48550/arxiv.2608.11234", "doi:10.48550/arxiv.2610.31388",
-]
-AGENT_READ = {"doi:10.5281/zenodo.22994584", "doi:10.48550/arxiv.2611.25339",
-              "doi:10.5281/zenodo.24374714"}
+
+
+def read_list(list_path):
+    """The review list: {"papers": [ids], "agent_read": [ids]}.
+
+    The list is the user's own selection from the session, so it is
+    session data and not shipped with the scripts.
+    """
+    chosen = json.loads(Path(list_path).read_text())
+    return list(chosen["papers"]), set(chosen["agent_read"])
 
 
 def main(sample_path, fulltexts_path, live_path, backup_path, real_pdfs,
-         reference_path):
+         reference_path, list_path):
+    LIST, AGENT_READ = read_list(list_path)
     sample = json.loads(Path(sample_path).read_text())
     fulltexts = json.loads(Path(fulltexts_path).read_text())
     live = {d["paper_id"]: d
@@ -110,4 +112,4 @@ def main(sample_path, fulltexts_path, live_path, backup_path, real_pdfs,
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:7])
+    main(*sys.argv[1:8])

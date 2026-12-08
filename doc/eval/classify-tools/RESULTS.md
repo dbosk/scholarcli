@@ -9,7 +9,7 @@ Arms: A = stored decision (old classifier; in the hard sample also agent/human d
 | 3: hard (borderline, user's review list) | 23 | 14 | 13 | 20 | $0.033 | $0.009 |
 
 Hard sample, the 13 papers the judge did not mark ambiguous: A 8, B 9, C 13 right. Reasons with false or unsupported claims about the paper (hard): A 1, B 7, C 1.
-User's 5 unchecked decisions vs the judge: agree on 4; not on 10.1007/978-3-032-45753-0_9 (user discarded, no abstract; judge kept, supports-claim, from the full text, ambiguous).
+User's 5 unchecked decisions vs the judge: agree on 4; on the fifth (no abstract) the judge kept the paper from its full text and marked it ambiguous.
 The 3 agent full-text rereads vs the judge: agree on 3 of 3.
 C read full text on 12/32 papers of sample 2 and 13/14 papers with text in sample 3.
 Total spend about $2.65 (model calls only; judges not counted).
