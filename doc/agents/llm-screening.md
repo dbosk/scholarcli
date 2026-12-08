@@ -616,7 +616,8 @@ before `paper_id`, #544): empty when unset,
 - **Report.** `build_review_provenance_latex` calls
   `llm_review.build_llm_screening_latex` (one local import + call): an
   "LLM screening" section with models, prompt versions, dates, the
-  truncated (from each decision's flag, no character count) and
+  truncated (from each decision's flag, no character count), read
+  with tools (`llm_evidence.kind == "tools"`, #580) and
   unrecorded counts, and `sample_report_sentence` per sample (one for
   all bands of a stratified sample; old samples byte-identical, pinned
   by `TestScreeningSectionWithBands`; a census says "A census of all
@@ -1089,7 +1090,7 @@ blind and no screening is recorded. Part B: `sessions decide -i`, keys
 --second-screen) reads every paper with tools, one `PaperConversation`
 a paper; `--tools/--no-tools` (one typer flag, default on; `--tools`
 kept as a no-op for #564 scripts). Reason: the maintainer's evaluation
-(issue #580; plans measurements eval-tools, scripts not in the repo):
+(issue #580; scripts and README in `doc/eval/classify-tools/`):
 Sonnet 5.5, 95 papers, one blind judge per paper: random 38 vs 36 right,
 with full text 28 vs 27, hard 20/23 vs 13/23; cost/paper $0.015-0.033 vs
 $0.007-0.009 (help says "about 2-4 times"). Mechanism:
@@ -1133,28 +1134,44 @@ only what it is shown" (refuse, not fall back: argued in cli.nw), unknown
 (`EachPaperWithTools`, its methods are the callbacks): "[i/n] id:
 title", the watcher's lines, "Classified:/Screened: status (tags)" or
 "No usable answer", "Not applied" when decided/folded meanwhile, cut-short
-note, `cost_line()`; saves at once (`save_llm_decisions`, or for a
-second screen `keep_copy_before_run(..., "pre-screen")` once +
-`save_session`), clears the lookups-saved note on save. End: the plain
+note, `cost_line()`; saves at once: before the first save
+`keep_copy_before_run(session, "pre-classify")` once (a second screen:
+"pre-screen"), since the per-paper saves turn `.bak` over every paper
+and `save_llm_decisions`'s promise ".bak is the file as the run found
+it" holds only for the plain run's one save; then `save_llm_decisions`
+(second screen: `save_session`); the copy is named at the end ("Copy
+of the session before: ...", also after an interrupt); clears the
+lookups-saved note on save. End: the plain
 summary (Classified N papers, Model, Prompt version, ...) with the run
 line "Requests: N paper(s), one conversation each [+ k retry turn(s)]
 [(r refused)]; model calls: M; tool calls: T; text read: X characters;
 ...; failed: f; tokens: ..." (`run_cost_line` when `conversations`);
 any failed paper -> lookups note if nothing saved, exit 1; interrupt ->
 "Saved before the run stopped: N paper(s) read with tools." then
-Click's "Aborted!" (exit 1). Second screen: `second_screen_with_llm(
+exit 130 (Typer turns KeyboardInterrupt into `Exit(130)`,
+typer/core.py; no "Aborted!"). Second screen: `second_screen_with_llm(
 reading=)` uses `reading.model`, wraps `finished` to record the
 paper's screening first (`record_answers`, per paper, its own time),
 `blind_basis` stays "prompt" (prompt hides the work's records;
 label_examples never shows the paper or a copy, tested in
-`test_a_second_screen_with_tools_stays_blind`); unreadable count minus
-`readable_with_tools`. Tests: test_llmtools.py (run of two papers,
+`test_a_second_screen_with_tools_stays_blind`); every conversation of a
+run hides the works of all the run's papers (`hidden_works`: the
+union of `same_work_keys` over `to_classify`, passed to `PaperTools`
+for label_examples and to `classify_papers_with_llm(hidden_works=)`
+for the prompt's examples/vocabulary), as the plain run hides its
+whole batch (`test_a_second_screen_with_tools_hides_every_paper_of_the_run`);
+unreadable count minus `readable_with_tools`. `--exclude-tag` reaches
+the tools: `PaperTools(excluded_tags=)` (casefolded) drops them from
+label_examples' tag lines and answers a left-out label as one no
+decided paper carries. Report: `llm_screening_sentence` adds "for N of
+them the model read the paper with tools" (decisions with
+`llm_evidence.kind == "tools"`; English only, no Swedish twin). Tests: test_llmtools.py (run of two papers,
 saved before the second is asked, failure, readable text, blind
-second screen), `TestLLMToolsCommands` (default, --no-tools exact
-prompt and version, --grep implies, refusals, interrupt, second
-screen). Existing CLI tests of the plain classifier pass `--no-tools`.
-Not done: `--exclude-tag` is not applied to `label_examples` output
-(tags lines show excluded tags; answers still drop them).
+second screen, the whole run hidden, excluded tags, a paper renamed
+meanwhile, the second screen's count of readable texts),
+`TestLLMToolsCommands` (default, --no-tools exact prompt and version,
+--grep implies, refusals, interrupt, second screen and its failed
+paper, the pre-classify copy, the lookups note dropped after a save). Existing CLI tests of the plain classifier pass `--no-tools`.
 
 **In the review TUI (#565; tui.nw `sec:tui-model`).** Paper screen:
 `?` (`question_mark`; `a` is +Refs there) opens `ConversationScreen`

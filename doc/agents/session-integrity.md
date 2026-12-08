@@ -541,7 +541,7 @@ The bytes are read under the session lock, compressed with no lock
 held (it is slow), and written and pruned under the lock again. Each run adds a copy and the newest
 `RUN_COPIES_KEPT` (3) of the session **and label** are kept (per label
 on purpose: a later `relabel` must not push out the only way back from
-an `enrich`; seven labels x 3 = at most 21 compressed copies). `review.run_copies`
+an `enrich`; eight labels x 3 = at most 24 compressed copies; the eighth, `pre-classify`, since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`
 lists a label's copies, `.bak.gz` and the old `.bak` counted together,
 so old uncompressed copies are pruned too; only the exact shape
 `<name>.json.<label>-<time>.bak[.gz]` counts (`pre-rest` does not count
