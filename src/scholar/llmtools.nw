@@ -90,6 +90,9 @@ from scholar.llm_review import (
     GREP_MAX_CHARS,
     GREP_PER_GROUP,
     MAX_ABSTRACT_CHARS,
+    TokenUse,
+    added,
+    cache_note,
     category_contradicts_status,
     example_candidates,
     response_usage,
@@ -2051,11 +2054,12 @@ def line_watcher(show: Callable[[str], None]) -> TurnWatcher:
     """A watcher that tells every event as a line of text to `show`."""
 
     def model_call(turn, conversation):
-        total_in, total_out = conversation.tokens()
+        so_far = tokens_text(*conversation.tokens(),
+                             *conversation.cache_tokens())
         show(
             f"  model call {turn.model_calls}: "
             f"{tokens_text(*turn.last_tokens)}; this paper so far: "
-            f"{tokens_text(total_in, total_out)}; this turn read "
+            f"{so_far}; this turn read "
             f"{turn.read_characters:,} of {conversation.limits.max_read:,} "
             f"characters; {conversation.read_text()}"
         )
@@ -2366,7 +2370,8 @@ class Turn:
     `kind` is "question", "go-on" or "classification"; `asked` the
     question; `read_characters` what the turn's tools returned and
     were charged for.
-    Tokens are `None` while no model call reported any.
+    Tokens are `None` while no model call reported any; the input
+    tokens include those read from and written to the prompt cache.
     """
 
     kind: str
@@ -2376,9 +2381,11 @@ class Turn:
     read_characters: int = 0
     cut_short: bool = False
     stopped: bool = False
-    last_tokens: tuple = (None, None)
+    last_tokens: TokenUse = TokenUse()
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_written_tokens: int | None = None
 
 
 class PaperConversation:
@@ -2416,6 +2423,7 @@ class PaperConversation:
             hidden_works=hidden_works, excluded_tags=excluded_tags,
         )
         self.limits = self.tools.limits
+        self.options = prompt_cache_options(model)
         self.conversation = model.conversation(
             chain_limit=self.limits.chain_limit
         )
@@ -2429,8 +2437,9 @@ class PaperConversation:
 \subsection{A turn}
 
 A turn is one [[chain()]] on the conversation, with the guideline as
-the system prompt, the tools, and the budget hooks; the tools' budget
-starts afresh.  [[prompt]] has the signature of a model's own
+the system prompt, the tools, the budget hooks, and the model's prompt
+cache where it has one ([[options]], \cref{sec:llmtools-prompt-cache});
+the tools' budget starts afresh.  [[prompt]] has the signature of a model's own
 [[prompt]] and returns an answer with [[text()]] and [[usage()]], so
 that the classifier's request tally ([[RequestTally.ask]]) can send a
 classification turn as it sends any request
@@ -2461,11 +2470,12 @@ def prompt(self, text: str, kind: str = "classification", asked: str = ""):
         tool_results=left_open or None,
         before_call=self.tools.before_call,
         after_call=self.tools.after_call,
+        options=self.options,
     )
     return ToolChainAnswer(
         chain,
         self.tools,
-        lambda i, o: self.model_call_done(turn, i, o),
+        lambda use: self.model_call_done(turn, use),
         lambda text: self.turn_done(turn, text),
     )
 
@@ -2499,7 +2509,8 @@ def abandon(self) -> None:
 [[ToolChainAnswer]] runs the chain when its text is asked for.  Each
 response of the chain is one model call: its usage is read as the
 classifier reads a response's ([[response_usage]]: [[None]] when the
-plugin reports none) and handed on, and the answer is the text of the
+plugin reports none, the prompt cache's share in the input) and handed
+on, and the answer is the text of the
 last response, normally the one that called no tool.  A response that
 asks for tools after the model was told to answer (the turn stopped, or
 its budget spent, [[turn_over]]) ends the turn there, with its calls left
@@ -2508,7 +2519,10 @@ chain limit, which it raises as a [[ValueError]] (\enquote{Chain limit
 of N exceeded.}, [[ChainResponse.responses]] in llm 0.38), and which
 here is a turn cut short.  The tokens read so far are kept as
 attributes too, which is where the request tally looks after a failure
-([[usage_left_by_failure]]).
+([[usage_left_by_failure]]).  Both the attributes and [[usage()]] give
+them as a plugin's [[set_usage]] records them, the cache's share in the
+details ([[TokenUse.as_reported]]), so that the tally reads a turn as it
+reads any response and counts that share once.
 
 <<llmtools constants>>=
 CHAIN_LIMIT_ERROR = re.compile(r"Chain limit of \d+ exceeded\.?")
@@ -2521,8 +2535,10 @@ class ToolChainAnswer:
         self.tools = tools
         self.on_model_call = on_model_call
         self.on_end = on_end or (lambda text: None)
+        self.used = TokenUse()
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
+        self.token_details: dict | None = None
         self._text: str | None = None
 
     def text(self) -> str:
@@ -2532,10 +2548,11 @@ class ToolChainAnswer:
             try:
                 for response in self.chain.responses():
                     last = response.text()
-                    tokens_in, tokens_out = response_usage(response)
-                    self.input_tokens = added(self.input_tokens, tokens_in)
-                    self.output_tokens = added(self.output_tokens, tokens_out)
-                    self.on_model_call(tokens_in, tokens_out)
+                    use = response_usage(response)
+                    self.used = self.used.plus(use)
+                    (self.input_tokens, self.output_tokens,
+                     self.token_details) = self.used.as_reported()
+                    self.on_model_call(use)
                     if response.tool_calls() and self.tools.turn_over():
                         self.tools.leave_unanswered(response.tool_calls())
                         break
@@ -2555,14 +2572,8 @@ class ToolChainAnswer:
         from llm.models import Usage
 
         self.text()
-        return Usage(input=self.input_tokens, output=self.output_tokens)
-
-
-def added(total: int | None, more: int | None) -> int | None:
-    """`total` plus `more`, where `None` is a count not reported."""
-    if more is None:
-        return total
-    return (total or 0) + more
+        return Usage(input=self.input_tokens, output=self.output_tokens,
+                     details=self.token_details)
 @
 
 \subsection{Tokens per turn and per paper}
@@ -2582,16 +2593,19 @@ conversation, not a limit.
 <<llmtools constants>>=
 PAPER_INPUT_TOKENS_WARNING = 200_000
 <<paper conversation methods>>=
-def model_call_done(self, turn: Turn, tokens_in, tokens_out) -> None:
+def model_call_done(self, turn: Turn, use: TokenUse) -> None:
     """Count a model call to `turn`; show it and the paper's total."""
     turn.model_calls += 1
-    turn.input_tokens = added(turn.input_tokens, tokens_in)
-    turn.output_tokens = added(turn.output_tokens, tokens_out)
+    turn.input_tokens = added(turn.input_tokens, use.input)
+    turn.output_tokens = added(turn.output_tokens, use.output)
+    turn.cache_read_tokens = added(turn.cache_read_tokens, use.cache_read)
+    turn.cache_written_tokens = added(turn.cache_written_tokens,
+                                      use.cache_written)
     turn.tool_calls = self.tools.turn_calls
     turn.read_characters = self.tools.turn_read
     turn.cut_short = self.tools.turn_cut_short
     turn.stopped = self.tools.turn_stopped
-    turn.last_tokens = (tokens_in, tokens_out)
+    turn.last_tokens = use
     self.watcher.tell("model_call", turn, self)
     total_in, _ = self.tokens()
     if (
@@ -2617,6 +2631,15 @@ def tokens(self) -> tuple[int | None, int | None]:
     return total_in, total_out
 
 
+def cache_tokens(self) -> tuple[int | None, int | None]:
+    """Of all turns' input, the tokens read from and written to the cache."""
+    read = written = None
+    for turn in self.turns:
+        read = added(read, turn.cache_read_tokens)
+        written = added(written, turn.cache_written_tokens)
+    return read, written
+
+
 def read_text(self) -> str:
     """How much of the full text the conversation has read, in words."""
     full = self.tools.full_text
@@ -2637,15 +2660,24 @@ def cost_line(self) -> str:
         f"Turns: {len(self.turns)}; model calls: "
         f"{sum(t.model_calls for t in self.turns)}; tool calls: "
         f"{sum(t.tool_calls for t in self.turns)}; {self.read_text()}; "
-        f"tokens: {tokens_text(total_in, total_out)}"
+        f"tokens: {tokens_text(total_in, total_out, *self.cache_tokens())}"
     )
 <<llmtools definitions>>=
-def tokens_text(tokens_in: int | None, tokens_out: int | None) -> str:
-    """Tokens in and out, or what the model did not report."""
+def tokens_text(
+    tokens_in: int | None,
+    tokens_out: int | None,
+    cache_read: int | None = None,
+    cache_written: int | None = None,
+) -> str:
+    """Tokens in, the prompt cache's share of them, and out."""
     if tokens_in is None and tokens_out is None:
         return "tokens not reported"
     shown = lambda n: "not reported" if n is None else f"{n:,}"
-    return f"{shown(tokens_in)} in, {shown(tokens_out)} out"
+    return (
+        f"{shown(tokens_in)} in"
+        f"{cache_note(cache_read, cache_written, '{:,}'.format)}, "
+        f"{shown(tokens_out)} out"
+    )
 @
 
 The scripted model reports 100 tokens in and 10 out for every call.
@@ -2706,6 +2738,289 @@ def test_a_model_without_tools_is_refused():
                       full_text=full_text())
 @
 
+
+\subsection{The prompt cache}
+\label{sec:llmtools-prompt-cache}
+
+Every model call of a turn sends the conversation so far, and every
+later turn sends the earlier ones again, so most of what a paper's
+conversation sends has been sent before
+(\url{https://github.com/dbosk/scholarcli/issues/581}).  Anthropic's
+API can keep such a prefix in a cache: a later request that begins with
+the same tokens reads them from the cache instead of having them
+processed again.  The rules that matter here are in Anthropic's prompt
+caching documentation
+(\url{https://platform.claude.com/docs/en/build-with-claude/prompt-caching},
+read 2026-12-08).
+\begin{description}
+\item[Price.] Writing an entry costs 1.25 times the model's input price
+  (for the default lifetime of five minutes) and reading one 0.1 times,
+  0.05 times on Claude Sonnet~5.5 and Opus~5.5.
+\item[Lifetime.] An entry lives five minutes and is refreshed, for
+  nothing, each time it is read.
+\item[Size.] A prefix shorter than the model's minimum is not cached:
+  512 tokens on Sonnet~5.5.
+\item[Where.] An entry is written only at a request's breakpoint (a
+  block marked [[cache_control]]); a read looks backward from the
+  breakpoint for entries that earlier requests wrote, and finds no
+  other.
+\item[Answers.] \enquote{Prompt caching has no effect on output token
+  generation. The response you receive is identical to what you would
+  get if prompt caching were not used.}
+\end{description}
+
+[[llm-anthropic]] (version~0.31, read in its source) offers this as a
+model option, [[cache]].  With it, [[build_messages]] marks the last
+block of the last message, and nothing else: the system prompt is sent
+as a plain string and the tool definitions without a mark.  So the
+breakpoint moves forward with every call.  Each call writes its whole
+input as one entry; the next call of the same conversation sends that
+input again, with the model's tool calls and their results after it,
+and so reads it, writing only what was added.  The option's help says
+it caches \enquote{any attachments or fragments}, but the code marks
+the last block whatever it holds.  With the option on, [[set_usage]]
+also hands the provider's whole usage to [[llm]], the cache's counts
+included, which is what the counts of this chapter read (\enquote{The
+prompt cache's share} in \cref{sec:classifier-run-cost} of the LLM
+review module).
+
+\paragraph{Which models.}  A model takes the option when its plugin
+declares it: when the model's [[Options]] class has a field [[cache]].
+That is asked of the model, not read from its name.  A name says which
+company made the model, not what its plugin can do, and an alias in the
+user's [[llm]] configuration need not look like a name at all.  In
+[[llm-anthropic]]~0.31 the field is declared on [[ClaudeOptions]], from
+which the options of every model it registers derive (with and without
+thinking and thinking effort), so every Anthropic model has it.  (The
+plugin's [[use_cache]] is another thing: an argument of its server-side
+web fetch tool.)  Among the plugins installed with scholar no other
+declares an option of that name, and [[llm]]'s own [[Options]]
+(version~0.38) declares none.  A plugin that later declares a [[cache]]
+option meaning something else would have it set; that is the price of
+asking the plugin rather than guessing from names.  A model without the
+field is called exactly as before: its options are the defaults, as
+they were.
+
+<<llmtools definitions>>=
+def prompt_cache_options(model) -> dict:
+    """The options that turn on `model`'s prompt cache, if it has one.
+
+    `{"cache": True}` when the model's `Options` declare a `cache`
+    field, as llm-anthropic's do; else no options at all.
+    """
+    fields = getattr(getattr(model, "Options", None), "model_fields", {})
+    return {"cache": True} if "cache" in fields else {}
+@
+
+\paragraph{Where it is on.}  Every turn of a [[PaperConversation]] asks
+for the cache ([[options]], given to each [[chain()]]): the questions of
+[[llm ask]], of [[sessions decide -i]] and of the review TUI, and the
+classifications, alone and in a run of [[llm classify]].  The calls of
+one turn follow one another within seconds, and a follow-up question
+asked within five minutes of the last call reads the whole conversation
+from the cache.  One asked later finds the entry gone and pays the
+write's premium on the conversation, a quarter of its input price, once.
+
+For the classifications the gain is not obvious: a model that answers
+from the abstract makes one call, and a turn of one call only writes,
+which costs a quarter more than it did.  So the decision rests on the
+evaluation behind the default (\cref{sec:llmtools-each-paper}), whose
+runs kept the input and output tokens of every model call.
+[[doc/eval/classify-tools/cache_cost.py]] prices every paper of it
+twice, as it ran and as it would have cost with the cache, by the rules
+above: call~1 writes its input, call~$k$ reads the input of call~$k-1$
+and writes the rest.  It also checks that every first call was above
+the minimum (the smallest had 1\,882 tokens) and that every paper took
+less than the five minutes (the longest 66 seconds).  With Sonnet~5.5's
+prices (\$2 a million input tokens, \$10 output, reads at 0.05 times)
+the runs with tools would have cost as in \cref{tab:llmtools-cache}.
+\begin{table}
+\centering
+\begin{tabular}{lrrrrrrr}
+  \toprule
+  & & & \multicolumn{3}{c}{Input} & \multicolumn{2}{c}{Per paper} \\
+  \cmidrule(lr){4-6} \cmidrule(lr){7-8}
+  Sample & Papers & One call & No cache & Cache & Change & No cache
+    & Cache \\
+  \midrule
+  random & 40 & 28 & \$0.455 & \$0.407 & $-10.5$ & \$0.0150 & \$0.0138 \\
+  full text & 32 & 20 & \$0.469 & \$0.374 & $-20.1$ & \$0.0180 & \$0.0150 \\
+  hard & 23 & 7 & \$0.612 & \$0.349 & $-43.1$ & \$0.0325 & \$0.0211 \\
+  \bottomrule
+\end{tabular}
+\caption{What the runs with tools of the evaluation of
+  \cref{sec:llmtools-each-paper} would have cost with the prompt cache,
+  computed by [[cache_cost.py]] from the tokens of every model call:
+  the papers, those answered in one model call, the input's cost
+  without and with the cache and the change in percent, and the cost
+  per paper, output included, without and with the cache.}
+\label{tab:llmtools-cache}
+\end{table}
+The single calls cost more, the conversations that read cost less, and
+on every sample the sum is lower, the more so the more the model reads;
+with reads at 0.1 times, as on most other models, the savings are 9.1,
+18.2 and 40.2 percent.  So a classification uses the cache too, and a
+run with tools costs about 1.8 to 2.4 times a plain one instead of 2 to
+3.7 times.  These are computed, not measured: no run has yet been made
+with the cache on.  (The evaluation's own estimate,
+[[cost_usd_cached_estimate]] of [[parse_runs.py]], priced reads at 0.1
+times.)
+
+Across papers nothing is shared.  Each paper's conversation begins with
+the same system prompt and tool definitions, but the only entry its
+first call writes ends after the paper's own text, and the next paper's
+request, which holds another text there, finds no entry to read.  The
+shared head could be read only if a breakpoint were placed after the
+system prompt, which [[llm-anthropic]] does not do; scholar does not
+change the plugin.
+
+There is no option to turn the cache off.  The answers are the same
+with and without it, so nobody needs it off for a result, and it saved
+on every sample.  For the same reason a decision's audit fields and its
+prompt version do not say whether the cache was on: the version names
+what produced an answer (\cref{sec:llmtools-classify}), and the cache
+changes only what the answer cost, which the run's line says.
+
+The plain classifier ([[--no-tools]]) does not ask for the cache.  It
+sends a batch in one request, which only writes: on the three samples,
+asked one paper at a time, its input would have cost 25 percent more
+(the rows of arm~B in the script's output), and the papers of a batch
+are in one message, so two batches share no prefix either.
+
+\paragraph{Tests.}  There is no recording of a call with the cache on;
+[[doc/eval/classify-tools/record_cache_usage.py]] would make one, with
+one short question to an Anthropic model, and the tests do not run it.
+The tests use [[llm-anthropic]]'s own model class, with its own request
+building and usage recording, and only the provider's answer written
+in advance: [[execute]] builds the request with the plugin's
+[[build_kwargs]] and keeps it, records a usage built with the
+[[anthropic]] package's [[Usage]] type through the plugin's
+[[set_usage]], and returns the scripted step.  The counts are invented
+and follow the pattern the documentation describes for a conversation:
+a few tokens after the breakpoint, the previous input read, the rest
+written.
+
+<<test helpers>>=
+def caching_claude(steps, usages):
+  """llm-anthropic's model, its answers written in advance, never sent.
+
+  `steps` as for `ScriptedModel`, or an exception, raised as a failed
+  request is, with no usage; `usages` the provider's usage of each
+  other call (keyword arguments of anthropic's `Usage`). `requests`
+  keeps every request the plugin built.
+  """
+  llm_anthropic = pytest.importorskip("llm_anthropic")
+  from anthropic.types import Usage
+
+  class CachingClaude(llm_anthropic.ClaudeMessages):
+    def execute(self, prompt, stream, response, conversation, key=None):
+      self.prompts.append(prompt)
+      self.requests.append(self.build_kwargs(prompt, conversation))
+      step = self.steps.pop(0)
+      if isinstance(step, Exception):
+        raise step
+      response.response_json = {
+        "usage": Usage(**self.usages.pop(0)).model_dump()}
+      self.set_usage(response)
+      if isinstance(step, str):
+        return iter([step])
+      for tool_call in step:
+        response.add_tool_call(tool_call)
+      return iter(())
+
+  model = CachingClaude("claude-test-cache")
+  model.key = "never sent"
+  model.steps, model.usages = list(steps), list(usages)
+  model.prompts, model.requests = [], []
+  return model
+
+
+def cached_usage(tail, read, written, out):
+  """A call's usage as the provider reports it with the cache on."""
+  return dict(input_tokens=tail, output_tokens=out,
+              cache_read_input_tokens=read,
+              cache_creation_input_tokens=written)
+
+
+THREE_CACHED_CALLS = [
+  cached_usage(4, 0, 3651, 193), cached_usage(4, 3651, 873, 75),
+  cached_usage(4, 4528, 156, 361),
+]
+@
+
+A question of two model calls and a go-on of one, with Anthropic's
+model: every call asked for the cache, and every request the plugin
+built marks one block, the last of its last message.
+
+<<test functions>>=
+def test_an_anthropic_model_is_asked_to_use_its_prompt_cache():
+  session, decision = session_with_paper()
+  model = caching_claude([[call("outline")], "One.", "Two."],
+                         THREE_CACHED_CALLS)
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.ask("Which methods?")
+  conversation.go_on()
+  assert [p.options.cache for p in model.prompts] == [True] * 3
+  for request in model.requests:
+    marked = [block for message in request["messages"]
+              for block in message["content"] if "cache_control" in block]
+    assert marked == [request["messages"][-1]["content"][-1]]
+    assert marked[0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(request["system"], str)
+    assert not any("cache_control" in tool for tool in request["tools"])
+@
+
+The option is asked of the model's options, not its name: a model named
+like Anthropic's whose options have no [[cache]] gets none, and one with
+another name whose options have it gets it.  A model without it is
+prompted with the default options, as before.
+
+<<test functions>>=
+def test_the_cache_is_asked_of_the_models_options_not_its_name():
+  class NamedLikeClaude(ScriptedModel):
+    model_id = "anthropic/claude-sonnet-5-5"
+
+  class WithACache(ScriptedModel):
+    class Options(llm.Options):
+      cache: bool | None = None
+
+  assert prompt_cache_options(NamedLikeClaude([])) == {}
+  assert prompt_cache_options(WithACache([])) == {"cache": True}
+  model, *_ = run_turn([[call("outline")], "Done."])
+  assert [p.options.model_dump() for p in model.prompts] == [{}, {}]
+@
+
+The counts take the cache's share into the input and name it: the
+three calls above sent 3\,655, 4\,528 and 4\,688 tokens, of which the
+cache read 8\,179 and had 4\,680 written.  Each model call's line says
+its own share and the paper's so far, and so does the conversation's
+line.
+
+<<test functions>>=
+def test_the_prompt_caches_share_is_counted_and_shown():
+  session, decision = session_with_paper()
+  model = caching_claude([[call("outline")], "One.", "Two."],
+                         THREE_CACHED_CALLS)
+  shown = []
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text(),
+                                   watcher=line_watcher(shown.append))
+  conversation.ask("Which methods?")
+  conversation.go_on()
+  assert conversation.tokens() == (3655 + 4528 + 4688, 629)
+  assert conversation.cache_tokens() == (3651 + 4528, 3651 + 873 + 156)
+  assert [t.last_tokens for t in conversation.turns] == [
+    TokenUse(4528, 75, 3651, 873), TokenUse(4688, 361, 4528, 156)]
+  assert any(line.startswith(
+    "  model call 2: 4,528 in (of which 3,651 read from the prompt cache "
+    "and 873 written to it), 75 out; this paper so far: 8,183 in (of "
+    "which 3,651 read from the prompt cache and 4,524 written to it), "
+    "268 out;") for line in shown)
+  assert conversation.cost_line().endswith(
+    "tokens: 12,871 in (of which 8,179 read from the prompt cache and "
+    "4,680 written to it), 629 out")
+@
 
 \subsection{Asking a question}
 \label{sec:llmtools-ask}
@@ -3449,10 +3764,12 @@ def spent_without_answer(conversation):
     turns = conversation.turns
     inputs = [t.input_tokens for t in turns if t.input_tokens is not None]
     outputs = [t.output_tokens for t in turns if t.output_tokens is not None]
+    read, written = conversation.cache_tokens()
     batch = LLMBatchResult(
         decisions=[], model_id=conversation.model_id, timestamp="",
         prompt_tokens=sum(inputs) if inputs else None,
         completion_tokens=sum(outputs) if outputs else None,
+        cache_read_tokens=read, cache_written_tokens=written,
         requests=len(turns), input_reported=len(inputs),
         output_reported=len(outputs),
     )
@@ -3593,6 +3910,33 @@ def test_a_run_reads_each_paper_in_a_conversation_of_its_own(
   assert run_cost_line(batch).startswith(
     "Requests: 2 paper(s), one conversation each; model calls: 4; "
     "tool calls: 2; text read: ")
+@
+
+With Anthropic's model a run's line names the prompt cache's share of
+the input, summed over the papers, a paper whose request failed after
+its first model call included ([[spent_without_answer]]).  The first
+paper is classified in the three calls above, the second fails at its
+second call.
+
+<<test functions>>=
+def test_a_runs_line_names_the_prompt_caches_share(tmp_path, monkeypatch):
+  import llm
+  from scholar.llm_review import classify_papers_with_llm, run_cost_line
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  cache_the_text(tmp_path, monkeypatch, decision.paper)
+  add_second_paper(session)
+  model = caching_claude(
+    classifying_steps() + [[call("outline")], llm.ModelError("overloaded")],
+    THREE_CACHED_CALLS + [cached_usage(4, 0, 3500, 100)])
+  batch = classify_papers_with_llm(
+    session, 10, require_examples=False, enrich_missing=False,
+    vocabulary={"supports-claim"}, reading=ReadingWithTools(model))
+  assert all(p.options.cache for p in model.prompts)
+  assert (batch.cache_read_tokens, batch.cache_written_tokens) == (
+    8179, 8180)
+  assert run_cost_line(batch).endswith(
+    "failed: 1; tokens: 16375 in (of which 8179 read from the prompt "
+    "cache and 8180 written to it), 729 out")
 @
 
 Two pending copies of one paper, found by two providers, are one paper

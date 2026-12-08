@@ -119,7 +119,7 @@ the user wants to use OpenAI, Anthropic, local models, or other providers.
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 from collections.abc import Callable, Collection
 from pathlib import Path
 import hashlib
@@ -253,8 +253,14 @@ class LLMBatchResult:
         model_id: Identifier of the LLM model used
         timestamp: When the classification was performed
         prompt_tokens: Input tokens the model reported, summed over
-            the run's requests; `None` when no request reported any
+            the run's requests, the prompt cache's share included;
+            `None` when no request reported any
         completion_tokens: Output tokens, summed likewise
+        cache_read_tokens: Of the input, the tokens read from the
+            provider's prompt cache; `None` when no request reported
+            them (see `TokenUse`)
+        cache_written_tokens: Of the input, the tokens written to the
+            prompt cache, likewise
         withheld: Decisions not applied because the answer was
             unusable or broke the one-category rule even after the
             retry; their papers stay pending
@@ -310,6 +316,8 @@ class LLMBatchResult:
     timestamp: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_written_tokens: int | None = None
     withheld: list[LLMDecision] = field(default_factory=list)
     prompt_version: str | None = None
     passages: dict[str, list[str]] = field(default_factory=dict)
@@ -2647,6 +2655,8 @@ def classify_papers_with_llm(
         timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         prompt_tokens=requests.input_tokens,
         completion_tokens=requests.output_tokens,
+        cache_read_tokens=requests.cache_read_tokens,
+        cache_written_tokens=requests.cache_written_tokens,
         requests=requests.count,
         retried=retried,
         input_reported=requests.input_reported,
@@ -5646,7 +5656,33 @@ one and not the other, and a missing count printed as a sum would read
 as zero.  A request is counted when it is sent, so a request that
 fails counts too.
 
+\paragraph{The prompt cache's share.}  A model that reads a paper with
+tools is called again after every round of tool calls, and each call
+sends the conversation so far; for an Anthropic model it uses the
+provider's prompt cache (\cref{sec:llmtools-prompt-cache} in the tools'
+chapter).  With the cache on, Anthropic's [[input_tokens]] is no longer
+the whole input: it counts only the tokens after the cache's breakpoint,
+and the input read from the cache and written to it are counted apart
+([[cache_read_input_tokens]], [[cache_creation_input_tokens]]); the
+whole input is their sum (Anthropic's prompt caching documentation,
+\url{https://platform.claude.com/docs/en/build-with-claude/prompt-caching},
+read 2026-12-08).  [[llm-anthropic]] (version~0.31, [[set_usage]]) hands
+[[input_tokens]] to [[llm]] as the response's input and, when the cache
+is on, the rest of the provider's usage as the response's
+[[details]], under the provider's own names; the [[llm]] package (0.38,
+[[Response.set_usage]] and [[usage()]]) keeps that dictionary as it is.
+So a sum of [[usage().input]] would understate what was sent.  Every
+count here therefore takes the input as the whole input, the cache's
+share added from the details, and keeps that share apart, read and
+written, since a provider bills the three at different prices
+([[TokenUse]]).  A response from any other plugin has no such details,
+and its counts are what they were.
+
 <<llm review llm interaction>>=
+CACHE_READ_DETAIL = "cache_read_input_tokens"
+CACHE_WRITTEN_DETAIL = "cache_creation_input_tokens"
+
+
 def token_count(value) -> int | None:
     """Return `value` as a token count, or `None` when it is not one."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -5654,21 +5690,71 @@ def token_count(value) -> int | None:
     return value
 
 
-def response_usage(response) -> tuple[int | None, int | None]:
-    """Return the input and output tokens a response reports, if any.
+def added(total: int | None, more: int | None) -> int | None:
+    """`total` plus `more`, where `None` is a count not reported."""
+    if more is None:
+        return total
+    return (total or 0) + more
+
+
+class TokenUse(NamedTuple):
+    """The tokens of one or more model calls; `None` where not reported.
+
+    `input` is all the input sent, the prompt cache's share included;
+    `cache_read` and `cache_written` are that share, read from the
+    cache and written to it, when the plugin reports them.
+    """
+
+    input: int | None = None
+    output: int | None = None
+    cache_read: int | None = None
+    cache_written: int | None = None
+
+    @classmethod
+    def reported(cls, input, output, details) -> "TokenUse":
+        """The counts as a plugin records them with `set_usage`."""
+        details = details if isinstance(details, dict) else {}
+        read = token_count(details.get(CACHE_READ_DETAIL))
+        written = token_count(details.get(CACHE_WRITTEN_DETAIL))
+        return cls(
+            added(added(token_count(input), read), written),
+            token_count(output), read, written,
+        )
+
+    def plus(self, other: "TokenUse") -> "TokenUse":
+        """The counts of both, each `None` while neither reported it."""
+        return TokenUse(*(added(mine, theirs)
+                          for mine, theirs in zip(self, other)))
+
+    def as_reported(self) -> tuple[int | None, int | None, dict | None]:
+        """Input, output and details as `set_usage` takes them back."""
+        details = {
+            name: count for name, count in (
+                (CACHE_READ_DETAIL, self.cache_read),
+                (CACHE_WRITTEN_DETAIL, self.cache_written),
+            ) if count is not None
+        }
+        cached = (self.cache_read or 0) + (self.cache_written or 0)
+        uncached = None if self.input is None else self.input - cached
+        return uncached, self.output, details or None
+
+
+def response_usage(response) -> TokenUse:
+    """Return the tokens a response reports, the cache's share included.
 
     A missing or failing `usage()` reports none.
     """
     usage = getattr(response, "usage", None)
     if not callable(usage):
-        return None, None
+        return TokenUse()
     try:
         reported = usage()
     except Exception as error:
         logger.warning("Token usage not readable: %s", error)
-        return None, None
-    return (token_count(getattr(reported, "input", None)),
-            token_count(getattr(reported, "output", None)))
+        return TokenUse()
+    return TokenUse.reported(getattr(reported, "input", None),
+                             getattr(reported, "output", None),
+                             getattr(reported, "details", None))
 
 
 @dataclass
@@ -5680,6 +5766,8 @@ class RequestTally:
     output_reported: int = 0
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_written_tokens: int | None = None
 
     def ask(self, model, prompt: str) -> str:
         """Send `prompt` to `model`, count it, and return the text."""
@@ -5688,19 +5776,103 @@ class RequestTally:
         try:
             text = response.text()
         except Exception:
-            self._add(*usage_left_by_failure(response))
+            self._add(usage_left_by_failure(response))
             raise
-        self._add(*response_usage(response))
+        self._add(response_usage(response))
         return text
 
-    def _add(self, tokens_in: int | None, tokens_out: int | None) -> None:
+    def _add(self, use: TokenUse) -> None:
         """Add one request's reported tokens to the sums."""
-        if tokens_in is not None:
+        if use.input is not None:
             self.input_reported += 1
-            self.input_tokens = (self.input_tokens or 0) + tokens_in
-        if tokens_out is not None:
+            self.input_tokens = (self.input_tokens or 0) + use.input
+        if use.output is not None:
             self.output_reported += 1
-            self.output_tokens = (self.output_tokens or 0) + tokens_out
+            self.output_tokens = (self.output_tokens or 0) + use.output
+        self.cache_read_tokens = added(self.cache_read_tokens, use.cache_read)
+        self.cache_written_tokens = added(self.cache_written_tokens,
+                                          use.cache_written)
+@
+
+The cache's share is said after the input it is part of, and only when
+the model reported it, so that a run without the cache reads as before.
+
+<<llm review llm interaction>>=
+def cache_note(read: int | None, written: int | None,
+               number: Callable[[int], str] = str) -> str:
+    """Say what of an input sum the prompt cache read and wrote, if any."""
+    parts = []
+    if read is not None:
+        parts.append(f"{number(read)} read from the prompt cache")
+    if written is not None:
+        parts.append(f"{number(written)} written to it" if parts
+                     else f"{number(written)} written to the prompt cache")
+    return f" (of which {' and '.join(parts)})" if parts else ""
+@
+
+The counts are read as the plugin leaves them: [[llm-anthropic]]'s
+[[set_usage]] itself records a usage built with the [[anthropic]]
+package's own [[Usage]] type, as the provider's answer is parsed, on a
+response of the [[llm]] package whose prompt asked for the cache.  The
+counts are invented; there is no recording of a call with the cache on
+yet (\cref{sec:llmtools-prompt-cache}).  The input is the whole input,
+and turned back into what [[set_usage]] takes, it gives the plugin's
+counts again.
+
+<<test functions>>=
+class UsageReportingClaude:
+  """llm-anthropic's model, its usage recorded by the plugin's own code.
+
+  The request is not sent: `execute` puts the provider's usage, built
+  with the anthropic package's `Usage` type, where the plugin finds the
+  parsed answer, and calls the plugin's `set_usage`.
+  """
+
+  def __new__(cls, **usage):
+    llm_anthropic = pytest.importorskip("llm_anthropic")
+    from anthropic.types import Usage
+
+    class Model(llm_anthropic.ClaudeMessages):
+      def execute(self, prompt, stream, response, conversation, key=None):
+        response.response_json = {"usage": Usage(**usage).model_dump()}
+        self.set_usage(response)
+        return iter(["An answer."])
+
+    model = Model("claude-test-cache")
+    model.key = "never sent"
+    return model
+
+
+def test_the_cache_share_is_part_of_the_input():
+  model = UsageReportingClaude(
+    input_tokens=160, output_tokens=361, cache_read_input_tokens=4528,
+    cache_creation_input_tokens=212)
+  response = model.prompt("Classify.", cache=True)
+  response.text()
+  use = response_usage(response)
+  assert use == TokenUse(160 + 4528 + 212, 361, 4528, 212)
+  assert use.as_reported() == (160, 361, {
+    "cache_read_input_tokens": 4528, "cache_creation_input_tokens": 212})
+  assert usage_left_by_failure(response) == use
+  tally = RequestTally()
+  tally._add(use)
+  tally._add(TokenUse(100, 10))
+  assert (tally.input_tokens, tally.output_tokens, tally.cache_read_tokens,
+          tally.cache_written_tokens) == (5000, 371, 4528, 212)
+
+
+def test_without_the_cache_the_input_is_the_plugins():
+  model = UsageReportingClaude(
+    input_tokens=2410, output_tokens=463, cache_read_input_tokens=0,
+    cache_creation_input_tokens=0)
+  response = model.prompt("Classify.")
+  response.text()
+  assert response_usage(response) == TokenUse(2410, 463)
+  assert cache_note(None, None) == ""
+  assert cache_note(9000, 4511) == (
+    " (of which 9000 read from the prompt cache and 4511 written to it)")
+  assert cache_note(None, 4295, "{:,}".format) == (
+    " (of which 4,295 written to the prompt cache)")
 @
 
 The line names the batch and the retry apart, with the number of
@@ -5746,7 +5918,9 @@ def run_cost_line(
     if batch.input_reported or batch.output_reported:
         parts.append("tokens: " + ", ".join([
             _token_sum(batch.prompt_tokens, batch.input_reported,
-                       batch.requests, "in"),
+                       batch.requests, "in")
+            + cache_note(batch.cache_read_tokens,
+                         batch.cache_written_tokens),
             _token_sum(batch.completion_tokens, batch.output_reported,
                        batch.requests, "out"),
         ]))
@@ -5775,7 +5949,9 @@ Its cost is in more than the requests: each turn may call the model
 several times, once after each round of tool calls, and every call
 sends the conversation so far.  So the line counts the model calls,
 the tool calls and the characters the tools returned, and the tokens
-are those of all the model calls, which is what the provider bills.
+are those of all the model calls, which is what the provider bills,
+with the share of the input that an Anthropic model's prompt cache
+read and wrote named apart (\cref{sec:llmtools-prompt-cache}).
 The evaluation behind the default (\cref{sec:llmtools-each-paper})
 found such a run about twice to four times as dear as a plain one, and
 the line lets a user see that on their own papers.  A paper whose
@@ -5830,6 +6006,8 @@ def merged_batch(
                        timespec="seconds")),
         prompt_tokens=summed("prompt_tokens"),
         completion_tokens=summed("completion_tokens"),
+        cache_read_tokens=summed("cache_read_tokens"),
+        cache_written_tokens=summed("cache_written_tokens"),
         withheld=[d for b in batches for d in b.withheld],
         prompt_version=next(
             (b.prompt_version for b in batches if b.prompt_version), None
@@ -6520,19 +6698,21 @@ cannot read it through [[usage()]], though: in the [[llm]] package
 that raised is not complete, so [[usage()]] would send the request
 once more (the test below shows it, with the package's own classes).
 So after a failed request the tally reads the counts the plugin left
-on the response, [[input_tokens]] and [[output_tokens]], which
-[[set_usage]] sets; a stand-in or a response that failed before any
-usage was recorded has none, and nothing is counted.
+on the response, [[input_tokens]], [[output_tokens]] and
+[[token_details]], which [[set_usage]] sets, the cache's share added
+as [[response_usage]] adds it; a stand-in or a response that failed
+before any usage was recorded has none, and nothing is counted.
 
 <<llm review llm interaction>>=
-def usage_left_by_failure(response) -> tuple[int | None, int | None]:
+def usage_left_by_failure(response) -> TokenUse:
     """The tokens a failed response recorded before it raised, if any.
 
     Read from the attributes `set_usage` sets, never through `usage()`,
     which would send the request again.
     """
-    return (token_count(getattr(response, "input_tokens", None)),
-            token_count(getattr(response, "output_tokens", None)))
+    return TokenUse.reported(getattr(response, "input_tokens", None),
+                             getattr(response, "output_tokens", None),
+                             getattr(response, "token_details", None))
 @
 
 The run's line ([[run_cost_line]], \cref{sec:classifier-run-cost})

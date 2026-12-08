@@ -595,7 +595,9 @@ PDF, `c` context, `g` glossary; the model with tools, #564 part B: `a`
 asks a question, `+` goes on, `m` classifies, `--model` names it, else
 llm's default; cli.nw "Asking the model"). One `PaperConversation` per
 paper per run (`DecisionDialogue.conversations`), printed through
-`tools_watcher`; each turn runs in a daemon thread (`during_turn`),
+`tools_watcher`; with an Anthropic model every turn asks for the
+prompt cache and the token lines name its share (#581, llm-screening.md
+"Prompt cache"); each turn runs in a daemon thread (`during_turn`),
 Ctrl-C there calls `stop()` (next tool calls cancelled, one short model
 call, the dialogue goes on; a second Ctrl-C ends it, 130); the thread is
 started inside the try so an early Ctrl-C is a stop. No key stops a

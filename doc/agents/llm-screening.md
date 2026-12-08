@@ -63,7 +63,19 @@ position, since a retried paper gets a new index in the retry.
 each request when sent (a failed one too) and sums `response.usage()`
 (llm 0.38 `Usage.input/.output`, `None` unless the plugin called
 `set_usage`; no `usage`, a raising `usage()` or a non-count
-(`token_count`) = not reported, never an error). `LLMBatchResult`
+(`token_count`) = not reported, never an error). Since #581
+`response_usage` returns a `TokenUse(input, output, cache_read,
+cache_written)`: `input` = `usage().input` + the details'
+`cache_read_input_tokens` + `cache_creation_input_tokens` (with the
+cache on, Anthropic's `input_tokens` is only the part after the
+breakpoint; llm-anthropic 0.31 `set_usage` passes the provider's usage
+as `details` when `prompt.options.cache`, llm keeps the dict as is);
+`RequestTally`/`LLMBatchResult` gained `cache_read_tokens`/
+`cache_written_tokens` (None unless reported; `merged_batch` sums
+them); `usage_left_by_failure` reads `token_details` too;
+`TokenUse.as_reported()` is the inverse (what `ToolChainAnswer`
+exposes as `input_tokens`/`token_details`/`usage()`, so the tally
+counts a tool turn like any response, the cache's share once). `LLMBatchResult`
 gained `requests`, `retried` (paper ids asked again),
 `input_reported`/`output_reported` (requests with that count);
 `prompt_tokens`/`completion_tokens` are now the run's sums (before,
@@ -72,7 +84,9 @@ do not have, so they were None). `run_cost_line(batch, withheld_as)` → "Reques
 1 batch + 1 retry of 9 papers; left pending: 1; tokens: 300 in, 30 out"
 (per direction: " (reported for k of n requests)" when partial, "out
 not reported" when none of that direction; "tokens: not reported by
-the model" when none at all); `cli.print_run_cost` prints it last in `llm
+the model" when none at all; after the input, " (of which R read from
+the prompt cache and W written to it)" only when reported,
+`cache_note`); `cli.print_run_cost` prints it last in `llm
 classify` and `rq`, and in the second screen with "no screening
 stored". Nothing is stored in the session; no price is computed.
 Dry runs (`llm classify --dry-run`, also with `--second-screen`) print
@@ -1036,8 +1050,11 @@ is cut off (above). The stop is cleared when the turn ends
 a stop before the first model call (during a classification's
 lookups) sends nothing (`prompt` raises `TurnStopped`; `ask` returns an
 empty stopped answer, `classify` None), and the classifier's retry
-meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper; one warning past
-200,000 input tokens. **Classification**: `conversation.classify(...)`
+meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper (input incl. the
+prompt cache's share; `Turn.cache_read_tokens`/`cache_written_tokens`,
+`conversation.cache_tokens()`, `tokens_text(in, out, read, written)`
+in the model-call line and `cost_line`); one warning past
+200,000 input tokens (of the whole input). **Classification**: `conversation.classify(...)`
 runs `classify_papers_with_llm(papers=[d], tools=conv,
 without_abstract=text usable)`; the conversation stands in for the
 model (duck-typed `prompt`/`model_id`); `llm_evidence` = `record()`
@@ -1093,7 +1110,7 @@ kept as a no-op for #564 scripts). Reason: the maintainer's evaluation
 (issue #580; scripts and README in `doc/eval/classify-tools/`):
 Sonnet 5.5, 95 papers, one blind judge per paper: random 38 vs 36 right,
 with full text 28 vs 27, hard 20/23 vs 13/23; cost/paper $0.015-0.033 vs
-$0.007-0.009 (help says "about 2-4 times"). Mechanism:
+$0.007-0.009 (help says "about 2-4 times", less with an Anthropic model's prompt cache: #581, "Prompt cache" below). Mechanism:
 `classify_papers_with_llm(reading=ReadingWithTools(model, limits,
 watcher, starting, finished, failed))` does the plain selection, lookups
 (saved via after_lookups), held-back/refused-before rules and the
@@ -1234,3 +1251,31 @@ meanwhile → "You decided this paper while the model worked; its answer
 is not stored (...)". Tests: `TestModelInTheTUI`
 (tui.nw, `run_test` pilot, `test_llmtools.ScriptedModel` at the
 `llm_review.llm` seam).
+
+**Prompt cache (#581; llmtools.nw `sec:llmtools-prompt-cache`).**
+`PaperConversation.options = prompt_cache_options(model)`:
+`{"cache": True}` when `model.Options.model_fields` has `cache` (every
+llm-anthropic 0.31 model: `ClaudeOptions` and subclasses; no other
+installed plugin, llm's `Options` has no fields), else `{}` = the
+default options, called exactly as before; asked of the options, not
+the name (tested both ways). Passed to every `chain()`, so `llm ask`,
+`decide -i`, the TUI and `llm classify` (with tools) all use it. The
+plugin marks only the last block of the last message (system a plain
+string, tools unmarked; tested on the plugin's own `build_kwargs`): the
+breakpoint moves forward, each call reads the previous call's input.
+Across papers nothing is shared (each paper's only entry ends after its
+own text; docs: writes only at a breakpoint, reads only find earlier
+writes); not patched. Classify decision from
+`doc/eval/classify-tools/cache_cost.py` (offline, per-call tokens of
+the #580 runs, Sonnet 5.5, reads 0.05x, writes 1.25x, min 512, 5 min):
+input with tools -10.5 / -20.1 / -43.1 percent (random / full text /
+hard), per paper $0.0150->0.0138, 0.0180->0.0150, 0.0325->0.0211;
+plain (`--no-tools`, one request) +25 percent, so it stays without the
+cache and unchanged. Computed, not measured;
+`record_cache_usage.py` (not run) would record two real calls. No
+`--cache/--no-cache` (same answers per the docs, saves on every
+sample); prompt version and audit fields unchanged (the docs: caching
+"has no effect on output token generation"). Tests: `caching_claude`
+(llmtools tests) is llm-anthropic's `ClaudeMessages` with `execute`
+replaced: real `build_kwargs` request, usage from anthropic's `Usage`
+through the plugin's `set_usage`, invented counts.
