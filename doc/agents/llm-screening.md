@@ -992,13 +992,59 @@ layout guess on PDF text), `search_text(query, fields, context)`
 passage with its `start`), `read_passage(start, length)`,
 `read_section(index)` (from an outline heading to the next heading or
 the references), `label_examples(label, n)` (at most 5: title,
-decision, tags, human or agent reason, abstract cut to 400; pool =
-`example_candidates(session)` without unreviewed machine decisions,
-never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No paper that
-a human decided or confirmed carries X", so a label only machines used
-is not revealed (names from the pool and the glossary only); meanings
-from the session glossary, `review.label_meaning` + `label_fit`, one
-source; the whole answer, header too, is framed). **Untrusted text**:
+decision, tags, "Decided by:" line, reason, abstract cut to 400; pool =
+`example_candidates(session, include_unreviewed=True)` since #583:
+human corrections, other confirmed, then unreviewed machine decisions,
+each marked (`example_decider`: "a human", "a human, who
+confirmed|changed the verdict of the classifier (scholar llm
+classify), model M, prompt version V", "the classifier (...), model M,
+prompt version V, not reviewed by a human", "an agent (NAME), not
+reviewed by a human"), a machine's example with its own reason cut
+(`cut_reason`); a machine decision the caller hides (`machine_hidden`
+predicate: decide -i `d.paper.id in selected and is_hidden(d)`, TUI a
+snapshot of blind mode's hidden decisions by `id(d)` taken in
+`start_turn`, llm ask `machine_hidden_from_asker`) is left out before
+any count; never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No decided
+paper carries X" (names from the pool, the glossary and the open
+proposals the reader may see); meanings from the session glossary,
+`review.label_meaning` + `label_fit`, one source, else an open
+proposal's, marked "Meaning (proposed by a model, M, not yet accepted
+by the review's author)", without its paper (`meaning_text`); the
+whole answer, header too, is framed).
+`define_label(label, kind, meaning)` and `add_note(about, text)` (#583,
+llmtools.nw `sec:llmtools-writes`) write for the author: kind theme or
+motivation (categories are fixed), about paper or review; refused with
+the existing meaning (framed) when the glossary, a built-in or an open
+proposal holds the name (casefolded), as rejected when rejected, or
+when the conversation defined it; bounds `LABEL_NAME_MAX` 60,
+`LABEL_MEANING_MAX` 300 (one line), `NOTE_MAX` 1000, 2 definitions and
+2 notes per turn, 10 and 20 per run (`WriteBudget`, shared by a run's
+conversations; `writable=False` for `llm ask --read-only`), judgement
+not measurement, all in the prompt version (`as_dict()["writes"]`,
+`TOOL_NAMES`, `TOOLS_GUIDELINE`). A refusal costs no budget. Tools only
+keep the writes (`tools.proposals`, `tools.notes`, `tools.defined`);
+the caller applies them with `apply_writes(session, conversation, via=,
+prompt_version=)` (once; drops a proposal whose name the session took
+meanwhile; notes get `n-` + 12 hex; provenance `by, model, via,
+prompt_version, at, paper_id`; sums `conversation.written`) and saves.
+A defined label may be used in that paper's answer (the parse closure's
+`allowed_now()` adds `tools.defined_labels()`). A proposal made for a
+paper hidden from the reader (`proposal_shown`: own work keys,
+`hidden_works`, `machine_hidden` decisions' ids) is as none: not
+refused, not shown, dropped at apply. Notes are never shown to models.
+Callers: `classify_each_with_tools` applies before `finished`/`failed`
+(counts on the batch: `proposed_labels`, `notes_written`, summed by
+`merged_batch`, said by `run_cost_line` "labels proposed: P; notes for
+the author: N"; `EachPaperWithTools.failed` and an unanswered second
+screen save when `any(conversation.written)`); decide -i
+`keep_writes` after each turn, a classification's in the session given
+to `save_llm_decisions`; `llm ask` `keep_asked_writes` after the answer
+or the failure; TUI `keep_writes` first thing in `finish_turn` (app
+thread) and in `abandon_turns` for threads that ended; each says
+`writes_line` ("The model proposed 1 label and left 1 note for the
+review's author (scholar sessions labels S)."). Storage, merge and
+the author's answers: review-sessions.md "Labels and notes models
+propose". **Untrusted text**:
 every tool output that holds paper or session text is inside
 `<paper-data ID>` ... `</paper-data ID>`, ID random per conversation
 (`secrets.token_hex`, tested); `TOOLS_GUIDELINE` (the system prompt)
@@ -1146,8 +1192,9 @@ its own ---" (`dry_run_prompts`), after "System prompt (dry run):" and
 --full-text/--grep/-e/-E imply --no-tools with a yellow line ("the
 model is shown the passages chosen for it and reads no further"),
 refused (exit 2) beside a typed `--tools`; --include-llm-examples
-refused with tools (exit 2, hint --no-tools; label_examples shows only
-human-confirmed papers); --max-read/--max-tool-calls refused without
+refused with tools (exit 2, hint --no-tools; label_examples shows the
+machines' decisions itself, marked, after the human ones, whereas the
+plain prompt's examples carry no mark, `_format_paper_for_prompt`); --max-read/--max-tool-calls refused without
 tools; --without-abstract works. Model looked up right after the
 session opens (`model_for_tools(..., hint)`), before lookups: no tool
 support -> exit 2 "...; add --no-tools for the classifier that reads
@@ -1177,11 +1224,16 @@ paper's screening first (`record_answers`, per paper, its own time),
 `blind_basis` stays "prompt" (prompt hides the work's records;
 label_examples never shows the paper or a copy, tested in
 `test_a_second_screen_with_tools_stays_blind`); every conversation of a
-run hides the works of all the run's papers (`hidden_works`: the
-union of `same_work_keys` over `to_classify`, passed to `PaperTools`
-for label_examples and to `classify_papers_with_llm(hidden_works=)`
-for the prompt's examples/vocabulary), as the plain run hides its
-whole batch (`test_a_second_screen_with_tools_hides_every_paper_of_the_run`);
+second screen (`ReadingWithTools.screening`, set by
+`second_screen_with_llm`) hides the works of all the run's papers
+(`hidden_works`: the union of `same_work_keys` over `to_classify`,
+passed to `PaperTools` for label_examples and to
+`classify_papers_with_llm(hidden_works=)` for the prompt's
+examples/vocabulary), as the plain run hides its whole batch
+(`test_a_second_screen_with_tools_hides_every_paper_of_the_run`); a
+first screen hides only the papers not answered yet (#583: papers the
+run labelled and saved are examples and vocabulary for the later ones,
+`test_a_later_paper_of_a_run_sees_the_earlier_answers`);
 unreadable count minus `readable_with_tools`. `--exclude-tag` reaches
 the tools: `PaperTools(excluded_tags=)` (casefolded) drops them from
 label_examples' tag lines and answers a left-out label as one no

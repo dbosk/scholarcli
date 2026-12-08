@@ -161,8 +161,15 @@ the same way (a machine verdict on a paper of a review sample is not
 told; a screener working blind adds `--by NAME`, which tells only what
 `decide -i --by NAME` would show, or `--without-decision`, which tells
 nothing);
-`llm classify --tools --doi ...` classifies named papers this way. `sessions labels` lists the
-labels in use with their meanings and edits the session's glossary;
+`llm classify --tools --doi ...` classifies named papers this way. A
+model reading with tools may also propose a new label with its meaning
+or leave you a note (about the paper or the review); they are saved in
+the session apart from the glossary (`llm ask --read-only` writes
+nothing). `sessions labels` lists the
+labels in use with their meanings and edits the session's glossary,
+then lists what models proposed and their notes: `accept LABEL`,
+`reject LABEL` or `define LABEL MEANING` answers a proposal, `dismiss
+ID` removes a note;
 with shell completion installed, Tab after `--tag` offers the session's
 labels (in zsh and fish with their meanings), only those that fit when
 `--keep` or `--discard` is already on the line.

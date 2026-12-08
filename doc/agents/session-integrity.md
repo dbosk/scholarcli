@@ -53,6 +53,13 @@ context (#107). `review.save_session` now:
   when not empty (an old file saves byte for byte), carried over by an
   append (`create_review_session`), and in the kept file's baseline
   codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
+  The models' `label_proposals` and `model_notes` (#583,
+  review-sessions.md "Labels and notes models propose") are merged by
+  the same function per key against `SessionBaseline.label_proposals`
+  and `.model_notes` (whole records compared), saved only when not
+  empty, carried over by an append and in the baseline codec likewise;
+  tested with two writers (`test_two_writers_keep_each_others`,
+  `test_a_rejection_and_a_new_note_meet`).
   Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
