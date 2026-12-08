@@ -188,12 +188,14 @@ is no performance promise).
 **Batch check (#291, review.nw `sec:batch-check`, `sec:stored-batches`,
 `sec:batch-calibration`; cli.nw `sec:decide-batch-check`,
 `sec:sessions-check-batches`).** `batch_findings(rows, one_reason=False,
-confidence=True)` over `BatchRow(paper, title, reason, confidence,
-status, tags)` (the confidence is the row's own column, never `-c`)
+confidence=True, runs=False)` over `BatchRow(paper, title, reason,
+confidence, status, tags, has_abstract)` (the confidence is the row's
+own column, never `-c`; `has_abstract` None when unknown)
 returns `BatchFinding`s (`kind`, `count`, `rows`, `papers`, `detail`,
-`information`): one `shared-reason` per reason (white space collapsed +
-casefold only, punctuation and templated ids kept: a known limit,
-stated in the prose) given to >= `SHARED_REASON_MIN_RECORDS` =
+`information`, `reason`): one `shared-reason` per reason key
+(`batch_template_key`, #562, below: NFKC + casefold + white space
+collapsed, the row's own id and a run of its own title's words taken
+out; punctuation kept) given to >= `SHARED_REASON_MIN_RECORDS` =
 10 records with different titles (titles folded to letters/digits, so
 copies count once), whatever the batch size, most records first,
 detail "shared by N records with different titles (M rows): \"…\""
@@ -203,12 +205,77 @@ exception for high values, unlike the external ~100-row validator's
 >= 0.9: a range is not flat, a default "off topic" at 0.95 would pass).
 `one_reason=True` (one `--reason` for many records) gives only
 `one-reason`, `information=True`, never refused. No share-of-batch
-condition and no run check any more (2026-11-20 calibration on copies
+condition on plain reasons and no run check of equal reasons
+(2026-11-20 calibration on copies
 of nine sessions of one project, in the prose as a table, anonymised
 A–I: honest reasons shared by <= 7 records, defaulted >= 13; stored
 runs merge many screeners' batches, 275 rows were 9 % of a 3,007-row
-run; a run of 10 identical rows is a shared reason of 10, so the run
-check only duplicated it). Runs in `sessions decide`
+run; a run of 10 identical rows is a shared reason of 10, so the old
+run check only duplicated it).
+**Templated reasons (#562, review.nw `sec:templated-reasons`)**, ported
+from the skill's `validate_screen.py` with its thresholds and
+rationale: `batch_template_key(row)` replaces the row's own id
+(`_id_spellings`: whole id and without `doi:`, >= `TEMPLATE_ID_MIN_CHARS`
+= 6 chars, at word boundaries, so `doi:10.1/x2` stays when the id is
+`doi:10.1/x`) by `<id>` and the longest run of its own title's words
+(difflib `find_longest_match`, `autojunk=False`) of >=
+`TEMPLATE_TITLE_WORD_SHARE` = 0.75 of the title's words by `<title>`
+(a run cut mid-word is extended to the word; the span is widened over
+the title's own punctuation before its first word, only when the run
+starts there, and after its last word, only when the run ends there
+whole, `<<widen the span over the title's own punctuation>>`, so
+"Does feedback help novices?" or "(ROSS 2017)" titles give one key,
+"<title>." not "<title>?."; a title-final `.`/`!`/`?` is taken in only
+when the reason's sentence ends after it, so "subject is <title>." on
+a title ending in "." keeps its stop; inner punctuation after a run
+that stops short is the reason's). `is_templated_key`. A
+templated group (>= 10 records) is `information` ("Noted: templated,
+accepted as confident or no-abstract discards: …") only when every row
+is `templated_row_accepted` (discarded, no `bears-on-claim`, no category
+that bears on the claim; `no-abstract` on a record with `has_abstract
+is False`, else a category and, unless `BatchRow.confidence_judged` is
+False (a human's row: decide passes `machine_screen`, stored rows
+`part.kind != "human"`), confidence >= `TEMPLATE_ACCEPT_CONFIDENCE`
+= 0.9), `confidences_vary` (mode <= `TEMPLATE_MAX_MODE_SHARE` = 0.9 of
+the judged confidences; applies only with 2+ judged confidences, so a
+human's rows and an agent file without a confidence column are not
+"one confidence"; PR #584 review F1) and `small_share_of_batch` (<=
+`TEMPLATE_MAX_BATCH_SHARE` = 0.5 of a batch of >=
+`TEMPLATE_SHARE_MIN_ROWS` = 20 rows; for everyone); otherwise
+refusable "templated: … (confidence range | no confidence given);
+causes" ("N row(s) are not confident off-topic or no-abstract discards
+(K kept or bearing on the claim; confident: 0.9 or more | no
+confidence given)", `_kept_or_bearing`, "mostly one template:
+N of M rows[ of a run]"), papers = the unaccepted rows (or all). An
+agent's templated category discard WITHOUT a confidence is refused
+(the script required a confidence on every agent row; argued in
+`sec:templated-groups`); its no-abstract discards of records without
+one are accepted. Session-wide (`stored_batch_check`), the share is
+judged per stored run (`shared_reason_findings(rows, batch_of=,
+unit=" of a run")`, `_template_shares`): the session is no batch
+(PR #584 F3: 113 of a 123-row run passed as a share of the session). The script's thresholds were kept; its
+duplicate limit of 3 was not (scholar's 10 stands, calibrated above),
+nor its flat-confidence exception for >= 0.9.
+**Runs (#562, review.nw `sec:batch-runs`)**: `run_findings(rows)`, only
+with `runs=True`, which `<<check the batch as a whole>>` passes for the
+file (never per batch: a batch is a piece of the file, a run would be
+reported twice): > `RUN_MAX_ROWS` = 5 consecutive rows with one
+`_verdict_of` (status, first category) and keys `near_identical` to the
+run's first (difflib ratio >= `RUN_SIMILARITY` = 0.9, `autojunk=False`:
+the default drops characters occurring > n//100+1 times from a string
+of 200+ chars (CPython `__chain_b`); `test_a_long_reason_still_makes_a_run`
+shows a 200+-char pair differing in one early word at < 0.5 with it,
+>= 0.9 without; `real_quick_ratio`/`quick_ratio` first for speed). A row without a reason breaks a run. A run whose keys are all
+one is left to the shared-reason count (deliberate departure from the
+script: 6 equal rows are honest by the calibration, and a run of 10
+would be reported twice). A run mostly of templated keys goes through
+`_templated_finding("run", …)`. Messages say the run's length, its file
+lines ("6 consecutive rows (lines 41-46) …", `BatchRow.line`, set by
+`batch_rows_of`), verdict,
+category, first reason and ids, with the remedy line "Re-screen the
+rows named, each record read on its own …" whenever a refusable
+finding is printed.
+Runs in `sessions decide`
 (`--reasons-file`/`--reason`, agent only) and `sessions screen`
 (`--verdicts-file`/`--reason`) after the quote check, before saving
 (`<<check the batch as a whole>>`, reads `trace_of`, `reason`,
@@ -216,8 +283,47 @@ check only duplicated it). Runs in `sessions decide`
 stderr lines with the first `BATCH_PAPERS_SHOWN` = 5 ids and "…and k
 more", saved anyway. `--strict` (both commands; needs a reason/file,
 exit 2 before loading) refuses unsaved, exit 2, on any non-information
-finding OR any quote miss; `--strict-quotes` unchanged (refuses on
-quotes before the batch check prints). The quote check's "Saved all
+finding OR any quote miss OR (#562) any label outside the glossary,
+an id not on its sheet, a row compared with no sheet, and for a
+verdicts file missing rows, rows given twice and rows out of the
+sheet's order; `--strict-quotes` unchanged (refuses on
+quotes before the batch check prints).
+**Glossary check (#562, cli.nw `sec:decide-glossary-check`)**: when an
+agent or classifier decides (`decide --source agent|llm`, `screen --as
+agent|llm`; `machine_screen`), every tag of every verdicts-file line
+(`labelled_rows`, by file line) and `--tag` goes through
+`review.labels_outside_glossary(session, tags)` (`glossary_labels`: the
+session's `label_meanings` plus `BUILTIN_LABEL_MEANINGS`);
+`print_glossary_problems` lists "verdicts-file line N, ID: labels" (first
+`QUOTE_PROBLEMS_SHOWN`), "Known labels: …" and "Define a label before a
+screener uses it: scholar sessions labels S define LABEL "MEANING"
+(or --from FILE) …". Saved without `--strict` (refusing always would
+break scripts that record agents under undefined labels); refused under
+it ("N label(s) not in the session's glossary, on R row(s)"; N
+distinct labels, `unknown_labels`; the listing header says the same).
+A human is never
+checked (`-i` asks for the meaning).
+**Order against the sheet (#562)**: `first_row_out_of_order(rows,
+listed, papers)` → `SheetComparison.out_of_order` (row, the earlier row
+the sheet lists later; rows not on the sheet and repeats skipped);
+`sheet_comparison_lines` prints "rows not in the sheet's order: X comes
+after Y, which the sheet lists later; write one row per record in the
+sheet's order" only for a verdicts file (`whole`); `--strict` refuses
+("N sheet(s) answered out of order"). A reasons file is never held to
+the order.
+**Quote-miss classes (#562, review.nw `sec:quote-miss-classes`)**:
+`quote_miss_class(quote, paper, others)` → `mixup` (the parts of the
+quote, split at ellipses, that the own record lacks are all in another
+record of the run, which is named; as the script did; all parts when
+each is own but not in order), `paraphrase` (>=
+`QUOTE_PARAPHRASE_WORD_SHARE` = 0.75 of the missing parts' words in
+the record) or
+`unsupported`; cli `quote_miss_advice` appends "(KIND[, found in ID];
+what to do)" (`QUOTE_MISS_ADVICE`) to the first `QUOTE_PROBLEMS_SHOWN`
+misses that have no affix advice (classing every miss of a large file
+would search every record per miss).
+**No JSONL**: the script's JSONL input with field aliases was not
+ported; agents write the verdicts-file layout directly. The quote check's "Saved all
 the same; --strict-quotes or --strict refuses" line prints only when
 `saving and not strict`. **`sessions decide --dry-run`**: every check
 and refusal with the real exit codes, records in memory only, prints
