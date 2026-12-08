@@ -555,7 +555,11 @@ the label, `store_label_meanings`), `dismiss NOTE_ID`; no open
 proposal or no such note: exit 1, "No changes saved."; wrong word
 count: exit 2; refused on a newer-format file.
 
-**Label completion** (cli.nw `sec:label-completion`): Tab completes
+**Label completion** (cli.nw `sec:label-completion`): `sessions labels
+S accept|reject` completes the open proposals ("proposed: MEANING"),
+`dismiss` the note ids (with the note's text), read from the file by
+`review.read_model_writing` (no load, the rule of `open_proposals`);
+otherwise Tab completes
 labels from the session on the line, value plus meaning as help (zsh,
 fish, PowerShell show it; bash values only), cut to 60 characters
 (`COMPLETION_HELP_WIDTH`; Typer wraps help at 80 columns and fish would
