@@ -60,6 +60,8 @@ the paper.
 | blind the judge's input | `make_judge.py`, then `redact.py` | `judge/judge-input-redacted.jsonl`, `key/judge-key.json` |
 | judge | a Fable agent with `judge-brief.md` (`$EVAL_DIR` is the directory of the working files, `<DIR>` the sample's `judge/`) | `judge-out/<sample>.jsonl` |
 | unblind | `judge-out/unblind.py GRADES.jsonl KEY.json` | the counts in `RESULTS.md` |
+| price the runs with the prompt cache (#581) | `cache_cost.py RUNS.jsonl ... [--read X]` | the table below; offline |
+| record calls with the prompt cache (not yet run) | `record_cache_usage.py OUT.json [MODEL]` | `OUT.json`: what llm reports for each real request: a question answered after one call of a trivial tool (a read inside the chain), then a follow-up |
 
 The scripts that use scholar (`copy_fulltexts.py` and the three
 `sample_*`/`add_review_list.py`) run with scholar's Python and with
@@ -79,3 +81,29 @@ stay out of the repository. `RESULTS.md` refers to them by these names.
 `run_arm.py` is kept as it ran. Since #580 the classifier reads with
 tools by default, so arm B needs `--no-tools` added to its command, or
 it becomes a second arm C. Arm C's `--tools` is now a no-op.
+
+## The prompt cache (issue #581)
+
+`cache_cost.py` prices every paper of the three samples twice, as it
+ran and as it would have cost with llm-anthropic's `cache` option (call
+1 writes its input at 1.25 times the input price, call k reads the
+input of call k-1 and writes the rest). It reads the per-call tokens of
+`runs.jsonl` and sends nothing. Its output on the three samples, with
+Sonnet 5.5's prices (reads at 0.05 times the input price):
+
+| runs | arm | papers | one call | input, no cache | input, cache | change | per paper, no cache | per paper, cache | smallest first call | longest paper (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| runs.jsonl | B | 40 | 40 | $0.1957 | $0.2446 | +25.0% | $0.0076 | $0.0088 | 2186 | 10.5 |
+| runs.jsonl | C | 40 | 28 | $0.4548 | $0.4069 | -10.5% | $0.0150 | $0.0138 | 3655 | 14.4 |
+| fulltext/runs.jsonl | B | 32 | 32 | $0.1521 | $0.1901 | +25.0% | $0.0071 | $0.0083 | 1882 | 17.4 |
+| fulltext/runs.jsonl | C | 32 | 20 | $0.4687 | $0.3744 | -20.1% | $0.0180 | $0.0150 | 3351 | 21.8 |
+| hard/runs.jsonl | B | 23 | 23 | $0.1202 | $0.1503 | +25.0% | $0.0088 | $0.0101 | 2060 | 55.6 |
+| hard/runs.jsonl | C | 23 | 7 | $0.6123 | $0.3486 | -43.1% | $0.0325 | $0.0211 | 3529 | 65.8 |
+
+So `llm classify` with tools uses the cache (arm C saves on every
+sample) and `--no-tools` does not (arm B, one request a paper, only
+writes). With `--read 0.1`, the price on most other models, arm C saves
+9.1, 18.2 and 40.2 percent. The numbers are computed, not measured.
+`parse_runs.py`'s `cost_usd_cached_estimate` priced reads at 0.1 times;
+Sonnet 5.5's are 0.05. The argument is in `src/scholar/llmtools.nw`,
+`sec:llmtools-prompt-cache`.
