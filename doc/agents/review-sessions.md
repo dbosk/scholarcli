@@ -619,7 +619,11 @@ case), `reject LABEL` (status rejected: models are then refused the
 name), `define LABEL MEANING` (author's wording; drops a proposal of
 the label, `store_label_meanings`), `dismiss NOTE_ID`; no open
 proposal or no such note: exit 1, "No changes saved."; wrong word
-count: exit 2; refused on a newer-format file.
+count: exit 2; refused on a newer-format file. Answering is also what
+makes room: while 20 proposals are open or 40 notes wait
+(`MAX_OPEN_PROPOSALS`, `MAX_WAITING_NOTES`, #592), the tools refuse
+further writes, whatever command or run, and the command says so once
+a run (llm-screening.md, "The review's room").
 
 **Label completion** (cli.nw `sec:label-completion`): `sessions labels
 S accept|reject` completes the open proposals ("proposed: MEANING"),
