@@ -1365,10 +1365,10 @@ Never told: screenings (so a second screener's question shows nothing
 of the first screen), earlier calls kept by `--keep-trace`, the human's
 name (personal data). Hiding: `PaperConversation.ask(question,
 machine_shown=)` per question, the caller's rule: decide -i
-`DecisionDialogue.machine_shown(d)` (one method, also used by
-`show_paper`: a human decision's machine record only with
-`--show-machine` or `revealed`, else `not is_hidden(d)`; both now call
-the module functions `machine_shown_to`/`machine_hidden_from(d, by,
+(the TUI's mode `DecisionApp` since #602) `told_shown(d)` =
+`machine_shown(d)` (also what the paper screen shows: a human
+decision's machine record only with `--show-machine` or `revealed`,
+else `not is_hidden(d)`; both call the module functions `machine_shown_to`/`machine_hidden_from(d, by,
 show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
 `start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
@@ -1404,7 +1404,8 @@ reload a logged thread with its exact messages (`cli.py`
 prompt`/`llm chat` (and plugins) call `log_to_db`; scholar never does,
 so there is nothing to reload. Tests: test_llmtools.py (decisions made
 by the real classifier path, `classified_paper`), `TestLLMToolsCommands`,
-`TestDecideAsksTheModel` (second screener), `TestModelInTheTUI`.
+`TestDecideInTheTUI` (second screener, in test_tui.py),
+`TestModelInTheTUI`.
 
 **Prompt cache (#581; llmtools.nw `sec:llmtools-prompt-cache`).**
 `PaperConversation.options = prompt_cache_options(model)`:

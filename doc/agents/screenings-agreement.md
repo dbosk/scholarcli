@@ -120,19 +120,22 @@ the latest-record rule hides the first verdict. Only `llm classify
 --second-screen` writes `via: "classify"`; snapshots are `"snapshot"`,
 `sessions screen` `"screen"`. Report surfaces and the screen sheet:
 see "Double screen in the documents" below.
-**`sessions decide -i` blind screening (#561, PR #563 fix round 1).**
-The dialogue hides an unreviewed machine decision (no `--show-machine`,
-no counted human screening under the `--by` name) and records the
-human's answer to it as a screening before the reveal:
-`record_screening(d, new_screening(kind="human", name=by, status,
-tags, reason, blind=True, blind_basis="decide-i", via="decide-i",
-sample_id=sample_holding(...)))`, then saves; the decision itself is
-then recorded through `sessions_decide` (channel
+**`sessions decide -i` blind screening (#561, PR #563 fix round 1;
+the TUI's mode `DecisionApp` since #602).** decide -i hides an
+unreviewed machine decision (no `--show-machine`, no counted human
+screening under the `--by` name) and records the human's answer to it
+as a screening before the reveal: `review.record_human_screening(
+session, d, status, tags, name=by, at=, via="decide-i", blind=,
+reason=, evidence=)` (blind, ground `decide-i`, unless the human asked
+the model first; the sample that drew the paper, if any), then saves;
+the decision itself is then recorded through `decide_answer_on` (the
+steps of `sessions_decide`, channel
 `human_decided_via="decide-i"`). `decide-i` was added to
 `SCREENING_BLIND_BASES`, `SCREENING_VIAS` and
 `HUMAN_DECISION_CHANNELS`, with wording in `REPORT_BLINDNESS`
 (agreement.nw) and the caption's `blind_bases` (en "blind in Scholar's
-decision dialogue", sv "blint i Scholars beslutsdialog"). Details:
+decision dialogue", sv "blint i Scholars beslutsdialog"; kept
+unchanged by #602, though the dialogue is now the TUI). Details:
 review-sessions.md (`sessions decide -i`).
 
 **TUI blind review (#253 part D, closes #254's last point; tui.nw
@@ -224,10 +227,10 @@ decisions (prose, `sessions resume` help, notice).
 **What the model with tools is told (#582).** A question about a paper
 (`llm ask`, decide -i `a`, TUI `?`) is told its stored decision, but
 never its screenings, and in decide -i and the TUI nothing a blind
-reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
+reviewer may not see (`machine_shown`: decide -i's `told_shown`/
 `is_hidden`, the TUI's `paper_hidden`): a second screener's question on
 a paper they have not screened tells the model nothing of the first
-screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
+screen (tested in `TestDecideInTheTUI` and `TestModelInTheTUI`).
 `llm ask` hides the machine's verdict on a paper of a review sample,
 or on a copy of its work such as its preprint (`sampled_for_review`,
 the TUI's blind queue; `same_work_as_any`, #589) and otherwise tells the
