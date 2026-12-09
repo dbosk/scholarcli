@@ -674,19 +674,25 @@ plus counts of blind screenings / not-blind screenings without a
 decision and of papers left after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
 Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` / `not reached`.
-A refused save (#614) ends the run and gives the paper being asked
-(`DecisionApp.current`) the fate `not recorded`, by `stop_on_refusal`:
-from the worker's `except` in `run_papers`, and from `finish_turn`'s
-override for the saves of the model pane (`keep_writes`, `classified`,
-the sight noted by `settle_unblinding`), which run in `call_later`
-callbacks outside the worker and would otherwise end the app with
-Textual's traceback. The words (`unsaved_words`) say where the answer is:
-in the kept `<name>.json.unsaved-*` file when `SessionNotSaved.unsaved`
-names one (`scholar sessions recover` merges it), else "Answer it again
-in a new run"; the meaning of a new label stored by an earlier save is
-said to be stored (`meanings_saved`). What stands comes from `leave`: a
-blind verdict is in `blind_screened` only after the save in
-`record_blind` succeeded, so "stays recorded as a screening" is true.
+A refused save (#614) ends the run through `stop_on_refusal(error,
+turn_paper=None)`: from the worker's `except` in `run_papers` (the paper
+being asked, `DecisionApp.current`), from `finish_turn`'s override for
+the saves of the model pane (`keep_writes`, `classified`, the sight noted
+by `settle_unblinding`; `call_later` callbacks outside the worker, which
+would otherwise end the app with Textual's traceback) and from
+`end_abandoned` (turns settled at unmount); the last two pass the turn's
+own paper, which may have been left meanwhile. A paper not left yet gets
+the fate `not recorded`; one already left keeps its fate and gets the
+words added; the paper being asked, if another, becomes `left by the
+refused save`, not `not reached`. The words (`unsaved_words`) say where
+the answer is: in the kept `<name>.json.unsaved-*` file when
+`SessionNotSaved.unsaved` names one (`scholar sessions recover` merges
+it), else "Answer it again in a new run"; they speak of what was done
+since the paper's last save, since earlier saves stand. A meaning stored
+by an earlier save is said to be in the session file (`meanings_saved`,
+added after the save in `record` and `record_blind`). What stands comes
+from `leave`: a blind verdict is in `blind_screened` only after the save
+in `record_blind` succeeded, so "stays recorded as a screening" is true.
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
 130; `q` and the end of the queue exit 0. Any other end is an error
