@@ -235,11 +235,37 @@ screen (tested in `TestDecideInTheTUI` and `TestModelInTheTUI`).
 or on a copy of its work such as its preprint (`sampled_for_review`,
 the TUI's blind queue; `same_work_as_any`, #589) and otherwise tells the
 decision like `sessions show`; `--by NAME` applies decide -i's rule
-for NAME instead (`machine_shown_to`). An agent screening blind
-(`sessions screen --blind`, whose help says so) that reads with `llm
-ask` passes `--by NAME`, or `--without-decision` to hide everything
-(also in decide -i, `sessions resume`, `search --review`). Details: llm-screening.md "A
-question about a decided paper".
+for NAME instead (`machine_shown_to`). `--without-decision` hides
+everything (also in decide -i, `sessions resume`, `search --review`).
+Details: llm-screening.md "A question about a decided paper".
+
+**A question ends the asker's blind screening (#590).** Since #590 any
+`llm ask` question about a decided paper is noted in `seen_by`
+(llm-screening.md "A question noted"), whether or not the model was
+told the decision (`told_decision` kept for the record), as decide -i
+ends blindness on any question about a hidden paper. `sessions screen`
+(`<<find the screenings made after a sight>>`): `seen_evidence(d, by)`
+= `{"kind": "seen", "seen_by": seen_entries(d, by)}` (entries of that
+name since the last reset, `counted_seen`; any via: llm-ask, decide-i,
+tui) or None. With it the screening is `blind: False, blind_basis:
+None, evidence: <that>` whatever `--blind/--not-blind`/nothing said
+(declared ground only without a sight); yellow line "N of these
+screening(s) are (would be, dry run) recorded as not blind: BY asked a
+model about the paper (scholar llm ask) or saw its machine verdict in
+the review screens since its last reset." With `--blind` and no own
+sight but an unnamed entry (`seen_entries(d, None)`): yellow "N of the
+papers screened was/were asked about with scholar llm ask without --by
+since its/their last reset: if that was BY, record the screening(s)
+again with --not-blind." and the screening stays declared blind (an
+unnamed author's old question must not end every screener's
+blindness). Names compared as given, no kind (an agent and a human of
+one name are one sight). `--read-only` questions are not noted; the
+`--blind` help says to declare `--not-blind` after one. The agreement
+module and the report read only `blind`/`blind_basis` (`blind_basis()`
+→ `NOT_BLIND`, "made without blinding"), so they count it with no
+change (tested through `double_screening_sentences`). The old test
+pinning the help's advice (`--by NAME (or --without-decision)`) was
+replaced by `test_the_blind_help_says_a_question_ends_blindness`.
 
 ### Agreement and conflicts (#253, part B)
 
