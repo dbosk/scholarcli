@@ -188,7 +188,7 @@ is no performance promise).
 **Batch check (#291, review.nw `sec:batch-check`, `sec:stored-batches`,
 `sec:batch-calibration`; cli.nw `sec:decide-batch-check`,
 `sec:sessions-check-batches`).** `batch_findings(rows, one_reason=False,
-confidence=True, runs=False)` over `BatchRow(paper, title, reason,
+confidence=True, runs=False, labels=False)` over `BatchRow(paper, title, reason,
 confidence, status, tags, has_abstract)` (the confidence is the row's
 own column, never `-c`; `has_abstract` None when unknown)
 returns `BatchFinding`s (`kind`, `count`, `rows`, `papers`, `detail`,
@@ -202,9 +202,60 @@ detail "shared by N records with different titles (M rows): \"…\""
 (`shared_reason_findings`); then `flat-confidence` (every row with a
 confidence has the same one, >= `FLAT_CONFIDENCE_MIN_ROWS` = 20; no
 exception for high values, unlike the external ~100-row validator's
->= 0.9: a range is not flat, a default "off topic" at 0.95 would pass).
-`one_reason=True` (one `--reason` for many records) gives only
-`one-reason`, `information=True`, never refused. No share-of-batch
+>= 0.9: a range is not flat, a default "off topic" at 0.95 would pass);
+else (#595) `dominant-confidence`: the commonest confidence is <
+`DOMINANT_CONFIDENCE_BELOW` = 0.9 and on > `DOMINANT_CONFIDENCE_SHARE`
+= 0.6 of the rows with a confidence, >= `DOMINANT_CONFIDENCE_MIN_ROWS`
+= 20 of them (`_dominant_confidence_finding`; detail "N of M rows with
+a confidence have the same one, V: more than 60% on one value below
+0.9[ (K no-abstract discard(s) of records without an abstract not
+counted)]"; papers = the rows on V; a flat batch is reported as flat
+only). Not counted (PR #597 review N3): `no_abstract_discard(row)` =
+discarded + `has_abstract is False` + `no-abstract` tag, as the
+templated-group rule accepts them (the review found an honest stored
+run of 23/34 at 0.4, all such discards); `has_abstract` None or True,
+or a keep, is counted. Assumes one file per screened batch: a file
+holding one tag group of a batch (a reasons file is one verdict and
+tag set by construction) may trip it (the review found honest 16/21 at
+0.85 and 13/21 at 0.8 whose whole batches pass). Deliberately not
+special-cased: scholar cannot tell a tag group from a whole batch
+(#291's reported shape was a whole batch in one reasons file), and a
+batch id does not show the whole batch either; the prose, the
+`--strict` help of decide and screen and the check-batches help say so
+and advise checking the whole batch as one verdicts file
+(`--dry-run --strict`) first.
+The numbers are the retired validate_screen.py's as the backing-claims
+skill recorded them (defaulted batches at 0.6-0.7 on most rows, honest
+off-topic ones at 0.9-0.95), not scholar's measurement; here the >= 0.9
+exception is kept because the rule is about most rows, not all. It runs
+wherever flat does (file, each named batch, each stored batch), and the
+`-c` note `BATCH_CONFIDENCE_NOTE` of check-batches covers it too.
+With `labels=True` (#595), `exclusion-label-on-keep`
+(`keep_label_finding`): the kept rows whose tags hold one of
+`keep_excluding_labels()` = categories `STATUS_CATEGORIES` does not let
+a keep take (off-topic-false-hit) + `AUDIT_RECORD_CRITERIA`
+(no-abstract, insufficient-information) + `bears-on-claim`, read from
+the rules at call time; one finding, detail "N kept row(s) (lines a, b)
+carry a label that says why a record is not kept (label: n, ...); the
+verdict and the label contradict each other" (first
+`BATCH_LINES_SHOWN` = 5 lines). `adjacent-subtopic` is NOT one: it fits
+a keep (`STATUS_CATEGORIES`, a neighbouring work kept as context). In
+practice only the two criteria reach it from decide/screen: the
+category and the mark on a keep are refused earlier by
+`decision_refusal` (exit 2, every decider). `<<check the batch as a
+whole>>` passes `labels=True` for the file only (not per named batch:
+a fact about rows, not a pattern; it would repeat) and for a single
+`--reason` (`one_reason_rows(decisions, reason, status, tags)` now
+carry the command's verdict and tags; `command_status`), where it is
+the one refusable finding beside the one-reason note. Its advice is
+its own ("Correct the verdict or the label of the kept rows named …");
+the "Re-screen the rows named …" line prints only when another
+refusable finding is there. Stored decisions
+are never label-checked (check-batches calls without `labels`).
+`--strict` refuses on both new findings (they are not information).
+`one_reason=True` (one `--reason` for many records) gives
+`one-reason`, `information=True`, never refused, plus the label
+finding when `labels=True`. No share-of-batch
 condition on plain reasons and no run check of equal reasons
 (2026-11-20 calibration on copies
 of nine sessions of one project, in the prose as a table, anonymised
@@ -255,7 +306,8 @@ judged per stored run (`shared_reason_findings(rows, batch_of=,
 unit=" of a run")`, `_template_shares`): the session is no batch
 (PR #584 F3: 113 of a 123-row run passed as a share of the session). The script's thresholds were kept; its
 duplicate limit of 3 was not (scholar's 10 stands, calibrated above),
-nor its flat-confidence exception for >= 0.9.
+nor its flat-confidence exception for >= 0.9 (it is kept for the
+dominant confidence, #595, above).
 **Runs (#562, review.nw `sec:batch-runs`)**: `run_findings(rows)`, only
 with `runs=True`, which `<<check the batch as a whole>>` passes for the
 file (never per batch: a batch is a piece of the file, a run would be
