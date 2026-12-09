@@ -1469,9 +1469,14 @@ told_decision`; `print_paper_answer` (llm ask, decide -i) prints
 `with_decision=False` = `--without-decision` (cli.nw `<<constants>>`
 `WithoutDecisionOption`) in `llm ask`, `sessions decide -i` (refused
 without -i, exit 2), `sessions resume`, `search --review` (through
-`run_review(with_decision=)`): for a reading without the stored
-verdict, and for a blind screener who must not see a human's decision
-either. It is checked first (`stored_decision`), so with `--by` it
+`run_review(with_decision=)`): for a reading that cannot draw on the
+stored decision; since #590 no help offers it for a blind screen (a
+question ends blindness either way;
+`test_no_help_offers_without_decision_for_a_blind_screen`). Known gap
+(#590 review N4, prose only): a question about a pending paper ends no
+blindness, in `llm ask` (nothing noted) as in
+`tool_turn_ends_blindness`, though the model may form its own verdict
+there too. It is checked first (`stored_decision`), so with `--by` it
 still tells nothing. `sessions screen --blind`'s help says that a
 question ends the asker's blind screening (#590, below; before it, it
 advised `llm ask --by NAME` or `--without-decision` for a blind read).
