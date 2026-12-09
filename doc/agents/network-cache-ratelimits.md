@@ -135,9 +135,11 @@ the next one inserts the rest; a `TRUNCATE` checkpoint at the end),
 under `file_lock` on the `.pkl` (the old version's save lock;
 `CACHE_MIGRATION_TIMEOUT` 30 min, notices every 30 s; past it the import
 is skipped with a warning), then renamed `<file>.migrated-<UTC time>`,
-never deleted by scholar. A file whose identity (dev, inode, size,
-mtime) changed during the import is not renamed but imported again
-next time; a file deleted meanwhile (by a clear) is an info line, other
+never deleted by scholar. The rename comes first, then the renamed
+file's identity (dev, inode, size, mtime) is compared with the one
+read: a file written in the pickle's place meanwhile is renamed on to
+`<name>.pkl.unmerged-<UTC time>` and imported next time (a check before
+the rename left a window); a file deleted meanwhile (by a clear) is an info line, other
 rename errors a warning: nothing from the import reaches the lookup.
 A file over `IMPORT_NOTICE_SIZE` (50 MB) is announced at WARNING (the
 CLI's level), naming it and its size. The import loads the whole
@@ -151,7 +153,9 @@ and its exit save writes all of it back as a new `.pkl`, which the next
 first use imports again (one more large import; store wins on shared
 keys). One saving during an import waits 60 s for the lock, then
 writes without it (old warning "writing without the lock"); the import
-sees the changed file and leaves it for the next first use. An unreadable `.pkl` is left and warned about.
+sees the changed file and makes it an unmerged file for the next first
+use. The lock notices end with `MIGRATION_LOCK_HINT`, which carries its
+own "; " (file_lock appends the hint as it is). An unreadable `.pkl` is left and warned about.
 
 **Clearing** (`clear_cache`, cache.nw `sec:cache-clear`) empties each
 selected store with `DELETE FROM entries` (never unlinks an open

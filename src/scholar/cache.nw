@@ -1577,6 +1577,9 @@ MIGRATED_SUFFIX = ".migrated-"
 CACHE_MIGRATION_TIMEOUT = 30 * 60  # seconds to wait for another import
 CACHE_MIGRATION_NOTICE = 30  # seconds between notices while waiting
 IMPORT_NOTICE_SIZE = 50 * 2**20  # bytes; a larger import says so
+MIGRATION_LOCK_HINT = (  # file_lock appends it to its notice as it is
+    "; another scholar is importing or saving the old cache file"
+)
 IMPORT_BATCH_ROWS = 5_000  # entries per transaction of an import
 IMPORT_BATCH_BYTES = 64 * 2**20  # pickled bytes per transaction
 @
@@ -1654,8 +1657,7 @@ def import_pickled_leftovers(name: str) -> None:
             pickled, timeout=CACHE_MIGRATION_TIMEOUT, required=True,
             notice_after=CACHE_MIGRATION_NOTICE,
             notice_every=CACHE_MIGRATION_NOTICE,
-            notice_hint="another scholar is importing or saving the "
-            "old cache file",
+            notice_hint=MIGRATION_LOCK_HINT,
         ):
             for path in pickled_leftovers(name):
                 import_pickle_file(name, path)
@@ -1705,10 +1707,17 @@ warning \enquote{writing without the lock}; it writes the union of the
 file and its own new entries as a new file in the pickle's place.
 Renaming that file would put the new entries among the imported files,
 where nothing reads them.
-The import therefore compares the file's identity (device, inode, size
-and modification time) before reading and before renaming, and leaves a
-changed file in place, to be imported by the next first use; the entries
-it shares with the store are skipped then.
+The import therefore records the file's identity (device, inode, size
+and modification time) before reading it, renames the file, and then
+compares the identity of what it renamed.
+The order matters: a comparison before the rename leaves a moment in
+which the old version can replace the file, and the rename would then
+take the new file aside unread.
+A rename keeps the identity of the file it moves, so a renamed file
+that differs is one written in the meantime; it is renamed once more,
+to an unmerged file ([[<name>.pkl.unmerged-<UTC time>]]), which the next
+first use imports like any other, the entries it shares with the store
+being skipped.
 
 A clear in another process may delete the file while it is imported,
 since a clear that has waited for the import's lock long enough goes on
@@ -1821,31 +1830,51 @@ def insert_missing(
 def keep_aside_unless_changed(
     path: Path, identity: tuple[int, int, int, int]
 ) -> Path | None:
-    """Rename the imported `path`, unless it changed or went; the name."""
+    """Rename the imported `path` aside; its new name, if it was the one read.
+
+    A file written in `path`'s place during the import (its identity
+    differs from `identity`) is renamed to an unmerged file instead,
+    which the next first use imports.
+    """
     try:
-        if file_identity(path) != identity:
-            logger.info("%s was written again during its import; the next "
-                        "run imports it again", path)
-            return None
-        return keep_aside(path)
+        kept = keep_aside(path)
     except FileNotFoundError:
         logger.info("%s was deleted during its import (by a cache clear)",
                     path)
+        return None
     except OSError as error:
         logger.warning("Cannot rename the imported %s (%s); the next run "
                        "imports it again", path, error)
+        return None
+    try:
+        if file_identity(kept) == identity:
+            return kept
+        unmerged = keep_aside(kept, path.name + UNMERGED_SUFFIX)
+    except OSError as error:
+        logger.warning("%s was written again during its import, and "
+                       "cannot be renamed for the next run (%s); rename "
+                       "it to %s* by hand", kept, error,
+                       path.name + UNMERGED_SUFFIX)
+        return None
+    logger.info("%s was written again during its import; it is kept as "
+                "%s, which the next run imports", path, unmerged)
     return None
 
 
-def keep_aside(path: Path) -> Path:
-    """Rename the imported file `path` to a name of its own; return it."""
+def keep_aside(path: Path, prefix: str | None = None) -> Path:
+    """Rename `path` to a stamped name of its own; return it.
+
+    The name is `prefix` and the time, by default the imported file's
+    name and `MIGRATED_SUFFIX`.
+    """
+    if prefix is None:
+        prefix = path.name + MIGRATED_SUFFIX
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    target = path.with_name(f"{path.name}{MIGRATED_SUFFIX}{stamp}")
+    target = path.with_name(f"{prefix}{stamp}")
     suffix = 0
     while target.exists():
         suffix += 1
-        target = path.with_name(
-            f"{path.name}{MIGRATED_SUFFIX}{stamp}-{suffix}")
+        target = path.with_name(f"{prefix}{stamp}-{suffix}")
     path.rename(target)
     return target
 @
@@ -1943,6 +1972,22 @@ class TestImportOfOldPickles:
         assert str(store_path("s2")) in caplog.text
         assert pickle.loads(old.read_bytes()) == OLD_ENTRIES
 
+    def test_the_wait_is_explained(self, monkeypatch, caplog):
+        """The notice names the lock, the times and why (PR #615)."""
+        monkeypatch.setattr("scholar.cache.CACHE_MIGRATION_TIMEOUT", 0.4)
+        monkeypatch.setattr("scholar.cache.CACHE_MIGRATION_NOTICE", 0.1)
+        old = get_cache_dir() / "dblp.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        reader = threading.Thread(target=lambda: ("q",) in load_cache("dblp"))
+        with file_lock(old), caplog.at_level("WARNING"):
+            reader.start()
+            reader.join(timeout=30)
+        assert (
+            f"{old} is locked by another scholar process; waited 0.1 s, "
+            "waiting up to 0.3 s more; another scholar is importing or "
+            "saving the old cache file"
+        ) in caplog.messages
+
     def test_a_held_lock_skips_the_import(self, monkeypatch, caplog):
         """Another holder past the timeout: go on, import later."""
         monkeypatch.setattr("scholar.cache.CACHE_MIGRATION_TIMEOUT", 0.2)
@@ -2025,26 +2070,44 @@ class TestImportTrouble:
         assert "Cannot rename" in caplog.text
         assert old.exists()
 
-    def test_a_file_written_again_during_its_import(self, monkeypatch):
+    @pytest.mark.parametrize("moment", ["while inserting",
+                                        "just before the rename"])
+    def test_a_file_written_again_during_its_import(self, monkeypatch,
+                                                    moment):
         """An old version's save without the lock is imported next time."""
         old = get_cache_dir() / "wos.pkl"
         write_old_pickle(old, OLD_ENTRIES)
         added = {("written meanwhile", 5, ""): ["new"]}
 
-        def and_an_old_save(connection, entries):
-            done = insert_missing(connection, entries)
+        def an_old_save():
             written = old.with_name("wos.pkl.written")
             write_old_pickle(written, {**OLD_ENTRIES, **added})
             os.replace(written, old)
+
+        def and_an_old_save(connection, entries):
+            done = insert_missing(connection, entries)
+            an_old_save()
             return done
 
-        monkeypatch.setattr("scholar.cache.insert_missing", and_an_old_save)
+        def after_an_old_save(path, prefix=None):
+            if path == old:
+                an_old_save()
+            return keep_aside(path, prefix)
+
+        if moment == "while inserting":
+            monkeypatch.setattr("scholar.cache.insert_missing",
+                                and_an_old_save)
+        else:
+            monkeypatch.setattr("scholar.cache.keep_aside",
+                                after_an_old_save)
         assert ("machine learning", 100, "") in load_cache("wos")
-        assert old.exists()
-        assert list(get_cache_dir().glob(f"wos*{MIGRATED_SUFFIX}*")) == []
+        (unmerged,) = unmerged_cache_files("wos")
+        assert pickle.loads(Path(unmerged).read_bytes()) == {
+            **OLD_ENTRIES, **added}
         monkeypatch.setattr("scholar.cache.insert_missing", insert_missing)
+        monkeypatch.setattr("scholar.cache.keep_aside", keep_aside)
         assert load_cache("wos")[("written meanwhile", 5, "")] == ["new"]
-        assert not old.exists()
+        assert unmerged_cache_files("wos") == []
 
     def test_a_failed_import_keeps_its_batches(self, monkeypatch, caplog):
         monkeypatch.setattr("scholar.cache.IMPORT_BATCH_ROWS", 10)
@@ -2444,8 +2507,7 @@ def clear_one_cache(name: str) -> bool | None:
             pickled, timeout=CACHE_MIGRATION_TIMEOUT, required=True,
             notice_after=CACHE_MIGRATION_NOTICE,
             notice_every=CACHE_MIGRATION_NOTICE,
-            notice_hint="another scholar is importing or saving the "
-            "old cache file",
+            notice_hint=MIGRATION_LOCK_HINT,
         ):
             for path in unmerged_cache_files(name) + [pickled]:
                 try:
