@@ -690,7 +690,13 @@ the answer is: in the kept `<name>.json.unsaved-*` file when
 it), else "Answer it again in a new run"; they speak of what was done
 since the paper's last save, since earlier saves stand. A meaning stored
 by an earlier save is said to be in the session file (`meanings_saved`,
-added after the save in `record` and `record_blind`). What stands comes
+added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
+memory and saves once (`saves_together`), so the kept file holds the
+sight and the model's writes whatever their order; after a refusal
+`persist` saves nothing (an unmount save could otherwise write the
+refused answer and make "not recorded" false, and wait for the lock
+again), so what a turn writes afterwards is lost. For a paper already
+left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
 in `record_blind` succeeded, so "stays recorded as a screening" is true.
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
