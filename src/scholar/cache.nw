@@ -268,7 +268,10 @@ The store keeps the guarantees and drops the machinery.
 
 Two settings make this work.
 The store runs in write-ahead-log mode, which SQLite keeps for the file
-once it is set (\enquote{The WAL journaling mode is persistent}), with
+once it is set (\enquote{The WAL journaling mode is persistent; after
+being set it stays in effect across multiple database connections and
+after closing and reopening the database},
+\url{https://www.sqlite.org/pragma.html#pragma_journal_mode}), with
 [[synchronous=NORMAL]].
 The SQLite documentation describes that pair
 (\url{https://www.sqlite.org/pragma.html#pragma_synchronous}): in WAL
@@ -611,8 +614,9 @@ The child therefore opens a connection of its own and puts the
 inherited one in [[INHERITED_CONNECTIONS]], where it is never closed:
 dropping it would let the garbage collector close it in the child.
 A move to another directory forgets the memo, since its values came
-from the other store; a fork keeps it, since the child's directory is
-its parent's.
+from the other store, and the entries whose write failed, since they
+belong in the other store; a fork keeps both, since the child's
+directory is its parent's.
 Starting afresh is also when old pickle files beside the store are
 imported (\cref{sec:cache-migration}): once per process and directory,
 at the first use, which is why a process that never uses a cache never
@@ -766,6 +770,23 @@ every [[flush]] and never reach the store.
 The values are pickled inside the transaction, one at a time, so a
 batch never holds all its pickles at once.
 
+A failed write must leave the connection as it found it, outside any
+transaction, or the next [[BEGIN]] fails too.
+That takes care, because the errors differ in what SQLite has already
+done.
+After some errors, \enquote{the transaction may or may not be rolled
+back automatically}; the errors include [[SQLITE_FULL]], \enquote{database
+or disk full}, and a [[ROLLBACK]] after an automatic one \enquote{will
+fail with an error}; a [[COMMIT]] that fails with [[SQLITE_BUSY]], on the
+other hand, leaves \enquote{the transaction [\ldots] active}
+(\url{https://www.sqlite.org/lang_transaction.html}, sections~2.3
+and~3).
+[[roll_back]] therefore rolls back only a transaction that is still open,
+and the [[COMMIT]] is inside the block that rolls back.
+Before, an unconditional [[ROLLBACK]] after a full disk raised
+\enquote{cannot rollback - no transaction is active}, and that error,
+not the full disk, was what the warning named.
+
 Writing at assignment changes one thing for code that changes a cached
 value in place: the store holds the value as it was when it was
 assigned, while the memo, and so the rest of the process, sees the
@@ -788,9 +809,28 @@ UPSERT_VALUE = (
     "ON CONFLICT (key) DO UPDATE SET "
     "value = excluded.value, written_at = excluded.written_at"
 )
+<<cache store functions>>=
+def roll_back(connection: sqlite3.Connection) -> None:
+    """End the transaction of `connection`, if SQLite has not already."""
+    if connection.in_transaction:
+        connection.execute("ROLLBACK")
+@
+
+[[update]] is the one way to write several entries in one transaction
+that works on a plain dictionary as well, so code that writes a few
+entries at once (the Crossref client writes three per work) need not
+know which kind of cache it holds.
+[[MutableMapping]]'s own [[update]] would assign them one by one, a
+transaction each.
+
 <<persistent cache methods>>=
 def __setitem__(self, key: Any, value: Any) -> None:
     self.write_many({key: value})
+
+def update(self, other: Any = (), /, **more: Any) -> None:
+    entries = dict(other, **more)
+    if entries:
+        self.write_many(entries)
 
 def write_many(self, entries: Mapping[Any, Any]) -> None:
     """Write `entries`, in one transaction; a later write wins."""
@@ -819,10 +859,10 @@ def _write(self, connection, encoded, entries) -> bool:
                     connection.execute(
                         UPSERT_VALUE, (text, value, written_at)
                     )
+            connection.execute("COMMIT")
         except BaseException:
-            connection.execute("ROLLBACK")
+            roll_back(connection)
             raise
-        connection.execute("COMMIT")
     except sqlite3.Error as error:
         self._failed(error, "write")
         return False
@@ -843,11 +883,19 @@ def _pickled(self, key: Any, value: Any) -> bytes | None:
 [[flush]] tries the failed writes again; [[save_cache]] and the exit
 hook call it.
 Only when nothing is left unwritten is the cache unchanged again.
+When there are any, it asks for the store before it copies them: after
+a move to another directory, that is what forgets them (above), and a
+copy taken first would write the old directory's entries into the new
+one.
+With none, it opens nothing, so the exit hook does not open the store
+of every registered cache.
 
 <<persistent cache methods>>=
 def flush(self) -> bool:
     """Write the entries whose write failed; whether none is left."""
     with self._lock:
+        if self._unwritten:
+            self._store(create=False)
         if self._unwritten:
             pending = dict(self._unwritten)
             self.write_many(pending)
@@ -1257,6 +1305,21 @@ def test_a_cache_follows_the_cache_directory(tmp_path, monkeypatch):
     assert load_cache("hal") == {"there": 2}
 
 
+def test_a_move_forgets_the_unwritten_entries(tmp_path, monkeypatch):
+    """They belong in the store they could not reach (PR #615)."""
+    monkeypatch.setattr("scholar.cache.CACHE_BUSY_TIMEOUT", 0.1)
+    save_cache("wos", {"theirs": 1})
+    other = sqlite3.connect(store_path("wos"), autocommit=True)
+    other.execute("BEGIN IMMEDIATE")
+    cache = load_cache("wos")
+    cache["ours"] = 2
+    other.execute("COMMIT")
+    other.close()
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "elsewhere"))
+    assert cache.flush() is True
+    assert not store_path("wos").exists()
+
+
 def test_threads_share_one_cache():
     cache = load_cache("crossref")
     errors = []
@@ -1373,6 +1436,7 @@ class TestUnreadableStore:
         cache["ours"] = 2
         assert cache.changed is True and cache["ours"] == 2
         assert "ours" not in load_cache("wos")
+        assert cache.flush() is False and cache.changed is True
         other.execute("COMMIT")
         other.close()
         save_cache("wos", cache)
@@ -1399,6 +1463,34 @@ class TestUnreadableStore:
         assert load_cache("wos") == {"theirs": 1, "good": 2}
         cache["also good"] = 3
         assert load_cache("wos")["also good"] == 3
+
+    def test_a_full_disk_is_named_and_leaves_no_transaction(self, caplog):
+        """SQLite may have rolled back already (PR #615)."""
+        cache = load_cache("crossref")
+        cache["small"] = 1
+        cache._connection.execute("PRAGMA max_page_count = 3")
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            cache["big"] = "x" * 100_000
+        assert "full" in caplog.text
+        assert "cannot rollback" not in caplog.text
+        assert not cache._connection.in_transaction
+        cache._connection.execute("PRAGMA max_page_count = 1073741823")
+        cache["after"] = 3
+        assert cache.flush() is True
+        assert load_cache("crossref") == {
+            "small": 1, "big": "x" * 100_000, "after": 3,
+        }
+
+    def test_an_update_is_one_transaction(self):
+        """As the Crossref client writes its three entries per DOI."""
+        cache = load_cache("crossref")
+        cache["opened"] = 0
+        statements = []
+        cache._connection.set_trace_callback(statements.append)
+        cache.update({"a": 1, "b": 2}, c=3)
+        cache._connection.set_trace_callback(None)
+        assert statements.count("COMMIT") == 1
+        assert load_cache("crossref") == {"opened": 0, "a": 1, "b": 2, "c": 3}
 @
 
 
@@ -1417,9 +1509,12 @@ import have gone wrong, and the user deletes them by hand once the new
 version works ([[cache info]] lists them).
 An import has to load the whole pickle, since a pickle cannot be read in
 parts.
-That is the one time a process holds a whole cache: about three times
-the file's size in our measurement (\cref{sec:cache-memory}), so about
-4.5\,GB for an [[openalex.pkl]] of 1.5\,GB.
+That is the one time a process holds a whole cache, and it takes
+several times the file's size: unpickling the real [[arxiv.pkl]] of the
+issue grew the resident size by about twice the file's size, and on
+synthetic caches the import's allocations peaked at three to thirteen
+times it (\cref{sec:cache-memory}).
+For an [[openalex.pkl]] of 1.5\,GB that is several gigabytes.
 The first command of the new version should therefore run alone.
 
 \paragraph{Importing once}
@@ -1452,6 +1547,10 @@ only what it fetched itself; one that was running during the migration
 loaded the whole old cache when it started, and its exit save, finding
 the file gone, writes all of that back as a new [[<name>.pkl]], plus
 what it fetched.
+One that saves while an import holds the lock waits a minute, then
+writes without the lock (\enquote{writing without the lock}): a new
+file in the pickle's place, which the import leaves for the next first
+use rather than renaming it (below).
 Both are imported again at the next first use, the second at the cost
 of one more large import.
 Letting the store win on a shared key is right for both: the store's
@@ -1477,6 +1576,9 @@ UNMERGED_SUFFIX = ".unmerged-"
 MIGRATED_SUFFIX = ".migrated-"
 CACHE_MIGRATION_TIMEOUT = 30 * 60  # seconds to wait for another import
 CACHE_MIGRATION_NOTICE = 30  # seconds between notices while waiting
+IMPORT_NOTICE_SIZE = 50 * 2**20  # bytes; a larger import says so
+IMPORT_BATCH_ROWS = 5_000  # entries per transaction of an import
+IMPORT_BATCH_BYTES = 64 * 2**20  # pickled bytes per transaction
 @
 
 Reading an old file tells three outcomes apart, as it did for the old
@@ -1568,17 +1670,59 @@ def import_pickled_leftovers(name: str) -> None:
 one by one, so each value's new pickle replaces the old object in
 memory rather than adding to it, and the import's peak stays that of
 the loaded file.
-The whole import is one transaction, so a process killed in the middle
-leaves the store as it was and the file in place, to be imported in
-full next time.
-Only after the commit is the file renamed; a process killed between the
-two leaves a file that the next import inserts again, changing nothing,
-since the store wins.
+
+A large import is the one slow thing a command of the new version may
+do before its first answer, and it is slow for a reason the user should
+know of: it reads the whole file, once.
+A file larger than [[IMPORT_NOTICE_SIZE]] is therefore announced as a
+warning, which the command line shows, where a small one is only
+logged.
+Without the notice, a command sat silent while the import ran: the
+6.2\,MB pickle of \cref{sec:cache-memory} took 1.8\,s and 189\,MB of
+resident memory before the lookup answered, with nothing said.
+
+The entries go in batches, [[IMPORT_BATCH_ROWS]] entries or
+[[IMPORT_BATCH_BYTES]] of pickles, each a transaction of its own.
+One transaction for the whole import would hold every new page in the
+write-ahead log until the commit, so the log grew as large as the
+data imported, and a disk that
+filled up near the end rolled everything back, so that the next process
+started again from nothing.
+With batches, the log is checkpointed between them and a failed import
+keeps what it inserted: the file stays in place, and the next import
+inserts the rest, the entries already in the store being skipped as
+any shared key is, since the store wins.
+After the last batch a [[TRUNCATE]] checkpoint gives the log's space
+back while the store is still open elsewhere.
+Only after the last batch is the file renamed; a process killed between
+the two leaves a file that the next import inserts again, changing
+nothing.
+
+The file can change while it is imported.
+An old version still running waits for the lock the import holds for
+at most a minute, then writes its file without the lock, with the
+warning \enquote{writing without the lock}; it writes the union of the
+file and its own new entries as a new file in the pickle's place.
+Renaming that file would put the new entries among the imported files,
+where nothing reads them.
+The import therefore compares the file's identity (device, inode, size
+and modification time) before reading and before renaming, and leaves a
+changed file in place, to be imported by the next first use; the entries
+it shares with the store are skipped then.
+
+A clear in another process may delete the file while it is imported,
+since a clear that has waited for the import's lock long enough goes on
+(\cref{sec:cache-clear}); then there is nothing to rename.
+Nothing that goes wrong with the file may reach the lookup that
+started the import, so an error renaming it is a warning, and the file
+stays to be imported again.
 
 <<cache store functions>>=
 def import_pickle_file(name: str, path: Path) -> None:
     """Import the entries pickled in `path` that the store lacks."""
-    if not path.exists():
+    try:
+        identity = file_identity(path)
+    except FileNotFoundError:
         return
     try:
         connection = open_store(store_path(name))
@@ -1586,8 +1730,7 @@ def import_pickle_file(name: str, path: Path) -> None:
         logger.warning("Cannot open %s (%s); %s is not imported",
                        store_path(name), error, path)
         return
-    logger.info("Importing %s (%d bytes) into %s",
-                path, path.stat().st_size, store_path(name))
+    announce_import(name, path, identity[2])
     entries, error = read_cache_file(path)
     if error is not None:
         connection.close()
@@ -1598,13 +1741,16 @@ def import_pickle_file(name: str, path: Path) -> None:
         return
     try:
         imported, refused = insert_missing(connection, entries)
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     except Exception as error:
         logger.warning("Importing %s failed (%s); it is left as it is",
                        path, error)
         return
     finally:
         connection.close()
-    kept_as = keep_aside(path)
+    kept_as = keep_aside_unless_changed(path, identity)
+    if kept_as is None:
+        return
     logger.info(
         "Imported %d entries of %s into %s; the file is kept as %s",
         imported, path, store_path(name), kept_as,
@@ -1614,35 +1760,81 @@ def import_pickle_file(name: str, path: Path) -> None:
                        "they were not imported", refused, path)
 
 
+def file_identity(path: Path) -> tuple[int, int, int, int]:
+    """What tells a file at `path` from one written in its place."""
+    status = path.stat()
+    return (status.st_dev, status.st_ino, status.st_size,
+            status.st_mtime_ns)
+
+
+def announce_import(name: str, path: Path, size: int) -> None:
+    """Log the start of an import; a warning when the file is large."""
+    if size > IMPORT_NOTICE_SIZE:
+        logger.warning(
+            "Importing the old cache file %s (%d MB) into %s: this "
+            "happens once, but loads the whole file into memory and may "
+            "take minutes", path, size // 2**20, store_path(name),
+        )
+    else:
+        logger.info("Importing %s (%d bytes) into %s",
+                    path, size, store_path(name))
+
+
 def insert_missing(
     connection: sqlite3.Connection, entries: dict[Any, Any]
 ) -> tuple[int, int]:
-    """Insert the entries whose keys the store lacks, in one transaction.
+    """Insert the entries whose keys the store lacks, in batches.
 
     Empties `entries`. Returns how many were inserted and how many had
-    keys that `encode_key` refuses.
+    keys that `encode_key` refuses. Each batch is a transaction, so an
+    error keeps the batches before it.
     """
     imported = refused = 0
     written_at = utc_now()
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        while entries:
-            key, value = entries.popitem()
-            try:
-                text = encode_key(key)
-            except TypeError:
-                refused += 1
-                continue
-            imported += connection.execute(
-                "INSERT OR IGNORE INTO entries (key, value, written_at) "
-                "VALUES (?, ?, ?)",
-                (text, pickle.dumps(value), written_at),
-            ).rowcount
-    except BaseException:
-        connection.execute("ROLLBACK")
-        raise
-    connection.execute("COMMIT")
+    while entries:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            rows = size = 0
+            while entries and rows < IMPORT_BATCH_ROWS \
+                    and size < IMPORT_BATCH_BYTES:
+                key, value = entries.popitem()
+                try:
+                    text = encode_key(key)
+                except TypeError:
+                    refused += 1
+                    continue
+                pickled = pickle.dumps(value)
+                imported += connection.execute(
+                    "INSERT OR IGNORE INTO entries (key, value, written_at) "
+                    "VALUES (?, ?, ?)",
+                    (text, pickled, written_at),
+                ).rowcount
+                rows += 1
+                size += len(pickled)
+            connection.execute("COMMIT")
+        except BaseException:
+            roll_back(connection)
+            raise
     return imported, refused
+
+
+def keep_aside_unless_changed(
+    path: Path, identity: tuple[int, int, int, int]
+) -> Path | None:
+    """Rename the imported `path`, unless it changed or went; the name."""
+    try:
+        if file_identity(path) != identity:
+            logger.info("%s was written again during its import; the next "
+                        "run imports it again", path)
+            return None
+        return keep_aside(path)
+    except FileNotFoundError:
+        logger.info("%s was deleted during its import (by a cache clear)",
+                    path)
+    except OSError as error:
+        logger.warning("Cannot rename the imported %s (%s); the next run "
+                       "imports it again", path, error)
+    return None
 
 
 def keep_aside(path: Path) -> Path:
@@ -1767,6 +1959,128 @@ class TestImportOfOldPickles:
         assert old.exists()
         assert "not imported" in caplog.text
         assert ("doi", 2, "10.1/old") in load_cache("dblp")
+@
+
+A large import must say so at the level the command line shows, and a
+small one must not; the threshold is lowered to the test file's size
+rather than a large file being written.
+Whatever happens to the file meanwhile must not reach the lookup that
+started the import: a clear that deletes it, a rename the system
+refuses, an old version that writes it anew.
+The last leaves the file for the next first use, which imports what was
+added.
+A full disk part-way through an import is a store whose page count is
+capped: the batches before it stay, and the next import, with room,
+inserts the rest.
+The log must be empty after an import even while another connection
+keeps the store open, which is when SQLite would not delete it.
+
+<<test functions>>=
+class TestImportTrouble:
+    """What can happen to an import, and what the user sees (PR #615)."""
+
+    def test_a_large_import_is_announced(self, monkeypatch, caplog):
+        old = get_cache_dir() / "openalex.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        monkeypatch.setattr("scholar.cache.IMPORT_NOTICE_SIZE",
+                            old.stat().st_size - 1)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert ("machine learning", 100, "") in load_cache("openalex")
+        (notice,) = [record for record in caplog.records
+                     if "Importing" in record.getMessage()]
+        assert notice.levelname == "WARNING"
+        assert str(old) in notice.getMessage()
+        assert "once" in notice.getMessage()
+
+    def test_a_small_import_is_only_logged(self, caplog):
+        write_old_pickle(get_cache_dir() / "openalex.pkl", OLD_ENTRIES)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert ("machine learning", 100, "") in load_cache("openalex")
+        assert caplog.text == ""
+
+    def test_a_file_deleted_during_its_import(self, monkeypatch, caplog):
+        old = get_cache_dir() / "s2.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+
+        def and_a_clear(connection, entries):
+            done = insert_missing(connection, entries)
+            old.unlink()
+            return done
+
+        monkeypatch.setattr("scholar.cache.insert_missing", and_a_clear)
+        with caplog.at_level("INFO", logger="scholar.cache"):
+            assert ("machine learning", 100, "") in load_cache("s2")
+        assert "deleted during its import" in caplog.text
+
+    def test_a_refused_rename_is_a_warning(self, monkeypatch, caplog):
+        old = get_cache_dir() / "s2.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+
+        def refuse(path):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr("scholar.cache.keep_aside", refuse)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert ("machine learning", 100, "") in load_cache("s2")
+        assert "Cannot rename" in caplog.text
+        assert old.exists()
+
+    def test_a_file_written_again_during_its_import(self, monkeypatch):
+        """An old version's save without the lock is imported next time."""
+        old = get_cache_dir() / "wos.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        added = {("written meanwhile", 5, ""): ["new"]}
+
+        def and_an_old_save(connection, entries):
+            done = insert_missing(connection, entries)
+            written = old.with_name("wos.pkl.written")
+            write_old_pickle(written, {**OLD_ENTRIES, **added})
+            os.replace(written, old)
+            return done
+
+        monkeypatch.setattr("scholar.cache.insert_missing", and_an_old_save)
+        assert ("machine learning", 100, "") in load_cache("wos")
+        assert old.exists()
+        assert list(get_cache_dir().glob(f"wos*{MIGRATED_SUFFIX}*")) == []
+        monkeypatch.setattr("scholar.cache.insert_missing", insert_missing)
+        assert load_cache("wos")[("written meanwhile", 5, "")] == ["new"]
+        assert not old.exists()
+
+    def test_a_failed_import_keeps_its_batches(self, monkeypatch, caplog):
+        monkeypatch.setattr("scholar.cache.IMPORT_BATCH_ROWS", 10)
+        entries = {(f"query {i}", 5, ""): "x" * 4000 + str(i)
+                   for i in range(200)}
+        old = get_cache_dir() / "scopus.pkl"
+        write_old_pickle(old, entries)
+
+        def a_small_disk(path):
+            connection = open_store(path)
+            connection.execute("PRAGMA max_page_count = 60")
+            return connection
+
+        monkeypatch.setattr("scholar.cache.open_store", a_small_disk)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            load_cache("scopus").get(("query 0", 5, ""))
+        assert "failed" in caplog.text and old.exists()
+        monkeypatch.setattr("scholar.cache.open_store", open_store)
+        reader = sqlite3.connect(store_path("scopus"))
+        (kept,), = reader.execute("SELECT COUNT(*) FROM entries").fetchall()
+        reader.close()
+        assert 0 < kept < 200
+        assert load_cache("scopus") == entries
+        assert not old.exists()
+
+    def test_an_import_empties_the_log(self):
+        old = get_cache_dir() / "hal.pkl"
+        write_old_pickle(old, {(f"query {i}", 5, ""): "x" * 4000 + str(i)
+                               for i in range(200)})
+        elsewhere = open_store(store_path("hal"))
+        try:
+            assert ("query 1", 5, "") in load_cache("hal")
+            log = Path(f"{store_path('hal')}-wal")
+            assert log.stat().st_size == 0
+        finally:
+            elsewhere.close()
 @
 
 Importing once across processes needs processes.
@@ -2050,6 +2364,20 @@ under the lock its import takes, so a deletion never falls in the
 middle of an import or of an old version's save; if an old version
 writes the pickle back afterwards, that is an answer fetched after the
 clear.
+The clear waits for that lock as long as a second import would
+([[CACHE_MIGRATION_TIMEOUT]], with the same notices), since what holds
+it may be an import of a large file.
+If the lock is still held then, the cache is left as it was, with a
+warning, and the clear goes on with the next one.
+It used to wait the ten seconds of an ordinary lock and then go on
+without it: it deleted the file the import was reading and failed on
+the store the import was writing, and the import, finding its file
+gone, failed the search that had started it.
+A store that another process keeps busy past the busy timeout is
+likewise left with a warning, rather than failing the whole clear.
+A cache left as it was is not emptied in this process's memory
+either, so that the process does not serve less than the store
+holds.
 The imported files stay (\cref{sec:cache-migration}).
 A store that cannot be read is not touched either: [[clear_cache]]
 warns and leaves it to the user, since only the user can tell whether
@@ -2078,11 +2406,17 @@ def clear_cache(
         raise ValueError("providers and include_llm are exclusive")
     count = 0
     logger.info("Clearing the caches")
+    left: set[str] = set()
     for name in sorted(cache_names()):
         if selected_for_clearing(name, include_llm, providers):
-            count += clear_one_cache(name)
+            cleared = clear_one_cache(name)
+            if cleared is None:
+                left.add(name)
+            count += bool(cleared)
     for name, registered in list(CACHE_REGISTRY.items()):
-        if selected_for_clearing(name, include_llm, providers):
+        if name not in left and selected_for_clearing(
+            name, include_llm, providers
+        ):
             registered.clear()
     logger.info(f"Cleared {count} cache(s)")
     return count
@@ -2097,22 +2431,40 @@ def selected_for_clearing(
     return include_llm or not is_llm_cache(name)
 
 
-def clear_one_cache(name: str) -> bool:
-    """Empty the store of `name` and delete its old files; any cleared?"""
+def clear_one_cache(name: str) -> bool | None:
+    """Empty the store of `name` and delete its old files.
+
+    Returns whether anything was cleared, or None when another process
+    held the cache too long and it was left as it was.
+    """
     cleared = False
     pickled = get_cache_dir() / f"{name}{PICKLE_SUFFIX}"
-    with file_lock(pickled):
-        for path in unmerged_cache_files(name) + [pickled]:
-            try:
-                path.unlink()
-                cleared = True
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                logger.warning(f"Failed to delete {path.name}: {e}")
+    try:
+        with file_lock(
+            pickled, timeout=CACHE_MIGRATION_TIMEOUT, required=True,
+            notice_after=CACHE_MIGRATION_NOTICE,
+            notice_every=CACHE_MIGRATION_NOTICE,
+            notice_hint="another scholar is importing or saving the "
+            "old cache file",
+        ):
+            for path in unmerged_cache_files(name) + [pickled]:
+                try:
+                    path.unlink()
+                    cleared = True
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    logger.warning(f"Failed to delete {path.name}: {e}")
+    except LockNotTaken as error:
+        logger.warning("Cache %s was not cleared (%s); clear it again "
+                       "later", name, error)
+        return None
     path = store_path(name)
     if path.exists():
-        cleared = empty_store(path) or cleared
+        emptied = empty_store(path)
+        if not emptied:
+            return None
+        cleared = True
     return cleared
 
 
@@ -2127,7 +2479,14 @@ def empty_store(path: Path) -> bool:
         )
         return False
     try:
-        connection.execute("DELETE FROM entries")
+        try:
+            connection.execute("DELETE FROM entries")
+        except sqlite3.OperationalError as error:
+            logger.warning(
+                "%s was not cleared: another process holds the store "
+                "(%s); clear again later", path, error,
+            )
+            return False
         shrink_store(connection, path)
     finally:
         connection.close()
@@ -2339,9 +2698,13 @@ def get_cache_stats() -> dict[str, Any]:
         counts = llm_caches if is_llm_cache(name) else providers
         try:
             counts[name] = count_entries(path)
-        except sqlite3.Error:
+        except sqlite3.Error as error:
             counts[name] = 0
-            unreadable.append(str(path))
+            if store_is_unreadable(error):
+                unreadable.append(str(path))
+            else:
+                logger.warning("Cannot count the entries of %s (%s)",
+                               path, error)
 
     return {
         "cache_dir": str(cache_dir),
@@ -2568,6 +2931,65 @@ class TestClearShrinks:
         assert load_cache("openalex") == {}
 @
 
+A clear meets an import in progress by its lock: it waits as an import
+would, and past that it leaves the cache as it was, file, store and
+this process's memory, and says so.
+A store that another process keeps busy is left the same way.
+Both used to raise out of [[clear_cache]].
+Counting a busy store is not taking it for an unreadable one.
+
+<<test functions>>=
+class TestClearMeetsAnotherProcess:
+    """A clear never fails on what another process holds (PR #615)."""
+
+    def test_an_import_in_progress_is_left(self, monkeypatch, caplog):
+        monkeypatch.setattr("scholar.cache.CACHE_MIGRATION_TIMEOUT", 0.2)
+        save_cache("openalex", {"kept": 1})
+        registered = load_cache("openalex")
+        assert registered["kept"] == 1
+        monkeypatch.setitem(CACHE_REGISTRY, "openalex", registered)
+        old = get_cache_dir() / "openalex.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        result = []
+        clearer = threading.Thread(target=lambda: result.append(
+            clear_cache(providers=["openalex"])))
+        with file_lock(old), caplog.at_level("WARNING",
+                                             logger="scholar.cache"):
+            clearer.start()
+            clearer.join(timeout=30)
+        assert result == [0]
+        assert "not cleared" in caplog.text
+        assert old.exists()
+        assert registered["kept"] == 1 and "kept" in registered._memo
+
+    def test_a_busy_store_is_left(self, monkeypatch, caplog):
+        monkeypatch.setattr("scholar.cache.CACHE_BUSY_TIMEOUT", 0.1)
+        save_cache("scopus", {"kept": 1})
+        writer = sqlite3.connect(store_path("scopus"), autocommit=True)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO entries VALUES ('\"b\"', x'00', 'now')")
+        try:
+            with caplog.at_level("WARNING", logger="scholar.cache"):
+                assert clear_cache(providers=["scopus"]) == 0
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+        assert "another process holds the store" in caplog.text
+        assert load_cache("scopus") == {"kept": 1}
+
+    def test_counting_a_busy_store_is_no_verdict(self, monkeypatch, caplog):
+        save_cache("scopus", {"kept": 1})
+
+        def busy(path):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr("scholar.cache.count_entries", busy)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            stats = get_cache_stats()
+        assert stats["unreadable_stores"] == []
+        assert "Cannot count" in caplog.text
+@
+
 \subsection{Memory and time, measured}
 \label{sec:cache-memory}
 
@@ -2588,10 +3010,25 @@ could not spare the memory), so it says how the cost grows, not what it
 was for the caches of the issue.
 
 The one-time import of the pickle file peaked at about three times the
-file's size: the whole dictionary is unpickled before the first entry is
-inserted, and Python objects take more room than their pickles.
-For [[openalex.pkl]] that is about 4.5\,GB, once, which is why the
+file's size in allocations: the whole dictionary is unpickled before the
+first entry is inserted, and Python objects take more room than their
+pickles.
+The ratio depends on what the pickle holds.
+A cache of many small dictionaries sharing one string, the shape of
+the script [[doc/eval/cache-memory/shared_strings.py]], gave a pickle of
+6.2\,MB whose import peaked at 85\,MB of allocations, thirteen times
+the file, and grew the resident size by about 190\,MB; unpickling the
+real [[arxiv.pkl]] of the issue grew it by twice the file's size.
+For [[openalex.pkl]] that is several gigabytes, once, which is why the
 [[cache]] command's help asks for the first command to run alone.
+
+The store takes about as much room as the pickle when every entry is
+distinct: 10.6\,MB against 10.6\,MB, and 53.4\,MB against 53.1\,MB, for
+the caches of \cref{tab:cache-memory}.
+It takes more when the pickle shares objects between entries, since
+pickle writes an object it has written before as a reference and each
+row of the store is pickled on its own: the 6.2\,MB pickle above became
+a store of 13.3\,MB.
 
 \begin{table}
 \centering
@@ -2704,6 +3141,30 @@ class TestAutoPersistence:
         close_all_caches()
         assert [p.name for p in tmp_path.glob("hal*")] == ["hal.sqlite"]
         assert load_cache("hal") == {"k": 1}
+
+    def test_the_exit_hooks_close_the_stores(self, tmp_path):
+        """Closed by the hooks, not by the interpreter's finalization.
+
+        A normal exit leaves no log either way, since CPython closes the
+        connections as it tears the modules down; running the registered
+        exit functions in a process that then goes on tells the two apart.
+        """
+        script = (
+            "import atexit, os\n"
+            "from scholar.cache import load_cache, register_cache\n"
+            "cache = load_cache('hal')\n"
+            "register_cache('hal', cache)\n"
+            "cache['k'] = 1\n"
+            "atexit._run_exitfuncs()\n"
+            "print(cache._connection is None,"
+            " os.path.exists(os.environ['SCHOLAR_CACHE_DIR']"
+            " + '/hal.sqlite-wal'))\n"
+        )
+        env = dict(os.environ, SCHOLAR_CACHE_DIR=str(tmp_path))
+        run = subprocess.run([sys.executable, "-c", script], env=env,
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert run.stdout.split() == ["True", "False"]
 @
 
 
@@ -3303,7 +3764,9 @@ def test_a_test_run_leaves_the_real_directories_alone(tmp_path):
         "tests/test_cli.py::TestCacheCommand"
         "::test_cache_clear_keeps_llm_caches",
         "tests/test_cache.py::test_a_test_sees_no_ollama_model",
+        "tests/test_cache.py::test_an_entry_left_for_the_exit_flush",
     ]
+    env[LEAVE_AN_ENTRY_FOR_THE_EXIT] = "1"
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          *inner_tests],
@@ -3314,8 +3777,39 @@ def test_a_test_run_leaves_the_real_directories_alone(tmp_path):
         timeout=300,
     )
     assert run.returncode == 0, run.stdout[-2000:]
+    assert "3 passed" in run.stdout
     assert snapshot() == before
     assert list(inner_tmp.glob("scholar-tests-*")) == []
+@
+
+Since the caches open lazily, the exit hook touches a store only when a
+cache has an entry still to write, and in a run of passing tests none
+has: the hook found nothing to do, and the test above passed even with
+the conftest's directories taken out.
+The third inner test therefore leaves such an entry in the OpenAlex
+provider's cache, the one built at import and registered for the exit.
+At the exit, the cache finds the directory of the moment: the conftest's
+process directory, or, without the conftest's setting, the developer's
+cache directory, where it would import the old OpenAlex file the fake
+home holds and change the snapshot.
+The inner test runs only when the outer one asks for it, by the
+variable [[LEAVE_AN_ENTRY_FOR_THE_EXIT]], since in a normal run it would
+leave the entry for the run's own exit.
+
+<<test functions>>=
+LEAVE_AN_ENTRY_FOR_THE_EXIT = "SCHOLAR_TEST_LEAVE_AN_ENTRY_FOR_THE_EXIT"
+
+
+@pytest.mark.skipif(
+    not os.environ.get(LEAVE_AN_ENTRY_FOR_THE_EXIT),
+    reason="run by test_a_test_run_leaves_the_real_directories_alone",
+)
+def test_an_entry_left_for_the_exit_flush():
+    from scholar.providers import PROVIDERS
+    cache = PROVIDERS["openalex"]._cache
+    assert CACHE_REGISTRY["openalex"] is cache
+    assert ("a lookup", 5, "") not in cache
+    cache._unwritten[("left for the exit", 5, "")] = ["unwritten"]
 @
 
 Unsetting variables removes the known ways a test reaches the network,

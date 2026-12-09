@@ -129,18 +129,29 @@ row stays until a fresh fetch overwrites it.
 first use per process, `<name>.pkl` and `<name>.pkl.unmerged-*` (newest
 first, then the `.pkl`; skipped when the store cannot be opened, before
 the pickle is read) are imported with `INSERT OR IGNORE` (the store
-wins) in one transaction, under `file_lock` on the `.pkl` (the old
-version's save lock; `CACHE_MIGRATION_TIMEOUT` 30 min, notices every
-30 s; past it the import is skipped with a warning), then renamed
-`<file>.migrated-<UTC time>`, never deleted by scholar. The import loads
-the whole pickle: about 3x its size in allocations (measured,
-`sec:cache-memory`), so the first command of the new version should run
-alone (said in `cache --help` and `cache info`). An older scholar (pipx
+wins) in batches (`IMPORT_BATCH_ROWS` 5,000 / `IMPORT_BATCH_BYTES`
+64 MB per transaction, so a failed import keeps what it inserted and
+the next one inserts the rest; a `TRUNCATE` checkpoint at the end),
+under `file_lock` on the `.pkl` (the old version's save lock;
+`CACHE_MIGRATION_TIMEOUT` 30 min, notices every 30 s; past it the import
+is skipped with a warning), then renamed `<file>.migrated-<UTC time>`,
+never deleted by scholar. A file whose identity (dev, inode, size,
+mtime) changed during the import is not renamed but imported again
+next time; a file deleted meanwhile (by a clear) is an info line, other
+rename errors a warning: nothing from the import reaches the lookup.
+A file over `IMPORT_NOTICE_SIZE` (50 MB) is announced at WARNING (the
+CLI's level), naming it and its size. The import loads the whole
+pickle: several times its size (2x RSS on the real arxiv.pkl in #612,
+3x to 13x in allocations on synthetic data, `sec:cache-memory`), so the
+first command of the new version should run alone (said in
+`cache --help` and `cache info`). An older scholar (pipx
 copy) keeps writing `<name>.pkl`: one started after the migration writes
 only its own fetches; one running during it loaded the whole old cache
 and its exit save writes all of it back as a new `.pkl`, which the next
 first use imports again (one more large import; store wins on shared
-keys). An unreadable `.pkl` is left and warned about.
+keys). One saving during an import waits 60 s for the lock, then
+writes without it (old warning "writing without the lock"); the import
+sees the changed file and leaves it for the next first use. An unreadable `.pkl` is left and warned about.
 
 **Clearing** (`clear_cache`, cache.nw `sec:cache-clear`) empties each
 selected store with `DELETE FROM entries` (never unlinks an open
@@ -150,7 +161,11 @@ fail (warning, file not shrunk), a reader makes the checkpoint report
 blocked (warning; the file shrinks at a later checkpoint, the last close
 does one). It deletes the cache's `.pkl` and unmerged files (under the
 `.pkl` lock), empties registered caches' memos, keeps `*.migrated-*`
-and unreadable stores (warning). Returns the number of caches cleared;
+and unreadable stores (warning). It waits for each `.pkl` lock as long
+as an import may take (`CACHE_MIGRATION_TIMEOUT`, with notices) and
+skips the cache with a warning past it; a store busy past the busy
+timeout is left with a warning too; a skipped cache's memory in this
+process is kept. Returns the number of caches cleared;
 the CLI prints "Cleared N cache(s)." `cache clear` keeps the `llm_*`
 caches (`is_llm_cache`, `llm_cache_names()`) unless `--include-llm`.
 `--provider NAME` (repeatable; registered providers plus `crossref`,
@@ -158,10 +173,19 @@ caches (`is_llm_cache`, `llm_cache_names()`) unless `--include-llm`.
 A process running during a clear keeps serving its memo, but writes only
 what it fetches afterwards.
 
+Failed writes leave no open transaction: `roll_back` ends one only if
+SQLite has not (after `SQLITE_FULL` it may have; a `COMMIT` failing with
+`SQLITE_BUSY` leaves it open), so the warning names the real error.
+`PersistentCache.update` writes its entries in one transaction (the
+Crossref client writes its three per DOI so). `flush` looks at the
+directory before copying `_unwritten`, so a move forgets them.
+
 **Statistics** (`get_cache_stats`): entries counted with SQL per store
 (fetch-meta side entries excluded by their key prefix), no import, no
 value loaded; sizes of stores and `-wal`; lists `pickle_files` (not
-imported), `unmerged_files`, `migrated_files`, `unreadable_stores`,
+imported), `unmerged_files`, `migrated_files`, `unreadable_stores`
+(only for errors `store_is_unreadable` accepts; other errors are a
+warning and a count of 0),
 which `cache info` shows with hints (`OLD_CACHE_FILE_ROWS`/`_HINTS` in
 cli.nw).
 
