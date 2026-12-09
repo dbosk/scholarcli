@@ -1148,7 +1148,9 @@ method in the chapter, no session data). **Conversation**:
 `PaperConversation` keeps one llm conversation per paper (history incl.
 tool results carried by llm); prints nothing: a `TurnWatcher` of
 optional callbacks (tool_call, tool_refused, tool_result, model_call,
-warning, answer), `line_watcher(show)` for the CLI; `stop()` (a
+warning, answer), `line_watcher(show)` for the CLI (its lines
+unchanged by #619: agents and tests read them), the TUI's own
+`pane_watcher` (tui.nw); `stop()` (a
 `threading.Event`, any thread) cancels the next tool calls; `abandon()`
 (review of PR #574, for a caller that is ending) also makes
 `turn_over()` true, so the call under way is the last, and `end_turn`
@@ -1162,7 +1164,9 @@ empty stopped answer, `classify` None), and the classifier's retry
 meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper (input incl. the
 prompt cache's share; `Turn.cache_read_tokens`/`cache_written_tokens`,
 `conversation.cache_tokens()`, `tokens_text(in, out, read, written)`
-in the model-call line and `cost_line`); one warning past
+in the model-call line and `cost_line`; `text_read()` gives the
+text's (characters, percent) or None, `read_text()` words it); one
+warning past
 200,000 input tokens (of the whole input). **Classification**: `conversation.classify(...)`
 runs `classify_papers_with_llm(papers=[d], tools=conv,
 without_abstract=text usable)`; the conversation stands in for the
@@ -1362,7 +1366,8 @@ notification (`model_failure`: ValueError's words, else class only).
 A turn runs in a plain daemon thread (not a Textual thread worker: it
 runs in the loop's default executor, whose threads Python joins at
 exit, so quitting would wait for the model); the watcher is
-`line_watcher` (same lines as llm ask / decide -i), every line and the
+`pane_watcher(show(text, kind))` (#619; it was `line_watcher`, whose
+finished strings lost what each line was), every line and the
 end go through `app.from_turn` = `call_later` (Textual 8.2.8:
 `post_message`, thread-safe, False once closing; does not wait), a
 closed loop's `RuntimeError` dropped (it was `call_from_thread`, which
@@ -1375,10 +1380,55 @@ sight before `sessions resume` saves); no model call after the quit. The stop is
 thread (`end_turn`), where the stop key is also handled and only while
 `busy`, which `finish_turn` clears in the same step: no stale stop
 (tested by wrapping the real `ask` so the thread waits after it
-returned until ctrl+s was pressed). Answer lines (`answer_lines`): the
-text, stopped/cut-short notes, every `checked_quotes` quote marked
-"found in the paper" / "not found in the paper" (`unmatched`) / joined
-note, `cost_line`. Blind: `tool_turns_allowed(blind=app.blind,
+returned until ctrl+s was pressed). **The pane's lines (#619).**
+`PaperChat.lines` are `(text, kind)`, the text without marks (tests
+read it); `line_widgets(text, kind)` renders: `question` (bold band,
+blank line above; "You: ..."), `tool` ("\u25cf " + "tool call N/40:
+name(args)", line_watcher's words), `tool-result`/`tool-error`
+("  \u23bf  " + "N characters" / the error in red), `tool-refused`
+(yellow bullet), `progress` (one dim line, `progress_text`: "model
+call 2 \u00b7 2.8k in (2.7k from the cache) \u00b7 43 out \u00b7
+text read 32%"; `short_count`: exact <1000, one decimal k <99,950,
+whole k <999,500, then M; only cache reads named), `answer` (label
+`ANSWER_LABEL` + Textual `Markdown(open_links=False,
+parser_factory=answer_parser)`, markdown-it gfm-like with html off:
+tags shown as text; chosen over Rich's Markdown in a Static because a
+RichVisual cannot be selected/copied, `Widget.get_selection` takes only
+Text/Content; the paper screen's notes use it too); any other kind is a
+Rich style (the TUI's notices). Answer headings H1-H3 are styled
+bold in `$foreground` (Textual's default underlines H2 in the primary
+colour, like a link) and an answer's first block has no top margin
+(pane `DEFAULT_CSS`). The log is `anchor()`ed (stays at its end as
+lines and async Markdown blocks come, until the reviewer pages up; it
+used to `scroll_end` on every line; a short log sits at the bottom).
+A question line (`chat.add(..., "question")`) calls `pane.follow()`
+(re-anchor). PgUp/PgDn page the log with the focus in the Input
+(`PagedScreen`, tui.nw `sec:tui-paging`); `page_text` at the end calls
+`scroll_end` instead of `scroll_page_down`, which releases the anchor
+(`scroll_to(release_anchor=True)`, re-taken only in `watch_scroll_y`,
+which does not run when nothing scrolls: PR #626 review). "The model
+is reading (ctrl+s ...)" and "Stopping the model ..." are not lines:
+`PaperChat.status` / `set_status`, shown on the pane's `#chat-status`
+(hidden when empty), cleared in `finish_turn`. The pane composes the
+lines kept at compose (`composed`) and mounts the rest in `on_mount`
+(`m` from the paper screen adds the question line in between; it was
+lost). Reopening re-renders every answer as Markdown (accepted;
+`doc/eval/tui-pane/measure_reopen.py`: 20 answers of 687 words 2.1-3.1
+s vs 0.13-0.16 s plain, 5 answers about 0.5 s). A real answer is
+recorded: `tests/data/anthropic/markdown_answer-2026-12-09.json`
+(`doc/eval/tui-pane/record_markdown_answer.py`, run once on
+2026-12-09; bold lines and dash lists, no heading/code/numbered list),
+used by `test_a_recorded_answer_is_rendered_as_markdown`; the written
+`MARKDOWN_ANSWER` covers heading, code and numbered list. Answer lines
+(`answer_lines`): the text (kind `answer`), stopped/cut-short notes,
+every `checked_quotes` quote marked "found in the paper" / "not found
+in the paper" (`unmatched`) / joined note, then `cost_line`. A turn
+line of its own ("This turn: ...") was tried and dropped in the PR #626
+review: the cut-short note says when the budget is spent. A failed
+turn and a classification end with the same cost line; a failed turn
+first calls `note_failed_turn()` when `chat.last_turn()` exists (#619:
+its cost line counted 0 tool calls after a tool call; the guard is
+untestable today, prose in tui.nw says why). Blind: `tool_turns_allowed(blind=app.blind,
 machine_decided=paper_hidden(d), pending=classify_refusal is
 None)` (the paper's: any copy hidden; the review of PR #574 found it
 judged per record, so `m` on a pending copy of a sampled paper
