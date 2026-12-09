@@ -745,7 +745,9 @@ shows them; PgUp/PgDn page, unshown (`PagedScreen`, tui.nw
 `sec:tui-paging`, #619: bound on the screen, so they work after a
 classification redraws it and the scrolled column loses the focus; the
 paper screen `AbstractScreen` and the model pane are `PagedScreen`s
-too, `ContextScreen` pages by its focused `VerticalScroll` and is never
+too; `PagedScreen.recompose` refocuses the column when the screen's own
+focus is None, so End/Home/arrows scroll again after a redraw;
+`ContextScreen` pages by its focused `VerticalScroll` and is never
 redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
 with meanings; a discard also offers the criteria and none, which then
 needs a motivation), `TagSelectionModal` (themes for keep, motivations

@@ -3,11 +3,11 @@
 Usage: python record_markdown_answer.py OUT.json [MODEL]
 
 Not run by the tests: it makes real requests to a model (default
-anthropic/claude-sonnet-5-5) and costs a few cents. It has not been run
-yet (issue #619); its output is meant to go to
-tests/data/anthropic/markdown_answer-DATE.json, for a test of the
-review TUI's pane (tui.nw, sec:tui-model) that renders a real answer
-as Markdown in place of the answer written for the test.
+anthropic/claude-sonnet-5-5) and costs a few cents. It has been run
+once, on 2026-12-09 (issue #619, with scholar at 9395ad8, llm 0.38 and
+anthropic/claude-sonnet-5-5); its output is
+tests/data/anthropic/markdown_answer-2026-12-09.json, which the tests
+of the review TUI's pane (tui.nw, sec:tui-model) render as Markdown.
 Run it with scholar's Python from a checkout, with the user's key known
 to llm, and SCHOLAR_CACHE_DIR/SCHOLAR_DATA_DIR pointing at scratch
 directories: it imports scholar, but saves no session and reads no

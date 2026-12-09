@@ -1395,23 +1395,40 @@ parser_factory=answer_parser)`, markdown-it gfm-like with html off:
 tags shown as text; chosen over Rich's Markdown in a Static because a
 RichVisual cannot be selected/copied, `Widget.get_selection` takes only
 Text/Content; the paper screen's notes use it too); any other kind is a
-Rich style (the TUI's notices). The log is `anchor()`ed (stays at its
-end as lines and async Markdown blocks come, until the reviewer pages
-up; it used to `scroll_end` on every line). PgUp/PgDn page the log with
-the focus in the Input (`PagedScreen`, tui.nw `sec:tui-paging`). No
-answer of a real model with Markdown is recorded: the tests use one
-written for them; `doc/eval/tui-pane/record_markdown_answer.py` would
-record one (not run). Answer lines (`answer_lines`): the
-text (kind `answer`), stopped/cut-short notes, every `checked_quotes`
-quote marked "found in the paper" / "not found in the paper"
-(`unmatched`) / joined note, then `end_lines`: `turn_line` ("This
-turn: model calls: N; tool calls: M; read X of 200,000 characters;
-tokens: <tokens_text with cache>", only when the turn made a model
-call) and `cost_line`; the full figures the old per-call line gave are
-there (running total = cost line, turn's reading = turn line). A failed
-turn and a classification end with the same `end_lines`; a failed
-turn first calls `note_failed_turn()` (#619: its cost line counted 0
-tool calls after a tool call). Blind: `tool_turns_allowed(blind=app.blind,
+Rich style (the TUI's notices). Answer headings H1-H3 are styled
+bold in `$foreground` (Textual's default underlines H2 in the primary
+colour, like a link) and an answer's first block has no top margin
+(pane `DEFAULT_CSS`). The log is `anchor()`ed (stays at its end as
+lines and async Markdown blocks come, until the reviewer pages up; it
+used to `scroll_end` on every line; a short log sits at the bottom).
+A question line (`chat.add(..., "question")`) calls `pane.follow()`
+(re-anchor). PgUp/PgDn page the log with the focus in the Input
+(`PagedScreen`, tui.nw `sec:tui-paging`); `page_text` at the end calls
+`scroll_end` instead of `scroll_page_down`, which releases the anchor
+(`scroll_to(release_anchor=True)`, re-taken only in `watch_scroll_y`,
+which does not run when nothing scrolls: PR #626 review). "The model
+is reading (ctrl+s ...)" and "Stopping the model ..." are not lines:
+`PaperChat.status` / `set_status`, shown on the pane's `#chat-status`
+(hidden when empty), cleared in `finish_turn`. The pane composes the
+lines kept at compose (`composed`) and mounts the rest in `on_mount`
+(`m` from the paper screen adds the question line in between; it was
+lost). Reopening re-renders every answer as Markdown (accepted;
+`doc/eval/tui-pane/measure_reopen.py`: 20 answers of 687 words 2.1-3.1
+s vs 0.13-0.16 s plain, 5 answers about 0.5 s). A real answer is
+recorded: `tests/data/anthropic/markdown_answer-2026-12-09.json`
+(`doc/eval/tui-pane/record_markdown_answer.py`, run once on
+2026-12-09; bold lines and dash lists, no heading/code/numbered list),
+used by `test_a_recorded_answer_is_rendered_as_markdown`; the written
+`MARKDOWN_ANSWER` covers heading, code and numbered list. Answer lines
+(`answer_lines`): the text (kind `answer`), stopped/cut-short notes,
+every `checked_quotes` quote marked "found in the paper" / "not found
+in the paper" (`unmatched`) / joined note, then `cost_line`. A turn
+line of its own ("This turn: ...") was tried and dropped in the PR #626
+review: the cut-short note says when the budget is spent. A failed
+turn and a classification end with the same cost line; a failed turn
+first calls `note_failed_turn()` when `chat.last_turn()` exists (#619:
+its cost line counted 0 tool calls after a tool call; the guard is
+untestable today, prose in tui.nw says why). Blind: `tool_turns_allowed(blind=app.blind,
 machine_decided=paper_hidden(d), pending=classify_refusal is
 None)` (the paper's: any copy hidden; the review of PR #574 found it
 judged per record, so `m` on a pending copy of a sampled paper
