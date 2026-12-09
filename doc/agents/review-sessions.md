@@ -744,7 +744,8 @@ stop a model turn, `j`/`k` scroll (never `k` for keep); the footer
 shows them. Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
 with meanings; a discard also offers the criteria and none, which then
 needs a motivation), `TagSelectionModal` (themes for keep, motivations
-for discard, each "label (count): meaning" or "no meaning recorded";
+for discard, each "label (count): meaning" or "no meaning recorded",
+the highlighted one's whole meaning in a box under the list, #625;
 new labels typed; a category typed as a tag is refused; meanings asked
 in `LineModal`s and checked with `label_meaning_problem`), reason. On a
 hidden paper: confirm the blind verdict (`y` record, `e` edit, still
@@ -829,3 +830,29 @@ checklist). Tests: `TestTagDialogInBursts` with `type_in_bursts`
 (`App.run` headless, each write parsed by Textual's `XTermParser` and
 posted by the driver's `process_message`, as the Linux driver does,
 real pauses), not Pilot, whose `press` waits for idle after each key.
+
+The whole meaning in the tag dialog (#625; tui.nw "Reading a label's
+whole meaning", `sec:tag-meaning-box`): `TagSelectionModal` (review
+TUI `T`/`d` on the list, the paper screen and blind verdicts; `decide
+-i`) is 90% wide and keeps one line per label ("label (count):
+meaning", cut with an ellipsis where too long: `SelectionList`'s CSS
+is `text-wrap: nowrap; text-overflow: ellipsis`, and Textual 8.2.8's
+`SelectionList.render_line` draws a wrapped option wrongly, a checkbox
+on every line). Under the list a box (`#tag-meaning`, `show_meaning`,
+on `SelectionHighlighted`) shows the highlighted label and its whole
+meaning, wrapped, or "no meaning recorded"; hidden without labels.
+`fit_checklist` (after the first layout, on resize, after a label is
+added) reserves the box's height for the longest meaning
+(`reserve_for_longest`, Textual's `visualize(...).get_height`) so the
+dialog does not move with the cursor, and gives the list the rest of
+the screen less a line above and below (`SCREEN_MARGIN`; at least
+`CHECKLIST_MIN_HEIGHT` 3); before, at 80x24 with 14 labels the field
+for a new label and the key line were off the dialog. CSS cannot do
+it: a `1fr` list in an `auto` dialog makes the dialog its maximum
+height. `decide -i`'s `ChecklistModal` (carried tags with their note)
+has the same line under its list (`#checklist-whole`, `show_whole`,
+`fit_whole`); `CategoryModal` is an `OptionList`, which wraps, so it
+cuts nothing. Tests: `TestTagMeaningBox` at 80x24 and 120x40 reads the
+screen as drawn (`_compositor.render_strips`), with 14 labels and
+meanings written for the tests; `TestDecideInTheTUI.drive` takes a
+`size`.
