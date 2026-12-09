@@ -322,7 +322,8 @@ dict (#593 split them, so tests can see what an option adds): the prompt
 built for a fixed probe plus the run options and research context; not
 the session's tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
 `llm_abstract_truncated` (#168), and `llm_evidence` with `--grep`
-(#544, below). They live on `ReviewDecision`, named
+(#544, below) or with tools (`kind: tools`, #564/#580). They live on
+`ReviewDecision`, named
 once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
 the append copy, `decision_state` and the concurrent merge all use; old
 files load them as `None` (unknown) and nothing fills them in later.
@@ -758,14 +759,21 @@ was unchanged by this (#554 moved it later).
 **Record**: `llm_evidence` (in `LLM_AUDIT_FIELDS` and
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; loaded only when a dict; set by
 `apply_llm_decisions` from `LLMBatchResult.evidence`, None for a run
-without search): kind, query, groups (labels), fields, context,
+with neither search nor tools); a text search's: kind, query, groups
+(labels), fields, context,
 per_group, max_chars, then sha256 + passages (distinct shown) + counts,
 or `unknown` (reason). In `decision_verdict` via
 `comparable_audit_value` (dict -> canonical JSON, sorted keys).
-`sessions show`: dim "(grep evidence: N passage(s) shown)" / "(grep
-evidence: full text unknown)" (`evidence_mark`; "(earlier llm grep
-evidence: ...)" when `earlier_classifier_trace`, i.e. after an agent's
-`--keep-trace` correction), `--json`
+`sessions show`: `evidence_mark` goes by `kind` (#604): grep and
+legacy records without `kind` dim "(grep evidence: N passage(s)
+shown)" / "(grep evidence: full text unknown)"; a tools record "(read
+with tools: N tool call(s))", ", full text unknown" appended when the
+record has `unknown` (N = len(calls); calls refused for the budget are
+not kept); an unknown kind "(llm evidence of kind K)", never another
+kind's mark. "earlier llm " is prefixed ("(earlier llm grep
+evidence: ...)", "(earlier llm read with tools: ...)", "(earlier llm
+evidence of kind K)") when `earlier_classifier_trace`, i.e. after an
+agent's `--keep-trace` correction. `--format json` has
 `llm_evidence` when set. CSV: column `llm_evidence` (canonical JSON)
 just BEFORE `paper_id` (the issue said last; #281's paper_id-last rule
 kept, orchestrator 2026-12-07); the trace columns are
