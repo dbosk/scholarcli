@@ -14,5 +14,7 @@ The 3 agent full-text rereads vs the judge: agree on 3 of 3.
 C read full text on 12/32 papers of sample 2 and 13/14 papers with text in sample 3.
 Total spend about $2.65 (model calls only; judges not counted).
 
+Before #605, --no-examples did not keep arm C's `label_examples` tool from showing decided papers: C called it in 2 of the 40 papers of sample 1 (one call each, 188 and 142 characters returned) and in none of samples 2 and 3 (counted by the orchestrator from the runs' records), so 93 of its 95 readings were zero-shot as intended; B cannot call tools. A rerun after #605 would make C strictly zero-shot (README, Design).
+
 Caveats: one judge per paper; small samples; 21 of 95 papers ambiguous per the judges, mostly because the research contexts leave cases open (see the judges' reports: new-technique boundary, categories of discarded records that bear on the claim, mixed results, dataset records, repair studies, verified code, no-abstract with full text at hand).
 Per-sample details: summary.md, fulltext/summary.md, hard/summary.md; grades: judge-out/*.jsonl.
