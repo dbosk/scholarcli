@@ -1001,7 +1001,12 @@ confirmed|changed the verdict of the classifier (scholar llm
 classify), model M, prompt version V", "the classifier (...), model M,
 prompt version V, not reviewed by a human", "an agent (NAME), not
 reviewed by a human"; none of the unreviewed ones with
-`confirmed_examples_only`, #593), a machine's example with its own reason cut
+`confirmed_examples_only`, #593; no decided paper at all with
+`no_examples`, #605: the answer is then `Label "X". <meaning> This run
+classifies without examples, so no decided paper is shown.`, glossary
+or marked proposed meaning kept, no count, label spelled as glossary,
+proposal or the model's argument, never as a decision's tag), a
+machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
 predicate: decide -i `hides(session)` (made once per conversation:
 `(d.paper.id in selected or copy(d)) and is_hidden(d)`, `copy` =
@@ -1199,7 +1204,16 @@ which would also hide proposals; a proposed meaning stays), the record
 gets `"examples": "confirmed"`, and the version gets
 `tool_examples="confirmed"` (`PaperConversation.tool_examples` ->
 `procedure["tool_examples"]`, only with `tools`; the default adds
-nothing, so default versions did not move; `TestToolsVersionPinned` in
+nothing, so default versions did not move;
+`require_examples=False` (`--no-examples`, #605) gives every
+conversation, first or second screen, `no_examples=True`
+(`classify_each_with_tools` reads it from the turn's options, so prompt
+and tool agree): record `"examples": "none"`, version
+`tool_examples="none"` (`PaperTools.examples_choice`: "none" beats
+"confirmed", so `--no-examples --confirmed-examples-only` is accepted
+and recorded as `--no-examples` alone; argued in cli.nw), a version
+new for such runs: before #605 their tool still showed examples under
+`examples="none"`; `TestToolsVersionPinned` in
 llmtools.nw pins the default tools version, c09bc1fcde598af3 as at
 4481cf4: a tool method's docstring is its description to the model and
 is hashed, so a docstring edit moves it; #592/PR #603 moves it on
@@ -1224,7 +1238,8 @@ plain prompt's examples carry no mark, `_format_paper_for_prompt`);
 --include-llm-examples steer the tools, argued in cli.nw) is refused
 with --include-llm-examples (exit 2), reaches the tools through
 `ReadingWithTools`, and is a no-op with --no-tools (same prompt and
-version) and with --second-screen; --max-read/--max-tool-calls refused without
+version), with --second-screen and with --no-examples (#605);
+--max-read/--max-tool-calls refused without
 tools; --without-abstract works. Model looked up right after the
 session opens (`model_for_tools(..., hint)`), before lookups: no tool
 support -> exit 2 "...; add --no-tools for the classifier that reads
