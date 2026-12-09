@@ -1002,8 +1002,9 @@ prompt version V, not reviewed by a human", "an agent (NAME), not
 reviewed by a human"), a machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
 predicate: decide -i `d.paper.id in selected and is_hidden(d)`, TUI a
-snapshot of blind mode's hidden decisions by `id(d)` taken in
-`start_turn`, llm ask `machine_hidden_from_asker`, a second screen
+snapshot of blind mode's hidden decisions and the copies of their works
+by `id(d)` taken in `start_turn` (`hidden_decisions`/`copy_of_hidden`,
+#589), llm ask `machine_hidden_from_asker`, a second screen
 `is_unreviewed_machine`: every unreviewed machine decision, as its
 prompt shows confirmed examples only; a first screen passes none and
 shows them marked) is left out before any count, and an open proposal
@@ -1295,7 +1296,11 @@ note, `cost_line`. Blind: `tool_turns_allowed(blind=app.blind,
 machine_decided=paper_hidden(d), pending=classify_refusal is
 None)` (the paper's: any copy hidden; the review of PR #574 found it
 judged per record, so `m` on a pending copy of a sampled paper
-classified it and `?` asked without the dialog) and `tool_turn_ends_blindness` (one rule); before such a
+classified it and `?` asked without the dialog; since #589 the copies
+are the work's, `copies_of`/`copy_of_hidden` by
+`llm_review.same_work_as_any` (shared `same_work_keys` key: id, version
+DOIs, title + first author), so a preprint under its own DOI counts,
+and `note_seen`/`unblinded` cover it too; decide -i still notes by id) and `tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
 `app.unblinded` (id → chat) while the turn runs; `settle_unblinding`
@@ -1355,9 +1360,14 @@ show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
 `start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
 with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
-nothing revealed or noted), else hidden iff the paper is in
+nothing revealed or noted; needs no copy test, since it hides every
+unreviewed machine verdict until NAME screened or saw that record),
+else hidden iff the paper or a copy of its work is in
 `sampled_for_review(session)` (the TUI's blind queue, the papers its
-blind mode hides). Not shown → an unreviewed machine decision
+blind mode hides; `same_work_as_any`, the TUI's test, #589: before it
+only the sampled id was hidden, so a question about its preprint was
+told the verdict; the same predicate hides such a copy from
+`label_examples` and `proposal_shown`). Not shown → an unreviewed machine decision
 is not told at all; a human's decision without the machine call. Told
 once per conversation (`decision_known`: set when a question carrying
 it made a model call, or after a classification turn that made one, so

@@ -223,8 +223,9 @@ reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
 `is_hidden`, the TUI's `paper_hidden`): a second screener's question on
 a paper they have not screened tells the model nothing of the first
 screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
-`llm ask` hides the machine's verdict on a paper of a review sample
-(`sampled_for_review`, the TUI's blind queue) and otherwise tells the
+`llm ask` hides the machine's verdict on a paper of a review sample,
+or on a copy of its work such as its preprint (`sampled_for_review`,
+the TUI's blind queue; `same_work_as_any`, #589) and otherwise tells the
 decision like `sessions show`; `--by NAME` applies decide -i's rule
 for NAME instead (`machine_shown_to`). An agent screening blind
 (`sessions screen --blind`, whose help says so) that reads with `llm
