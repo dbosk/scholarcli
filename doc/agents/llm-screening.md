@@ -1194,7 +1194,11 @@ which would also hide proposals; a proposed meaning stays), the record
 gets `"examples": "confirmed"`, and the version gets
 `tool_examples="confirmed"` (`PaperConversation.tool_examples` ->
 `procedure["tool_examples"]`, only with `tools`; the default adds
-nothing, so default versions did not move); `classify_each_with_tools`
+nothing, so default versions did not move; `TestToolsVersionPinned` in
+llmtools.nw pins the default tools version, c09bc1fcde598af3 as at
+4481cf4: a tool method's docstring is its description to the model and
+is hashed, so a docstring edit moves it; #592/PR #603 moves it on
+purpose, and whichever merges second updates the pin); `classify_each_with_tools`
 passes it only when not `screening` (a second screen shows confirmed
 examples already; its version and record stay);
 `--no-tools` = plain version, unchanged. Readability: with tools the
