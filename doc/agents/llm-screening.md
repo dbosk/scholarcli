@@ -1051,8 +1051,9 @@ session itself takes at most `MAX_OPEN_PROPOSALS` 20 open proposals
 (`open_proposals`) and `MAX_WAITING_NOTES` 40 notes (a note waits until
 dismissed), counted afresh per call from `tools.session` + the
 conversation's unapplied writes + `tools.applied_elsewhere` (what
-`apply_writes` put into another session object: decide -i and ask
-apply to a fresh load), so it holds across `llm ask` calls, runs,
+`apply_writes` put into another session object: ask applies to a fresh
+load, and decide -i's TUI mode reloads `self.session` per paper, so a
+chat made before the reload), so it holds across `llm ask` calls, runs,
 commands and models; checked before the turn and run budgets
 (`refuse_when_the_review_is_full`, in `spend_a_write`). Refusal: "the
 review has N label proposals|notes waiting for its author, the most it
@@ -1060,17 +1061,19 @@ keeps; the author must answer them first (scholar sessions labels),
 ...", no names. Hidden proposals (`proposal_shown`) count too (else a
 second screen, hiding all its papers, would pass the cap); the refusal
 reveals only that the cap is reached. Numbers: two runs' worth,
-judgement; in the prompt version. Two concurrent writers each under
-the cap may together pass it (the merge keeps both): accepted, bounded
-by the per-turn/run budgets. `WriteBudget.full` holds what was refused,
+judgement; in the prompt version (moved `TestToolsVersionPinned` from
+c09bc1fcde598af3 to 4d20b351a6cd31e8). Concurrent writers are each held
+to the cap as they found it: N concurrent `llm ask` calls or TUI chats
+may pass it by up to N times their turn budget per kind, N concurrent
+runs by N times their run budget (the merge keeps all): accepted. `WriteBudget.full` holds what was refused,
 `told` what was said; `waiting_line(writes, name)` says it once a run
 ("The model could propose no more labels: 20 wait for the review's
 author, the most models may leave (scholar sessions labels S, accept
 or reject LABEL)." / "... leave no more notes: 40 ... dismiss ID).");
 said by `keep_asked_writes` (before its early return),
-`DecisionDialogue.say_writes` (`keep_writes` calls it even when nothing
-was kept), `EachPaperWithTools.say_a_full_review` (after each paper,
-answered or failed) and the TUI's `keep_writes`. A refusal costs no budget. Tools only
+`EachPaperWithTools.say_a_full_review` (after each paper, answered or
+failed) and the TUI's `PaperReviewApp.keep_writes` (inherited by
+decide -i's `DecisionApp.keep_writes` through `super()`). A refusal costs no budget. Tools only
 keep the writes (`tools.proposals`, `tools.notes`, `tools.defined`);
 the caller applies them with `apply_writes(session, conversation, via=,
 prompt_version=)` (once; drops a proposal whose name the session took
