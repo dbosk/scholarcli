@@ -3,7 +3,7 @@
 Usage: python record_cache_usage.py OUT.json [MODEL]
 
 Not run by the tests: it makes real requests to an Anthropic model
-(default anthropic/claude-sonnet-5-5) and costs a fraction of a cent.
+(default anthropic/claude-sonnet-5-5) and costs about a cent.
 It was run once, on 2026-12-09 (llm 0.38, llm-anthropic 0.31); its
 output is tests/data/anthropic/cache_usage-2026-12-09.json, which the
 tests replay.
