@@ -1408,13 +1408,30 @@ and 5.2, prompt-caching.md:144):
 input with tools -10.5 / -20.1 / -43.1 percent (random / full text /
 hard), per paper $0.0150->0.0138, 0.0180->0.0150, 0.0325->0.0211;
 plain (`--no-tools`, one request) +25 percent, so it stays without the
-cache and unchanged. Computed, not measured;
-`record_cache_usage.py` (not run) would record real calls: a
-question answered with one trivial tool call (a read inside the chain)
-and a follow-up. No
+cache and unchanged. Computed, not measured on a classification.
+`record_cache_usage.py` was run once, 2026-12-09 (Sonnet 5.5, llm 0.38,
+llm-anthropic 0.31), output kept as recorded in
+`tests/data/anthropic/cache_usage-2026-12-09.json`: a question answered
+after one trivial tool call (2 model calls) and a follow-up. llm's
+`usage().input` is only the tokens after the breakpoint (4, 2, 4); the
+cache counts are in `details` (written 2735/107/67, read 0/2735/2842),
+so the whole input is the sum (2739, 2844, 2913), as `TokenUse.reported`
+counts it. The chain's second call read what the first wrote and the
+follow-up read the previous call's cached part (read + written); the
+2-4 tokens after a breakpoint are not read later, so `cache_cost.py`'s
+rule (reads I_{k-1}) priced those three calls' input 0.12 percent low
+(`paper_cost` on the recorded totals). No
 `--cache/--no-cache` (same answers per the docs, saves on every
 sample); prompt version and audit fields unchanged (the docs: caching
 "has no effect on output token generation"). Tests: `caching_claude`
 (llmtools tests) is llm-anthropic's `ClaudeMessages` with `execute`
 replaced: real `build_kwargs` request, usage from anthropic's `Usage`
-through the plugin's `set_usage`, invented counts.
+through the plugin's `set_usage`, with the recorded usages
+(`RECORDED_CACHED_CALLS`, rebuilt as llm's input/output under the
+provider's names beside the recorded details;
+`test_the_recorded_usage_comes_back_from_the_plugin_as_recorded` checks
+the rebuild round-trips). `test_the_prompt_caches_share_is_counted_and_shown`
+(per-call lines, turns, cost line), `test_a_runs_line_names_the_prompt_caches_share`
+(run tally) and llm_review's `test_the_cache_share_is_part_of_the_input`
+(`response_usage`, `as_reported`, `RequestTally`, recorded call 2) check
+the counts against it.
