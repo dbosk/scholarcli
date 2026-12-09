@@ -137,7 +137,15 @@ whatever the years), then `link_doi_less_copies` folds a DOI-less copy
 into the one published DOI copy whose `legacy_hash_paper_id` equals its
 id (`doi_copy_index`/`doi_copy_of`; preprints and ambiguous choices are
 left alone, and so is a copy without a year or a first author,
-`foldable_copy`). In sessions an append never folds (folding at
+`foldable_copy`). Blind review (#589, `llm_review.nw` "Hiding is
+broad, a sight is narrow") uses two relations: `same_work_as_any`
+(any shared `same_work_keys` key: id, version DOIs, title + first-author
+surname, so namesakes and author-less same-title records too) for
+hiding a machine verdict, and `surely_same_work(_as_any)` (same id, a
+version-DOI link either way, or title + surname + first initial that
+`plausibly_same_work` admits) for noting a sight (`seen_by`) and
+unblinding: a lasting `seen_by` on a namesake would end its blind
+screening for good. In sessions an append never folds (folding at
 append time raced other processes: double folds, notes moved by
 `get_note` on read, undo losing enrichment, stale saves resurrecting
 copies). `scholar sessions reconcile S [--dry-run]`

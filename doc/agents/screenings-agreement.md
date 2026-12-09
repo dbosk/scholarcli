@@ -158,7 +158,12 @@ counted `origin: screen` human screening of that name, also one from
 `seen_by_names`: a model question or classification seen in decide -i
 or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
 run, a question or, since the review of PR #574, a classification of a
-copy: stays hidden until the verdict); else "hidden". A revealed paper
+copy: stays hidden until the verdict); else "hidden". A sight is
+noted (`seen_by`, here and in decide -i) only on the copies the session
+is sure of (`surely_same_work`: same id, version-DOI link, or title +
+surname + first initial passing `plausibly_same_work`), never on a
+namesake that hiding merely groups with the paper (#589; see
+versions-copies-renames.md). A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and K/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
