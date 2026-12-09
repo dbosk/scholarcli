@@ -512,9 +512,44 @@ category list) it is marked "(built-in; define this review's own with
 anywhere; any other tag a theme on a keep, a motivation on a discard
 (pending left out). Storage and merge: session-integrity.md.
 
+**A meaning whatever the case (#609**, review.nw
+`sec:label-meaning-case`): every meaning read goes through
+`glossary_meaning`/`label_meaning`, which find the glossary's name with
+`review.meaning_key(meanings, label)`: the name as written, else (unless
+the label is a built-in name in another case) the first glossary name
+in sorted order that casefolds alike. So a tag `AGENT-HARM` has the
+meaning of `agent-harm` in `labels_outside_glossary` (`--strict`,
+`--undefined`), the `labels` listing, completion, the TUI checklists
+and context screen, `decide -i`'s new-label question and the tools'
+`label_examples`. Built-in names stay exact (`Supports-Claim` is not
+the category, no meaning, reported as outside the glossary), as the
+checks compare categories exactly and `bears_tag_problem` refuses a
+case variant of the mark. Two meanings of one label in two cases (old
+file, hand edit, concurrent defines merged by key) are both kept; the
+exact spelling wins, else the sorted first. Tags are stored and shown
+as written, never normalised, and `label_uses`/checklists count each
+spelling apart (a checklist ticks a decision's tags by exact name; one
+merged entry would drop a variant on confirm), unlike proposals (one
+per label, #601). `review.case_variant_of(session, label)` names the
+glossary/built-in spelling of a label held only in another case:
+`sessions labels define` refuses such a second spelling (exit 1,
+nothing saved; "The glossary holds X as y: `define y MEANING`
+rewords it; undefine y first to spell it X." / "... overrides its
+built-in meaning."), a `--from` file defining one label in two cases is
+a usage error (exit 2), and `decide -i` refuses a built-in name in
+another case ("X is y in another case: write y.") and asks no meaning
+for a label the glossary or the same answer holds in another case.
+`undefine X` removes the meaning `meaning_key` finds (exact first).
+The classifier's prompt does not read the glossary, so no prompt text
+or version moves; only the tools' answers for such sessions change
+(their version hashes the procedure, not the session).
+
 **`sessions labels S`** (cli.nw `sec:sessions-labels`): listing by kind
-(categories, themes, motivations, then "Defined, not in use"), each
-`label (N): meaning fit (built-in; ...)` or "no meaning recorded";
+(categories, themes, motivations, then "Defined, not in use": a defined
+label no label in use takes its meaning from, any case), each
+`label (N): meaning (defined as NAME) fit (built-in; ...)` or "no
+meaning recorded" (`(defined as NAME)` when the glossary spells it
+otherwise, #609);
 `define LABEL MEANING`, `undefine LABEL` (positional words after S;
 refused, exit 1, when the session has no own meaning; a built-in one
 cannot be removed; reopens a model's proposal the meaning closed, see
@@ -523,7 +558,7 @@ skipped, utf-8-sig; any bad line exit 2, nothing saved), one save per
 run (`store_label_meanings`, shared with `-i`). A label holds no comma,
 tab or line break (a verdicts file could not name it); a meaning is one
 non-empty line. JSON: `{"session", "labels": {kind: [{label, uses,
-meaning, meaning_from, builtin, fits}]}, "undefined": [...],
+meaning, meaning_from, builtin, fits, defined_as}]}, "undefined": [...],
 "proposals": [{label, kind, meaning, status, by, model, via,
 prompt_version, at, paper_id}], "notes": [{id, about, text, by, model,
 via, prompt_version, at, paper_id}]}`.

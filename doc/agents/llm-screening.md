@@ -1032,7 +1032,9 @@ shows them marked) is left out before any count, and an open proposal
 made while reading such a paper is hidden with it (`proposal_shown`); never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No decided
 paper carries X" (names from the pool, the glossary and the open
 proposals the reader may see); meanings from the session glossary,
-`review.label_meaning` + `label_fit`, one source, else an open
+`review.label_meaning` + `label_fit`, one source, found whatever the
+case (a pool tag `LOOP-MODEL` has the glossary's `loop-model` meaning,
+#609; built-in names exact; no prompt text or version moves), else an open
 proposal's, marked "Meaning (proposed by a model, M, not yet accepted
 by the review's author)", without its paper (`meaning_text`); the
 whole answer, header too, is framed).
