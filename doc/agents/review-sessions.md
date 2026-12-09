@@ -497,7 +497,7 @@ without a category, beside a criterion that judges the work, per
 `bears_tag_problem`; completed with the criteria) are in ONE
 place, `review.BUILTIN_LABEL_MEANINGS` (never stored; a session's own
 meaning overrides; `label_meaning(session, label)`). An empty meaning
-is refused by `sessions labels`/the dialogue and dropped on load and
+is refused by `sessions labels`/`decide -i` and dropped on load and
 by `read_label_vocabulary`; `glossary_meaning` reads the glossary
 first (no `or` fallback). An agent's or classifier's labels given to
 `decide`/`screen` are checked against it (`labels_outside_glossary`,
@@ -584,7 +584,11 @@ case), `reject LABEL` (status rejected: models are then refused the
 name), `define LABEL MEANING` (author's wording; drops a proposal of
 the label, `store_label_meanings`), `dismiss NOTE_ID`; no open
 proposal or no such note: exit 1, "No changes saved."; wrong word
-count: exit 2; refused on a newer-format file.
+count: exit 2; refused on a newer-format file. Answering is also what
+makes room: while 20 proposals are open or 40 notes wait
+(`MAX_OPEN_PROPOSALS`, `MAX_WAITING_NOTES`, #592), the tools refuse
+further writes, whatever command or run, and the command says so once
+a run (llm-screening.md, "The review's room").
 
 **Label completion** (cli.nw `sec:label-completion`): `sessions labels
 S accept|reject` completes the open proposals ("proposed: MEANING"),
@@ -597,7 +601,7 @@ fish, PowerShell show it; bash values only), cut to 60 characters
 take the tail as a choice), "(built-in)" marked; the help is rich
 markup to Typer, so the cut meaning is `rich.markup.escape`d after the
 cut ("Loops [/i]" made every Tab exit 1, "[rq1]" vanished). Elsewhere
-meanings are printed as `Text` (`label_line`, the dialogue), never
+meanings are printed as `Text` (`label_line`, the TUI), never
 parsed. Options: `sessions
 decide --tag` and `sessions screen --tag` (only labels fitting
 `--keep`/`--discard` when on the line: `STATUS_CATEGORIES`, themes for
@@ -614,191 +618,154 @@ ends in an option awaiting its value, so `completion_params` re-reads
 the shell's words via Typer's registered completion class and re-parses
 the command without the open option.
 
-**`sessions decide -i`** (cli.nw `sec:decide-interactive`,
-`DecisionDialogue`): one path. Every answer is recorded by calling the
-command's own function `sessions_decide(..., source="human",
-paper_id=[id], tag=..., untag=..., reason=..., by=...)`, once per paper,
-so every rule above applies unchanged; a refusal (non-zero
-`typer.Exit`) prints decide's message and the paper is asked again
-(`TestDecideInteractively.test_the_answer_is_stored_as_decide_stores_it`
-compares the stored JSON of both ways). Saved after each paper; `q`
-ends (exit 0), Ctrl-C or end of input exits 130 with the papers done
-saved. Refused with `-i` (exit 2, all named): `--keep/--discard/--tag/
---untag/--reason/--reasons-file/--verdicts-file/-c/--keep-trace/
---batch/--sheet/--strict/--dry-run/--force/--without-abstract`,
-`--source` other than human, empty `--by`; then no selection exit 1,
-then no terminal exit 2 (seam `cli.stdin_is_terminal`), all before the
-session loads. `--show-machine`, `--pdf`, `--model`,
-`--without-decision` and the grep options without `-i` exit 2. Grep options are the shared aliases (`GrepGroupsOption` etc., now in
-`<<constants>>` so decide's earlier signature can use them),
-`read_grep_options` (fields default fulltext) and
-`llm_review.grep_evidence` (→ `select_grep_passages`) with
-`prompt_lines()`; no new search code. Flow: name asked once if no
-`--by` (empty = none); session name, research context, glossary; per
-paper ("Paper i of n"): title, authors, year, venue, DOI, id, abstract,
-"PDF: cached|not cached; text: cached|none (reason)" (`cached_pdf_for`,
-`cached_full_text`, no request), passages; a human/reviewed decision
-shown ("Decided by a human: ...", with the human's OWN reason only:
-`verdict_words` reads `decision_trace(...).decider`, since the trace's
-`reason` gives a confirmed machine decision the machine's reason, which
-leaked before the verdict), then the machine's record kept on it
-(`machine_record_lines`: each non-human `TracePart` of `decision_trace`,
-"The llm's call (m-1, confidence 0.9, batch b-1, at ...): a human
-confirmed/changed its verdict" from `trace.confirmed` (= stored
-`is_example`), or "kept from an earlier call" for a kept trace, "Its
-reason: ..."; then "Screenings, the latest of each screener:" from
-agreement's `screener_verdicts`, named by `screener_spec`, which shows
-the snapshot of the machine's verdict before a change when one was
-taken; only stored fields; `sessions show` has no text form of the
-whole record to share, its text prints only `agent_reason_line` and
-`human_reason_line`). The record comes with the paper under
-`--show-machine`; blind, after the answer (`show_machine_record`,
-`decided_by_hand` only), and with the paper again after an edit
-(`revealed`); no screening is recorded for it. An unreviewed machine one only with
-`--show-machine` (blind by default; a paper the human screened before
-is shown with the machine's verdict). Verdict `k/d/s/q` (`o` opens the
-PDF, `c` context, `g` glossary; the model with tools, #564 part B: `a`
-asks a question, `+` goes on, `m` classifies, `--model` names it, else
-llm's default; cli.nw "Asking the model"). One `PaperConversation` per
-paper per run (`DecisionDialogue.conversations`), printed through
-`tools_watcher`; a question is told the paper's stored decision as the
-human may see it (`ask(..., machine_shown=self.machine_shown(d))`; the
-method is also what `show_paper` asks: nothing of a hidden machine
-verdict, a human decision without its machine record until that is
-shown; screenings never; the rule is the module functions
-`machine_hidden_from`/`machine_shown_to`, which `llm ask --by` applies
-too; #582, llm-screening.md "A question about a
-decided paper"), and not with `--without-decision`; with an Anthropic model every turn asks for the
-prompt cache and the token lines name its share (#581, llm-screening.md
-"Prompt cache"); each turn runs in a daemon thread (`during_turn`),
-Ctrl-C there calls `stop()` (next tool calls cancelled, one short model
-call, the dialogue goes on; a second Ctrl-C ends it, 130); the thread is
-started inside the try so an early Ctrl-C is a stop. No key stops a
-turn: reading a line would steal the next answer, a key press needs raw
-mode. Allowed turns: `tool_turns_allowed(blind=not show_machine,
-machine_decided=is_hidden(d), show_machine=..., pending=
-classify_refusal(session, d) is None)`: under a hidden decision
-questions only ("The model does not classify this paper here: its
-machine decision is hidden"); a decided or held-back paper is not
-classified either (the refusal's words, nothing sent). The first
-question on a hidden paper before the blind verdict
-(`tool_turn_ends_blindness`) asks "Asking the model ends the blind
-screening of this paper; your verdict will be recorded as not blind.
-Go on? [y/N]" (default n, nothing sent); the paper joins `unblinded`
-only once a turn was sent (one model call made, even if the request
-then failed: since the review of PR #574 a turn that failed after a
-model call ends the blind screening too, the TUI's rule, tested; an
-empty question, a turn failed at its first call or one stopped before
-it was sent keeps it blind, tested); then the
-verdict is confirmed as "Record your verdict?" and recorded with
-`blind` False, no ground, `evidence = conversation.record() +
-{"model": id}` (`consulted`); `leave` and the closing line count such
-screenings apart. A question after the blind verdict (revealed) needs
-no warning. `m` on a pending paper: `conversation.classify(
-excluded_tags=hidden_labels(session), after_lookups=save)` (the
-session's vocabulary and the classifier's defaults, none of `llm
-classify`'s options; labels only the chosen papers' hidden decisions
-hold are excluded, as `--exclude-tag` would), `save_llm_decisions`,
-the paper added to `revealed` and asked again (`ask_verdict` returns
-"again"), so the human's answer is a review (`mark_as_reviewed`), not
-blind, no screening; a classification stopped (before the model was
-asked, or after it, `classify` returning None instead of the JSON
-error) says so and stores nothing. **Seen without a screening**
-(`note_seen`): a question sent on a hidden paper (`how` "asked") and a
-classification shown ("classified") are noted at once on the paper's
-decisions as `seen_by` entries `{name, at, via: "decide-i", how}`
-(review.nw `sec:seen-by`, `seen_record`, `seen_by_names`: entries since
-the last reset; the review TUI notes the same two with `via: "tui"`,
-tui.nw `sec:tui-model`, and its `blind_state` reads them, #565/#570), saved; a later run's `is_hidden` treats the decision
-as revealed for that name (not in the run that noted it, `noted_seen`,
-so that run still records the non-blind screening). Before, a skip
-after either left nothing, and the next run hid the decision and took
-the next verdict as blind. Without a name nothing is noted
-(`seen_unnamed`): `leave` says "You consulted the model on this paper
-without a name, which cannot be recorded ..." and the closing line
-counts "N paper(s) skipped after you consulted the model without a
-name". Blind mode hides the machine's verdict, tags and reason, not
-that a machine decision exists ("its machine decision is hidden until
-you give your verdict" is said; the user picks the papers, often
-because an agent decided them; coordinator's ruling on #564). The
-stop is cleared again in `during_turn` once the thread has ended
-(`end_turn`), so a Ctrl-C after the turn's own clear does not stop
-the next question. An answer with no text prints "No answer
-(stopped)." / "No answer (cut short)." (`print_paper_answer`, also
-`llm ask`). A model without tools (or unknown): a line, the dialogue
-goes on. Tests:
-`TestDecideAsksTheModel` (scripted model via the `llm_review.llm` seam;
-stop via `_thread.interrupt_main` from the turn's thread; yes/no/after
-the verdict for the blind warning). PDF (`open_paper_pdf`; `--pdf` opens
-it as each paper is shown, once per paper, `o` on demand): cached first
-(`cached_pdf_for` of DOI/pdf_url/url, then of the session's `oa_url`),
-else "Fetching PDF..." and `pdf.fetch_pdf` (= `get_pdf`, error in one
-line, so a `PDFRefusedError` is named with its import hint); failures
-(no link or DOI, fetch error, viewer not started) are lines, the paper
-is still decided; a DOI download record with `other_version` is said
-("another version ... (via SOURCE: URL)"). Viewer: `pdf.open_pdf` in a
-daemon thread, joined for `DecisionDialogue.viewer_wait` (2 s), then
-"Opening ..." and the dialogue goes on (xdg-open returned in 0.05 s on
-GNOME/xdg-utils 1.2.1 with a viewer still running, and in generic mode;
-another system's handler might block). Tests stub `scholar.pdf.get_pdf`
-and `scholar.pdf.open_pdf`. Category asked only when
-`uses_categories(session.decisions)`: only `STATUS_CATEGORIES` that fit
-(a misfit typed by name gets `category_misfit_message`), a discard also
-offered the record criteria or Enter for none (then a motivation is
-required). Tags: themes (keep) / motivations (discard) with meaning and
-count; numbers, labels, `n` or an unknown label = new label whose
-meaning is required (checked with `label_meaning_problem`) and stored
-(`store_label_meanings`) BEFORE decide is called (a refused call or
-Ctrl-C leaves no label without its meaning). Reason (optional).
+**`sessions decide -i`** runs the review TUI's mode for chosen papers
+since #602 (tui.nw `sec:tui-decide`, `DecisionApp(PaperReviewApp)`;
+the line dialogue `DecisionDialogue` is removed). cli.nw
+`sec:decide-interactive` keeps the command and the shared rules:
+`decide_interactively` resolves the papers (`papers_selected`), builds
+`DecisionApp(session, name, paper_ids, by=, show_machine=, evidence=,
+all_copies=, strict_quotes=, open_pdfs=, model_id=, with_decision=)`,
+calls `run()`, then prints `closing_lines()` on stdout (Textual leaves
+nothing on the terminal): "Decided N of M paper(s) in session 'S'."
+plus counts of blind screenings / not-blind screenings without a
+decision and of papers skipped after consulting the model without a
+name, then one line a paper `"  1. ID (title): decided: kept: tags.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not reached`.
+`return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
+prints "Stopped. N paper(s) decided in this run are saved." and exits
+130; `q` and the end of the queue exit 0. Any other end is an error
+(PR #611 review; before, a crash exited 0 with every paper "not
+reached"): `DecisionApp.failure()` is the error (a refused save, which
+`run_papers` catches and keeps in `refused_save`, or Textual's private
+`_exception` unwrapped from `WorkerFailed`); a `SessionNotSaved` goes
+through `print_session_not_saved` and exits 1 (130 if interrupted),
+anything else prints "The decision screen stopped on an error: TYPE:
+words. N paper(s) decided in this run are saved." on stderr and exits
+1, after the closing lines. Three traps met in a real terminal and not
+under Pilot's `run_test`, which settles after each key: the paper
+screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
+children); a full `recompose()` right after the push replaced the
+Header before its mount-time `set_title` (NoMatches 'HeaderTitle').
+`DecisionApp` is declared `class DecisionApp(PaperReviewApp,
+inherit_bindings=False)`: Textual reads the class keyword, a class
+attribute `inherit_bindings = False` is ignored, and the review list's
+keys (C, T, r, n, a/A fetches, F) were live. The four modals take
+their first answer only (`TakesOneAnswer`): pasted keys reached a
+`ChoiceModal` twice and the second dismiss popped the paper screen.
+`TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
+auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
-Blind review (fix round 1 of PR #563, follows the TUI's rule): a
-decision is hidden (`DecisionDialogue.is_hidden`) when it is decided,
-unreviewed agent/LLM, no `--show-machine`, and no counted human
-screening under the `--by` name (`counted_screenings`, the TUI's
-`reviewer_screening` test). Hidden decisions of the chosen papers are
-left out of every label count and list (`label_counts` via
-`label_uses_of`; `label_listing(..., uses=)` for the glossary at the
-start and on `g`; `ask_tags`), so a label only the hidden decision
-holds is never named before the verdict; nor is it listed as
-"Defined, not in use" when the glossary defines it (`hidden_labels` →
-`label_listing(..., withheld=)`; round 2 of PR #563); `ask_tags` offers
-only counted labels. Without a name (`by` None) no screening counts as
-the user's (another unnamed human's would have revealed the verdict);
-a reveal in this run is remembered in `revealed`, which `is_hidden`
-reads, so an edit after it does not hide again. After the reason, the
-blind answer is shown and confirmed ("Record your blind verdict? [y]es
-/ [e]dit", `confirm_blind`; `e` asks again, still blind, so a slip is
-never recorded), then recorded as a screening BEFORE the reveal
-(`record_blind`: `decision_refusal` check, then `record_screening(d,
-new_screening(kind="human", name=by, status, tags, reason,
-blind=True, blind_basis="decide-i", via="decide-i",
-sample_id=sample_holding))`, saved with the answer's new meanings via
-`store_label_meanings`), so `sessions agreement` counts it
-and an `e`dit cannot erase it; then the machine's verdict is printed.
-A skip/quit after that (`leave`) says "Your blind verdict stays
-recorded as a screening; the decision is left as it was." and the
-closing line adds "N blind screening(s) recorded without a decision
-(skipped after the reveal)."
-Carried tags (`decision_tags(old, changed, answer)` minus the answer's):
-for a hidden decision ALL are dropped by default, category included,
-whatever the status ("Tags of the agent's decision, which you did not
-see (dropped unless you keep them)", "Keep which?", numbers keep);
-otherwise (seen: `--show-machine`, a human decision, a pending one)
-only the other kind is dropped by default when the status changes,
-Enter = default, `-` keeps all, numbers drop. Passed as `--untag`.
-Summary: stored tags and, for a machine decision, "You agree with it."
-/ "You change it." (`changes_the_verdict` on the tags as stored, what
-`mark_as_reviewed` records). A human's decision changed (with the
-`--untag`ged tags, so a dropped category counts) asks "Change it?
-[y/N]". The record's `human_decided_via` is `decide-i` (new in
-`HUMAN_DECISION_CHANNELS`), set by the dialogue through the context
-variable `cli.HUMAN_CHANNEL` around its `sessions_decide` call (no
-option can claim it). `--strict-quotes` is passed on only with a
-reason. Copies of the paper decided apart (`same_id_pairs`) without
-`--all-copies`: named, "rerun with --all-copies", paper skipped. A
-paper folded/renamed meanwhile: said and skipped (`find`). Options
-count as given unless None/False/empty (`option_given`: `-c 0`, `-C 0`
-count). Parity tests (`_parity`) compare the dialogue's stored
-decision with decide's but for `human_decided_via` and the screenings.
-Phase 2 (meanings in the classifier prompt) and phase 3 (TUI) are not
-done.
+One path for the record: every answer is a `DecisionAnswer` (status,
+tags, reason, untag, meanings) recorded by `decide_answer_on(session,
+paper_id, answer, by=, all_copies=, strict_quotes=)`, the steps of
+`sessions_decide` as functions on a session object (#602 commit 1:
+`select_decisions`, `category_refusal`, `copies_refusal`,
+`reason_quote_problems` under `--strict-quotes` only with a reason,
+`record_verdicts(..., channel="decide-i")`); a refusal is a value
+(`DecisionRefused(lines, advice)`), shown in a dialog box, and the paper
+is asked again. It returns `(refused, warnings)`: the warnings are
+decide's for the same answer (`answer_warnings`: quote misses with
+"Recorded all the same; --strict-quotes refuses such an answer.",
+joined quotes, the one-reason batch check's `keep_label_finding`),
+notified and printed under the paper's closing line. The app saves with `save_session` after each answer
+(`persist`; no stdout capture, no merge-back). `human_decided_via` is
+`decide-i` (a parameter of `record_verdicts`, not an option; the
+`HUMAN_CHANNEL` context variable is gone). Meanings of new labels are
+stored (`store_label_meanings`) BEFORE decide is called, so a refused
+answer then Ctrl-C leaves no label without its meaning. Parity test
+(`TestDecideInTheTUI.parity`) compares the stored JSON of the mode and
+of `sessions decide` but for `human_decided_via` and the screenings.
+
+Refusals, all before the session loads: with `-i` (exit 2, all
+named) `--keep/--discard/--tag/--untag/--reason/--reasons-file/
+--verdicts-file/-c/--keep-trace/--batch/--sheet/--strict/--dry-run/
+--force/--without-abstract`, `--source` other than human, empty `--by`;
+then no selection exit 1, then no terminal exit 2 (seam
+`cli.stdin_is_terminal`). `--show-machine`, `--pdf`, `--model`,
+`--without-decision` and the grep options without `-i` exit 2 ("...
+go with -i"). Options count as given unless None/False/empty
+(`option_given`: `-c 0`, `-C 0` count). Unknown session or paper: exit 1
+before the app opens.
+
+The run (`run_papers`, a `@work` worker using `push_screen_wait`): the
+name asked once in a `LineModal` if no `--by` (empty = none); the
+`ContextScreen` (research context, the text search's groups, the
+glossary with meanings and counts; "Press Enter to begin."; `c` shows
+it again); per paper the session is reloaded (`load`), a paper gone
+meanwhile is skipped (`GONE_WORDS`), copies decided apart without
+`--all-copies` are skipped with that advice, else the `DecideScreen`:
+headings (title, record line, Abstract, PDF/text state, Passages,
+Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
+alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
+stop a model turn, `j`/`k` scroll (never `k` for keep); the footer
+shows them. Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
+with meanings; a discard also offers the criteria and none, which then
+needs a motivation), `TagSelectionModal` (themes for keep, motivations
+for discard, each "label (count): meaning" or "no meaning recorded";
+new labels typed; a category typed as a tag is refused; meanings asked
+in `LineModal`s and checked with `label_meaning_problem`), reason. On a
+hidden paper: confirm the blind verdict (`y` record, `e` edit, still
+blind), `record_blind` (`record_human_screening(..., via="decide-i",
+blind=id(d) not in unblinded, evidence=consulted(d) when not blind)` on
+every hidden copy under the id), then the machine's verdict is revealed
+(`machine_words`). Carried tags in a `ChecklistModal`
+(`carried_tags`/`dropped_by_default`: a hidden decision's are all
+dropped by default, category included; otherwise the other kind is
+dropped when the status changes). Summary `ChoiceModal` (`y` record,
+`e` edit, `s` skip) with "You agree with it." / "You change it."
+(`changes_the_verdict`); a human's decision changed asks to confirm.
+Passages: `grep_evidence` as `llm classify --grep`, shown by
+`passage_lines` with hits highlighted (`marked_text`: the `**` marks
+become bold reverse spans), `PASSAGES_SHOWN` (3) a group, "N more
+passage(s) here: press v to show all."; a paper without a text: "Not
+searched: the full text is unknown (...)". PDF (`open_paper_pdf`):
+cached first (`cached_pdf_of`: DOI/pdf_url/url, then `oa_url`), else
+`fetch_pdf`; the lookup, fetch and viewer run in a daemon thread, every
+line a notification via `from_turn` ("Fetching PDF...", "Opening ...",
+"No PDF: ..."), so the screen never waits (no `viewer_wait`); `--pdf`
+opens each paper's PDF when it is first shown, not again after an edit.
+
+Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
+"The blind rule, and how it relates to blind mode"): `is_hidden` /
+`machine_shown` call `machine_hidden_from` / `machine_shown_to`
+(cli.nw; also used by `llm ask --by`) with `show_machine`, `revealed`,
+`noted_seen=noted_ids`; `copy_of_hidden` hides a chosen paper's hidden
+decision and hidden decisions on copies of its work
+(`same_work_as_any`, broad, #589) from label examples;
+`label_hider` = the same rule for `labels_only_hidden` /
+`label_uses_shown` (glossary, checklists, a classification's excluded
+tags); `told_shown` = `machine_shown_to` (what a question is told,
+#582; `--without-decision` tells nothing); `note_seen` records
+`seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
+(`surely_same_work_as_any`, sure copies only, not a namesake), adds
+their ids to `noted_ids`, saves; without a name it only fills
+`seen_unnamed` (said in the closing lines). `blind = not show_machine`
+makes the TUI's `tool_turns_allowed` / `tool_turn_ends_blindness`
+answer as the dialogue's calls did: a question on a hidden paper
+before the verdict asks first (`BLIND_ASK_WARNING`, default No, nothing
+sent); once a turn made a model call the paper is `unblinded` and the
+verdict is recorded not blind with the conversation as evidence; an
+empty question, a turn failed at its first call or one stopped before
+it was sent keep it blind. `m` on a hidden paper or a decided one is
+refused before anything is sent; on a pending paper the classification
+is stored unreviewed, revealed (`classified` hook) and saved, and the
+answer reviews it (`mark_as_reviewed`), no screening. Deviation from
+the dialogue: a classification here does not look up a missing
+abstract (as in the TUI); the hint says to run `scholar enrich`. The
+model's writes (#583) are kept per turn and saved at once
+(`keep_writes` → `persist`), recorded `via: "sessions decide -i"`.
+How it differs from the TUI's blind mode (a review sample's papers
+hidden from a second screener, `blind_state`) is explained in tui.nw.
+
+Tests: `TestDecideInTheTUI` (test_tui.py, Pilot, 61 tests; helpers
+`session`, `run`, `drive`, `line`, `pick`, `tags`, `checklist`, `look`,
+`pdf_seams`, `pdf_said`; the model scripted with
+`TestModelInTheTUI.model`) carries every assertion of the removed
+`TestDecideInteractively`/`TestDecideAsksTheModel` dialogue tests;
+`TestBlindReview.test_the_context_and_the_meanings` (#570);
+`TestDecideInteractively` (test_cli.py, 10 tests) drives the command
+with `DecisionApp.run` replaced by a Pilot run (`driven`): the run and
+its closing lines, exit 130, the passages, the options reaching the
+TUI, and the refusals; and by a real headless run (`driven_for_real`):
+a crash and a refused save exit 1. Phase 2 (meanings in the classifier prompt) is
+not done.

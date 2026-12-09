@@ -82,10 +82,15 @@ installed pre-#292 pipx build (no screenings) drops `agent_batch` and
 the screenings on save (checked); a build from main before #292 keeps
 a screening's `batch` (dicts kept verbatim, `list(dec_data.get(
 "screenings"))`, read) and drops only `agent_batch`.
-`sessions decide -i` (#561) records each answer through
-`sessions_decide` itself, so every check here applies to it as to a
-human `--reason` (`--strict-quotes` is passed on: a refused quote asks
-the paper again; `TestDecideInteractively.test_a_refusal_by_decide_asks_again`).
+`sessions decide -i` (#561) records each answer through the steps
+of `sessions_decide` (`decide_answer_on`, #602), so every check here
+applies to it as to a human `--reason` (`--strict-quotes` is passed
+on: a refused quote asks the paper again;
+`TestDecideInTheTUI.test_a_refusal_by_decide_asks_again`). Without
+it, decide's warnings (quote misses and joined quotes, the one-reason
+label finding) come back from `decide_answer_on` (`answer_warnings`)
+and the TUI shows them in a notification and under the paper's
+closing line (`test_the_warnings_of_decide_are_shown`, PR #611).
 
 **Quote check (#256, review.nw `sec:reason-quotes`, cli.nw
 `sec:decide-quote-check`).** Pure functions: `quotes_in_reason`
