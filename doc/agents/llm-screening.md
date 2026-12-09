@@ -1034,7 +1034,11 @@ paper carries X" (names from the pool, the glossary and the open
 proposals the reader may see); meanings from the session glossary,
 `review.label_meaning` + `label_fit`, one source, found whatever the
 case (a pool tag `LOOP-MODEL` has the glossary's `loop-model` meaning,
-#609; built-in names exact; no prompt text or version moves), else an open
+#609; the label is named as asked when the pool, glossary, built-ins or
+a visible proposal spell it so, else the sorted first case match, and
+the meaning is `label_meaning` of that name, so `supports-claim` is the
+category though a theme `Supports-Claim` sorts first; built-in names
+exact; no prompt text or version moves), else an open
 proposal's, marked "Meaning (proposed by a model, M, not yet accepted
 by the review's author)", without its paper (`meaning_text`); the
 whole answer, header too, is framed).

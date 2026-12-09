@@ -521,7 +521,10 @@ in sorted order that casefolds alike. So a tag `AGENT-HARM` has the
 meaning of `agent-harm` in `labels_outside_glossary` (`--strict`,
 `--undefined`), the `labels` listing, completion, the TUI checklists
 and context screen, `decide -i`'s new-label question and the tools'
-`label_examples`. Built-in names stay exact (`Supports-Claim` is not
+`label_examples` (which names the label as asked when any source spells
+it so, else the sorted first case match, and takes that name's meaning
+through `label_meaning`, so it agrees with every other reader; PR #616
+review). Built-in names stay exact (`Supports-Claim` is not
 the category, no meaning, reported as outside the glossary), as the
 checks compare categories exactly and `bears_tag_problem` refuses a
 case variant of the mark. Two meanings of one label in two cases (old
@@ -540,6 +543,11 @@ a usage error (exit 2), and `decide -i` refuses a built-in name in
 another case ("X is y in another case: write y.") and asks no meaning
 for a label the glossary or the same answer holds in another case.
 `undefine X` removes the meaning `meaning_key` finds (exact first).
+A `--from` file cannot change a defined label's case in one run (it
+holds no removals): `undefine` first (the option's help says so). The
+blind listing's `withheld` labels are compared by `meaning_key` too, so
+a defined `agent-harm` held only as a hidden `AGENT-HARM` is not listed
+"Defined, not in use".
 The classifier's prompt does not read the glossary, so no prompt text
 or version moves; only the tools' answers for such sessions change
 (their version hashes the procedure, not the session).
