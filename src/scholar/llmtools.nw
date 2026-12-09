@@ -88,7 +88,7 @@ import functools
 import re
 import secrets
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Collection
 
@@ -365,11 +365,13 @@ class ToolLimits:
 
     `max_read` characters a turn may return (text an earlier turn
     returned is free), `max_calls` tool calls a turn (a guard against
-    a model that loops).
+    a model that loops). `proposals`: the reviewer gave the model the
+    tool that proposes a classification (`propose_classification`).
     """
 
     max_calls: int = MAX_TOOL_CALLS
     max_read: int = MAX_READ
+    proposals: bool = False
 
     @property
     def chain_limit(self) -> int:
@@ -392,7 +394,7 @@ classifier's template does (\cref{sec:prompt-version}).
 <<tool limits methods>>=
 def as_dict(self) -> dict:
     """The tools and their limits as JSON-ready data, for the version."""
-    return {
+    procedure = {
         "kind": "tools",
         "tools": tool_specs(),
         "guideline": TOOLS_GUIDELINE,
@@ -418,11 +420,13 @@ def as_dict(self) -> dict:
             MAX_WAITING_NOTES,
         ],
     }
+    <<add the proposal tool to the procedure, when given>>
+    return procedure
 <<llmtools definitions>>=
-def tool_specs() -> list[dict]:
+def tool_specs(names=TOOL_NAMES) -> list[dict]:
     """What the model is told of each tool: name, description, schema."""
     specs = []
-    for name in TOOL_NAMES:
+    for name in names:
         tool = llm.Tool.function(getattr(PaperTools, name), name=name)
         specs.append(
             {
@@ -805,12 +809,17 @@ class PaperTools:
         self.turn_cut_short = False
         self.turn_told_to_answer = False
         self.found_headings = None
+        self.proposal: "Proposal | None" = None
+        self.proposal_excluded: frozenset[str] = frozenset()
 
     def tools(self) -> list:
-        """The `llm` tools, one per method named in `TOOL_NAMES`."""
+        """The `llm` tools, one per method named in `TOOL_NAMES`, and
+        `propose_classification` when the limits give it."""
+        names = TOOL_NAMES + (
+            (PROPOSAL_TOOL,) if self.limits.proposals else ())
         return [
             llm.Tool.function(self.guarded(getattr(self, name)), name=name)
-            for name in TOOL_NAMES
+            for name in names
         ]
 
     def guarded(self, method):
@@ -3843,6 +3852,7 @@ class PaperConversation:
         self.warned = False
         self.with_decision = with_decision
         self.decision_known = False
+        self.grant_untold = False
 
     <<paper conversation methods>>
 @
@@ -4716,13 +4726,23 @@ def go_on(self) -> "PaperAnswer":
 
 
 def question_turn(self, text: str, kind: str, asked: str) -> "PaperAnswer":
-    """Run a question's turn; an empty answer if it was stopped first."""
+    """Run a question's turn; an empty answer if it was stopped first.
+
+    The first turn after `grant_proposals` that reaches the model is
+    told of the tool too (`granted_text`)."""
+    granted = self.granted_text() if self.grant_untold else None
+    if granted is not None:
+        text = f"{text}\n\n{granted}"
     try:
-        return self.answer_of(self.prompt(text, kind, asked))
+        answer = self.answer_of(self.prompt(text, kind, asked))
     except TurnStopped as stopped:
         return PaperAnswer(asked, "", [], [], stopped.turn)
     finally:
         self.tools.end_turn()
+    if granted is not None and answer.turn is not None \
+            and answer.turn.model_calls:
+        self.grant_untold = False
+    return answer
 
 
 def answer_of(self, answer) -> "PaperAnswer":
@@ -5282,6 +5302,524 @@ def test_the_full_text_is_read_once_per_paper_in_a_run(monkeypatch):
   assert read == [decision.paper.id]
   reason_quote_checks(decision)
   assert len(read) == 2
+@
+
+\subsection{A classification proposed in the conversation}
+\label{sec:llmtools-proposal}
+
+Deciding a hard paper is a conversation, and before
+\url{https://github.com/dbosk/scholarcli/issues/624} its conclusion
+had to be typed again by hand, or the model classified the paper in a
+turn of the classifier's that saw the questions but not as the
+reviewer meant them.  The maintainer asked for more: \enquote{I also
+want to give it tools to classify the paper so that I can ask it to
+classify the paper with me. Then I can confirm once I leave chat. But
+I only want to make those tools available at my discretion.}  So the
+conversation can be given one more tool, [[propose_classification]],
+which takes what the classifier's JSON answer holds (the decision, the
+tags, the reasoning, the confidence), checks it as the classifier and
+[[sessions decide]] check an answer, and keeps it for the caller as a
+proposal.  The parts:
+\begin{description}
+\item[The grant] [[grant_proposals]] gives the tool for the rest of the
+  conversation: the conversation's limits say so ([[proposals]] of
+  [[ToolLimits]]), and the tools offer it from the next turn on.
+  Without the grant the list of tools, and every version computed from
+  it, is what it was: [[as_dict]] adds the tool only to the limits
+  that give it.  A classification ([[classify]]) after the grant is
+  made with the tool on offer, and its version says so.
+\item[Telling the model] A question's prompt, unlike the classifier's,
+  names no labels, and a tool's description cannot name them either:
+  it is the same for every review, and part of the version.  So the
+  first turn after the grant that reaches the model is told, after its
+  question, that it has the tool, when to use it, and which labels the
+  review offers for this paper ([[granted_text]]), from the same
+  vocabulary the check uses.
+\item[The check] A proposal is held to what a classification of the
+  paper by [[m]] is held to: the classifier's parser
+  ([[parse_llm_response]]) with the paper's vocabulary
+  ([[answer_vocabulary]] in the classifier's module, the labels the
+  conversation defined or was told to use added, the labels hidden
+  from the reader left out), the one-category rule and the fit of the
+  category, and then the rule that [[sessions decide]] applies to a
+  human's decision ([[decision_refusal]]), since the reviewer is asked
+  to stand behind it.  A paper that may no longer be classified
+  (decided meanwhile, or a copy decided by hand, [[classify_refusal]])
+  refuses it too.  Every refusal is a tool error, so the model reads
+  why and may propose again.  Unlike the classifier, which drops a tag
+  outside the vocabulary and logs it, a proposal with one is refused:
+  the reviewer is asked to record what the model proposed, and a tag
+  silently dropped would be a proposal nobody made.
+\item[Nothing is written] The tool writes nothing, as the writing
+  tools write nothing (\cref{sec:llmtools-writes}): it runs in the
+  turn's thread, and the reviewer has not yet said yes.  It keeps the
+  proposal ([[proposal]]), and a later one replaces it.  The caller
+  takes it ([[take_proposal]]) and, if the reviewer records it, stores
+  it with [[proposal_batch]] as the classifier stores a classification
+  ([[apply_llm_decisions]]): an unreviewed decision of the model, with
+  its reason and confidence, its version, and as evidence the record of
+  the conversation ([[record]], the questions and every tool call),
+  marked with the time of the proposal ([[proposed]]), which the
+  reviewer then confirms as a separate step of the caller's.
+\end{description}
+
+The version of a proposal is a procedure of its own
+([[proposal_procedure]]), not the classifier's: the classifier's
+prompt was never sent.  What the model was told is the tools with
+their limits, the proposal's tool among them ([[as_dict]]), the
+guideline of a question ([[ASK_GUIDELINE]]), the text that tells of the
+grant (for a probe vocabulary, so that the wording enters and the
+session's labels do not, as in the classifier's version), the research
+context, the labels hidden from the reader and which examples the
+label tool shows.  The questions are the reviewer's own and are in the
+evidence.
+
+<<llmtools constants>>=
+PROPOSAL_TOOL = "propose_classification"
+PROPOSAL_GRANTED = """\
+## Your classification, when the reviewer asks for it
+
+The reviewer has given you a tool, propose_classification, for this \
+paper. When the reviewer asks you to classify the paper, propose your \
+classification with it; the reviewer then records it, edits it or \
+leaves it. Do not use it otherwise.
+
+Its tags are labels of the review, or labels you define with \
+define_label first. For a kept paper, themes: {themes}. For a discarded \
+paper, motivations: {motivations}; a discarded paper needs at least one \
+tag.{categories}\
+"""
+PROPOSAL_CATEGORIES = (
+    " Every paper takes exactly one category: {categories}. {rule}"
+)
+<<add the proposal tool to the procedure, when given>>=
+if self.proposals:
+    procedure["proposal"] = {
+        "tool": tool_specs((PROPOSAL_TOOL,))[0],
+        "granted": granted_text(AnswerVocabulary(
+            {"THEME"}, {"MOTIVATION"}, set(AUDIT_CATEGORIES), set(),
+            frozenset())),
+    }
+<<llmtools definitions>>=
+def granted_text(vocabulary: "AnswerVocabulary") -> str:
+    """What the model is told when it is given `propose_classification`:
+    when to use it and the labels of `vocabulary` it may use."""
+    from scholar.llm_review import _category_status_rule
+
+    def names(labels):
+        return ", ".join(sorted(labels, key=str.casefold)) or "none yet"
+
+    categories = ""
+    if vocabulary.categories:
+        categories = PROPOSAL_CATEGORIES.format(
+            categories=", ".join(sorted(vocabulary.categories,
+                                        key=AUDIT_CATEGORIES.get)),
+            rule=_category_status_rule(vocabulary.categories))
+    return PROPOSAL_GRANTED.format(
+        themes=names(vocabulary.themes),
+        motivations=names(vocabulary.motivations),
+        categories=categories)
+<<llmtools imports>>=
+from scholar.llm_review import AnswerVocabulary
+from scholar.review import AUDIT_CATEGORIES
+@
+
+The tool itself.  Its docstring is what the model reads of it, and part
+of the version once given.  The reasoning is required: the reviewer
+reads it before recording the proposal, and a classification without
+a reason is one the reviewer cannot check.  The refusal of a paper that
+may no longer be classified is in scholar's words and names no verdict:
+the decision that stands now may be one the reader is not to see.
+
+<<paper tools methods>>=
+def propose_classification(
+    self, decision: str, tags: list[str], reasoning: str, confidence: float
+) -> str:
+    """Propose your classification of this paper to the reviewer.
+
+    Use it only when the reviewer asks you to classify the paper.
+    `decision` is "kept" or "discarded"; `tags` are labels of the review
+    (themes for a keep, motivations for a discard, and the paper's
+    category when the review uses categories); `reasoning` says why,
+    quoting the paper word for word in double quotation marks;
+    `confidence` is between 0 and 1. Nothing is recorded: the reviewer
+    records, edits or leaves your proposal. A later proposal replaces an
+    earlier one; one the review's rules refuse comes back as an error
+    saying why.
+    """
+    reasoning = text_argument(reasoning, "reasoning").strip()
+    if not reasoning:
+        raise ToolInputError("say in reasoning why the paper is classified "
+                             "so")
+    if classify_refusal(self.session, self.decision) is not None:
+        raise ToolInputError(
+            "this paper can no longer be classified by a model (it was "
+            "decided meanwhile, or a copy of it by hand); tell the reviewer")
+    answer = checked_proposal(
+        self.session, self.decision,
+        {"decision": decision, "tags": tags, "reasoning": reasoning,
+         "confidence": confidence},
+        excluded_tags=self.proposal_excluded,
+        defined=[*self.defined, *self.adopted],
+        hidden_works=self.hidden_works)
+    self.proposal = Proposal(answer, utc_now_iso(), self.proposal_excluded)
+    return ("Your proposal waits for the reviewer, who records, edits or "
+            "leaves it; nothing is recorded before. A later proposal "
+            "replaces it.")
+<<llmtools definitions>>=
+@dataclass
+class Proposal:
+    """A classification the model proposed in its conversation: the
+    answer, checked as the classifier checks one; when; and the labels
+    hidden from the reader at the time (`excluded`, case-folded)."""
+
+    answer: "LLMDecision"
+    at: str
+    excluded: frozenset[str] = frozenset()
+@
+
+The check builds the classifier's answer for paper~0 and reads it with
+the classifier's parser, on the paper's vocabulary, so that a proposal
+is refused for exactly what would withhold a classification.  The
+labels the conversation defined are added as the classifier adds them
+([[allowed_now]] in its module): only when the vocabulary is closed, an
+empty one being open, as there.  Each kind of fault is its own error.
+The parser's words for a fault quote the model's value, so they go in
+the frame; the review's labels, named in the words, are the author's.
+
+<<llmtools definitions>>=
+def checked_proposal(session, decision, item: dict, *,
+                     excluded_tags=frozenset(), defined=(),
+                     hidden_works=()) -> "LLMDecision":
+    """`item` (decision, tags, reasoning, confidence) as the classifier
+    reads an answer about `decision`'s paper; `ToolInputError` when the
+    classifier would withhold it or `sessions decide` refuse it."""
+    import json
+
+    from scholar.llm_review import (
+        NOTE_TAGS, answer_vocabulary, parse_llm_response,
+    )
+    from scholar.review import DecisionStatus, decision_refusal
+
+    vocabulary = answer_vocabulary(session, decision,
+                                   excluded_tags=excluded_tags,
+                                   hidden_works=hidden_works)
+    allowed = vocabulary.known or None
+    if allowed is not None:
+        allowed = allowed | set(defined)
+    [answer] = parse_llm_response(
+        json.dumps({"classifications": [{"paper_index": 0, **item}]}),
+        [decision], allowed_tags=allowed,
+        excluded_tags=NOTE_TAGS | vocabulary.excluded,
+        category_tags=vocabulary.categories)
+    if answer.answer_problem:
+        raise ToolInputError("the proposal cannot be used",
+                             answer.answer_problem)
+    if answer.dropped_tags:
+        raise ToolInputError(
+            "these are not labels of the review; use the review's labels, "
+            "or define a label with define_label first",
+            argument_text(answer.dropped_tags))
+    if answer.category_problem:
+        raise ToolInputError("the tags do not fit the review's categories",
+                             answer.category_problem)
+    refusal = decision_refusal(DecisionStatus(answer.status), answer.tags,
+                               named_by="your tags name")
+    if refusal is not None:
+        raise ToolInputError("the review's rules refuse it", refusal)
+    return answer
+@
+
+The conversation's side.  [[grant_proposals]] is called by the caller,
+on its thread, between turns; [[take_proposal]] hands the proposal over
+once.  [[proposal_batch]] makes of it the classifier's result for one
+paper, which [[apply_llm_decisions]] stores; its tokens are left out,
+since they are the conversation's, counted in its cost line.
+
+<<paper conversation methods>>=
+def grant_proposals(self) -> None:
+    """Give the model `propose_classification` for the rest of the
+    conversation; the next turn that reaches it is told so."""
+    if not self.limits.proposals:
+        self.limits = replace(self.limits, proposals=True)
+        self.tools.limits = self.limits
+        self.grant_untold = True
+
+
+def granted_text(self) -> str:
+    """What the next turn is told of the tool, with this paper's labels."""
+    tools = self.tools
+    return granted_text(answer_vocabulary(
+        self.session, self.decision, excluded_tags=tools.proposal_excluded,
+        hidden_works=tools.hidden_works))
+
+
+def take_proposal(self) -> "Proposal | None":
+    """The proposal waiting for the reviewer, which no longer waits."""
+    proposal, self.tools.proposal = self.tools.proposal, None
+    return proposal
+
+
+def proposal_batch(self, proposal: "Proposal") -> "LLMBatchResult":
+    """`proposal` as the classifier's result, for `apply_llm_decisions`."""
+    from scholar.llm_review import LLMBatchResult
+
+    paper_id = proposal.answer.paper_id
+    batch = LLMBatchResult(
+        decisions=[proposal.answer], model_id=self.model_id,
+        timestamp=proposal.at,
+        prompt_version=proposal_version(
+            self.limits, self.session.research_context, proposal.excluded,
+            self.tool_examples),
+        evidence={paper_id: dict(self.record(), proposed=proposal.at)},
+    )
+    if self.texts():
+        batch.passages[paper_id] = self.texts()
+    return batch
+<<llmtools definitions>>=
+def proposal_procedure(limits: ToolLimits, research_context: str | None,
+                       excluded=(), tool_examples: str | None = None
+                       ) -> dict:
+    """The procedure a proposal was made under, as JSON-ready data."""
+    procedure = {
+        "kind": "proposal",
+        "tools": limits.as_dict(),
+        "question": ASK_GUIDELINE,
+        "research_context": research_context,
+    }
+    if excluded:
+        procedure["excluded_tags"] = sorted({t.casefold() for t in excluded})
+    if tool_examples is not None:
+        procedure["tool_examples"] = tool_examples
+    return procedure
+
+
+def proposal_version(*args, **options) -> str:
+    """A short hash of `proposal_procedure(*args, **options)`."""
+    import hashlib
+    import json
+
+    from scholar.llm_review import PROMPT_VERSION_DIGITS
+
+    digest = hashlib.sha256(json.dumps(
+        proposal_procedure(*args, **options), sort_keys=True
+    ).encode("utf-8")).hexdigest()
+    return digest[:PROMPT_VERSION_DIGITS]
+<<llmtools imports>>=
+from scholar.llm_review import answer_vocabulary
+@
+
+The tests run the real tools in a conversation with the scripted model,
+on the test paper's session with two papers decided by a human: a keep
+under [[supports-claim]] and the theme [[recursion]], a discard under
+[[off-topic-false-hit]] and the motivation [[wrong-field]].  Before the
+grant the tool is not offered and the version is the one pinned; after
+it the tool is offered and the version moves.  The next question is
+told of the grant once, with the paper's labels, the categories and
+their rule.
+
+<<test functions>>=
+def session_with_labels(tmp_path, monkeypatch):
+  """The test paper's saved session, and two papers a human decided."""
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  for key, status, tags in (
+      ("kept", DecisionStatus.KEPT, ["supports-claim", "recursion"]),
+      ("out", DecisionStatus.DISCARDED,
+       ["off-topic-false-hit", "wrong-field"])):
+    session.decisions.append(ReviewDecision(
+      paper=Paper(title=f"Decided {key}", authors=["A. Writer"],
+                  doi=f"10.5555/labels-{key}"),
+      provider="p", status=status, tags=tags, source=ReviewSource.HUMAN))
+  return session, decision
+
+
+def test_the_tool_is_offered_only_once_given(tmp_path, monkeypatch):
+  session, decision = session_with_labels(tmp_path, monkeypatch)
+  model = ScriptedModel(["One.", "Two.", "Three."])
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.ask("First?")
+  assert PROPOSAL_TOOL not in [t.name for t in model.prompts[0].tools]
+  assert conversation.limits.as_dict() == ToolLimits().as_dict()
+  conversation.grant_proposals()
+  conversation.ask("Second?")
+  conversation.ask("Third?")
+  assert PROPOSAL_TOOL in [t.name for t in model.prompts[1].tools]
+  assert conversation.limits.as_dict() != ToolLimits().as_dict()
+  told, later = model.prompts[1].prompt, model.prompts[2].prompt
+  assert "## Your classification, when the reviewer asks for it" in told
+  assert "For a kept paper, themes: recursion." in told
+  assert "motivations: wrong-field; a discarded paper" in told
+  assert ("Every paper takes exactly one category: supports-claim, "
+          "qualifies-claim, adjacent-subtopic, off-topic-false-hit. "
+          "The category must fit the decision") in " ".join(told.split())
+  assert "propose_classification" not in later
+@
+
+A proposal of a theme the review does not have, a misfit category or a
+defect of the answer is refused as an error the model reads; a good
+one is kept, in the review's spelling of its labels, and a later one
+replaces it.  Nothing is written to the session.
+
+<<test functions>>=
+def proposing(*proposals, then="Proposed."):
+  """Steps of a model that proposes each of `proposals` in turn."""
+  return [[call(PROPOSAL_TOOL, **p)] for p in proposals] + [then]
+
+
+def test_a_proposal_is_checked_and_kept(tmp_path, monkeypatch):
+  session, decision = session_with_labels(tmp_path, monkeypatch)
+  good = dict(decision="kept", tags=["Supports-Claim"],
+              reasoning=f'It says "{QUOTED}".', confidence=0.8)
+  model = ScriptedModel(proposing(
+    dict(good, tags=["supports-claim", "loops"]),
+    dict(good, decision="discarded"),
+    dict(good, confidence=80),
+    dict(good, reasoning=" "),
+    good,
+    dict(good, confidence=0.6),
+  ))
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.grant_proposals()
+  conversation.ask("Classify it as we discussed.")
+  outputs = [tool_outputs(prompt)[0] for prompt in model.prompts[1:]]
+  assert outputs[0].startswith(
+    "Error: these are not labels of the review; use the review's labels, "
+    "or define a label with define_label first:\n<paper-data")
+  assert "['loops']" in outputs[0]
+  assert outputs[1].startswith(
+    "Error: the tags do not fit the review's categories:")
+  assert "invalid confidence 80" in outputs[2]
+  assert outputs[3] == ("Error: say in reasoning why the paper is "
+                        "classified so")
+  assert outputs[4].startswith("Your proposal waits for the reviewer")
+  proposal = conversation.take_proposal()
+  assert (proposal.answer.status, proposal.answer.tags,
+          proposal.answer.confidence) == ("kept", ["supports-claim"], 0.6)
+  assert conversation.take_proposal() is None
+  assert decision.status == DecisionStatus.PENDING
+
+
+def test_a_proposal_breaking_decides_rule_is_refused(tmp_path, monkeypatch):
+  """A session without labels holds an answer to no vocabulary and no
+  categories, as the classifier holds it; the fit of a category binds
+  all the same, as sessions decide binds it (decision_refusal)."""
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  model = ScriptedModel(proposing(dict(
+    decision="discarded", tags=["supports-claim"],
+    reasoning="Not about novices.", confidence=0.7)))
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.grant_proposals()
+  conversation.ask("Classify it.")
+  [output] = tool_outputs(model.prompts[1])
+  assert output.startswith("Error: the review's rules refuse it:")
+  assert conversation.take_proposal() is None
+
+
+def test_a_decided_paper_takes_no_proposal(tmp_path, monkeypatch):
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  model = ScriptedModel(proposing(dict(
+    decision="kept", tags=["supports-claim"], reasoning="Fits.",
+    confidence=0.9)))
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.grant_proposals()
+  decision.status = DecisionStatus.KEPT
+  conversation.ask("Classify it.")
+  [output] = tool_outputs(model.prompts[1])
+  assert output.startswith("Error: this paper can no longer be classified")
+  assert "kept" not in output
+  assert conversation.take_proposal() is None
+@
+
+A label the conversation defined may be used in the proposal, as in a
+classification's answer; a label hidden from the reader may not, and
+the refusal says no more than of any label the review does not have.
+
+<<test functions>>=
+def test_a_defined_label_may_be_proposed_a_hidden_one_not(
+  tmp_path, monkeypatch
+):
+  session, decision = session_with_labels(tmp_path, monkeypatch)
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title="Other", authors=["A"], doi="10.5555/other"),
+    provider="p", status=DecisionStatus.KEPT,
+    tags=["supports-claim", "secret-theme"], source=ReviewSource.HUMAN))
+  base = dict(decision="kept", reasoning="Fits.", confidence=0.9)
+  model = ScriptedModel([
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls.")],
+    [call(PROPOSAL_TOOL, tags=["supports-claim", "secret-theme"], **base)],
+    [call(PROPOSAL_TOOL, tags=["supports-claim", "tracing"], **base)],
+    "Proposed."])
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.grant_proposals()
+  conversation.tools.proposal_excluded = frozenset({"secret-theme"})
+  conversation.ask("Classify it.")
+  assert "secret-theme" not in model.prompts[0].prompt
+  hidden = tool_outputs(model.prompts[2])[0]
+  assert hidden.startswith("Error: these are not labels of the review")
+  assert conversation.take_proposal().answer.tags == [
+    "supports-claim", "tracing"]
+@
+
+Stored, the proposal is the model's unreviewed decision, as a
+classification of [[llm classify]] is stored, with the conversation as
+its evidence, marked as proposed; its version is the proposal's
+procedure, its own, which moves with the hidden labels.
+
+<<test functions>>=
+def test_a_proposal_is_stored_as_the_models(tmp_path, monkeypatch):
+  from scholar.llm_review import apply_llm_decisions
+  session, decision = session_with_labels(tmp_path, monkeypatch)
+  model = ScriptedModel(["It is about tracing."] + proposing(dict(
+    decision="kept", tags=["supports-claim"],
+    reasoning=f'It says "{QUOTED}".', confidence=0.8)))
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text())
+  conversation.ask("What is it about?")
+  conversation.grant_proposals()
+  conversation.ask("Classify it as we said.")
+  proposal = conversation.take_proposal()
+  batch = conversation.proposal_batch(proposal)
+  [stored] = apply_llm_decisions(session, batch)
+  assert stored is decision
+  assert (stored.status, stored.tags, stored.source) == (
+    DecisionStatus.KEPT, ["supports-claim"], ReviewSource.LLM_UNREVIEWED)
+  assert (stored.llm_model, stored.llm_confidence, stored.llm_decided_at) \
+    == ("scripted-tools", 0.8, proposal.at)
+  assert stored.llm_reason == f'It says "{QUOTED}".'
+  assert stored.llm_evidence["kind"] == "tools"
+  assert stored.llm_evidence["proposed"] == proposal.at
+  assert stored.llm_evidence["questions"] == [
+    "What is it about?", "Classify it as we said."]
+  assert [c["tool"] for c in stored.llm_evidence["calls"]] == [
+    PROPOSAL_TOOL]
+  assert stored.llm_prompt_version == proposal_version(
+    conversation.limits, session.research_context)
+  assert stored.llm_prompt_version != proposal_version(
+    conversation.limits, session.research_context, {"x"})
+@
+
+The version of a proposal is pinned, as the classifier's are, for the
+limits of a default conversation with the tool given.  The value was
+computed when the tool came (issue~624); a change to the tool's
+docstring, the text of the grant, the question's guideline or any
+tool's description moves it, and changes the pin with a sentence here.
+The default conversation's version, which the grant must not have
+moved, is pinned above ([[TestToolsVersionPinned]]), and passed
+unchanged when the tool came.
+
+<<test functions>>=
+class TestProposalVersionPinned:
+  PINNED = "2a4e9d3aeb565edf"
+
+  def test_the_proposal_procedure_is_the_one_pinned(self):
+    assert proposal_version(
+      ToolLimits(proposals=True), "Does the claim hold?") == self.PINNED
 @
 
 \subsection{A question about a decided paper}
