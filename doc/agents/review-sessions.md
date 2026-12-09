@@ -540,7 +540,25 @@ paper with tools") and kept apart from `label_meanings`:
 `--undefined` treat a proposed label as undefined. Paper notes from
 models live here, not in notes.nw's `paper_notes.json` (global across
 sessions and shown by the TUI in blind mode). Malformed entries are
-dropped on load. A proposal whose label the glossary defines (any
+dropped on load. **One proposal per label** (#601; review.nw
+`sec:one-proposal-per-label`): `one_proposal_per_label` keeps one of
+the records whose names casefold alike, a rejected one before an open
+one, then the earliest `at` (none counts as latest), then the first
+name in sorted order (so every process keeps the same); the other is
+dropped, not marked. It runs at the end of the merge (two concurrent
+runs proposing `agent-harm` and `AGENT-HARM`) and on every read
+(`stored_proposals`, used by the load and by `read_model_writing`), so
+a file written before #601 that holds both is read as one and saved as
+one; folding the file's side of the save's merge too (same
+`read_session_file`) keeps the dropped record from coming back once
+the kept one is answered (a probe showed both halves are needed;
+`test_two_runs_propose_one_label_in_two_cases`,
+`test_an_answer_outweighs_an_open_case_variant`,
+`test_a_file_holding_both_cases_is_read_as_one`,
+`test_one_label_in_two_cases_is_answered_once`). `apply_writes` already
+dropped a case variant of a stored proposal
+(`test_a_label_proposed_meanwhile_in_another_case_is_not_proposed`).
+A proposal whose label the glossary defines (any
 case, built-ins too, `review.defined_label`) is not open
 (`open_proposals`): a run that loaded the session before the author
 defined the label can merge its proposal in, and the author's meaning
@@ -549,13 +567,12 @@ glossary defines X already"). Closed is not settled (#594, kept on
 purpose): nothing marks the proposal closed, so `undefine LABEL` opens
 it again (listed, in the JSON, answerable), and the command prints "A
 model's proposal of X is open again: MEANING (accept or reject it)."
-for every open proposal whose label casefolds to the removed one (two
-concurrent runs can store `agent-harm` and `AGENT-HARM` apart, since
-the merge keys proposals as written); a rejected one is not named
+for the open proposal whose label casefolds to the removed one (at
+most one, see One proposal per label); a rejected one is not named
 (`<<say which proposals the removals opened again>>`; marking it
 rejected instead would refuse the name to later models for an answer
 the author never gave; `test_undefine_opens_a_closed_proposal_again`,
-`test_undefine_names_every_proposal_it_opens`).
+`test_one_label_in_two_cases_is_answered_once`).
 A plain `define` drops a proposal of the label at once, so only a
 proposal merged in after the definition (or closed by a meaning set
 otherwise) can reopen. `sessions labels S` lists open proposals ("Proposed by

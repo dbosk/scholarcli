@@ -70,7 +70,13 @@ context (#107). `review.save_session` now:
   record is only taken, and the merge's last `repoint_paper_ids(session)`
   (same maps, same held ids) repoints it
   (`test_what_the_file_brings_is_saved_repointed` reads the saved JSON,
-  since a load repoints again). A
+  since a load repoints again). The rule compares keys as written, so
+  two writers' proposals of one label in two cases are two entries;
+  the merge ends with `one_proposal_per_label` (#601, review-sessions.md
+  "One proposal per label": rejected over open, then earliest, then
+  name), and every read folds likewise (`stored_proposals`), the
+  save's read of the file included, so ours, the baseline's and the
+  file's side agree and a dropped record never comes back. A
   proposal whose label the glossary defines (any case, built-ins too:
   `defined_label`) stays in the file but is not open (`open_proposals`):
   a run may merge it in after the author defined the label (#583
