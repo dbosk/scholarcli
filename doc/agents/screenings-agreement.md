@@ -158,7 +158,12 @@ counted `origin: screen` human screening of that name, also one from
 `seen_by_names`: a model question or classification seen in decide -i
 or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
 run, a question or, since the review of PR #574, a classification of a
-copy: stays hidden until the verdict); else "hidden". A revealed paper
+copy: stays hidden until the verdict); else "hidden". A sight is
+noted (`seen_by`, here and in decide -i) only on the copies the session
+is sure of (`surely_same_work`: same id, version-DOI link, or title +
+surname + first initial, DOIs and years not asked), never on a
+namesake that hiding merely groups with the paper (#589; see
+versions-copies-renames.md). A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and K/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
@@ -223,8 +228,9 @@ reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
 `is_hidden`, the TUI's `paper_hidden`): a second screener's question on
 a paper they have not screened tells the model nothing of the first
 screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
-`llm ask` hides the machine's verdict on a paper of a review sample
-(`sampled_for_review`, the TUI's blind queue) and otherwise tells the
+`llm ask` hides the machine's verdict on a paper of a review sample,
+or on a copy of its work such as its preprint (`sampled_for_review`,
+the TUI's blind queue; `same_work_as_any`, #589) and otherwise tells the
 decision like `sessions show`; `--by NAME` applies decide -i's rule
 for NAME instead (`machine_shown_to`). An agent screening blind
 (`sessions screen --blind`, whose help says so) that reads with `llm
