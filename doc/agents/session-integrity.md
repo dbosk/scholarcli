@@ -59,15 +59,22 @@ context (#107). `review.save_session` now:
   and `.model_notes` (whole records compared), saved only when not
   empty, carried over by an append and in the baseline codec likewise;
   tested with two writers (`test_two_writers_keep_each_others`,
-  `test_a_rejection_and_a_new_note_meet`). All three sides' records are
-  repointed (`repointed_records`, the merged maps) before they are
-  compared, so a rename's repointing alone is no change of ours and
-  does not outweigh an answer the file holds
-  (`test_the_paper_of_a_proposal_or_note_follows_a_rename`). A
+  `test_a_rejection_and_a_new_note_meet`). Ours and the baseline's
+  records are repointed (`repointed_records`, the merged maps) before
+  they are compared, so a rename's repointing alone is no change of
+  ours and does not outweigh an answer the file holds
+  (`test_the_paper_of_a_proposal_or_note_follows_a_rename` for the
+  baseline, `test_an_answer_made_after_a_rename_elsewhere_stands` for
+  ours: a rename only the file knows). The file's records are not
+  (#594): the rule compares only ours with the baseline, so the file's
+  record is only taken, and the merge's last `repoint_paper_ids(session)`
+  (same maps, same held ids) repoints it
+  (`test_what_the_file_brings_is_saved_repointed` reads the saved JSON,
+  since a load repoints again). A
   proposal whose label the glossary defines (any case, built-ins too:
   `defined_label`) stays in the file but is not open (`open_proposals`):
   a run may merge it in after the author defined the label (#583
-  review F2).
+  review F2); `undefine` opens it again (#594, review-sessions.md).
   Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps

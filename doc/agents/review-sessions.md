@@ -517,7 +517,8 @@ anywhere; any other tag a theme on a keep, a motivation on a discard
 `label (N): meaning fit (built-in; ...)` or "no meaning recorded";
 `define LABEL MEANING`, `undefine LABEL` (positional words after S;
 refused, exit 1, when the session has no own meaning; a built-in one
-cannot be removed), `--from FILE` (`LABEL<TAB>MEANING`, blank/# lines
+cannot be removed; reopens a model's proposal the meaning closed, see
+below), `--from FILE` (`LABEL<TAB>MEANING`, blank/# lines
 skipped, utf-8-sig; any bad line exit 2, nothing saved), one save per
 run (`store_label_meanings`, shared with `-i`). A label holds no comma,
 tab or line break (a verdicts file could not name it); a meaning is one
@@ -544,7 +545,16 @@ case, built-ins too, `review.defined_label`) is not open
 (`open_proposals`): a run that loaded the session before the author
 defined the label can merge its proposal in, and the author's meaning
 stands (not listed, not in the JSON, accept/reject refuse it: "The
-glossary defines X already"). `sessions labels S` lists open proposals ("Proposed by
+glossary defines X already"). Closed is not settled (#594, kept on
+purpose): nothing marks the proposal closed, so `undefine LABEL` opens
+it again (listed, in the JSON, answerable), and the command prints "A
+model's proposal of X is open again: MEANING (accept or reject it)."
+(`<<say which proposals the removals opened again>>`; marking it
+rejected instead would refuse the name to later models for an answer
+the author never gave; `test_undefine_opens_a_closed_proposal_again`).
+A plain `define` drops a proposal of the label at once, so only a
+proposal merged in after the definition (or closed by a meaning set
+otherwise) can reopen. `sessions labels S` lists open proposals ("Proposed by
 models": `label (kind; model via command, reading PAPER): meaning`)
 and notes ("Notes from models": `id (about the paper|review; ...):
 text`) after the glossary; rejected ones only in the JSON. Answers:
