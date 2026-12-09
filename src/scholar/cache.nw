@@ -32,35 +32,55 @@ whether differences stem from new publications or cache invalidation.
 
 \section{Design overview}
 
-We implement caching using the [[cachetools]] library with the [[@cached]]
-decorator.
-Each provider maintains its own cache dictionary, which we persist to disk
-using [[pickle]].
-The cache never expires automatically---users clear it manually when they want
-fresh results.
-Several [[scholar]] processes often share one cache directory, so a save
-adds to the file under a lock instead of replacing it, writes
-atomically, never overwrites a file it cannot read, and is skipped for a
-cache the process did not change (\cref{sec:cache-concurrency}).
-
-The cache files are stored in a platform-appropriate location:
+Each provider has a cache of its own, named after it ([[openalex]],
+[[s2]], [[crossref]], \dots), and each cache is a file in a
+platform-appropriate directory:
 \begin{itemize}
 \item Linux: [[~/.cache/scholar/]]
 \item macOS: [[~/Library/Caches/scholar/]]
 \item Windows: [[C:\Users\<user>\AppData\Local\scholar\Cache\]]
 \end{itemize}
+The file is an SQLite database, [[<name>.sqlite]], with one row per
+cache entry: the key, the value pickled, and when the row was written.
+A provider sees its cache as the dictionary it always had, a
+[[PersistentCache]], and four properties of that object carry the
+design (\cref{sec:cache-store}).
+\begin{description}
+\item[Lazy] The cache opens its file on first use, so a process pays
+  only for the caches it uses: a search of DBLP never opens the
+  OpenAlex cache.
+\item[Per key] A lookup reads one row and keeps the value it read; no
+  process ever loads a whole cache.
+\item[Write-through] An assignment writes its row at once, in a
+  transaction of its own, so a process that is killed keeps what it
+  fetched, and the exit hook has nothing left to write.
+\item[Shared] Several processes use one file at the same time; SQLite
+  orders their writes, and on a key that two of them write, the later
+  write wins.
+\end{description}
+The caches used to be one pickle file each, read whole when a provider
+module was imported and written whole at exit.
+\Cref{sec:cache-why-sqlite} says why that had to go and why SQLite
+replaced it, \cref{sec:cache-migration} how an old pickle file is
+brought into the store once, and the sections after that cover the
+facts stored about each answer, clearing and inspecting the caches, and
+the exit hook.
+The cache never expires automatically---users clear it with
+[[scholar cache clear]] when they want fresh results.
 
 <<[[cache.py]]>>=
 """
 Cache management for Scholar search providers.
 
 Provides persistent caching of search results to avoid redundant API calls.
-Cache is stored as pickled dictionaries, one per provider.
+Each cache is an SQLite file of its own, with one row per entry, opened
+on first use, read per key and written per entry.
 """
 
 <<imports>>
 <<constants>>
 <<cache directory functions>>
+<<cache store functions>>
 <<cache load and save functions>>
 <<cache management functions>>
 <<atexit registration>>
@@ -78,10 +98,12 @@ The test file collects all distributed test chunks:
 """Tests for the cache module."""
 import os
 import pickle
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import pytest
 from pathlib import Path
 from unittest.mock import patch
@@ -154,394 +176,784 @@ class TestGetCacheDir:
 @
 
 
-\section{Loading and saving caches}
+\section{The cache store}
+\label{sec:cache-store}
 \label{sec:cache-load-save}
 
-Each provider has its own cache file, named after the provider.
-We use Python's native binary serialization because it handles the [[Paper]]
-dataclass objects without any additional configuration.
+\subsection{Why one SQLite file per cache}
+\label{sec:cache-why-sqlite}
 
-\subsection{Why Not JSON?}
+The first design kept each cache as a pickled dictionary.
+Every provider is built when its module is imported, and its
+constructor loaded its cache, so every [[scholar]] process unpickled
+every provider's whole cache, whether it used that provider or not;
+at exit it re-read each changed file, merged, and wrote it whole again.
+On 9 December 2026 the caches had grown to 2.2\,GB, [[openalex.pkl]]
+alone to 1.5\,GB, and three [[scholar]] processes running at once held
+about 16\,GB between them and pushed a 15\,GB machine into swap
+(\url{https://github.com/dbosk/scholarcli/issues/612}).
+Loading lazily would have spared the providers a process does not use,
+but not the one it does: a search of OpenAlex would still load
+1.5\,GB to look up one query, and still rewrite 1.5\,GB at exit to add
+one entry.
+The cure is a store that reads and writes one entry at a time.
 
-We considered JSON for human-readable cache files, but chose binary
-serialization because:
+Three such stores come with Python, and SQLite is the one that fits.
 \begin{description}
-\item[Dataclass support] Binary format handles [[Paper]] objects natively.
-  JSON would require custom encoder/decoder classes.
-\item[Type preservation] Binary format preserves Python types (datetime, etc.)
-  exactly. JSON would require type annotations or conventions.
-\item[Simplicity] No need to maintain JSON schemas as data structures evolve.
+\item[ [[dbm]] and [[shelve]] ] read and write per key, but leave
+  concurrency to the caller: \enquote{When a program has a shelf open
+  for writing, no other program should have it open for reading or
+  writing} (the [[shelve]] documentation), so several processes would
+  need a lock around every access, and the file format depends on which
+  [[dbm]] back end the machine has (\enquote{depends on which interface
+  is available}).
+\item[A JSON-lines file] appends one line per entry, so a write is
+  cheap, but a lookup has to read the file (or keep an index of its
+  own), and since a key written again appends a second line, the file
+  grows until a compaction pass rewrites it, the whole-file rewrite we
+  are leaving behind.
+\item[SQLite] keeps one row per key in a file that several processes
+  may open at once, with atomic transactions.
+  In its write-ahead-log mode \enquote{readers do not block writers and
+  a writer does not block readers}, although \enquote{there can only be
+  one writer at a time} (\url{https://www.sqlite.org/wal.html}); a
+  writer that finds another one at work waits for it, up to a busy
+  timeout, rather than failing.
+  A row replaced in place needs no compaction, and the [[sqlite3]]
+  module is in the standard library.
 \end{description}
 
-The tradeoff is that cache files aren't human-readable, but since they're
-only for performance optimization (not user data), this is acceptable.
-User-generated content (notes) uses JSON for the opposite reasons.
+The values stay pickled, for the reasons pickle was chosen in the first
+place: it stores the [[Paper]] dataclass and Python's own types with
+no schema to keep in step, and a cache holds answers that can be
+fetched again, not the user's work, so a format only Python reads is
+acceptable.
+User-generated content (notes, sessions) uses JSON for the opposite
+reasons.
 
 \subsection{Several processes, one cache directory}
 \label{sec:cache-concurrency}
 
 Users and agents routinely run several [[scholar]] processes at once: a
-long [[scholar enrich]] in one terminal, searches in another, an agent's
-checks in the background.
-Each process loads the caches it needs when their modules are imported
-and writes them back when it exits (\cref{sec:cache-autosave}).
-The first version of this module wrote each file in place, with a plain
-[[open(..., "wb")]], and treated a file it could not read as an empty
-cache.
-Together the two emptied the real cache directory
-(\url{https://github.com/dbosk/scholar/issues/175}).
-One process was half-way through rewriting [[s2.pkl]] when another read
-it.
-The reader got a truncated pickle, took it for an empty cache, and at
-exit wrote that empty cache over the writer's complete file.
-Every entry in a search cache stands for a request that cost quota, and
-the synthesis caches hold paid model output, so the loss could not be
-repaired by anything but paying again.
-
-Four rules now govern how a cache reaches its file.
+long [[scholar enrich]] in one terminal, searches in another, an
+agent's checks in the background.
+The pickle files needed four rules to survive this
+(\url{https://github.com/dbosk/scholar/issues/175}: one process read
+[[s2.pkl]] while another was rewriting it, took the truncated file for
+an empty cache, and wrote that over the complete one at exit): never
+write over a file that cannot be read, merge under a lock rather than
+replace, write atomically, and skip a save that changes nothing.
+The store keeps the guarantees and drops the machinery.
 \begin{description}
-\item[A file that cannot be read is never written over]
-  [[load_cache]] still returns an empty cache, so the program works, but
-  the save does not trust that emptiness: it reads the file again, under
-  the lock, before writing.
-  If the file reads now (the writer has finished), the save merges with
-  it as usual.
-  If it still does not, the file is left exactly as it is and this
-  process's entries go to a file beside it,
-  [[<name>.pkl.unmerged-<pid>]], with a warning naming both.
-  The cache is then not lost but no longer used either, so the warning
-  is what tells the user to look.
-\item[A save adds to the file instead of replacing it]
-  Under an exclusive lock ([[utils.file_lock]] on a hidden sidecar
-  [[.<name>.pkl.lock]], \cref{sec:file-lock}), the save re-reads the
-  file and writes the union of its entries and ours.
-  On a key that both hold, our entry wins.
+\item[A store that cannot be read is never written to]
+  A file that is not an SQLite database, or one SQLite reports as
+  corrupt, is left exactly as it is.
+  The process warns once and goes on without that cache: what it fetches
+  is kept in memory for the rest of the run, as a cache without a file
+  (\cref{sec:cache-opening}).
+\item[A write adds a row instead of replacing the file]
+  Writing an entry touches only that entry's row, so no process can drop
+  another one's entries, and no lock of ours is needed: SQLite's own
+  locking orders the writes.
+  On a key that two processes write, the later write wins.
   The key names the request (the query, the limit, the filters, a cache
   version), so both values answer the same request and either may be
-  served; taking ours keeps the rule simple and keeps the file in step
-  with what this process showed its user.
-  Since the in-memory cache started as a copy of the file, the union
-  also repairs a file that a process without the lock---an older
-  [[scholar]] still installed somewhere---emptied or cut short.
-  The lock is what makes the merge sound: without it, two processes
-  could both re-read the old file and the second to write would drop
-  the first one's entries.
-\item[Writes are atomic] The merged cache goes to a temporary file in
-  the same directory, which is flushed to disk and renamed over the old
-  one ([[utils.atomic_write_bytes]], \cref{sec:atomic-write}).
-  A reader therefore sees the old file or the new one, never a part of
-  either; that removes the truncated reads that started the loss.
-\item[An unchanged cache is not saved] Most processes only read their
-  caches: [[sessions show]], a search that the cache answers, an import
-  check.
-  With merging, saving such a cache would cost a full re-read and
-  re-serialisation of a file that can be tens of megabytes, at every
-  exit, for nothing.
-  Skipping it keeps the cost of an exit proportional to what the process
-  changed, and it gives the strongest guarantee of all to the commonest
-  case: a process that changed nothing cannot change any file.
-  We measured the exit hook with twenty caches of 12.7\,MB in total
-  (November 2026, one laptop, best of three): nothing changed took
-  under a millisecond, one changed cache 68\,ms, all twenty 2.1\,s.
-  Writing all twenty in place, as every exit used to, took 0.5\,s:
-  merging costs a re-read and two [[fsync]]s per changed cache, which is
-  why the skip matters.
+  served.
+\item[Writes are atomic] A write is an SQLite transaction, which other
+  processes see either whole or not at all; a batch of entries is one
+  transaction.
+\item[Reading writes nothing] A process that only looks things up never
+  writes, so it cannot change a file.
 \end{description}
 
-What this does not cover: an older [[scholar]] without these rules may
-still run alongside, writing in place and without the lock.
-Our atomic writes cannot give it a partial file, but its writes can give
-us one, which the first rule then protects instead of overwriting.
-And the lock coordinates processes on one machine only, as for sessions
-(\cref{sec:file-lock}).
+Two settings make this work.
+The store runs in write-ahead-log mode, which SQLite keeps for the file
+once it is set (\enquote{The WAL journaling mode is persistent}), with
+[[synchronous=NORMAL]].
+The SQLite documentation describes that pair
+(\url{https://www.sqlite.org/pragma.html#pragma_synchronous}): in WAL
+mode with [[NORMAL]] \enquote{no sync operations occur during most
+transactions}; a committed transaction \enquote{might roll back
+following a power loss or system crash}, but \enquote{transactions are
+durable across application crashes regardless of the synchronous
+setting or journal mode}.
+That is the trade a cache wants: a process killed half-way through an
+[[enrich]] keeps every lookup it committed, each commit costs no
+[[fsync]], and what a power cut can lose is answers that a later run
+fetches again.
+The other setting is the busy timeout, how long a writer waits for the
+one before it: [[CACHE_BUSY_TIMEOUT]], a minute, given to
+[[sqlite3.connect]] as its [[timeout]], \enquote{how many seconds the
+connection should wait before raising an [[OperationalError]] when a
+table is locked} (the module's default is five seconds).
+A cache write holds its transaction for one row, so waiting long
+happens only behind a stuck process or the one-time import of an old
+pickle file (\cref{sec:cache-migration}).
+Past the minute the write gives up with a warning and the entry is kept
+in memory, to be tried again by [[save_cache]] and at exit
+(\cref{sec:cache-autosave}): the entry is not lost unless the process
+ends before another try succeeds.
 
-Nor is the lock unconditional.
-[[file_lock]] gives up after a timeout and lets the body run unlocked,
-so that one stuck process cannot hang every other
-(\cref{sec:file-lock}).
-An unlocked save is still atomic, so it never leaves a truncated file,
-but it can lose entries: if another process replaces the file between
-our re-read and our replace, our replace drops what that process added.
-The default timeout of ten seconds was chosen for sessions, whose saves
-hold the lock for milliseconds.
-A cache save holds it for a re-read and a write of the whole file, which
-grows with the cache: we measured 0.6\,s for a changed 6\,MB cache
-(November 2026, one laptop).
-With many processes exiting at once on one large cache, the last in the
-queue would wait for all the others, and ten seconds runs out after a
-handful.
-Cache saves therefore wait up to [[CACHE_LOCK_TIMEOUT]], a minute.
-Waiting costs little: only an exiting process waits, and it waits long
-only behind a queue or a holder that is stuck (suspended mid-save, say);
-not waiting costs entries that were paid for.
-Past the minute the save goes ahead unlocked with [[file_lock]]'s
-warning, and the loss described above becomes possible.
-A session save and a notes write refuse instead of writing unlocked
-(\cref{sec:session-lock} in the review chapter, \cref{sec:notes-lock}
-in the notes chapter), and a cache save deliberately does not
-(\url{https://github.com/dbosk/scholarcli/issues/319}).  What a session
-or a note holds is the user's own work, which nothing can recreate, so
-the lost update is worse than a refusal.  A cache holds answers that
-can be fetched again: the unlocked save is atomic and merges with the
-file, so it never corrupts it and loses at most the entries another
-process added in that moment, which a later search fetches again at
-the price of requests.  A refusal would lose this process's entries
-outright instead, since a cache is saved at exit, when nobody is left
-to be told or to retry; it would trade a possible loss for a certain
-one.
-[[cache clear]] keeps the default: it is interactive, and an unlocked
-delete loses no entry; at worst a save under way undoes it.
+What this does not cover: the write-ahead log needs every process on one
+machine (\enquote{WAL does not work over a network filesystem}), so a
+cache directory on a network file system shared by several machines is
+not supported, as the lock-based design did not support it either.
 
 <<constants>>=
-CACHE_LOCK_TIMEOUT = 60  # seconds; a cache save re-reads and writes it all
+CACHE_BUSY_TIMEOUT = 60  # seconds a write waits for another writer
 @
 
-The rest of the section builds the pieces in the order a cache meets
-them: the dictionary that knows whether it changed, the loading, and the
-saving.
+\subsection{Keys: the same bytes in every process}
+\label{sec:cache-keys}
 
-\subsection{Knowing whether a cache changed}
+A row is found by its key, so a key must become the same bytes in every
+process and every version of Python, or one process would never find
+what another wrote.
+Pickling the key would not do: pickle's output is not canonical.
+Two equal tuples pickle differently when one holds the same string
+object twice and the other two equal strings, since pickle writes a
+repeated object as a reference to its first occurrence (the test below
+builds such a pair), and a dictionary treats keys as one when they are
+equal, such as [[1]] and [[1.0]] and [[True]], whose pickles differ.
+The keys in use are small: tuples of strings, integers and
+[[None]], with one tuple nested in another for the facts about an
+answer (\cref{sec:fetch-meta}), and plain strings, such as the hashes
+that key the LLM caches.
+Every provider builds them so: [[(query, limit, filters key)]] with
+suffixes for order, view and kind of search, [[("doi", version,
+doi)]], [[(relation, paper id, limit)]], [[("abstract", doi)]] and the
+like.
 
-To skip unchanged caches the save must know whether a cache changed.
-Comparing key sets at exit would miss a value replaced under an existing
-key, and keeping a copy of every cache to compare against would double
-its memory.
-Instead [[load_cache]] returns a [[dict]] subclass that sets a flag when
-it is changed.
-The providers keep using it as the plain dictionary they always had
-(they read and assign items, and [[cachetools]]' decorators do the
-same).
-
-Every mutating method has to set the flag, not only [[__setitem__]]:
-the C implementations of [[dict.update]], [[setdefault]], [[pop]] and
-[[clear]] do not go through [[__setitem__]], so overriding that alone
-would let an [[update]] slip by unsaved.
-What the flag cannot see is a change \emph{inside} a value: after
-[[cache[key]["field"] = x]] the cache holds the same object under the
-same key, and nothing tells it the object changed.
-Code that adds to a cached value must therefore assign the key anew,
-[[cache[key] = {**cache[key], "field": x}]], as the synthesis does for
-its report abstract (\cref{llm-review-module}).
-The provider caches only ever assign whole values.
-The file always receives a plain [[dict]] ([[save_cache]] copies the
-entries), so cache files stay readable by older versions of
-[[scholar]], which matters while one is still installed.
-
-<<cache load and save functions>>=
-class PersistentCache(dict):
-    """A cache dictionary that remembers whether it was changed.
-
-    `load_cache` returns one, and `save_cache` skips it while `changed`
-    is false.  Saving it successfully clears the flag.
-    """
-
-    changed = False
-
-    def __setitem__(self, key, value):
-        super().__setitem__(key, value)
-        self.changed = True
-
-    def __delitem__(self, key):
-        super().__delitem__(key)
-        self.changed = True
-
-    def __ior__(self, other):
-        self.update(other)
-        return self
-
-    def clear(self):
-        super().clear()
-        self.changed = True
-
-    def pop(self, key, *default):
-        if key in self:
-            self.changed = True
-        return super().pop(key, *default)
-
-    def popitem(self):
-        item = super().popitem()
-        self.changed = True
-        return item
-
-    def setdefault(self, key, default=None):
-        if key not in self:
-            self.changed = True
-        return super().setdefault(key, default)
-
-    def update(self, *args, **kwargs):
-        super().update(*args, **kwargs)
-        self.changed = True
-@
-
-\subsection{Loading a cache}
-
-Loading and saving both read the file, so the reading is one function.
-It tells the three outcomes apart, because they call for different
-actions: no file is an empty cache, a readable file is its entries, and
-an unreadable file is an empty cache \emph{and} an error that the save
-must respect.
-We catch every exception the unpickling raises, not only the
-[[pickle]] and I/O errors.
-A damaged file can make [[pickle]] raise almost anything
-([[EOFError]] for a truncated one, [[AttributeError]] or
-[[ModuleNotFoundError]] when a pickled class has moved, [[ValueError]],
-[[IndexError]]), and before, anything outside the short list crashed the
-import of the provider module.
-Catching broadly is safe now because a file we could not read is kept,
-whatever the reason.
-A file that unpickles to something other than a dictionary is not a
-cache file either.
+[[encode_key]] writes such a key as compact JSON, a tuple as an array,
+and refuses every other type.
+That makes the encoding canonical for what it accepts: JSON writes an
+integer and a string in one way only (with [[ensure_ascii]] every
+character outside ASCII as its escape), and with no floats, no booleans
+and no sets among the accepted types, no two equal keys can have
+different encodings.
+The test is exact type, not [[isinstance]], because [[bool]] is a
+subclass of [[int]], and a subclass of [[str]] may compare or encode
+unlike its base.
+A refused key raises [[TypeError]], as an unhashable key does in a
+dictionary: it is a programming error, which the tests catch, not a
+condition to recover from.
+[[decode_key]] turns the arrays back into tuples, so iterating over a
+cache gives the keys that were stored.
 
 <<imports>>=
-import pickle
-from typing import Any
-<<cache load and save functions>>=
-def read_cache_file(
-    cache_file: Path,
-) -> tuple[dict[Any, Any], Exception | None]:
-    """Read the cache entries pickled in `cache_file`.
+import json
+<<cache store functions>>=
+def encode_key(key: Any) -> str:
+    """Return the canonical text under which `key` is stored.
 
-    Returns `(entries, None)` for a readable file, `({}, None)` when the
-    file does not exist, and `({}, error)` when it exists but cannot be
-    read as a cache.
+    Accepts `str`, `int` (not `bool`), `None` and tuples of these, nested
+    to any depth; raises `TypeError` for anything else.
     """
-    try:
-        with open(cache_file, "rb") as f:
-            entries = pickle.load(f)
-    except FileNotFoundError:
-        return {}, None
-    except Exception as error:
-        return {}, error
-    if not isinstance(entries, dict):
-        return {}, TypeError(
-            f"it holds a {type(entries).__name__}, not a dict"
-        )
-    return entries, None
+    return json.dumps(
+        plain_key(key), ensure_ascii=True, separators=(",", ":")
+    )
 
 
-def load_cache(provider_name: str) -> PersistentCache:
-    """
-    Load the cache for a provider from disk.
+def plain_key(key: Any) -> Any:
+    """`key` with its tuples as lists, refusing types not allowed in keys."""
+    if key is None or type(key) in (str, int):
+        return key
+    if type(key) is tuple:
+        return [plain_key(part) for part in key]
+    raise TypeError(
+        f"a cache key holds only str, int, None and tuples of them, "
+        f"not {type(key).__name__} ({key!r})"
+    )
 
-    Returns an empty cache if no cache file exists or if it cannot be
-    read; an unreadable file is logged and is never overwritten by
-    `save_cache`.
-    """
-    cache_file = get_cache_dir() / f"{provider_name}.pkl"
-    entries, error = read_cache_file(cache_file)
-    if error is not None:
-        logger.warning(
-            "Failed to load cache %s (%s); starting with an empty cache, "
-            "and the file will not be overwritten",
-            cache_file, error,
-        )
-    else:
-        logger.debug(
-            "Loaded cache for %s: %d entries", provider_name, len(entries)
-        )
-    return PersistentCache(entries)
+
+def decode_key(text: str) -> Any:
+    """Return the key that `encode_key` stored as `text`."""
+    return tuple_key(json.loads(text))
+
+
+def tuple_key(value: Any) -> Any:
+    """`value` with every list turned back into a tuple."""
+    if isinstance(value, list):
+        return tuple(tuple_key(part) for part in value)
+    return value
 @
 
-\subsection{Saving a cache}
+Let's verify that equal keys give equal text however they were built,
+that the encoding round-trips, and that the types that would break
+canonicity are refused.
+The equality is checked against a second process too, whose string
+hashing is seeded differently, since a key must be found by every
+process and not only by the one that wrote it.
 
-[[save_cache]] applies the rules of \cref{sec:cache-concurrency} in
-order: skip an unchanged cache, then, holding the lock, re-read the file
-and either merge with it or, if it cannot be read, keep it and write
-beside it.
-A plain dictionary has no flag, so it is always saved; that is what the
-tests and other callers that build a cache by hand expect.
-Only an I/O error or a value that cannot be pickled can stop a save;
-either is logged, since the save usually runs in the exit hook, where
-nobody could act on an exception.
+<<test functions>>=
+class TestCacheKeys:
+    """Cache keys are canonical text (#612)."""
+
+    KEYS = [
+        "a hash of the prompt",
+        ("q", 5, ""),
+        ("doi", 2, "10.1/x"),
+        ("__fetch_meta__", ("q", 5, "", "sort=relevancy")),
+        ("citations", "DOI:10.1/x", None),
+        ("caf\u00e9 \u5b66", 10**30, -1),
+    ]
+
+    def test_equal_keys_give_equal_text(self):
+        built = ("q",) + (5,) + ("".join([]),)
+        assert built == ("q", 5, "") and built is not ("q", 5, "")
+        assert encode_key(built) == encode_key(("q", 5, ""))
+        query = "".join(["que", "ry"])
+        assert encode_key((query, 1)) == encode_key(("query", 1))
+        shared = "".join(["ab", "c"])
+        assert encode_key((shared, shared)) == encode_key((shared, "abc"))
+
+    def test_round_trip(self):
+        for key in self.KEYS:
+            assert decode_key(encode_key(key)) == key
+            assert type(decode_key(encode_key(key))) is type(key)
+
+    def test_text_is_the_same_in_another_process(self):
+        script = (
+            "import sys\n"
+            "from scholar.cache import encode_key\n"
+            f"print('\\n'.join(encode_key(k) for k in {self.KEYS!r}))\n"
+        )
+        env = dict(os.environ, PYTHONHASHSEED="12345")
+        run = subprocess.run(
+            [sys.executable, "-c", script], env=env,
+            capture_output=True, text=True, timeout=60,
+        )
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert run.stdout.split("\n")[:-1] == [
+            encode_key(key) for key in self.KEYS
+        ]
+
+    @pytest.mark.parametrize("key", [
+        1.0, True, ("q", False), frozenset({"a"}), ["q", 5], ("q", 5.0),
+        b"bytes",
+    ])
+    def test_other_types_are_refused(self, key):
+        with pytest.raises(TypeError):
+            encode_key(key)
+        with pytest.raises(TypeError):
+            load_cache("refused")[key] = 1
+@
+
+\subsection{The store's file}
+\label{sec:cache-opening}
+
+A store has one table, [[entries]].
+The key is the primary key, so a lookup is an index search and a write
+of an existing key replaces its row.
+[[written_at]] is the UTC time the row was written; nothing reads it
+yet, but it is what a later clean-up by age needs, and the rows to
+delete by some other rule (say, answers that can no longer be reached,
+\url{https://github.com/dbosk/scholarcli/issues/312}) are one SQL
+[[DELETE]] away.
+
+[[open_store]] creates the file and the table if need be, and sets the
+two pragmas of \cref{sec:cache-concurrency}.
+It opens the connection in SQLite's autocommit mode
+([[autocommit=True]]), in which each statement
+outside an explicit [[BEGIN]] is a transaction of its own; the
+[[sqlite3]] module's default, \enquote{legacy} transaction control,
+would instead open transactions implicitly and leave them open until a
+[[commit()]].
+Some commands use a cache from more than one thread (the review
+interface enriches papers in a thread of its own while its main thread
+goes on), and the module by default lets only the thread that opened a
+connection use it, so
+the connection is opened with [[check_same_thread=False]], and the
+cache serialises its use with a lock, as the module's documentation asks
+of such a connection (\enquote{write operations may need to be
+serialized by the user}).
+A file that is not a database fails already at the first pragma, so a
+broken store is found when it is opened, before anything is written.
 
 <<imports>>=
-from scholar.utils import atomic_write_bytes, file_lock
-<<cache load and save functions>>=
-def save_cache(provider_name: str, cache: dict[Any, Any]) -> None:
-    """
-    Save the cache for a provider to disk, adding to what is there.
-
-    Under a lock, the file is re-read and replaced atomically by the
-    union of its entries and `cache` (on a shared key, `cache` wins).
-    A `PersistentCache` that was not changed is not saved.  A file that
-    cannot be read is kept as it is, and `cache` goes to
-    `<name>.pkl.unmerged-<pid>` beside it instead.
-    """
-    if isinstance(cache, PersistentCache) and not cache.changed:
-        logger.debug(f"Cache for {provider_name} unchanged, not saved")
-        return
-    cache_file = get_cache_dir() / f"{provider_name}.pkl"
-    try:
-        with file_lock(cache_file, timeout=CACHE_LOCK_TIMEOUT):
-            on_disk, error = read_cache_file(cache_file)
-            if error is not None:
-                <<keep the unreadable file, save [[cache]] beside it>>
-                return
-            <<replace the file with the union of [[on_disk]] and [[cache]]>>
-    except (OSError, pickle.PicklingError) as e:
-        logger.warning(f"Failed to save cache for {provider_name}: {e}")
-@
-
-The merge builds a new dictionary rather than updating either side: the
-in-memory cache stays what the process put in it, and [[on_disk]] is
-discarded anyway.
-Only after the file is replaced is the cache marked unchanged, so a
-failed write is retried by the next save, the exit hook's included.
-
-<<replace the file with the union of [[on_disk]] and [[cache]]>>=
-merged = {**on_disk, **cache}
-atomic_write_bytes(cache_file, pickle.dumps(merged))
-if isinstance(cache, PersistentCache):
-    cache.changed = False
-logger.debug(
-    f"Saved cache for {provider_name}: {len(merged)} entries "
-    f"({len(merged) - len(on_disk)} new)"
+import sqlite3
+<<constants>>=
+STORE_SUFFIX = ".sqlite"
+STORE_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS entries ("
+    "key TEXT PRIMARY KEY, value BLOB NOT NULL, written_at TEXT NOT NULL)"
 )
+<<cache store functions>>=
+def store_path(name: str) -> Path:
+    """The SQLite file that holds the cache `name`."""
+    return get_cache_dir() / f"{name}{STORE_SUFFIX}"
+
+
+def open_store(path: Path) -> sqlite3.Connection:
+    """Open the cache store at `path`, creating it if it does not exist.
+
+    Raises `sqlite3.Error` when the file cannot be used as a store.
+    """
+    connection = sqlite3.connect(
+        path, timeout=CACHE_BUSY_TIMEOUT, autocommit=True,
+        check_same_thread=False,
+    )
+    try:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute(STORE_SCHEMA)
+    except sqlite3.Error:
+        connection.close()
+        raise
+    return connection
 @
 
-Each file beside an unreadable one gets a name of its own, made by
-[[tempfile.mkstemp]], which creates the file exclusively and so never
-picks a name that exists.
-The name carries the UTC time it was written, so a listing sorts the
-files by age.
-A name made of the process id alone, as the first version did, was not
-enough: process ids are reused, and a later process that met the same
-unreadable file would have replaced an earlier one's entries.
-The name does not end in [[.pkl]], so [[load_cache]] never takes it for
-a cache; [[cache info]] lists these files and [[cache clear]] deletes
-them (\cref{sec:cache-unmerged-files}).
-Nothing merges one back automatically: the file it belongs to could not
-be read, so there is nothing safe to merge it into.
-The cache stays marked as changed, so a later save in the same process
-tries the merge again.
-An empty cache is not worth such a file (a process that ran
-[[cache clear]] meets this only if the file reappeared unreadable).
+Not every error means the file is broken.
+A write that waited out the busy timeout fails with [[SQLITE_BUSY]], a
+full disk with [[SQLITE_FULL]]; those pass, and the next write may
+succeed.
+Only [[SQLITE_CORRUPT]] and [[SQLITE_NOTADB]] (and their extended
+codes) say that the file itself is bad, so only they put the cache in
+memory for the rest of the run.
+The [[sqlite3]] module gives every error the name of its SQLite code
+in [[sqlite_errorname]]; the tests of \cref{sec:cache-unreadable} meet
+[[SQLITE_NOTADB]] and [[SQLITE_BUSY]] through it.
+
+<<cache store functions>>=
+def store_is_unreadable(error: sqlite3.Error) -> bool:
+    """Whether `error` says that the store's file itself is bad."""
+    name = getattr(error, "sqlite_errorname", None) or ""
+    return name.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB"))
+
+
+def utc_now() -> str:
+    """The current UTC time, as the store's rows record it."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+@
+
+\subsection{The cache object}
+\label{sec:persistent-cache}
+
+The providers use their caches as dictionaries: [[in]], [[[]]],
+assignment, [[get]], [[pop]], [[clear]], and [[cachetools]]-style
+[[update]].
+[[PersistentCache]] is therefore a [[MutableMapping]] over the store,
+and the providers did not change.
+What it holds besides the connection is small:
+\begin{description}
+\item[ [[_memo]] ] the values this process read or wrote, by key, so a
+  value is unpickled once per process, and a value read twice is the
+  same object both times, as in a dictionary.
+\item[ [[_unwritten]] ] the entries whose write failed (a busy timeout, a
+  full disk, a broken store), for [[flush]] to try again.
+\item[ [[changed]] ] whether this process wrote to the cache since its
+  last save, kept from the pickle design for callers and tests that
+  look at it.
+\end{description}
+
+The memo is not bounded, deliberately.
+It holds only what this process looked up or fetched, and the process
+holds those values anyway: a search's answer is its result, a looked-up
+paper is enriched and kept.
+A bound would evict values that callers still hold and break the
+dictionary semantics that make the memo worth having: [[cache[k] is
+cache[k]]], and a change made in place to a value being seen by the
+next lookup in the same process.
+What the memo costs is therefore proportional to what the process did,
+which is the property the whole-file design lacked.
 
 <<imports>>=
-import tempfile
-from datetime import datetime, timezone
-<<constants>>=
-UNMERGED_SUFFIX = ".unmerged-"
-<<keep the unreadable file, save [[cache]] beside it>>=
-if cache:
-    written = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    fd, name = tempfile.mkstemp(
-        dir=cache_file.parent,
-        prefix=f"{cache_file.name}{UNMERGED_SUFFIX}{written}-",
-    )
-    os.close(fd)
-    unmerged = Path(name)
-    atomic_write_bytes(unmerged, pickle.dumps(dict(cache)))
-    logger.warning(
-        "Cannot read cache %s (%s), so it is left as it is; "
-        "this process's %d entries are in %s",
-        cache_file, error, len(cache), unmerged,
-    )
+import threading
+from collections.abc import Iterator, Mapping, MutableMapping
+<<cache store functions>>=
+class PersistentCache(MutableMapping):
+    """A provider's cache: a dictionary backed by the SQLite store `name`.
+
+    The store is opened on first use, read per key and written per
+    entry; values read or written are kept in memory for the rest of the
+    process. `changed` is true when this process wrote to the cache
+    since its last save.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.changed = False
+        self._lock = threading.RLock()
+        self._memo: dict[Any, Any] = {}
+        self._unwritten: dict[Any, Any] = {}
+        self._connection: sqlite3.Connection | None = None
+        self._opened_for: tuple[str | None, int] | None = None
+        self._broken = False
+
+    def __repr__(self) -> str:
+        return f"PersistentCache({self.name!r})"
+
+    <<persistent cache methods>>
 @
 
-\subsection{Testing load and save}
+\subsubsection{Opening lazily}
 
-Caches should round-trip through save and load correctly.
+[[_store]] is where every access starts.
+It opens the file only when it exists, or when the caller is about to
+write: a lookup in a cache that has no file is a miss, and leaves no
+empty file behind, so a process that only asks a provider whether it
+knows something creates nothing.
+
+The store it opens is the one in the cache directory of the moment.
+[[_store]] notes the value of [[SCHOLAR_CACHE_DIR]] and the process id
+it opened for, and starts afresh when either changed.
+In a normal run neither changes.
+In the test suite, where every test has a cache directory of its own
+(\cref{sec:test-configuration}), the providers built at import get a
+fresh, empty cache in every test, where before they shared one
+dictionary across the whole run.
+After a [[fork]], a child must not use its parent's connection: SQLite
+says \enquote{Do not open an SQLite database connection, then fork(),
+then try to use that database connection in the child process}, and
+not even to close it (\url{https://www.sqlite.org/howtocorrupt.html},
+section~2.7).
+The child therefore opens a connection of its own and puts the
+inherited one in [[INHERITED_CONNECTIONS]], where it is never closed:
+dropping it would let the garbage collector close it in the child.
+A move to another directory forgets the memo, since its values came
+from the other store; a fork keeps it, since the child's directory is
+its parent's.
+Starting afresh is also when old pickle files beside the store are
+imported (\cref{sec:cache-migration}): once per process and directory,
+at the first use, which is why a process that never uses a cache never
+reads its old file either.
+
+<<constants>>=
+INHERITED_CONNECTIONS: list[sqlite3.Connection] = []
+<<persistent cache methods>>=
+def _store(self, create: bool) -> sqlite3.Connection | None:
+    """The open store, or None when there is none to use.
+
+    With `create`, a store that does not exist yet is created; without
+    it, None means that nothing is cached.
+    """
+    place = (os.environ.get("SCHOLAR_CACHE_DIR"), os.getpid())
+    if place != self._opened_for:
+        self._start_afresh(place)
+    if self._broken:
+        return None
+    if self._connection is None:
+        path = store_path(self.name)
+        if create or path.exists():
+            self._connection = self._open(path)
+    return self._connection
+
+def _start_afresh(self, place: tuple[str | None, int]) -> None:
+    """Leave the store of another directory or process; import leftovers."""
+    if self._connection is not None:
+        if self._opened_for is not None and self._opened_for[1] != place[1]:
+            INHERITED_CONNECTIONS.append(self._connection)
+        else:
+            self._connection.close()
+        self._connection = None
+    if self._opened_for is not None and self._opened_for[0] != place[0]:
+        self._memo.clear()
+        self._unwritten.clear()
+    self._opened_for = place
+    self._broken = False
+    import_pickled_leftovers(self.name)
+@
+
+\subsubsection{A store that cannot be read}
+\label{sec:cache-unreadable}
+
+[[_open]] and every query go through [[_failed]] when SQLite raises.
+A bad file makes the cache \enquote{broken} for the rest of the run:
+the connection is closed, the file is never opened again by this
+process, and a single warning names it.
+From then on the memo is the whole cache, so the run still gets the
+benefit of what it fetched itself; [[cache info]] lists the file, and
+the user decides what to do with it.
+Any other error is logged and passed over; the access it interrupted
+answers a miss or keeps its entry for another try.
+
+<<persistent cache methods>>=
+def _open(self, path: Path) -> sqlite3.Connection | None:
+    """Open `path` as this cache's store, or None if that failed."""
+    try:
+        return open_store(path)
+    except sqlite3.Error as error:
+        self._failed(error, "open")
+        return None
+
+def _failed(self, error: sqlite3.Error, doing: str) -> None:
+    """Deal with an SQLite error raised while `doing` something."""
+    if not store_is_unreadable(error):
+        logger.warning(
+            "Cache %s: could not %s (%s)", self.name, doing, error
+        )
+        return
+    if not self._broken:
+        logger.warning(
+            "Cannot read cache %s (%s); this process works without it "
+            "and leaves the file as it is",
+            store_path(self.name), error,
+        )
+    self._broken = True
+    if self._connection is not None:
+        self._connection.close()
+        self._connection = None
+@
+
+\subsubsection{Reading}
+
+A lookup tries the memo and then the store.
+A value that cannot be unpickled (its class has moved, its bytes are
+damaged) is a miss, with a warning: the row stays, since a later
+version may read it, and the next fetch of that answer overwrites it.
+[[__contains__]] is a lookup that discards the value rather than a
+check for the row, so that [[key in cache]] is true exactly when
+[[cache[key]]] succeeds; otherwise a provider could find a key
+present and then fail to read it.
+It costs nothing extra in practice: every [[in]] of a provider is
+followed by a read of the same key, which the memo then answers.
+
+<<constants>>=
+SELECT_VALUE = "SELECT value FROM entries WHERE key = ?"
+<<persistent cache methods>>=
+def __getitem__(self, key: Any) -> Any:
+    encoded = encode_key(key)
+    with self._lock:
+        connection = self._store(create=False)
+        if key in self._memo:
+            return self._memo[key]
+        if connection is None:
+            raise KeyError(key)
+        try:
+            row = connection.execute(SELECT_VALUE, (encoded,)).fetchone()
+        except sqlite3.Error as error:
+            self._failed(error, "read")
+            raise KeyError(key) from None
+        if row is None:
+            raise KeyError(key)
+        try:
+            value = pickle.loads(row[0])
+        except Exception as error:
+            logger.warning(
+                "Cache %s: cannot read the value of %r (%s); it is "
+                "treated as not cached",
+                self.name, key, error,
+            )
+            raise KeyError(key) from None
+        self._memo[key] = value
+        return value
+
+def __contains__(self, key: object) -> bool:
+    try:
+        self[key]
+    except KeyError:
+        return False
+    return True
+@
+
+\subsubsection{Writing}
+
+An assignment writes its row at once.
+[[_write]] writes a batch in one transaction, [[BEGIN IMMEDIATE]]
+taking the write lock at the start rather than at the first write, so
+a batch never fails half-way for want of the lock.
+An entry whose write fails stays in memory and in [[_unwritten]].
+A value that cannot be pickled (a lock, a local function) is such a
+failure too: the old design met it only at the exit save, where it was
+logged, and a search must not crash on it now either.
+The values are pickled inside the transaction, one at a time, so a
+batch never holds all its pickles at once.
+
+Writing at assignment changes one thing for code that changes a cached
+value in place: the store holds the value as it was when it was
+assigned, while the memo, and so the rest of the process, sees the
+change.
+Before, a change in place reached the file at exit if anything else in
+the cache had changed, and was lost otherwise, so no code could rely
+on it, and the synthesis already assigns its entries anew
+(\cref{llm-review-module}).
+What the store loses is what callers do to answers after they are
+cached: [[search_provider]] cleans the text of the papers a provider
+returns ([[clean_paper_text]], in the scholar chapter), and enrichment
+fills fields of papers that may be cached objects.
+Those are the caller's results, not the service's answer, and cleaning
+runs again on every answer read from a cache, so storing the answer as
+the service gave it is what a cache should do.
+
+<<constants>>=
+UPSERT_VALUE = (
+    "INSERT INTO entries (key, value, written_at) VALUES (?, ?, ?) "
+    "ON CONFLICT (key) DO UPDATE SET "
+    "value = excluded.value, written_at = excluded.written_at"
+)
+<<persistent cache methods>>=
+def __setitem__(self, key: Any, value: Any) -> None:
+    self.write_many({key: value})
+
+def write_many(self, entries: Mapping[Any, Any]) -> None:
+    """Write `entries`, in one transaction; a later write wins."""
+    encoded = [(encode_key(key), key) for key in entries]
+    with self._lock:
+        connection = self._store(create=True)
+        self._memo.update(entries)
+        self.changed = True
+        if connection is not None and self._write(
+            connection, encoded, entries
+        ):
+            for key in entries:
+                self._unwritten.pop(key, None)
+        else:
+            self._unwritten.update(entries)
+
+def _write(self, connection, encoded, entries) -> bool:
+    """Write the entries in one transaction; whether that succeeded."""
+    written_at = utc_now()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for text, key in encoded:
+                connection.execute(
+                    UPSERT_VALUE,
+                    (text, pickle.dumps(entries[key]), written_at),
+                )
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+    except sqlite3.Error as error:
+        self._failed(error, "write")
+        return False
+    except Exception as error:
+        logger.warning(
+            "Cache %s: a value cannot be stored (%s); it is kept for "
+            "this process only", self.name, error,
+        )
+        return False
+    return True
+@
+
+[[flush]] tries the failed writes again; [[save_cache]] and the exit
+hook call it.
+Only when nothing is left unwritten is the cache unchanged again.
+
+<<persistent cache methods>>=
+def flush(self) -> bool:
+    """Write the entries whose write failed; whether none is left."""
+    with self._lock:
+        if self._unwritten:
+            pending = dict(self._unwritten)
+            self.write_many(pending)
+        if not self._unwritten:
+            self.changed = False
+        return not self._unwritten
+@
+
+\subsubsection{Deleting, counting, iterating}
+
+Deleting removes the row and the memo's value; [[clear]] empties the
+table with one statement.
+Iterating lists the keys from the store, then those held only in
+memory, and [[len]] counts them.
+Neither is used on the path of a search or a lookup; tests use them,
+and [[cache info]] counts with SQL of its own (\cref{sec:cache-stats}).
+
+<<persistent cache methods>>=
+def __delitem__(self, key: Any) -> None:
+    encoded = encode_key(key)
+    with self._lock:
+        connection = self._store(create=False)
+        held = self._memo.pop(key, _MISSING) is not _MISSING
+        self._unwritten.pop(key, None)
+        deleted = False
+        if connection is not None:
+            try:
+                deleted = connection.execute(
+                    "DELETE FROM entries WHERE key = ?", (encoded,)
+                ).rowcount > 0
+            except sqlite3.Error as error:
+                self._failed(error, "delete")
+        if not (held or deleted):
+            raise KeyError(key)
+        self.changed = True
+
+def clear(self) -> None:
+    with self._lock:
+        connection = self._store(create=False)
+        self._memo.clear()
+        self._unwritten.clear()
+        self.changed = True
+        if connection is not None:
+            try:
+                connection.execute("DELETE FROM entries")
+            except sqlite3.Error as error:
+                self._failed(error, "clear")
+
+def __iter__(self) -> Iterator[Any]:
+    with self._lock:
+        connection = self._store(create=False)
+        keys: list[Any] = []
+        if connection is not None:
+            try:
+                keys = [
+                    decode_key(text) for (text,) in
+                    connection.execute("SELECT key FROM entries")
+                ]
+            except sqlite3.Error as error:
+                self._failed(error, "list the keys")
+        stored = set(keys)
+        keys += [key for key in self._memo if key not in stored]
+    return iter(keys)
+
+def __len__(self) -> int:
+    return sum(1 for _ in self)
+
+def close(self) -> None:
+    """Close the connection, if this process opened one."""
+    with self._lock:
+        if (self._connection is not None and self._opened_for
+                and self._opened_for[1] == os.getpid()):
+            self._connection.close()
+            self._connection = None
+            self._opened_for = None
+<<constants>>=
+_MISSING = object()
+@
+
+\subsection{Loading and saving}
+
+[[load_cache]] and [[save_cache]] are the interface the providers and
+the tests have always used, and they keep it.
+[[load_cache]] now does no input or output at all: it returns the
+cache object, which opens its store when it is first used.
+[[save_cache]] of a provider's own cache retries the writes that failed;
+everything else is already in the store.
+[[save_cache]] of a plain dictionary, as tests and callers that build a
+cache by hand pass, writes its entries in one transaction, a later
+write winning on a shared key as always.
+Neither re-reads anything.
+
+<<cache load and save functions>>=
+def load_cache(provider_name: str) -> PersistentCache:
+    """Return the cache `provider_name`, opened on its first use."""
+    return PersistentCache(provider_name)
+
+
+def save_cache(provider_name: str, cache: Mapping[Any, Any]) -> None:
+    """Write `cache` to the store `provider_name`.
+
+    A `PersistentCache` of that name has written its entries already;
+    the ones whose write failed are tried again. Any other mapping is
+    written in one transaction; on a shared key, it wins.
+    """
+    if isinstance(cache, PersistentCache) and cache.name == provider_name:
+        cache.flush()
+        return
+    target = PersistentCache(provider_name)
+    try:
+        target.write_many(dict(cache))
+    finally:
+        target.close()
+@
+
+\subsection{Testing the store}
+
+Caches should round-trip through save and load correctly, and a cache
+that is only read should create nothing.
 
 <<test functions>>=
 class TestLoadSaveCache:
@@ -571,230 +983,139 @@ class TestLoadSaveCache:
         cache_file.write_bytes(b"not valid pickle data")
         result = load_cache("corrupted")
         assert result == {}
-@
 
-The failure of \cref{sec:cache-concurrency} starts with a truncated
-file, so the tests start there too: the first half of a real pickle, as
-a reader sees it while a writer is still at work.
-Such a file must survive the exit hook whether or not the process
-changed its cache, and once the file reads again (the writer finished),
-the save must merge with it rather than give up.
-The exit hook is called directly, with a registry of the test's own
-([[CACHE_REGISTRY]] is replaced, so the caches of the modules imported
-for the test run stay out of it).
-
-<<test functions>>=
-TRUNCATED_ENTRIES = {("query", i): "result " * 50 for i in range(40)}
-TRUNCATED_PICKLE = pickle.dumps(TRUNCATED_ENTRIES)
-TRUNCATED_PICKLE = TRUNCATED_PICKLE[: len(TRUNCATED_PICKLE) // 2]
-
-
-class TestUnreadableCacheFile:
-    """A cache file that fails to load is never written over (#175)."""
-
-    def test_load_warns_naming_the_file(self, monkeypatch, caplog):
-        """The warning says which file could not be read."""
-        cache_file = get_cache_dir() / "s2.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        with caplog.at_level("WARNING", logger="scholar.cache"):
-            assert load_cache("s2") == {}
-        assert str(cache_file) in caplog.text
-
-    def test_unchanged_cache_leaves_the_file_alone(self, monkeypatch):
-        """The exit save does not write an empty cache over the file."""
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        cache_file = get_cache_dir() / "s2.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        register_cache("s2", load_cache("s2"))
-        save_all_caches()
-        assert cache_file.read_bytes() == TRUNCATED_PICKLE
-        assert sorted(p.name for p in get_cache_dir().iterdir()
-                      if not p.name.startswith(".")) == ["s2.pkl"]
-
-    def test_new_entries_go_beside_the_file(self, monkeypatch, caplog):
-        """Entries added after a failed load are kept in a side file."""
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        cache_file = get_cache_dir() / "s2.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        cache = load_cache("s2")
-        register_cache("s2", cache)
-        cache[("new query", 10)] = ["fetched"]
-        with caplog.at_level("WARNING", logger="scholar.cache"):
-            save_all_caches()
-        assert cache_file.read_bytes() == TRUNCATED_PICKLE
-        beside = list(get_cache_dir().glob("s2.pkl.unmerged-*"))
-        assert len(beside) == 1
-        with open(beside[0], "rb") as f:
-            assert pickle.load(f) == {("new query", 10): ["fetched"]}
-        assert str(beside[0]) in caplog.text
-
-    def test_merges_once_the_file_reads_again(self, monkeypatch):
-        """A file completed after our failed load is merged, not lost."""
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        cache_file = get_cache_dir() / "s2.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        cache = load_cache("s2")
-        register_cache("s2", cache)
-        cache_file.write_bytes(pickle.dumps(TRUNCATED_ENTRIES))
-        cache[("new query", 10)] = ["fetched"]
-        save_all_caches()
-        assert load_cache("s2") == {
-            **TRUNCATED_ENTRIES, ("new query", 10): ["fetched"]
-        }
-
-    def test_a_missing_class_makes_the_file_unreadable(self, monkeypatch):
-        """A pickle naming a class that is gone neither crashes nor is
-        overwritten."""
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        cache_file = get_cache_dir() / "dblp.pkl"
-        old_class = b"cno_such_module\nThing\n."
-        cache_file.write_bytes(old_class)
-        cache = load_cache("dblp")
-        register_cache("dblp", cache)
-        cache["new"] = 1
-        save_all_caches()
-        assert cache_file.read_bytes() == old_class
-@
-
-The other rules need a second writer.
-Within one process a direct [[save_cache]] of a plain dictionary plays
-the other process: it writes the file after our cache was loaded, which
-is all the merge has to cope with.
-The skip is checked on the file's modification time, dated back to 2001
-first so that a rewrite shows even on a file system with coarse
-timestamps, and on an [[update]], the method the flag is easiest to
-miss on.
-
-<<test functions>>=
-class TestSaveMergesWithTheFile:
-    """A save adds to the file; unchanged caches are not saved (#175)."""
-
-    def test_keeps_entries_another_process_wrote(self, monkeypatch):
+    def test_load_and_lookups_create_no_file(self):
+        """A cache that is only asked creates nothing (#612)."""
         cache = load_cache("openalex")
-        save_cache("openalex", {"theirs": 1})
-        cache["ours"] = 2
-        save_cache("openalex", cache)
-        assert load_cache("openalex") == {"theirs": 1, "ours": 2}
+        assert ("q", 5, "") not in cache
+        assert cache.get(("q", 5, "")) is None
+        assert list(get_cache_dir().iterdir()) == []
 
-    def test_our_entry_wins_on_a_shared_key(self, monkeypatch):
-        cache = load_cache("openalex")
-        save_cache("openalex", {"key": "theirs", "other": 1})
-        cache["key"] = "ours"
-        save_cache("openalex", cache)
-        assert load_cache("openalex") == {"key": "ours", "other": 1}
-
-    def test_unchanged_cache_is_not_rewritten(self, monkeypatch):
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        save_cache("crossref", {"10.1/x": {"retracted": False}})
-        cache_file = get_cache_dir() / "crossref.pkl"
-        os.utime(cache_file, ns=(10**18, 10**18))
-        register_cache("crossref", load_cache("crossref"))
-        save_all_caches()
-        assert cache_file.stat().st_mtime_ns == 10**18
-
-    def test_an_update_is_saved(self, monkeypatch):
-        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
-        cache = load_cache("crossref")
-        register_cache("crossref", cache)
-        cache.update({"10.1/y": {"retracted": True}})
-        save_all_caches()
-        assert load_cache("crossref") == {"10.1/y": {"retracted": True}}
-
-    def test_unreadable_file_at_save_is_kept(self, monkeypatch):
-        """A file damaged after our load is not replaced either."""
-        cache = load_cache("hal")
-        cache_file = get_cache_dir() / "hal.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        cache["ours"] = 1
-        save_cache("hal", cache)
-        assert cache_file.read_bytes() == TRUNCATED_PICKLE
-        (beside,) = get_cache_dir().glob("hal.pkl.unmerged-*")
-        with open(beside, "rb") as f:
-            assert pickle.load(f) == {"ours": 1}
+    def test_a_value_is_unpickled_once(self):
+        """A value read twice is the same object, as in a dict."""
+        save_cache("s2", {("q", 5, ""): [Paper(title="T", authors=[])]})
+        cache = load_cache("s2")
+        assert cache[("q", 5, "")] is cache[("q", 5, "")]
 @
 
-Atomicity is a property of the moment in the middle of a write, so the
-test stops a save there.
-The value it saves pickles only when the test lets it: its
-[[__reduce__]] signals that the write has started and waits.
-At that moment the file must still hold the old cache, complete.
-A save that writes in place fails here, since opening the file for
-writing has already emptied it.
+The test of a whole search: a process that searches DBLP only must
+open DBLP's store and no other, though the OpenAlex store exists.
+It has to be a process of its own, started for the test, since the
+providers are built when [[scholar.providers]] is imported, and the
+pytest process imported it long before; the script records every
+connection SQLite is asked to open, from before the import on.
+The DBLP answer is stubbed, inside the script, in the shape of
+[[TestDBLPProvider]]'s in the providers chapter: what the test is about
+is which files the search opens, not what DBLP answers, and the stub
+keeps the process off the network.
+Before the store, this test could not have passed in any form: every
+provider's cache file was read when [[scholar.providers]] was imported.
 
 <<test functions>>=
-class PausingValue:
-    """A value whose pickling waits until the test lets it go on."""
+DBLP_ONLY_SEARCH = """
+import sqlite3
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-    def __init__(self):
-        self.started = threading.Event()
-        self.proceed = threading.Event()
-
-    def __reduce__(self):
-        self.started.set()
-        self.proceed.wait(timeout=10)
-        return (str, ("written",))
+opened = []
+real_connect = sqlite3.connect
 
 
-def test_a_reader_never_sees_a_partial_cache_file(monkeypatch):
-    """While a save is under way, the file holds the old cache."""
-    save_cache("openalex", {"old": "entry"})
-    cache_file = get_cache_dir() / "openalex.pkl"
-    cache = load_cache("openalex")
-    value = PausingValue()
-    cache["new"] = value
-    writer = threading.Thread(target=save_cache, args=("openalex", cache))
-    writer.start()
+def recording_connect(path, *args, **kwargs):
+    opened.append(Path(path).name)
+    return real_connect(path, *args, **kwargs)
+
+
+sqlite3.connect = recording_connect
+from scholar.scholar import Search
+from scholar.cache import save_all_caches
+
+response = Mock()
+response.json.return_value = {"result": {"hits": {"hit": [{"info": {
+    "title": "Test Paper", "authors": {"author": [{"text": "Alice"}]},
+    "year": "2024", "venue": "ICSE",
+}}]}}}
+response.raise_for_status = Mock()
+with patch("requests.get", return_value=response):
+    (result,) = Search("test query").execute(providers=["dblp"])
+assert [paper.title for paper in result.papers] == ["Test Paper"]
+save_all_caches()
+print(" ".join(sorted(set(opened))))
+"""
+
+
+def test_a_dblp_search_opens_no_other_cache():
+    """Only the caches a process uses are opened (#612)."""
+    save_cache("openalex", {("an old query", 5, ""): []})
+    env = dict(os.environ, SCHOLAR_CACHE_DIR=str(get_cache_dir()))
+    run = subprocess.run(
+        [sys.executable, "-c", DBLP_ONLY_SEARCH], env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.split() == ["dblp.sqlite"]
+@
+
+Memory is the point of the change, so a test measures it.
+The store holds a hundred answers of two hundred papers each, about
+ten megabytes, built by writing one list under a hundred keys.
+A fresh cache object, as a new process has, then adds one entry, and
+the exit hook runs; [[tracemalloc]] records the peak of what Python
+allocated meanwhile.
+The pickle design loaded the whole cache at start-up and re-read it at
+the save, so its peak was a multiple of the cache's size; the store's
+must be a small fraction of it, and it does not grow with the store.
+(We measured the old code on the same synthetic cache, scaled
+tenfold to a hundred megabytes of pickle; \cref{sec:cache-memory}
+gives the numbers.)
+
+<<test functions>>=
+def large_synthetic_answer(papers=200):
+    """A synthetic answer of `papers` papers with abstracts."""
+    return [
+        Paper(title=f"Synthetic paper {i}", authors=["A. Author", "B. Author"],
+              year=2020, abstract=f"Abstract {i}: " + "x" * 400,
+              venue="A venue",
+              doi=f"10.5555/synthetic.{i}")
+        for i in range(papers)
+    ]
+
+
+def test_one_new_entry_reads_and_writes_only_itself(monkeypatch):
+    """Adding to a large cache costs memory for one entry (#612)."""
+    monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
+    answer = large_synthetic_answer()
+    save_cache("openalex", {(f"query {i}", 200, ""): answer
+                            for i in range(100)})
+    reader = sqlite3.connect(store_path("openalex"))
+    stored = sum(len(value) for (value,) in
+                 reader.execute("SELECT value FROM entries"))
+    reader.close()
+    del answer
+    assert stored > 5_000_000
+
+    tracemalloc.start()
     try:
-        assert value.started.wait(timeout=10)
-        with open(cache_file, "rb") as f:
-            assert pickle.load(f) == {"old": "entry"}
+        cache = load_cache("openalex")
+        register_cache("openalex", cache)
+        cache[("a new query", 5, "")] = [Paper(title="New", authors=[])]
+        save_all_caches()
+        _, peak = tracemalloc.get_traced_memory()
     finally:
-        value.proceed.set()
-        writer.join(timeout=10)
-    assert load_cache("openalex") == {"old": "entry", "new": "written"}
+        tracemalloc.stop()
+    assert peak < stored / 20
+    assert len(load_cache("openalex")) == 101
 @
 
-A save must also outwait a lock held longer than the session timeout.
-The test shortens that timeout to a fifth of a second and has a second
-thread hold the lock for half a second, as a slow save of another
-process would, writing that process's entries before it lets go.
-A save that gave up after the session timeout would go ahead unlocked,
-and one of the two writes would drop the other's entries.
-
-<<test functions>>=
-def test_a_cache_save_outwaits_the_session_lock_timeout(monkeypatch):
-    """A slow save ahead of us costs time, not entries."""
-    monkeypatch.setattr("scholar.utils.LOCK_TIMEOUT", 0.2)
-    cache_file = get_cache_dir() / "scopus.pkl"
-    holding = threading.Event()
-
-    def slow_save_of_another_process():
-        with file_lock(cache_file):
-            holding.set()
-            time.sleep(0.5)
-            cache_file.write_bytes(pickle.dumps({"theirs": 1}))
-
-    other = threading.Thread(target=slow_save_of_another_process)
-    other.start()
-    assert holding.wait(timeout=10)
-    cache = load_cache("scopus")
-    cache["ours"] = 2
-    save_cache("scopus", cache)
-    other.join(timeout=10)
-    assert load_cache("scopus") == {"theirs": 1, "ours": 2}
-@
-
-The bug itself needs real processes: each loads at start-up and saves in
-its exit hook, and no test inside the pytest process can observe that.
-The script below is such a process.
-It waits for a common start time, so that the processes of one round
-load, add and save at nearly the same moment, then loads the shared
-cache, adds keys of its own and exits.
-The file is seeded with a megabyte of entries so that a write takes long
-enough for another process's load to fall into it.
-Before the fix, each round kept only the keys of whichever process wrote
-last, and a load that fell into a write emptied the file; now every key
-of every round, and the seed, must survive.
+Two processes writing at once are what the store is for.
+The script below is such a process: it waits for a common start time,
+then writes keys of its own, and one key that every process writes,
+with its name as the value.
+Four rounds of three processes must keep every process's own keys and
+the seed, and the shared key must hold one process's value, with no
+process failing.
+The pickle design needed its lock and merge to pass the first half of
+this; the store needs neither.
 
 <<test functions>>=
 CONCURRENT_CACHE_WRITER = """
@@ -808,13 +1129,12 @@ cache = load_cache("shared")
 register_cache("shared", cache)
 for i in range(50):
     cache[(name, i)] = name * 500
+    cache[("everyone",)] = name
 """
 
 
-def test_processes_saving_at_once_keep_each_others_entries():
-    """Concurrent exit saves lose no entries (#175)."""
-    import time
-
+def test_processes_writing_at_once_keep_each_others_entries():
+    """Concurrent writers lose no entries; on a shared key one wins."""
     seed = {("seed", i): "s" * 2000 for i in range(500)}
     save_cache("shared", seed)
     env = dict(os.environ, SCHOLAR_CACHE_DIR=str(get_cache_dir()))
@@ -833,11 +1153,610 @@ def test_processes_saving_at_once_keep_each_others_entries():
         for writer in writers:
             _, stderr = writer.communicate(timeout=60)
             assert writer.returncode == 0, stderr[-2000:]
+            assert "could not" not in stderr, stderr[-2000:]
         names += round_names
     saved = load_cache("shared")
     assert set(seed) <= set(saved)
     missing = [name for name in names if (name, 49) not in saved]
     assert missing == []
+    assert saved[("everyone",)] in names[-3:]
+@
+
+A write that finds another process writing must wait for it, not fail.
+The test holds the store's write lock from a second connection, as a
+process in the middle of a long write would, and lets go after half a
+second.
+A writer with SQLite's default handling would fail at once with
+\enquote{database is locked}; ours must wait and write.
+A batch is also atomic: while a batch is half-written, another
+connection sees none of it.
+The value that pauses the batch pickles only when the test lets it
+(its [[__reduce__]] signals and waits), so the test can look in the
+middle of the transaction.
+
+<<test functions>>=
+def test_a_write_waits_for_another_writer():
+    """A write held up by another process's write waits and succeeds."""
+    save_cache("scopus", {"theirs": 1})
+    other = sqlite3.connect(store_path("scopus"), autocommit=True,
+                            check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.5, other.execute, args=("COMMIT",))
+    release.start()
+    cache = load_cache("scopus")
+    cache["ours"] = 2
+    release.join()
+    other.close()
+    assert load_cache("scopus") == {"theirs": 1, "ours": 2}
+
+
+class PausingValue:
+    """A value whose pickling waits until the test lets it go on."""
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.proceed = threading.Event()
+
+    def __reduce__(self):
+        self.started.set()
+        self.proceed.wait(timeout=10)
+        return (str, ("written",))
+
+
+def test_a_reader_never_sees_half_a_batch():
+    """While a batch is being written, readers see the cache before it."""
+    save_cache("openalex", {"old": "entry"})
+    value = PausingValue()
+    batch = {"first": "of the batch", "second": value}
+    writer = threading.Thread(target=save_cache, args=("openalex", batch))
+    writer.start()
+    try:
+        assert value.started.wait(timeout=10)
+        assert load_cache("openalex") == {"old": "entry"}
+    finally:
+        value.proceed.set()
+        writer.join(timeout=10)
+    assert load_cache("openalex") == {
+        "old": "entry", "first": "of the batch", "second": "written",
+    }
+@
+
+The cache follows the cache directory and survives threads and a
+[[fork]].
+Two threads write through one cache object at once, which a connection
+opened with the module's defaults refuses from the second thread.
+The forked child writes through the cache its parent opened; it must
+use a connection of its own, and the parent must still be able to use
+its own afterwards.
+
+<<test functions>>=
+def test_a_cache_follows_the_cache_directory(tmp_path, monkeypatch):
+    cache = load_cache("hal")
+    cache["here"] = 1
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "elsewhere"))
+    assert "here" not in cache
+    cache["there"] = 2
+    assert load_cache("hal") == {"there": 2}
+
+
+def test_threads_share_one_cache():
+    cache = load_cache("crossref")
+    errors = []
+
+    def write(prefix):
+        try:
+            for i in range(50):
+                cache[(prefix, i)] = i
+        except Exception as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=write, args=(p,)) for p in "ab"]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert errors == []
+    assert len(load_cache("crossref")) == 100
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_forked_child_opens_its_own_connection():
+    cache = load_cache("arxiv")
+    cache["parent"] = 1
+    pid = os.fork()
+    if pid == 0:
+        try:
+            cache["child"] = 2
+            os._exit(0 if cache.flush() else 1)
+        except BaseException:
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+    cache["parent again"] = 3
+    assert load_cache("arxiv") == {
+        "parent": 1, "child": 2, "parent again": 3,
+    }
+@
+
+What writing at assignment means for a value changed in place:
+the process sees the change, the store keeps the value as assigned.
+The [[changed]] flag follows writes and is cleared by a save.
+
+<<test functions>>=
+def test_a_change_in_place_stays_in_the_process():
+    """The store keeps a value as it was assigned (#612)."""
+    cache = load_cache("s2")
+    papers = [Paper(title="As fetched", authors=[])]
+    cache[("q", 1, "")] = papers
+    papers[0].title = "Cleaned by the caller"
+    assert cache[("q", 1, "")][0].title == "Cleaned by the caller"
+    (stored,) = load_cache("s2")[("q", 1, "")]
+    assert stored.title == "As fetched"
+
+
+def test_changed_follows_writes():
+    cache = load_cache("dblp")
+    assert cache.changed is False
+    cache["k"] = 1
+    assert cache.changed is True
+    save_cache("dblp", cache)
+    assert cache.changed is False
+    assert cache["k"] == 1 and cache.changed is False
+@
+
+Damage must never crash a search or empty a cache.
+A store file that is not a database is kept byte for byte, with one
+warning, and the cache still works in memory; a row whose value cannot
+be unpickled is a miss, and a fresh write replaces it.
+A store that is busy is not damaged: a write that times out keeps its
+entry in memory, and [[flush]] writes it once the store is free.
+
+<<test functions>>=
+class TestUnreadableStore:
+    """A bad store or value is a miss, never a crash or a loss (#612)."""
+
+    def test_a_file_that_is_no_database_is_kept(self, caplog):
+        path = store_path("openalex")
+        path.write_bytes(b"not a database " * 100)
+        cache = load_cache("openalex")
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert ("q", 5, "") not in cache
+            cache[("q", 5, "")] = ["fetched"]
+            cache[("r", 5, "")] = ["fetched"]
+        assert cache[("q", 5, "")] == ["fetched"]
+        assert path.read_bytes() == b"not a database " * 100
+        assert caplog.text.count(str(path)) == 1
+        assert cache.flush() is False
+
+    def test_a_value_that_cannot_be_unpickled_is_a_miss(self, caplog):
+        save_cache("s2", {("q", 5, ""): ["good"]})
+        connection = sqlite3.connect(store_path("s2"))
+        with connection:
+            connection.execute(
+                "UPDATE entries SET value = ?", (b"cno_such_module\nX\n.",)
+            )
+        connection.close()
+        cache = load_cache("s2")
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert ("q", 5, "") not in cache
+            assert cache.get(("q", 5, "")) is None
+        assert "no_such_module" in caplog.text
+        cache[("q", 5, "")] = ["fetched again"]
+        assert load_cache("s2")[("q", 5, "")] == ["fetched again"]
+
+    def test_a_busy_store_keeps_the_entry_for_later(self, monkeypatch):
+        monkeypatch.setattr("scholar.cache.CACHE_BUSY_TIMEOUT", 0.1)
+        save_cache("wos", {"theirs": 1})
+        other = sqlite3.connect(store_path("wos"), autocommit=True)
+        other.execute("BEGIN IMMEDIATE")
+        cache = load_cache("wos")
+        cache["ours"] = 2
+        assert cache.changed is True and cache["ours"] == 2
+        assert "ours" not in load_cache("wos")
+        other.execute("COMMIT")
+        other.close()
+        save_cache("wos", cache)
+        assert cache.changed is False
+        assert load_cache("wos") == {"theirs": 1, "ours": 2}
+@
+
+
+\section{Old pickle files}
+\label{sec:cache-migration}
+
+A cache directory written by an older [[scholar]] holds
+[[<name>.pkl]] files, and perhaps [[<name>.pkl.unmerged-*]] files, which
+that version wrote beside a pickle it could not read.
+Each holds entries that cost requests, so the first use of a cache
+imports them into its store, once, and renames each file to
+[[<file>.migrated-<UTC time>]].
+The renamed files are never deleted by [[scholar]], not even by
+[[cache clear]]: they are the only copy of the old cache should the
+import have gone wrong, and the user deletes them by hand once the new
+version works ([[cache info]] lists them).
+An import has to load the whole pickle, since a pickle cannot be read in
+parts.
+That is the one time a process holds a whole cache: about three times
+the file's size in our measurement (\cref{sec:cache-memory}), so about
+4.5\,GB for an [[openalex.pkl]] of 1.5\,GB.
+The first command of the new version should therefore run alone.
+
+\paragraph{Importing once}
+Two processes that start at once must not both import the same file,
+which would cost the memory twice.
+The import therefore holds [[file_lock]] on the pickle file, the lock
+that the old version takes around its own save
+(\cref{sec:file-lock}), and checks under it that the file is still
+there.
+The second process waits, finds the file renamed, and goes on.
+Holding the old version's lock also keeps the import from falling in the
+middle of an old version's save.
+The wait is long, [[CACHE_MIGRATION_TIMEOUT]] (half an hour): importing a
+large pickle on a loaded machine takes minutes, and a process that gave
+up waiting would see a store without the old entries and fetch them
+again at the price of quota.
+It says so while it waits, every half minute, so that the wait is not
+taken for a hang.
+If the lock is still not free, the process goes on without importing,
+with a warning, and a later process imports the file.
+
+\paragraph{The store wins}
+Each entry is inserted only if the store does not hold its key yet.
+On the first import the store is empty, so the rule changes nothing
+there; it matters for a pickle file that comes back.
+An older [[scholar]] still installed (the [[pipx]] copy, until it is
+reinstalled) keeps writing [[<name>.pkl]].
+One started after the migration found no pickle file, so its file holds
+only what it fetched itself; one that was running during the migration
+loaded the whole old cache when it started, and its exit save, finding
+the file gone, writes all of that back as a new [[<name>.pkl]], plus
+what it fetched.
+Both are imported again at the next first use, the second at the cost
+of one more large import.
+Letting the store win on a shared key is right for both: the store's
+value is as new as the pickle's or newer, since the pickle's entries
+are either the old cache or answers to the same requests, and the
+store's value is the one this version wrote and has been serving.
+Leaving a returning file alone instead, with a warning, would throw away
+the answers the old version fetched.
+The unmerged files are imported before the pickle, the newest first,
+so that among the old files too the newer entry is kept.
+
+\paragraph{What cannot be imported}
+A pickle file that cannot be read is left where it is, with a warning,
+and its cache starts from the store: the old rule that an unreadable file
+is never overwritten still holds, and [[cache info]] lists the file.
+A key of a type the store refuses (\cref{sec:cache-keys}) is skipped
+and counted in a warning; no version of [[scholar]] wrote such keys, so
+the count should be zero.
+
+<<constants>>=
+PICKLE_SUFFIX = ".pkl"
+UNMERGED_SUFFIX = ".unmerged-"
+MIGRATED_SUFFIX = ".migrated-"
+CACHE_MIGRATION_TIMEOUT = 30 * 60  # seconds to wait for another import
+CACHE_MIGRATION_NOTICE = 30  # seconds between notices while waiting
+@
+
+Reading an old file tells three outcomes apart, as it did for the old
+loader: no file, a readable file, and a file that exists but cannot be
+read.
+Every exception the unpickling raises is caught, not only the
+[[pickle]] and I/O errors: a damaged file can make [[pickle]] raise
+almost anything ([[EOFError]] for a truncated one, [[AttributeError]] or
+[[ModuleNotFoundError]] when a pickled class has moved, [[ValueError]],
+[[IndexError]]).
+Catching broadly is safe because a file that could not be read is kept,
+whatever the reason.
+A file that unpickles to something other than a dictionary is not a
+cache file either.
+
+<<imports>>=
+import glob
+import pickle
+from typing import Any
+from datetime import datetime, timezone
+from scholar.utils import LockNotTaken, file_lock
+<<cache store functions>>=
+def read_cache_file(
+    cache_file: Path,
+) -> tuple[dict[Any, Any], Exception | None]:
+    """Read the cache entries pickled in `cache_file`.
+
+    Returns `(entries, None)` for a readable file, `({}, None)` when the
+    file does not exist, and `({}, error)` when it exists but cannot be
+    read as a cache.
+    """
+    try:
+        with open(cache_file, "rb") as f:
+            entries = pickle.load(f)
+    except FileNotFoundError:
+        return {}, None
+    except Exception as error:
+        return {}, error
+    if not isinstance(entries, dict):
+        return {}, TypeError(
+            f"it holds a {type(entries).__name__}, not a dict"
+        )
+    return entries, None
+@
+
+[[pickled_leftovers]] lists the files to import, in the order of
+import; listing them is one look at the directory, which is all a
+cache with nothing to import pays at its first use.
+Hidden names are the temporary files of an old version's write in
+progress, and a renamed file is done with.
+
+<<cache store functions>>=
+def pickled_leftovers(name: str) -> list[Path]:
+    """The old files of cache `name` still to import, in that order."""
+    cache_dir = get_cache_dir()
+    unmerged = sorted(
+        (path for path in cache_dir.glob(
+            f"{glob.escape(name)}{PICKLE_SUFFIX}{UNMERGED_SUFFIX}*")
+         if MIGRATED_SUFFIX not in path.name),
+        reverse=True,
+    )
+    pickled = cache_dir / f"{name}{PICKLE_SUFFIX}"
+    return unmerged + ([pickled] if pickled.exists() else [])
+
+
+def import_pickled_leftovers(name: str) -> None:
+    """Import the old pickle files of cache `name` into its store, once."""
+    if not pickled_leftovers(name):
+        return
+    pickled = get_cache_dir() / f"{name}{PICKLE_SUFFIX}"
+    try:
+        with file_lock(
+            pickled, timeout=CACHE_MIGRATION_TIMEOUT, required=True,
+            notice_after=CACHE_MIGRATION_NOTICE,
+            notice_every=CACHE_MIGRATION_NOTICE,
+            notice_hint="another scholar is importing or saving the "
+            "old cache file",
+        ):
+            for path in pickled_leftovers(name):
+                import_pickle_file(name, path)
+    except LockNotTaken as error:
+        logger.warning(
+            "Cache %s: the old cache file was not imported (%s); a later "
+            "run imports it", name, error,
+        )
+@
+
+[[import_pickle_file]] takes the entries out of the loaded dictionary
+one by one, so each value's new pickle replaces the old object in
+memory rather than adding to it, and the import's peak stays that of
+the loaded file.
+The whole import is one transaction, so a process killed in the middle
+leaves the store as it was and the file in place, to be imported in
+full next time.
+Only after the commit is the file renamed; a process killed between the
+two leaves a file that the next import inserts again, changing nothing,
+since the store wins.
+
+<<cache store functions>>=
+def import_pickle_file(name: str, path: Path) -> None:
+    """Import the entries pickled in `path` that the store lacks."""
+    if not path.exists():
+        return
+    logger.info("Importing %s (%d bytes) into %s",
+                path, path.stat().st_size, store_path(name))
+    entries, error = read_cache_file(path)
+    if error is not None:
+        logger.warning(
+            "Cannot read %s (%s); it is left as it is and not imported",
+            path, error,
+        )
+        return
+    try:
+        connection = open_store(store_path(name))
+    except sqlite3.Error as error:
+        logger.warning("Cannot open %s (%s); %s is not imported",
+                       store_path(name), error, path)
+        return
+    try:
+        imported, refused = insert_missing(connection, entries)
+    except Exception as error:
+        logger.warning("Importing %s failed (%s); it is left as it is",
+                       path, error)
+        return
+    finally:
+        connection.close()
+    kept_as = keep_aside(path)
+    logger.info(
+        "Imported %d entries of %s into %s; the file is kept as %s",
+        imported, path, store_path(name), kept_as,
+    )
+    if refused:
+        logger.warning("%d entries of %s have keys the store refuses; "
+                       "they were not imported", refused, path)
+
+
+def insert_missing(
+    connection: sqlite3.Connection, entries: dict[Any, Any]
+) -> tuple[int, int]:
+    """Insert the entries whose keys the store lacks, in one transaction.
+
+    Empties `entries`. Returns how many were inserted and how many had
+    keys that `encode_key` refuses.
+    """
+    imported = refused = 0
+    written_at = utc_now()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        while entries:
+            key, value = entries.popitem()
+            try:
+                text = encode_key(key)
+            except TypeError:
+                refused += 1
+                continue
+            imported += connection.execute(
+                "INSERT OR IGNORE INTO entries (key, value, written_at) "
+                "VALUES (?, ?, ?)",
+                (text, pickle.dumps(value), written_at),
+            ).rowcount
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    connection.execute("COMMIT")
+    return imported, refused
+
+
+def keep_aside(path: Path) -> Path:
+    """Rename the imported file `path` to a name of its own; return it."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = path.with_name(f"{path.name}{MIGRATED_SUFFIX}{stamp}")
+    suffix = 0
+    while target.exists():
+        suffix += 1
+        target = path.with_name(
+            f"{path.name}{MIGRATED_SUFFIX}{stamp}-{suffix}")
+    path.rename(target)
+    return target
+@
+
+\subsection{Testing the import}
+
+The old file is made the way the old [[save_cache]] made it, a pickled
+dictionary, with keys of the shapes the providers use; the unreadable
+one is the first half of a real pickle, as an interrupted write of a
+version before the lock left it.
+After the first use the file must be renamed and its entries readable,
+and a second use must import nothing.
+
+<<test functions>>=
+TRUNCATED_ENTRIES = {("query", i): "result " * 50 for i in range(40)}
+TRUNCATED_PICKLE = pickle.dumps(TRUNCATED_ENTRIES)
+TRUNCATED_PICKLE = TRUNCATED_PICKLE[: len(TRUNCATED_PICKLE) // 2]
+OLD_ENTRIES = {
+    ("machine learning", 100, ""): [Paper(title="Old", authors=["A"])],
+    ("__fetch_meta__", ("machine learning", 100, "")): {
+        "fetched_at": "2026-10-02T08:00:00+00:00", "total": 1,
+    },
+    ("doi", 2, "10.1/old"): None,
+}
+
+
+def write_old_pickle(path, entries):
+    """Write `entries` as the pickle design's save did."""
+    with open(path, "wb") as f:
+        f.write(pickle.dumps(dict(entries)))
+
+
+class TestImportOfOldPickles:
+    """Old pickle files are imported once and kept aside (#612)."""
+
+    def migrated(self, name):
+        return sorted(get_cache_dir().glob(f"{name}.pkl*{MIGRATED_SUFFIX}*"))
+
+    def test_imported_once_and_renamed(self):
+        old = get_cache_dir() / "openalex.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        cache = load_cache("openalex")
+        assert cache[("machine learning", 100, "")][0].title == "Old"
+        assert fetch_meta(cache, ("machine learning", 100, ""))["total"] == 1
+        assert not old.exists()
+        (kept,) = self.migrated("openalex")
+        assert pickle.loads(kept.read_bytes()) == OLD_ENTRIES
+        assert load_cache("openalex") == OLD_ENTRIES
+        assert len(self.migrated("openalex")) == 1
+
+    def test_a_returning_pickle_is_imported_with_the_store_winning(self):
+        write_old_pickle(get_cache_dir() / "s2.pkl", OLD_ENTRIES)
+        cache = load_cache("s2")
+        cache[("doi", 2, "10.1/old")] = "fetched by the new version"
+        write_old_pickle(get_cache_dir() / "s2.pkl", {
+            ("doi", 2, "10.1/old"): "the old version's answer",
+            ("fetched by", "the old version"): ["new"],
+        })
+        again = load_cache("s2")
+        assert again[("doi", 2, "10.1/old")] == "fetched by the new version"
+        assert again[("fetched by", "the old version")] == ["new"]
+        assert len(self.migrated("s2")) == 2
+
+    def test_unmerged_files_are_imported_the_newest_first(self):
+        cache_dir = get_cache_dir()
+        write_old_pickle(cache_dir / "hal.pkl", {"k": "oldest", "a": 1})
+        write_old_pickle(
+            cache_dir / "hal.pkl.unmerged-20261101T000000Z-x", {"k": "older"})
+        write_old_pickle(
+            cache_dir / "hal.pkl.unmerged-20261201T000000Z-y", {"k": "newest"})
+        assert load_cache("hal") == {"k": "newest", "a": 1}
+        assert len(self.migrated("hal")) == 3
+        assert pickled_leftovers("hal") == []
+
+    def test_an_unreadable_pickle_is_left_and_named(self, caplog):
+        old = get_cache_dir() / "s2.pkl"
+        old.write_bytes(TRUNCATED_PICKLE)
+        cache = load_cache("s2")
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert cache == {}
+            cache[("new query", 10)] = ["fetched"]
+        assert old.read_bytes() == TRUNCATED_PICKLE
+        assert str(old) in caplog.text
+        assert load_cache("s2") == {("new query", 10): ["fetched"]}
+
+    def test_a_held_lock_skips_the_import(self, monkeypatch, caplog):
+        """Another holder past the timeout: go on, import later."""
+        monkeypatch.setattr("scholar.cache.CACHE_MIGRATION_TIMEOUT", 0.2)
+        old = get_cache_dir() / "dblp.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        result = []
+        reader = threading.Thread(target=lambda: result.append(
+            ("doi", 2, "10.1/old") in load_cache("dblp")))
+        with file_lock(old), caplog.at_level("WARNING",
+                                             logger="scholar.cache"):
+            reader.start()
+            reader.join(timeout=30)
+        assert result == [False]
+        assert old.exists()
+        assert "not imported" in caplog.text
+        assert ("doi", 2, "10.1/old") in load_cache("dblp")
+@
+
+Importing once across processes needs processes.
+Each of the three below waits for a common start, then reads the cache,
+with logging on, so that its import, if it makes one, is in its error
+output.
+The old file is a few megabytes, so that an import takes long enough for
+the others to arrive while it runs.
+Without the lock, all three would load and insert the file.
+
+<<test functions>>=
+CONCURRENT_IMPORTER = """
+import logging, sys, time
+from scholar.cache import load_cache
+
+logging.basicConfig(level=logging.INFO)
+start = float(sys.argv[1])
+while time.time() < start:
+    time.sleep(0.001)
+cache = load_cache("openalex")
+assert ("machine learning", 100, "") in cache
+"""
+
+
+def test_processes_starting_at_once_import_once():
+    old = {("query", i): "result " * 200 for i in range(3000)}
+    write_old_pickle(get_cache_dir() / "openalex.pkl",
+                     {**old, **OLD_ENTRIES})
+    env = dict(os.environ, SCHOLAR_CACHE_DIR=str(get_cache_dir()))
+    start = time.time() + 1.5
+    importers = [
+        subprocess.Popen(
+            [sys.executable, "-c", CONCURRENT_IMPORTER, str(start)],
+            env=env, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(3)
+    ]
+    outputs = []
+    for importer in importers:
+        _, stderr = importer.communicate(timeout=120)
+        assert importer.returncode == 0, stderr[-2000:]
+        outputs.append(stderr)
+    assert sum("Importing" in output for output in outputs) == 1
+    assert len(load_cache("openalex")) == len(old) + len(OLD_ENTRIES)
 @
 
 
@@ -855,29 +1774,26 @@ that can know it.
 So a provider that stores an answer also stores when it fetched it,
 and the total the service reported with it, since a cached answer
 should not lose that either (\cref{sec:reported-total} in the providers
-chapter).  The facts go into a side table kept in the same cache
-dictionary: beside the answer at [[key]], an entry at
-[[(FETCH_META_KEY, key)]] holds its facts.  Wrapping the cached answers
-themselves would have changed the shape of every entry, so every entry
-already on disk would have to be read through a fallback or thrown
-away; throwing them away would mean re-fetching them, against the
-provider's quota.  With a side table nothing that exists changes: an
-entry stored before has no facts, and [[fetch_meta]] answers an empty
-dictionary for it, which callers read as \enquote{fetch date unknown}.
-The side entries go wherever their cache goes: saved and loaded with
-it, and emptied with it by [[clear_cache]].  Their keys begin with a
-string no provider uses, so they cannot collide with an answer, and
-[[is_fetch_meta_key]] tells them apart where entries are counted.
+chapter).  The facts go into a side table kept in the same cache:
+beside the answer at [[key]], an entry at [[(FETCH_META_KEY, key)]]
+holds its facts.  Wrapping the cached answers themselves would have
+changed the shape of every entry, so every entry already on disk would
+have to be read through a fallback or thrown away; throwing them away
+would mean re-fetching them, against the provider's quota.  With a side
+table nothing that exists changes: an entry stored before has no facts,
+and [[fetch_meta]] answers an empty dictionary for it, which callers
+read as \enquote{fetch date unknown}.  The side entries go wherever
+their cache goes: imported with it from an old pickle, and emptied with
+it by [[clear_cache]].  Their keys begin with a string no provider
+uses, so they cannot collide with an answer, and [[is_fetch_meta_key]]
+tells them apart where entries are counted.
 
-Each fact is an entry of its own, not a value inside one shared
-table, for the sake of the [[PersistentCache]] (\cref{sec:cache-concurrency}):
-only an assignment through [[__setitem__]] marks the cache changed, so
-a fact written into a nested table after the table existed would never
-be saved; and [[save_cache]] merges with what other processes saved by
-top-level key, so one shared table would let the last process to save
-erase the facts the others stored.  Reading the facts assigns nothing,
-so a search served from the cache leaves the cache unchanged and
-unsaved, as before.
+Each fact is an entry of its own, not a value inside one shared table:
+an entry is a row, written alone, so one shared table would be
+rewritten whole for every fact, and two processes adding facts at once
+would each write the table without the other's fact, the later write
+winning.  Reading the facts writes nothing, so a search served from the
+cache leaves the cache unchanged.
 
 <<constants>>=
 FETCH_META_KEY = "__fetch_meta__"
@@ -890,7 +1806,7 @@ def is_fetch_meta_key(key: Any) -> bool:
     )
 
 
-def fetch_meta(cache: dict[Any, Any], key: Any) -> dict[str, Any]:
+def fetch_meta(cache: Mapping[Any, Any], key: Any) -> dict[str, Any]:
     """The facts stored about the cached answer at `key`, or `{}`.
 
     The facts are `fetched_at` (UTC ISO time of the fetch), `total`
@@ -902,7 +1818,7 @@ def fetch_meta(cache: dict[Any, Any], key: Any) -> dict[str, Any]:
 
 
 def remember_fetch(
-    cache: dict[Any, Any], key: Any, **facts: Any
+    cache: MutableMapping[Any, Any], key: Any, **facts: Any
 ) -> None:
     """Store `facts` about the cached answer at `key` in its side entry."""
     cache[(FETCH_META_KEY, key)] = facts
@@ -977,6 +1893,24 @@ class TestFetchMeta:
 
 Users need ways to inspect and clear the cache.
 We provide functions to get statistics and clear cached data.
+A cache is known by its name, and it may have up to four kinds of file:
+its store ([[<name>.sqlite]], with SQLite's [[-wal]] and [[-shm]]
+beside it while it is open), an old pickle file not imported yet
+([[<name>.pkl]]), files an old version wrote beside an unreadable pickle
+([[<name>.pkl.unmerged-*]]), and old files already imported
+([[<name>.pkl.migrated-*]] and the like).
+[[cache_names]] collects the names from the first three, which are the
+ones that hold entries still to be served.
+
+<<cache management functions>>=
+def cache_names() -> set[str]:
+    """The names of the caches with files in the cache directory."""
+    cache_dir = get_cache_dir()
+    names = {path.stem for path in cache_dir.glob(f"*{STORE_SUFFIX}")}
+    names |= {path.stem for path in cache_dir.glob(f"*{PICKLE_SUFFIX}")}
+    names |= {unmerged_cache_name(path) for path in unmerged_cache_files()}
+    return names
+@
 
 \subsection{Keeping paid model output}
 \label{sec:cache-keep-llm}
@@ -984,7 +1918,7 @@ We provide functions to get statistics and clear cached data.
 Not every file in the cache directory is a search result.
 The literature synthesis of [[scholar llm synthesize]] caches the
 language model's prose per theme and for the conclusion
-([[llm_synthesis_theme.pkl]], [[llm_synthesis_conclusion.pkl]]), so that
+([[llm_synthesis_theme]], [[llm_synthesis_conclusion]]), so that
 regenerating a report does not pay for the same text twice.
 Those entries differ from search results in two ways that matter here.
 They cost money to recreate, and they never go stale: their keys hash the
@@ -995,8 +1929,8 @@ A user who clears the cache to get fresh search results would therefore
 throw away paid output for nothing.
 
 [[clear_cache]] thus keeps the LLM caches unless asked to include them.
-We recognise them by the [[llm_]] file-name prefix rather than by listing
-the two synthesis files: any future cache of model output should be
+We recognise them by the [[llm_]] name prefix rather than by listing
+the two synthesis caches: any future cache of model output should be
 protected the same way, and naming it [[llm_...]] is then all it takes.
 
 <<constants>>=
@@ -1007,45 +1941,65 @@ def is_llm_cache(name: str) -> bool:
     return name.startswith(LLM_CACHE_PREFIX)
 
 
-def llm_cache_files() -> list[Path]:
-    """Return the LLM cache files in the cache directory."""
-    return sorted(
-        cache_file
-        for cache_file in get_cache_dir().glob("*.pkl")
-        if is_llm_cache(cache_file.stem)
-    )
+def llm_cache_names() -> list[str]:
+    """Return the names of the LLM caches in the cache directory."""
+    return sorted(name for name in cache_names() if is_llm_cache(name))
 @
 
 \subsection{Clearing the cache}
+\label{sec:cache-clear}
 
-Deleting the files is not enough on its own.
-Some caches are loaded when their module is imported---the Crossref
-client of \cref{crossref-module}, for instance, is created at import time
-and the CLI imports that module eagerly---and every loaded cache is
-registered for saving at exit (\cref{sec:cache-autosave}).
-Without further care, the very [[scholar cache clear]] process would
-delete [[crossref.pkl]] and then write it back, contents and all, when it
-exits.
-We therefore also empty the registered in-memory dictionary of every file
-we delete.
-Emptying it in place, rather than dropping it from the registry, keeps the
-owning provider's reference valid: the exit hook then merges an empty
-cache with a file that is gone, which leaves an empty cache, as the user
-asked.
+Clearing a cache empties its store with an SQL [[DELETE]] rather than
+deleting the file.
+Other processes may have the store open, and SQLite warns against
+removing an open database: if a new file is then created under the old
+name, \enquote{the two processes will be talking to different database
+files with the same name} and may corrupt each other
+(\url{https://www.sqlite.org/howtocorrupt.html}, section~2.5).
+A [[DELETE]] is a transaction like any write, so every process sees the
+cache empty from then on.
+That also ends a weakness of the pickle design, where a process running
+during the clear wrote its whole loaded cache back at exit: a process
+now writes only what it fetches after the clear, which is new.
+What it still holds is its memo, the values it read before the clear,
+and it serves them until it ends; the memo of a cache registered in
+this process is emptied with the store.
 
-Other processes are a different matter.
-Each deletion holds the file's lock (\cref{sec:cache-concurrency}), so it
-never falls between another process's re-read and its replace, where the
-replace would put the deleted file back with every entry it had.
-But a process that was running at the time of the clear still holds the
-cache it loaded at start-up, and if it changes that cache, its exit save
-writes the union back, the old entries included: the union rule cannot
-tell entries deleted on purpose from entries lost to a bad write.
-A process that changed nothing saves nothing, so only processes that
-fetched something after the clear bring entries back.
-We accept this rather than record deletions across processes: a
-[[cache clear]] is rare and deliberate, whereas a lost cache costs quota,
-and the cure is to clear again once the other processes have ended.
+A [[DELETE]] leaves the file as large as it was, its pages free for
+reuse, and a user who clears the cache to free disk space wants it
+smaller.
+[[shrink_store]] therefore runs [[VACUUM]], which \enquote{rebuilds the
+database file, repacking it into a minimal amount of disk space}
+(\url{https://www.sqlite.org/lang_vacuum.html}), and then a checkpoint
+with [[TRUNCATE]], since in WAL mode the vacuum's result is written to
+the log first and reaches the database file only at a checkpoint.
+Neither may wait for another process.
+[[VACUUM]] \enquote{is a write operation}, so it fails while another
+connection writes; it then runs with no busy timeout, and a store that
+is being written to keeps its size, with a notice to clear again later.
+And a checkpoint cannot finish while another process reads:
+\enquote{If another connection has a read transaction open, then the
+checkpoint cannot reset the WAL file}
+(\url{https://www.sqlite.org/wal.html}); the first number the checkpoint
+returns is 1 when it \enquote{was blocked from completing}
+(\url{https://www.sqlite.org/pragma.html#pragma_wal_checkpoint}).
+The store is then empty but not yet smaller, and the notice says so.
+When we tried it, a 10\,MB store held open by a reader during the
+vacuum shrank to 12\,kB at the first checkpoint after the reader had
+finished (SQLite~3.50.4, December 2026); SQLite also runs a checkpoint
+\enquote{when the last database connection on a database file closes},
+so the file shrinks by itself once the other processes are done.
+
+Old files are handled by their kind.
+A pickle file not imported yet and the unmerged files go, each pickle
+under the lock its import takes, so a deletion never falls in the
+middle of an import or of an old version's save; if an old version
+writes the pickle back afterwards, that is an answer fetched after the
+clear.
+The imported files stay (\cref{sec:cache-migration}).
+A store that cannot be read is not touched either: [[clear_cache]]
+warns and leaves it to the user, since only the user can tell whether
+any process still has it open.
 
 <<cache management functions>>=
 def clear_cache(
@@ -1056,48 +2010,95 @@ def clear_cache(
 
     The LLM caches (see `is_llm_cache`) hold paid model output and are
     kept unless `include_llm` is true.  With `providers` (cache names
-    such as `scopus`) exactly those files are deleted, and `include_llm`
+    such as `scopus`) exactly those caches are cleared, and `include_llm`
     must not be combined with it.
 
-    Also empties the in-memory copy of every deleted cache that is
-    registered for saving at exit, so the exit hook cannot write the
-    old contents back.  Each file is deleted under the lock that
-    `save_cache` takes, so a deletion never falls inside another
-    process's save.
+    Each store is emptied (and shrunk when no other process is using
+    it), its old pickle and unmerged files are deleted, and the memory
+    of a cache registered in this process is emptied too.  Imported old
+    files (`*.migrated-*`) are kept.
 
-    Returns the number of cache files deleted.
+    Returns the number of caches cleared.
     """
     if providers is not None and include_llm:
         raise ValueError("providers and include_llm are exclusive")
-    cache_dir = get_cache_dir()
     count = 0
-    logger.info("Clearing all cache files")
-    for cache_file in cache_dir.glob("*.pkl"):
-        if not selected_for_clearing(cache_file.stem, include_llm, providers):
-            continue
-        with file_lock(cache_file):
-            try:
-                cache_file.unlink()
-                count += 1
-                logger.debug(f"Deleted cache file: {cache_file.name}")
-            except OSError as e:
-                logger.warning(f"Failed to delete {cache_file.name}: {e}")
-                continue
-            registered = CACHE_REGISTRY.get(cache_file.stem)
-            if registered is not None:
-                registered.clear()
-    count += clear_unmerged_files(include_llm, providers)
-    logger.info(f"Cleared {count} cache file(s)")
+    logger.info("Clearing the caches")
+    for name in sorted(cache_names()):
+        if selected_for_clearing(name, include_llm, providers):
+            count += clear_one_cache(name)
+    for name, registered in list(CACHE_REGISTRY.items()):
+        if selected_for_clearing(name, include_llm, providers):
+            registered.clear()
+    logger.info(f"Cleared {count} cache(s)")
     return count
 
 
 def selected_for_clearing(
     name: str, include_llm: bool, providers: list[str] | None
 ) -> bool:
-    """Return whether `clear_cache` deletes the files of cache `name`."""
+    """Return whether `clear_cache` clears the cache `name`."""
     if providers is not None:
         return name in providers
     return include_llm or not is_llm_cache(name)
+
+
+def clear_one_cache(name: str) -> bool:
+    """Empty the store of `name` and delete its old files; any cleared?"""
+    cleared = False
+    pickled = get_cache_dir() / f"{name}{PICKLE_SUFFIX}"
+    with file_lock(pickled):
+        for path in unmerged_cache_files(name) + [pickled]:
+            try:
+                path.unlink()
+                cleared = True
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logger.warning(f"Failed to delete {path.name}: {e}")
+    path = store_path(name)
+    if path.exists():
+        cleared = empty_store(path) or cleared
+    return cleared
+
+
+def empty_store(path: Path) -> bool:
+    """Delete every entry of the store at `path`; whether it was emptied."""
+    try:
+        connection = open_store(path)
+    except sqlite3.Error as error:
+        logger.warning(
+            "Cannot read %s (%s), so it was not cleared; delete it by hand "
+            "when no scholar is running", path, error,
+        )
+        return False
+    try:
+        connection.execute("DELETE FROM entries")
+        shrink_store(connection, path)
+    finally:
+        connection.close()
+    return True
+
+
+def shrink_store(connection: sqlite3.Connection, path: Path) -> None:
+    """Give the emptied store's space back, if no other process uses it."""
+    connection.execute("PRAGMA busy_timeout = 0")
+    try:
+        connection.execute("VACUUM")
+        (blocked, _, _), = connection.execute(
+            "PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    except sqlite3.OperationalError as error:
+        logger.warning(
+            "%s is emptied, but another process is writing to it, so it "
+            "was not made smaller (%s); clear it again later to shrink it",
+            path, error,
+        )
+        return
+    if blocked:
+        logger.warning(
+            "%s is emptied; another process is reading it, so the file "
+            "gets smaller only once that process is done", path,
+        )
 @
 
 Sometimes one cache is stale and the others are not.
@@ -1107,125 +2108,151 @@ the cache, which never expires, serves them until they are removed
 (\cref{sec:scopus-cache-doubt}).
 Clearing everything would throw away every other provider's results,
 which cost quota to fetch.
-[[providers]] names exactly the files to delete, by the name
+[[providers]] names exactly the caches to clear, by the name
 [[cache info]] shows.
 It selects by name only, so combined with [[include_llm]] it would be
 ambiguous (does it also name the LLM caches?); we reject the combination
-rather than guess, and a name that matches no file simply deletes
+rather than guess, and a name that matches no cache simply clears
 nothing.
 Checking that a name is one a user could mean is the caller's job,
 because the registry of providers lives above this module.
 
-\subsection{Files saved beside unreadable caches}
+\subsection{Old files}
 \label{sec:cache-unmerged-files}
 
-The files that [[save_cache]] writes beside an unreadable cache file
-(\cref{sec:cache-concurrency}) belong to that cache: they hold entries
+The files an old version wrote beside an unreadable pickle, and the
+pickle files not yet imported, belong to their cache: they hold entries
 of the same kind, fetched at the same cost.
-Left out of [[cache info]] they would go unnoticed, since the warning
-that announced them scrolls away; left out of [[cache clear]] they
-would survive a clear the user meant to be complete.
+Left out of [[cache info]] they would go unnoticed; left out of
+[[cache clear]] they would survive a clear the user meant to be
+complete, and be imported again at the next use.
 So both commands treat them as files of the cache they are named after,
 by the same rules: [[--provider]] selects them by that name, and those
 of an LLM cache are kept unless [[include_llm]] is given.
-They count among the deleted files that [[clear_cache]] returns.
+[[cache info]] lists the imported files as well, so that the user can
+delete them once the stores work, and the ones that could not be read.
 Hidden names are skipped, because they are the temporary files of a
 write in progress (\cref{sec:atomic-write}).
 
 <<cache management functions>>=
-def unmerged_cache_files() -> list[Path]:
+def unmerged_cache_files(name: str | None = None) -> list[Path]:
     """Return the files saved beside unreadable caches, by name."""
+    pattern = f"{glob.escape(name) if name else '*'}{PICKLE_SUFFIX}"
     return sorted(
         path
-        for path in get_cache_dir().glob(f"*.pkl{UNMERGED_SUFFIX}*")
-        if not path.name.startswith(".")
+        for path in get_cache_dir().glob(f"{pattern}{UNMERGED_SUFFIX}*")
+        if not path.name.startswith(".") and MIGRATED_SUFFIX not in path.name
     )
 
 
 def unmerged_cache_name(path: Path) -> str:
     """Return the cache that the unmerged file `path` belongs to."""
-    return path.name.split(f".pkl{UNMERGED_SUFFIX}", 1)[0]
+    return path.name.split(f"{PICKLE_SUFFIX}{UNMERGED_SUFFIX}", 1)[0]
 
 
-def clear_unmerged_files(
-    include_llm: bool = False, providers: list[str] | None = None
-) -> int:
-    """Delete the unmerged files `clear_cache` selects; return how many."""
-    count = 0
-    for path in unmerged_cache_files():
-        name = unmerged_cache_name(path)
-        if not selected_for_clearing(name, include_llm, providers):
-            continue
-        try:
-            path.unlink()
-            count += 1
-        except OSError as e:
-            logger.warning(f"Failed to delete {path.name}: {e}")
-    return count
+def migrated_cache_files() -> list[Path]:
+    """Return the old cache files that were imported and kept."""
+    return sorted(
+        path for path in get_cache_dir().glob(f"*{MIGRATED_SUFFIX}*")
+        if not path.name.startswith(".")
+    )
 @
 
-Let's check both commands against files of three caches: a search
+Let's check the commands against old files of three caches: a search
 cache, a second one that a [[--provider]] clear does not name, and an
-LLM cache.
+LLM cache; the files are written as the old version wrote them.
 
 <<test functions>>=
-class TestUnmergedCacheFiles:
-    """Files beside unreadable caches are listed and cleared (#175)."""
+class TestOldCacheFiles:
+    """Old files are listed and cleared by the caches' rules (#175, #612)."""
 
-    def make_unmerged(self, name):
-        cache_file = get_cache_dir() / f"{name}.pkl"
-        cache_file.write_bytes(TRUNCATED_PICKLE)
-        cache = load_cache(name)
-        cache["ours"] = 1
-        save_cache(name, cache)
-
-    def caches_with_unmerged_files(self):
-        return sorted(
-            path.name.split(".pkl.unmerged-")[0]
-            for path in get_cache_dir().glob("*.pkl.unmerged-*")
+    def make_old_files(self, name):
+        cache_dir = get_cache_dir()
+        write_old_pickle(cache_dir / f"{name}.pkl", {"theirs": 1})
+        write_old_pickle(
+            cache_dir / f"{name}.pkl.unmerged-20261101T000000Z-x",
+            {"ours": 1},
         )
 
-    def test_a_reused_process_id_keeps_both_files(self):
-        """Two saves of one process write two files, not one."""
-        self.make_unmerged("s2")
-        self.make_unmerged("s2")
-        assert self.caches_with_unmerged_files() == ["s2", "s2"]
+    def caches_with_old_files(self):
+        return sorted(
+            path.name.split(".pkl")[0]
+            for path in get_cache_dir().glob("*.pkl*")
+            if not path.name.startswith(".")
+        )
 
     def test_stats_list_them(self):
-        self.make_unmerged("s2")
+        self.make_old_files("s2")
         stats = get_cache_stats()
         (path,) = stats["unmerged_files"]
         assert Path(path).name.startswith("s2.pkl.unmerged-")
+        (path,) = stats["pickle_files"]
+        assert Path(path).name == "s2.pkl"
+        assert stats["migrated_files"] == []
 
     def test_clear_deletes_them_by_the_cache_rules(self):
         for name in ("s2", "openalex", "llm_synthesis_theme"):
-            self.make_unmerged(name)
-        clear_cache(providers=["s2"])
-        assert self.caches_with_unmerged_files() == [
-            "llm_synthesis_theme", "openalex"
+            self.make_old_files(name)
+        assert clear_cache(providers=["s2"]) == 1
+        assert self.caches_with_old_files() == [
+            "llm_synthesis_theme", "llm_synthesis_theme",
+            "openalex", "openalex",
         ]
         clear_cache()
-        assert self.caches_with_unmerged_files() == ["llm_synthesis_theme"]
+        assert self.caches_with_old_files() == [
+            "llm_synthesis_theme", "llm_synthesis_theme",
+        ]
         clear_cache(include_llm=True)
-        assert self.caches_with_unmerged_files() == []
+        assert self.caches_with_old_files() == []
+
+    def test_clear_keeps_the_imported_files(self):
+        self.make_old_files("s2")
+        assert load_cache("s2") == {"theirs": 1, "ours": 1}
+        migrated = migrated_cache_files()
+        assert len(migrated) == 2
+        assert clear_cache() == 1
+        assert load_cache("s2") == {}
+        assert migrated_cache_files() == migrated
+        assert get_cache_stats()["migrated_files"] == [
+            str(path) for path in migrated
+        ]
 @
 
 \subsection{Cache statistics}
+\label{sec:cache-stats}
 
 The statistics report the LLM caches apart from the search caches.
 Since [[clear_cache]] treats the two kinds differently, a user deciding
 whether to clear needs to see which entries a plain clear would remove
 and which it would keep.
-The totals still cover every file, because they answer a different
-question: how much the cache directory holds.
-The files saved beside unreadable caches are listed by path instead
-(\cref{sec:cache-unmerged-files}): their entries are not in use, so
-counting them would overstate what the cache serves, and the user who
-has to look at them needs to know where they are.
+The totals still cover every store, because they answer a different
+question: how much the caches hold.
+The entries are counted with SQL in each store, without importing
+anything and without loading a value: [[cache info]] must not cost what
+the old design cost every process.
+A pickle file not yet imported is therefore listed by path, with the
+files beside it, rather than counted; so are the stores that cannot be
+read.
 The side entries of fetch facts (\cref{sec:fetch-meta}) are not entries
-a user cached, so they are not counted.
+a user cached, so they are not counted: their keys are the only ones
+whose encoding begins with the encoding of [[FETCH_META_KEY]] as the
+first element of a tuple.
 
 <<cache management functions>>=
+def count_entries(path: Path) -> int:
+    """The entries of the store at `path`, side entries not counted."""
+    prefix = encode_key((FETCH_META_KEY,))[:-1] + ","
+    connection = open_store(path)
+    try:
+        (count,), = connection.execute(
+            "SELECT COUNT(*) FROM entries WHERE substr(key, 1, ?) <> ?",
+            (len(prefix), prefix),
+        ).fetchall()
+    finally:
+        connection.close()
+    return count
+
+
 def get_cache_stats() -> dict[str, Any]:
     """
     Return statistics about the cache.
@@ -1236,27 +2263,31 @@ def get_cache_stats() -> dict[str, Any]:
       (search and lookup caches, which `clear_cache` removes)
     - llm_caches: Dict mapping LLM cache names to entry counts
       (kept by `clear_cache` unless `include_llm` is true)
-    - total_entries: Total number of cached entries in all files
-    - total_size_bytes: Total size of all cache files
-    - unmerged_files: Paths of the files saved beside unreadable caches
-      (not counted in the totals)
+    - total_entries: Total number of cached entries in all stores
+    - total_size_bytes: Total size of the stores and their logs
+    - pickle_files: old pickle files not imported yet (not counted)
+    - unmerged_files: files an old version saved beside unreadable
+      caches (not counted)
+    - migrated_files: old files already imported and kept
+    - unreadable_stores: stores that cannot be read
     """
     cache_dir = get_cache_dir()
     providers: dict[str, int] = {}
     llm_caches: dict[str, int] = {}
+    unreadable: list[str] = []
     total_size = 0
 
-    for cache_file in cache_dir.glob("*.pkl"):
-        name = cache_file.stem
-        total_size += cache_file.stat().st_size
+    for path in sorted(cache_dir.glob(f"*{STORE_SUFFIX}")):
+        name = path.stem
+        for part in (path, Path(f"{path}-wal")):
+            if part.exists():
+                total_size += part.stat().st_size
         counts = llm_caches if is_llm_cache(name) else providers
         try:
-            cache = load_cache(name)
-            counts[name] = sum(
-                1 for key in cache if not is_fetch_meta_key(key)
-            )
-        except Exception:
+            counts[name] = count_entries(path)
+        except sqlite3.Error:
             counts[name] = 0
+            unreadable.append(str(path))
 
     return {
         "cache_dir": str(cache_dir),
@@ -1264,7 +2295,12 @@ def get_cache_stats() -> dict[str, Any]:
         "llm_caches": llm_caches,
         "total_entries": sum(providers.values()) + sum(llm_caches.values()),
         "total_size_bytes": total_size,
+        "pickle_files": [
+            str(path) for path in sorted(cache_dir.glob(f"*{PICKLE_SUFFIX}"))
+        ],
         "unmerged_files": [str(path) for path in unmerged_cache_files()],
+        "migrated_files": [str(path) for path in migrated_cache_files()],
+        "unreadable_stores": unreadable,
     }
 @
 
@@ -1275,19 +2311,16 @@ class TestCacheManagement:
     """Tests for cache management functions."""
 
     def test_clear_cache(self, tmp_path, monkeypatch):
-        """clear_cache removes all cache files."""
+        """clear_cache empties every cache."""
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
-        # Create some cache files
         save_cache("provider1", {"key": "value"})
         save_cache("provider2", {"key": "value"})
-        assert len(list(tmp_path.glob("*.pkl"))) == 2
         # An export's lock (utils, sec:staged-outputs-lock) is no cache
         (tmp_path / "locks").mkdir()
         (tmp_path / "locks" / ".export-0123456789abcdef.lock").touch()
-        # Clear them
         count = clear_cache()
         assert count == 2
-        assert len(list(tmp_path.glob("*.pkl"))) == 0
+        assert load_cache("provider1") == {} == load_cache("provider2")
         assert (tmp_path / "locks" / ".export-0123456789abcdef.lock").exists()
 
     def test_clear_cache_survives_exit_save(self, tmp_path, monkeypatch):
@@ -1296,13 +2329,15 @@ class TestCacheManagement:
         monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
         save_cache("crossref", {"10.1/x": {"retracted": False}})
         loaded = load_cache("crossref")
+        assert loaded["10.1/x"] == {"retracted": False}
         register_cache("crossref", loaded)
         clear_cache()
+        assert "10.1/x" not in loaded
         save_all_caches()
         assert load_cache("crossref") == {}
 
     def test_clear_cache_only_named_providers(self, tmp_path, monkeypatch):
-        """providers= deletes just those files and empties their memory."""
+        """providers= clears just those caches and empties their memory."""
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
         save_cache("scopus", {("q", 5, ""): ["x"]})
@@ -1310,27 +2345,26 @@ class TestCacheManagement:
         save_cache("llm_synthesis_theme", {"key": "prose"})
         scopus = load_cache("scopus")
         openalex = load_cache("openalex")
+        assert scopus[("q", 5, "")] == ["x"]
         register_cache("scopus", scopus)
         register_cache("openalex", openalex)
         assert clear_cache(providers=["scopus"]) == 1
-        assert sorted(f.stem for f in tmp_path.glob("*.pkl")) == [
-            "llm_synthesis_theme", "openalex"
-        ]
         assert scopus == {} and len(openalex) == 1
         save_all_caches()
         assert load_cache("scopus") == {}
         assert load_cache("openalex") == {("q", 5, ""): ["y"]}
+        assert load_cache("llm_synthesis_theme") == {"key": "prose"}
         assert clear_cache(providers=["nonexistent"]) == 0
 
     def test_clear_cache_providers_excludes_include_llm(
         self, tmp_path, monkeypatch
     ):
-        """Naming files and asking for the LLM caches is ambiguous."""
+        """Naming caches and asking for the LLM caches is ambiguous."""
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         save_cache("scopus", {"a": 1})
         with pytest.raises(ValueError):
             clear_cache(include_llm=True, providers=["scopus"])
-        assert (tmp_path / "scopus.pkl").exists()
+        assert load_cache("scopus") == {"a": 1}
 
     def test_clear_cache_keeps_llm_caches(self, tmp_path, monkeypatch):
         """clear_cache keeps paid LLM output unless asked not to."""
@@ -1339,13 +2373,12 @@ class TestCacheManagement:
         save_cache("llm_synthesis_theme", {"key": "prose"})
         save_cache("llm_synthesis_conclusion", {"key": "prose"})
         assert clear_cache() == 1
-        assert [f.name for f in llm_cache_files()] == [
-            "llm_synthesis_conclusion.pkl",
-            "llm_synthesis_theme.pkl",
+        assert llm_cache_names() == [
+            "llm_synthesis_conclusion", "llm_synthesis_theme",
         ]
         assert load_cache("llm_synthesis_theme") == {"key": "prose"}
-        assert clear_cache(include_llm=True) == 2
-        assert list(tmp_path.glob("*.pkl")) == []
+        assert clear_cache(include_llm=True) == 3
+        assert load_cache("llm_synthesis_theme") == {}
 
     def test_clear_cache_keeps_registered_llm_cache(
         self, tmp_path, monkeypatch
@@ -1373,70 +2406,186 @@ class TestCacheManagement:
         """get_cache_stats returns accurate information."""
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         save_cache("provider1", {("q1", 100): [], ("q2", 50): []})
+        remember_fetch(load_cache("provider1"), ("q1", 100), fetched_at="x")
         save_cache("provider2", {("q3", 100): []})
         (tmp_path / "locks").mkdir()
         (tmp_path / "locks" / ".export-0123456789abcdef.lock").touch()
         stats = get_cache_stats()
         assert set(stats["providers"]) == {"provider1", "provider2"}
         assert stats["unmerged_files"] == []
+        assert stats["pickle_files"] == [] == stats["unreadable_stores"]
         assert stats["cache_dir"] == str(tmp_path)
         assert stats["providers"]["provider1"] == 2
         assert stats["providers"]["provider2"] == 1
         assert stats["total_entries"] == 3
         assert stats["total_size_bytes"] > 0
+
+    def test_stats_neither_import_nor_count_old_pickles(self):
+        """cache info reads no pickle and lists an unreadable store."""
+        write_old_pickle(get_cache_dir() / "openalex.pkl", OLD_ENTRIES)
+        store_path("scopus").write_bytes(b"not a database " * 100)
+        stats = get_cache_stats()
+        assert stats["providers"] == {"scopus": 0}
+        assert stats["unreadable_stores"] == [str(store_path("scopus"))]
+        assert stats["pickle_files"] == [
+            str(get_cache_dir() / "openalex.pkl")
+        ]
+        assert not store_path("openalex").exists()
 @
 
-Let's verify that a clear waits for a save in progress.
-A second thread plays the saving process and holds the file's lock;
-[[file_lock]] excludes threads of one process as it excludes processes
-(\cref{sec:file-lock}).
-While it holds the lock the file must survive, and once it lets go the
-clear must go ahead.
+A clear waits for a write in progress, like any write, and then
+empties the store; and it shrinks the file when nobody else uses it.
+Both cases of someone else are tested: another connection writing,
+which stops the [[VACUUM]], and another connection reading, which stops
+the checkpoint.
+In both the entries are gone and the notice is given.
 
 <<test functions>>=
-def test_clear_cache_waits_for_a_save_in_progress():
-    """clear_cache deletes a file only under its lock."""
+def test_clear_cache_waits_for_a_write_in_progress():
+    """clear_cache empties a store once its writer is done."""
     save_cache("scopus", {"a": 1})
-    cache_file = get_cache_dir() / "scopus.pkl"
-    holding, release = threading.Event(), threading.Event()
-
-    def save_in_progress():
-        with file_lock(cache_file):
-            holding.set()
-            release.wait(timeout=10)
-
-    saver = threading.Thread(target=save_in_progress)
-    saver.start()
-    assert holding.wait(timeout=10)
+    writer = sqlite3.connect(store_path("scopus"), autocommit=True,
+                             check_same_thread=False)
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO entries VALUES ('\"b\"', x'00', 'now')")
     clearer = threading.Thread(target=clear_cache)
     clearer.start()
     clearer.join(timeout=0.5)
-    waited = clearer.is_alive() and cache_file.exists()
-    release.set()
-    saver.join(timeout=10)
-    clearer.join(timeout=10)
+    waited = clearer.is_alive()
+    writer.execute("COMMIT")
+    writer.close()
+    clearer.join(timeout=30)
     assert waited
-    assert not cache_file.exists()
+    assert load_cache("scopus") == {}
+
+
+class TestClearShrinks:
+    """A cleared store gives its space back when it can (#612)."""
+
+    def fill(self, name):
+        save_cache(name, {("q", i, ""): large_synthetic_answer(20)
+                          for i in range(200)})
+        return store_path(name).stat().st_size
+
+    def test_a_store_nobody_uses_shrinks(self, caplog):
+        before = self.fill("openalex")
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert clear_cache() == 1
+        assert store_path("openalex").stat().st_size < before / 20
+        assert caplog.text == ""
+
+    def test_a_reader_postpones_the_shrinking(self, caplog):
+        before = self.fill("openalex")
+        reader = sqlite3.connect(store_path("openalex"), autocommit=True)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM entries").fetchall()
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert clear_cache() == 1
+        assert "once that process is done" in caplog.text
+        assert store_path("openalex").stat().st_size >= before
+        reader.execute("COMMIT")
+        reader.close()
+        assert load_cache("openalex") == {}
+
+    def test_a_writer_stops_the_shrinking(self, caplog, monkeypatch):
+        self.fill("openalex")
+        real_shrink = shrink_store
+
+        def with_a_writer(connection, path):
+            writer = sqlite3.connect(path, autocommit=True)
+            writer.execute("BEGIN IMMEDIATE")
+            try:
+                real_shrink(connection, path)
+            finally:
+                writer.execute("COMMIT")
+                writer.close()
+
+        monkeypatch.setattr("scholar.cache.shrink_store", with_a_writer)
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert clear_cache() == 1
+        assert "another process is writing to it" in caplog.text
+        assert load_cache("openalex") == {}
 @
+
+\subsection{Memory and time, measured}
+\label{sec:cache-memory}
+
+What the store saves was measured on synthetic caches, with the
+script [[doc/eval/cache-memory/measure.py]] of Scholar's repository
+(December 2026, Python~3.13, SQLite~3.50.4, Linux on a laptop with 8
+cores, under load from other processes).
+It builds one cache twice, as the old design's pickle file and as a
+store, from answers of 200 distinct synthetic papers each, and then in
+a fresh process for each design loads the cache, adds one small entry
+and runs the exit save, recording the peak of Python's allocations
+with [[tracemalloc]] and the wall time.
+\Cref{tab:cache-memory} gives the results.
+The old design's cost grew with the cache, about six times the pickle
+file's size in allocations; the store's stayed at 12\,kB and 2\,ms.
+The ratio was not measured on a real cache (the machine of the issue
+could not spare the memory), so it says how the cost grows, not what it
+was for the caches of the issue.
+
+The one-time import of the pickle file peaked at about three times the
+file's size: the whole dictionary is unpickled before the first entry is
+inserted, and Python objects take more room than their pickles.
+For [[openalex.pkl]] that is about 4.5\,GB, once, which is why the
+[[cache]] command's help asks for the first command to run alone.
+
+\begin{table}
+\centering
+\begin{tabular}{rrrrrr}
+\toprule
+& & \multicolumn{2}{c}{Old design} & \multicolumn{2}{c}{Store} \\
+Answers & Pickle & Peak & Time & Peak & Time \\
+\midrule
+100 & 10.6\,MB & 62\,MB & 1.0\,s & 12\,kB & 2\,ms \\
+500 & 53.1\,MB & 340\,MB & 4.7\,s & 12\,kB & 2\,ms \\
+\midrule
+\multicolumn{2}{l}{Import, 100 answers} & \multicolumn{4}{l}{33\,MB, 0.6\,s} \\
+\multicolumn{2}{l}{Import, 500 answers} & \multicolumn{4}{l}{163\,MB, 3.1\,s} \\
+\bottomrule
+\end{tabular}
+\caption{Adding one entry to a synthetic cache and running the exit save,
+in a fresh process: the peak of Python's allocations and the wall time,
+for the pickle design and for the store; below, the one-time import of
+the pickle file into a store.}
+\label{tab:cache-memory}
+\end{table}
 
 
 \section{Automatic cache persistence}
 \label{sec:cache-autosave}
 
-We want caches to be saved automatically when the program exits.
-We maintain a registry of active caches and use [[atexit]] to save them.
+With writes going through at assignment, the exit hook has little left
+to do, but it stays, for two reasons.
+Some writes fail and wait in memory (\cref{sec:persistent-cache}), and
+the exit is the last chance to write them.
+And caches that are plain dictionaries, which tests and callers that
+build a cache by hand register, are still written only by a save.
+So a registry of caches remains, and [[save_all_caches]] saves each.
+A second hook closes the stores' connections afterwards; the last
+connection to a store to close checkpoints it and removes its log file
+(\enquote{When the last connection to a database closes, that
+connection does one last checkpoint and then deletes the WAL and its
+associated shared-memory file}, \url{https://www.sqlite.org/wal.html}),
+so a cache directory at rest holds only the stores.
+Python runs exit handlers in reverse order of registration, so the
+closing hook is registered first.
 
 <<imports>>=
 import atexit
 @
 
 <<constants>>=
-# Registry of caches to save on exit: provider_name -> cache dict
-CACHE_REGISTRY: dict[str, dict[Any, Any]] = {}
+# Registry of caches to save on exit: provider_name -> cache
+CACHE_REGISTRY: dict[str, MutableMapping[Any, Any]] = {}
 @
 
 <<cache management functions>>=
-def register_cache(provider_name: str, cache: dict[Any, Any]) -> None:
+def register_cache(
+    provider_name: str, cache: MutableMapping[Any, Any]
+) -> None:
     """
     Register a cache for automatic persistence on exit.
     """
@@ -1451,9 +2600,17 @@ def save_all_caches() -> None:
     """
     for provider_name, cache in CACHE_REGISTRY.items():
         save_cache(provider_name, cache)
+
+
+def close_all_caches() -> None:
+    """Close the stores of the registered caches."""
+    for cache in CACHE_REGISTRY.values():
+        if isinstance(cache, PersistentCache):
+            cache.close()
 @
 
 <<atexit registration>>=
+atexit.register(close_all_caches)
 atexit.register(save_all_caches)
 @
 
@@ -1474,6 +2631,18 @@ class TestAutoPersistence:
         save_all_caches()
         loaded = load_cache("test_provider")
         assert loaded == cache
+
+    def test_closing_leaves_only_the_store(self, tmp_path, monkeypatch):
+        """At rest the directory holds the store, not its log."""
+        monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
+        monkeypatch.setattr("scholar.cache.CACHE_REGISTRY", {})
+        cache = load_cache("hal")
+        register_cache("hal", cache)
+        cache["k"] = 1
+        save_all_caches()
+        close_all_caches()
+        assert [p.name for p in tmp_path.glob("hal*")] == ["hal.sqlite"]
+        assert load_cache("hal") == {"k": 1}
 @
 
 
@@ -1483,6 +2652,9 @@ class TestAutoPersistence:
 The provider tests use caching, which can cause test pollution---cached results
 from one test may be returned in another test, causing mock assertions to fail.
 We provide a pytest fixture that isolates each test with its own cache directory.
+Since a cache opens the store of the cache directory of the moment
+(\cref{sec:persistent-cache}), this covers the caches of the providers
+built at import too: each test gets them empty.
 
 The same fixture also unsets the contact-email variables
 (\cref{sec:contact-email}).  Integrations such as Unpaywall only make
@@ -1885,15 +3057,20 @@ def test_a_developers_ollama_stays_out_of_tests(
 \subsection{Isolating import time and exit time}
 \label{sec:conftest-import-time}
 
-A fixture only covers the time while a test runs, and the caches are
-also read before the first test and written after the last one.
-Each provider module loads its cache when it is imported
-([[load_cache]], \cref{sec:cache-autosave}), and pytest imports the test
-modules, and with them every provider, while collecting, before any
-fixture has set [[SCHOLAR_CACHE_DIR]].
-The tests then fill and empty those in-memory caches, and the exit hook
-writes every registered cache to [[get_cache_dir()]] once the
-interpreter exits.
+A fixture only covers the time while a test runs, and the caches can
+also be used before the first test and after the last one.
+Until the caches became SQLite stores
+(\url{https://github.com/dbosk/scholarcli/issues/612}), each provider
+module loaded its cache when it was imported, and pytest imports the
+test modules, and with them every provider, while collecting, before
+any fixture has set [[SCHOLAR_CACHE_DIR]]; the exit hook then wrote
+every registered cache to [[get_cache_dir()]] once the interpreter
+exited.
+Now a cache opens its store at its first use and writes at each
+assignment, but the exit hook still saves and closes the registered
+caches (\cref{sec:cache-autosave}), and any use outside a test, at
+collection or at exit, goes to the directory [[SCHOLAR_CACHE_DIR]] names
+then.
 By then monkeypatch has restored the environment, so before this was
 fixed every test run replaced the developer's real cache with whatever
 the tests had left in memory: the cached search results, which make
@@ -1917,8 +3094,8 @@ The per-test directories of [[isolate_cache]] stay: they keep the tests
 from seeing each other's files.
 Python runs exit handlers in reverse order of registration, and the
 conftest registers its clean-up before [[scholar.cache]] registers the
-save, so the caches are written into the process directory first and
-then removed together with it.
+save, so the caches are saved and closed in the process directory
+first, and then removed together with it.
 
 The [[llm]] package has a directory of the same kind: its user
 directory holds the developer's keys, aliases and default model, and

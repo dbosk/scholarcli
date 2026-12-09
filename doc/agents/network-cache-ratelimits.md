@@ -68,74 +68,111 @@ identity of every outgoing request:
 
 Search results are cached to avoid redundant API calls:
 
-- **Library**: `cachetools` with `@cachedmethod` decorator
-- **Storage**: Pickle files per provider in `~/.cache/scholar/`
-- **Expiration**: Never (manual clearing only)
+- **Storage** (#612): one SQLite file per cache, `<name>.sqlite` in
+  `~/.cache/scholar/` (`SCHOLAR_CACHE_DIR` overrides), table
+  `entries(key TEXT PRIMARY KEY, value BLOB, written_at TEXT)`, value
+  pickled. WAL mode, `synchronous=NORMAL`, busy timeout
+  `CACHE_BUSY_TIMEOUT` (60 s), autocommit connections opened with
+  `check_same_thread=False` plus an RLock per cache.
+- **Expiration**: never (manual clearing only).
 
 CLI commands:
 ```bash
-scholar cache info   # Show cache statistics
-scholar cache clear  # Delete cached results (keeps LLM caches)
+scholar cache info   # Show cache statistics, old and unreadable files
+scholar cache clear  # Empty the cached results (keeps LLM caches)
 scholar cache clear --include-llm  # ... and the LLM synthesis caches
 scholar cache path   # Print cache directory
 ```
 
-`cache clear` keeps the `llm_*.pkl` caches (`cache.is_llm_cache`: the
-synthesis prose of `scholar llm synthesize`, paid model output that
-never goes stale) and says how many it kept; `cache info` lists them on
-their own line. `clear_cache()` also empties the in-memory copy of each
-deleted cache in `CACHE_REGISTRY`, else the exit hook would write it
-back (any cache whose module the process has imported is in memory;
-since #130 the CLI no longer imports `scholar.crossref` at startup,
-only in the commands that use it).
+**The cache object** (cache.nw `sec:persistent-cache`). `load_cache(name)`
+returns a `PersistentCache(name)`, a `MutableMapping`, and does no I/O.
+The store opens on first use, at the directory `SCHOLAR_CACHE_DIR` names
+at that moment (it reopens when the variable or the pid changes, so each
+test gets empty caches; after a fork the inherited connection goes to
+`INHERITED_CONNECTIONS` and is never closed in the child). A lookup on a
+cache with no file is a miss and creates nothing, so a DBLP-only search
+never opens `openalex.sqlite` (tested by recording `sqlite3.connect`).
+Reads go through a per-process memo (unbounded on purpose: it holds only
+what the process touched, and keeps dict semantics: `cache[k] is
+cache[k]`, in-place changes seen in-process). `__contains__` is a lookup,
+so `k in cache` is true exactly when `cache[k]` succeeds. Nothing on a
+search or lookup path iterates a cache; `len`/iteration list keys only.
+
+**Writes** are write-through: each assignment is one upsert transaction
+(later write wins; `write_many` batches in one `BEGIN IMMEDIATE`). A
+write that fails (busy past 60 s, disk full, unpicklable value) keeps the
+entry in memory and in `_unwritten`; `flush()` (called by `save_cache`
+and the exit hook `save_all_caches`) retries; `changed` is true until no
+write is pending. `save_cache(name, plain_dict)` writes the dict in one
+transaction. A value changed in place after assignment is seen by the
+process (memo) but not stored: the store keeps answers as the service
+gave them (`clean_paper_text` and enrichment mutate returned papers;
+audited, none needs persisting). Reassign to persist (the synthesis
+does).
+
+**Keys** (`encode_key`): compact JSON (`ensure_ascii`, no spaces) of
+`str`, `int` (not `bool`), `None` and tuples of them (exact types);
+anything else is a `TypeError`. `decode_key` gives tuples back. Equal
+keys give equal text, also across processes (tested with another
+`PYTHONHASHSEED`).
+
+**Damage.** A file SQLite calls corrupt or not a database
+(`SQLITE_CORRUPT*`/`SQLITE_NOTADB` via `sqlite_errorname`) makes the
+cache memory-only for the run, one warning, file never written. Other
+SQLite errors are warned and passed (read = miss, write kept for
+`flush`). A value that cannot be unpickled is a miss with a warning; the
+row stays until a fresh fetch overwrites it.
+
+**Old pickle files** (cache.nw `sec:cache-migration`). At a cache's
+first use per process, `<name>.pkl` and `<name>.pkl.unmerged-*` (newest
+first, then the `.pkl`) are imported with `INSERT OR IGNORE` (the store
+wins) in one transaction, under `file_lock` on the `.pkl` (the old
+version's save lock; `CACHE_MIGRATION_TIMEOUT` 30 min, notices every
+30 s; past it the import is skipped with a warning), then renamed
+`<file>.migrated-<UTC time>`, never deleted by scholar. The import loads
+the whole pickle: about 3x its size in allocations (measured,
+`sec:cache-memory`), so the first command of the new version should run
+alone (said in `cache --help` and `cache info`). An older scholar (pipx
+copy) keeps writing `<name>.pkl`: one started after the migration writes
+only its own fetches; one running during it loaded the whole old cache
+and its exit save writes all of it back as a new `.pkl`, which the next
+first use imports again (one more large import; store wins on shared
+keys). An unreadable `.pkl` is left and warned about.
+
+**Clearing** (`clear_cache`, cache.nw `sec:cache-clear`) empties each
+selected store with `DELETE FROM entries` (never unlinks an open
+database: sqlite.org howtocorrupt 2.5), then `VACUUM` with busy timeout
+0 and `wal_checkpoint(TRUNCATE)`: a writer elsewhere makes the VACUUM
+fail (warning, file not shrunk), a reader makes the checkpoint report
+blocked (warning; the file shrinks at a later checkpoint, the last close
+does one). It deletes the cache's `.pkl` and unmerged files (under the
+`.pkl` lock), empties registered caches' memos, keeps `*.migrated-*`
+and unreadable stores (warning). Returns the number of caches cleared;
+the CLI prints "Cleared N cache(s)." `cache clear` keeps the `llm_*`
+caches (`is_llm_cache`, `llm_cache_names()`) unless `--include-llm`.
+`--provider NAME` (repeatable; registered providers plus `crossref`,
+`europepmc`, `unpaywall`; unknown exits 2; not with `--include-llm`).
+A process running during a clear keeps serving its memo, but writes only
+what it fetches afterwards.
+
+**Statistics** (`get_cache_stats`): entries counted with SQL per store
+(fetch-meta side entries excluded by their key prefix), no import, no
+value loaded; sizes of stores and `-wal`; lists `pickle_files` (not
+imported), `unmerged_files`, `migrated_files`, `unreadable_stores`,
+which `cache info` shows with hints (`OLD_CACHE_FILE_ROWS`/`_HINTS` in
+cli.nw).
 
 The cache directory also holds `withheld-answers/` (#422, the raw
 answers of classifier batches that withheld papers, mode 0700, 20 files
-at most: `doc/agents/llm-screening.md`); `clear_cache` globs only the
-top level's `*.pkl`, so `scholar cache clear` leaves it.
+at most: `doc/agents/llm-screening.md`) and `locks/`; `cache clear` and
+`cache info` look only at top-level cache files.
 
-`scholar cache clear --provider NAME` (repeatable) deletes only
-`NAME.pkl` (`clear_cache(providers=[...])`), also emptying its in-memory
-cache. Valid names are the registered providers plus `crossref` and
-`unpaywall`; an unknown one exits 2 listing them. It cannot be combined
-with `--include-llm` (exit 2 / `ValueError`).
+Not covered: a cache directory on a network file system shared by
+several machines (WAL needs one host).
 
-Environment variable: `SCHOLAR_CACHE_DIR` to override cache location.
-
-**Concurrent processes** (#175: two processes racing emptied the real
-cache). `load_cache` returns a `PersistentCache` (a `dict` subclass with
-a `changed` flag set by every mutating method). `save_cache` (and so the
-`atexit` hook `save_all_caches`):
-
-- skips a `PersistentCache` that was not changed (plain dicts are always
-  saved), so read-only processes never write. The flag does not see
-  changes *inside* a value: to add to a cached entry, reassign the key
-  (`cache[k] = {**cache[k], "field": x}`), as the synthesis does for
-  its report abstract;
-- under `utils.file_lock` on `.<name>.pkl.lock`, re-reads the file and
-  writes the union (in-memory wins on a shared key) with
-  `utils.atomic_write_bytes` (temp file, fsync, `os.replace`), so a
-  reader never sees a partial file and a save never drops another
-  process's entries. Cache saves wait up to `CACHE_LOCK_TIMEOUT` (60 s,
-  not the sessions' 10 s: a save re-reads and writes the whole file,
-  0.6 s for 6 MB). Past it the save runs unlocked: still atomic, never
-  truncated, but entries can be lost if another process replaces the
-  file in between;
-- never writes over a file it cannot read (`read_cache_file` catches
-  any unpickling error; `load_cache` warns with the path and returns an
-  empty cache): the file is kept and the entries go to a unique
-  `<name>.pkl.unmerged-<UTC time>-<random>` beside it (mkstemp), with a
-  warning. Nothing merges it back; `cache info` lists these files with
-  a hint and `cache clear` deletes them by the caches' rules
-  (`--provider`, LLM caches kept without `--include-llm`).
-
-The files stay plain pickled dicts, readable by older versions.
-`clear_cache` deletes each file under the same lock, but a process
-running at the time keeps its loaded entries in memory and writes them
-back at exit if it changes its cache (union cannot tell deleted from
-lost entries); clear again once the other processes have ended.
-Not covered: an older scholar without the lock writing in place, and
-processes on different machines.
+Measured (synthetic, `doc/eval/cache-memory/measure.py`): adding one
+entry and saving, old design 62 MB / 340 MB peak allocations for a
+10.6 / 53.1 MB pickle, the store 12 kB and 2 ms at both sizes.
 
 The keyed REST providers cache manually (search wrapper +
 `_search_uncached` returning `(papers, cacheable)`) instead of via
@@ -160,7 +197,7 @@ entry's `fetched_at`) has a remembered refusal is not served
 (`doubtful_cached_zero`; warning "cached zero not used, asking
 again"). An entry without `fetched_at` is served as before. Keying on
 the refusals alone would have reached S2 (many 429s a day). A doubted
-zero is not removed from the file (saves are unions); it stays doubted
+zero is not removed from the cache (writes never remove entries); it stays doubted
 while the refusal of its day is remembered. `start_answer` resets
 `last_not_cached`; `search_provider` copies it to
 `SearchResult.not_cached` (`provider_not_cached`, str or None), the

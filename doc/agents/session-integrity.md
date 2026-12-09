@@ -627,7 +627,8 @@ transaction, made after every file is in place. The moves run under
 on `<cache dir>/locks/.export-<16 hex of sha256(resolved dir)>.lock`
 (`placing_lock_path`, via `cache.get_cache_dir`, so
 `SCHOLAR_CACHE_DIR` applies; `locks/` made on demand; `cache
-clear`/`cache info` look only at top-level `*.pkl`, tested). Nothing
+clear`/`cache info` look only at top-level cache files, `*.sqlite`
+and old `*.pkl`, tested). Nothing
 of the lock lies in the output directory (exports go into paper
 repositories). A lock another export holds fails the export with one
 line ("another export is moving files into DIR"), moving nothing; a
