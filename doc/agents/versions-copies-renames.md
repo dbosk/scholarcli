@@ -142,8 +142,8 @@ broad, a sight is narrow") uses two relations: `same_work_as_any`
 (any shared `same_work_keys` key: id, version DOIs, title + first-author
 surname, so namesakes and author-less same-title records too) for
 hiding a machine verdict, and `surely_same_work(_as_any)` (same id, a
-version-DOI link either way, or title + surname + first initial that
-`plausibly_same_work` admits) for noting a sight (`seen_by`) and
+version-DOI link either way, or title + surname + first initial, with
+no DOI or year guard, so an unlinked arXiv preprint counts) for noting a sight (`seen_by`) and
 unblinding: a lasting `seen_by` on a namesake would end its blind
 screening for good. In sessions an append never folds (folding at
 append time raced other processes: double folds, notes moved by

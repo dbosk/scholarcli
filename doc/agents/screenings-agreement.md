@@ -161,7 +161,7 @@ run, a question or, since the review of PR #574, a classification of a
 copy: stays hidden until the verdict); else "hidden". A sight is
 noted (`seen_by`, here and in decide -i) only on the copies the session
 is sure of (`surely_same_work`: same id, version-DOI link, or title +
-surname + first initial passing `plausibly_same_work`), never on a
+surname + first initial, DOIs and years not asked), never on a
 namesake that hiding merely groups with the paper (#589; see
 versions-copies-renames.md). A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the

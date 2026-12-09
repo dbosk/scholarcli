@@ -1306,10 +1306,13 @@ the work's, `copy_of_hidden` by `llm_review.same_work_as_any` (shared
 broad, namesakes included), so a preprint under its own DOI counts;
 but a sight is noted and a copy unblinded only on sure copies,
 `copies_of` by `surely_same_work_as_any` (same id, a DOI linked as a
-version either way, or title + surname + first initial passing
-`plausibly_same_work`), as decide -i's `note_seen` (which returns the
-ids, added to `unblinded`): a namesake or an unlinked preprint asks
-first but leaves the sampled record blind) and
+version either way, or title + surname + first initial, whatever the
+DOIs and years: `plausibly_same_work` is left out, since it rejects an
+unlinked arXiv preprint and would record the next verdict as blind;
+the PR #599 review counted 1696 hidden pairs in 5 real sessions, 8
+namesake-like), as decide -i's `note_seen` (which returns the ids,
+added to `unblinded`): a namesake by another initial asks first but
+leaves the sampled record blind) and
 `tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
