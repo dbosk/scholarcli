@@ -106,8 +106,8 @@ writes). With `--read 0.1`, the price on most other models, arm C saves
 9.1, 18.2 and 40.2 percent. The numbers are computed, not measured.
 
 `record_cache_usage.py` was run once, on 2026-12-09, with Claude Sonnet
-5.5 through llm 0.38 and llm-anthropic 0.31 (a fraction of a cent). Its
-output is kept as recorded in
+5.5 through llm 0.38 and llm-anthropic 0.31 (about a cent: $0.010 at
+`cache_cost.py`'s prices). Its output is kept as recorded in
 `tests/data/anthropic/cache_usage-2026-12-09.json`; the prompt was
 invented and the answers were not kept. It holds three model calls:
 
