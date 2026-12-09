@@ -1043,7 +1043,8 @@ not measurement, all in the prompt version (`as_dict()["writes"]`,
 keep the writes (`tools.proposals`, `tools.notes`, `tools.defined`);
 the caller applies them with `apply_writes(session, conversation, via=,
 prompt_version=)` (once; drops a proposal whose name the session took
-meanwhile; notes get `n-` + 12 hex; provenance `by, model, via,
+meanwhile, as a meaning or a proposal, any case: one proposal per
+label, #601; notes get `n-` + 12 hex; provenance `by, model, via,
 prompt_version, at, paper_id`; sums `conversation.written`) and saves.
 A defined label may be used in that paper's answer (the parse closure's
 `allowed_now()` adds `tools.defined_labels()`). A proposal made for a
