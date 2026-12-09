@@ -211,10 +211,16 @@ a confidence have the same one, V: more than 60% on one value below
 0.9[ (K no-abstract discard(s) of records without an abstract not
 counted)]"; papers = the rows on V; a flat batch is reported as flat
 only). Not counted (PR #597 review N3): `no_abstract_discard(row)` =
-discarded + `has_abstract is False` + `no-abstract` tag, as the
-templated-group rule accepts them (the review found an honest stored
-run of 23/34 at 0.4, all such discards); `has_abstract` None or True,
-or a keep, is counted. Assumes one file per screened batch: a file
+discarded + `has_abstract is False` + `no-abstract` tag,
+unconditionally (no condition on varied confidences or batch share,
+unlike the templated-group rule, which is about rows sharing a reason
+and so never applies to these rows with reasons of their own; they are
+discarded as not judged anyway; the review found an honest stored run
+of 23/34 at 0.4, all such discards); `has_abstract` None or True, or a
+keep, is counted. Only the dominant count leaves them out: the flat
+check (`_flat_confidence_finding`) still counts every rated row, so
+>= 20 such discards all on one value give `flat-confidence`
+(`test_the_flat_check_counts_no_abstract_discards`). Assumes one file per screened batch: a file
 holding one tag group of a batch (a reasons file is one verdict and
 tag set by construction) may trip it (the review found honest 16/21 at
 0.85 and 13/21 at 0.8 whose whole batches pass). Deliberately not
@@ -223,7 +229,9 @@ special-cased: scholar cannot tell a tag group from a whole batch
 batch id does not show the whole batch either; the prose, the
 `--strict` help of decide and screen and the check-batches help say so
 and advise checking the whole batch as one verdicts file
-(`--dry-run --strict`) first.
+(`--dry-run --strict`) first; once it passes, the parts may be
+recorded without `--strict`, or the batch as that one file (review.nw
+prose, #594).
 The numbers are the retired validate_screen.py's as the backing-claims
 skill recorded them (defaulted batches at 0.6-0.7 on most rows, honest
 off-topic ones at 0.9-0.95), not scholar's measurement; here the >= 0.9
