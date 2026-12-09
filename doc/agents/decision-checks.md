@@ -208,7 +208,22 @@ else (#595) `dominant-confidence`: the commonest confidence is <
 = 0.6 of the rows with a confidence, >= `DOMINANT_CONFIDENCE_MIN_ROWS`
 = 20 of them (`_dominant_confidence_finding`; detail "N of M rows with
 a confidence have the same one, V: more than 60% on one value below
-0.9"; papers = the rows on V; a flat batch is reported as flat only).
+0.9[ (K no-abstract discard(s) of records without an abstract not
+counted)]"; papers = the rows on V; a flat batch is reported as flat
+only). Not counted (PR #597 review N3): `no_abstract_discard(row)` =
+discarded + `has_abstract is False` + `no-abstract` tag, as the
+templated-group rule accepts them (the review found an honest stored
+run of 23/34 at 0.4, all such discards); `has_abstract` None or True,
+or a keep, is counted. Assumes one file per screened batch: a file
+holding one tag group of a batch (a reasons file is one verdict and
+tag set by construction) may trip it (the review found honest 16/21 at
+0.85 and 13/21 at 0.8 whose whole batches pass). Deliberately not
+special-cased: scholar cannot tell a tag group from a whole batch
+(#291's reported shape was a whole batch in one reasons file), and a
+batch id does not show the whole batch either; the prose, the
+`--strict` help of decide and screen and the check-batches help say so
+and advise checking the whole batch as one verdicts file
+(`--dry-run --strict`) first.
 The numbers are the retired validate_screen.py's as the backing-claims
 skill recorded them (defaulted batches at 0.6-0.7 on most rows, honest
 off-topic ones at 0.9-0.95), not scholar's measurement; here the >= 0.9
@@ -232,7 +247,10 @@ whole>>` passes `labels=True` for the file only (not per named batch:
 a fact about rows, not a pattern; it would repeat) and for a single
 `--reason` (`one_reason_rows(decisions, reason, status, tags)` now
 carry the command's verdict and tags; `command_status`), where it is
-the one refusable finding beside the one-reason note. Stored decisions
+the one refusable finding beside the one-reason note. Its advice is
+its own ("Correct the verdict or the label of the kept rows named …");
+the "Re-screen the rows named …" line prints only when another
+refusable finding is there. Stored decisions
 are never label-checked (check-batches calls without `labels`).
 `--strict` refuses on both new findings (they are not information).
 `one_reason=True` (one `--reason` for many records) gives
