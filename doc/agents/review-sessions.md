@@ -741,7 +741,12 @@ headings (title, record line, Abstract, PDF/text state, Passages,
 Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
 alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
 stop a model turn, `j`/`k` scroll (never `k` for keep); the footer
-shows them. Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
+shows them; PgUp/PgDn page, unshown (`PagedScreen`, tui.nw
+`sec:tui-paging`, #619: bound on the screen, so they work after a
+classification redraws it and the scrolled column loses the focus; the
+paper screen `AbstractScreen` and the model pane are `PagedScreen`s
+too, `ContextScreen` pages by its focused `VerticalScroll` and is never
+redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
 with meanings; a discard also offers the criteria and none, which then
 needs a motivation), `TagSelectionModal` (themes for keep, motivations
 for discard, each "label (count): meaning" or "no meaning recorded";
