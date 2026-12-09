@@ -812,3 +812,19 @@ its closing lines, exit 130, the passages, the options reaching the
 TUI, and the refusals; and by a real headless run (`driven_for_real`):
 a crash and a refused save exit 1. Phase 2 (meanings in the classifier prompt) is
 not done.
+
+Keys in a burst in the tag dialog (#613; tui.nw "Keys in a burst"):
+`TagSelectionModal` has no priority Enter binding, since a priority
+binding runs when the key reaches the app, before the keys before it
+are handled in the focused widget's queue (a label and Enter written
+at once lost letters; Space and Enter lost the toggle). `TagList`
+binds Enter to post `TagList.Confirmed` to itself, behind the toggles
+of earlier Spaces (which `SelectionList` applies when its
+`OptionSelected` is handled); `TagInput` gives its line and empties
+itself in its own key handler. The modal takes an answer only while
+`is_active`, since every Enter of a burst now posts one. A Tab in a
+burst still moves the focus late (the keys written with it go to the
+checklist). Tests: `TestTagDialogInBursts` with `type_in_bursts`
+(`App.run` headless, each write parsed by Textual's `XTermParser` and
+posted by the driver's `process_message`, as the Linux driver does,
+real pauses), not Pilot, whose `press` waits for idle after each key.
