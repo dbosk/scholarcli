@@ -673,7 +673,7 @@ nothing on the terminal): "Decided N of M paper(s) in session 'S'."
 plus counts of blind screenings / not-blind screenings without a
 decision and of papers skipped after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
-Reason: ..."` / `skipped[: why]` / `left by the quit` / `not reached`.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <save refused>` (#614: the paper being asked when a save was refused; `run_papers` gives it that fate via `leave`, with what stands: a blind verdict is in `blind_screened` only after the save in `record_blind` succeeded, so the note "stays recorded as a screening" is true) / `not reached`.
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
 130; `q` and the end of the queue exit 0. Any other end is an error
