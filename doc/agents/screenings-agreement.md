@@ -120,19 +120,22 @@ the latest-record rule hides the first verdict. Only `llm classify
 --second-screen` writes `via: "classify"`; snapshots are `"snapshot"`,
 `sessions screen` `"screen"`. Report surfaces and the screen sheet:
 see "Double screen in the documents" below.
-**`sessions decide -i` blind screening (#561, PR #563 fix round 1).**
-The dialogue hides an unreviewed machine decision (no `--show-machine`,
-no counted human screening under the `--by` name) and records the
-human's answer to it as a screening before the reveal:
-`record_screening(d, new_screening(kind="human", name=by, status,
-tags, reason, blind=True, blind_basis="decide-i", via="decide-i",
-sample_id=sample_holding(...)))`, then saves; the decision itself is
-then recorded through `sessions_decide` (channel
+**`sessions decide -i` blind screening (#561, PR #563 fix round 1;
+the TUI's mode `DecisionApp` since #602).** decide -i hides an
+unreviewed machine decision (no `--show-machine`, no counted human
+screening under the `--by` name) and records the human's answer to it
+as a screening before the reveal: `review.record_human_screening(
+session, d, status, tags, name=by, at=, via="decide-i", blind=,
+reason=, evidence=)` (blind, ground `decide-i`, unless the human asked
+the model first; the sample that drew the paper, if any), then saves;
+the decision itself is then recorded through `decide_answer_on` (the
+steps of `sessions_decide`, channel
 `human_decided_via="decide-i"`). `decide-i` was added to
 `SCREENING_BLIND_BASES`, `SCREENING_VIAS` and
 `HUMAN_DECISION_CHANNELS`, with wording in `REPORT_BLINDNESS`
 (agreement.nw) and the caption's `blind_bases` (en "blind in Scholar's
-decision dialogue", sv "blint i Scholars beslutsdialog"). Details:
+decision dialogue", sv "blint i Scholars beslutsdialog"; kept
+unchanged by #602, though the dialogue is now the TUI). Details:
 review-sessions.md (`sessions decide -i`).
 
 **TUI blind review (#253 part D, closes #254's last point; tui.nw
@@ -158,7 +161,12 @@ counted `origin: screen` human screening of that name, also one from
 `seen_by_names`: a model question or classification seen in decide -i
 or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
 run, a question or, since the review of PR #574, a classification of a
-copy: stays hidden until the verdict); else "hidden". A revealed paper
+copy: stays hidden until the verdict); else "hidden". A sight is
+noted (`seen_by`, here and in decide -i) only on the copies the session
+is sure of (`surely_same_work`: same id, version-DOI link, or title +
+surname + first initial, DOIs and years not asked), never on a
+namesake that hiding merely groups with the paper (#589; see
+versions-copies-renames.md). A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and K/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
@@ -172,7 +180,7 @@ bar counts via `status_counts()` leave hidden papers out and add
 "Hidden: N"; every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
-before, in blind mode only non-hidden papers' tags of that status;
+before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
 the blind dialog preselects nothing. `blind_verdict(d, status,
 ask_tags, done)` runs first in K/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
@@ -219,12 +227,13 @@ decisions (prose, `sessions resume` help, notice).
 **What the model with tools is told (#582).** A question about a paper
 (`llm ask`, decide -i `a`, TUI `?`) is told its stored decision, but
 never its screenings, and in decide -i and the TUI nothing a blind
-reviewer may not see (`machine_shown`: decide -i's `machine_shown`/
+reviewer may not see (`machine_shown`: decide -i's `told_shown`/
 `is_hidden`, the TUI's `paper_hidden`): a second screener's question on
 a paper they have not screened tells the model nothing of the first
-screen (tested in `TestDecideAsksTheModel` and `TestModelInTheTUI`).
-`llm ask` hides the machine's verdict on a paper of a review sample
-(`sampled_for_review`, the TUI's blind queue) and otherwise tells the
+screen (tested in `TestDecideInTheTUI` and `TestModelInTheTUI`).
+`llm ask` hides the machine's verdict on a paper of a review sample,
+or on a copy of its work such as its preprint (`sampled_for_review`,
+the TUI's blind queue; `same_work_as_any`, #589) and otherwise tells the
 decision like `sessions show`; `--by NAME` applies decide -i's rule
 for NAME instead (`machine_shown_to`). An agent screening blind
 (`sessions screen --blind`, whose help says so) that reads with `llm

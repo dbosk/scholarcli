@@ -317,11 +317,13 @@ records.
 
 Each decision applied by `llm classify` records `llm_model`,
 `llm_decided_at` (UTC ISO), `llm_prompt_version` (16 hex digits:
-`classification_prompt_version`, a hash of the prompt built for a fixed
-probe plus the run options and research context; not the session's
-tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
+`classification_prompt_version`, the hash of `classification_procedure`'s
+dict (#593 split them, so tests can see what an option adds): the prompt
+built for a fixed probe plus the run options and research context; not
+the session's tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
 `llm_abstract_truncated` (#168), and `llm_evidence` with `--grep`
-(#544, below). They live on `ReviewDecision`, named
+(#544, below) or with tools (`kind: tools`, #564/#580). They live on
+`ReviewDecision`, named
 once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
 the append copy, `decision_state` and the concurrent merge all use; old
 files load them as `None` (unknown) and nothing fills them in later.
@@ -757,14 +759,21 @@ was unchanged by this (#554 moved it later).
 **Record**: `llm_evidence` (in `LLM_AUDIT_FIELDS` and
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; loaded only when a dict; set by
 `apply_llm_decisions` from `LLMBatchResult.evidence`, None for a run
-without search): kind, query, groups (labels), fields, context,
+with neither search nor tools); a text search's: kind, query, groups
+(labels), fields, context,
 per_group, max_chars, then sha256 + passages (distinct shown) + counts,
 or `unknown` (reason). In `decision_verdict` via
 `comparable_audit_value` (dict -> canonical JSON, sorted keys).
-`sessions show`: dim "(grep evidence: N passage(s) shown)" / "(grep
-evidence: full text unknown)" (`evidence_mark`; "(earlier llm grep
-evidence: ...)" when `earlier_classifier_trace`, i.e. after an agent's
-`--keep-trace` correction), `--json`
+`sessions show`: `evidence_mark` goes by `kind` (#604): grep and
+legacy records without `kind` dim "(grep evidence: N passage(s)
+shown)" / "(grep evidence: full text unknown)"; a tools record "(read
+with tools: N tool call(s))", ", full text unknown" appended when the
+record has `unknown` (N = len(calls); calls refused for the budget are
+not kept); an unknown kind "(llm evidence of kind K)", never another
+kind's mark. "earlier llm " is prefixed ("(earlier llm grep
+evidence: ...)", "(earlier llm read with tools: ...)", "(earlier llm
+evidence of kind K)") when `earlier_classifier_trace`, i.e. after an
+agent's `--keep-trace` correction. `--format json` has
 `llm_evidence` when set. CSV: column `llm_evidence` (canonical JSON)
 just BEFORE `paper_id` (the issue said last; #281's paper_id-last rule
 kept, orchestrator 2026-12-07); the trace columns are
@@ -999,11 +1008,24 @@ each marked (`example_decider`: "a human", "a human, who
 confirmed|changed the verdict of the classifier (scholar llm
 classify), model M, prompt version V", "the classifier (...), model M,
 prompt version V, not reviewed by a human", "an agent (NAME), not
-reviewed by a human"), a machine's example with its own reason cut
+reviewed by a human"; none of the unreviewed ones with
+`confirmed_examples_only`, #593; no decided paper at all with
+`no_examples`, #605: the answer is then `Label "X". <meaning> This run
+classifies without examples, so no decided paper is shown.`, glossary
+or marked proposed meaning kept, no count, label spelled as glossary,
+proposal or the model's argument (the pool is empty; a decision's
+spelling would tell no more than the prompt's vocabulary, which lists
+every decided tag as stored)), a
+machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
-predicate: decide -i `d.paper.id in selected and is_hidden(d)`, TUI a
-snapshot of blind mode's hidden decisions by `id(d)` taken in
-`start_turn`, llm ask `machine_hidden_from_asker`, a second screen
+predicate: decide -i `hides(session)` (made once per conversation:
+`(d.paper.id in selected or copy(d)) and is_hidden(d)`, `copy` =
+`same_work_as_any` of the chosen hidden decisions, #589; the same
+predicate drives its `label_counts`/`hidden_labels`), TUI a
+snapshot of blind mode's hidden decisions and the copies of their works
+by `id(d)` taken in `start_turn` (`hidden_decisions`/`copy_of_hidden`,
+#589; its `hidden_labels` also counts an unreviewed machine decision
+on such a copy as hidden), llm ask `machine_hidden_from_asker`, a second screen
 `is_unreviewed_machine`: every unreviewed machine decision, as its
 prompt shows confirmed examples only; a first screen passes none and
 shows them marked) is left out before any count, and an open proposal
@@ -1052,7 +1074,8 @@ answered or failed) and the TUI's `keep_writes`. A refusal costs no budget. Tool
 keep the writes (`tools.proposals`, `tools.notes`, `tools.defined`);
 the caller applies them with `apply_writes(session, conversation, via=,
 prompt_version=)` (once; drops a proposal whose name the session took
-meanwhile; notes get `n-` + 12 hex; provenance `by, model, via,
+meanwhile, as a meaning or a proposal, any case: one proposal per
+label, #601; notes get `n-` + 12 hex; provenance `by, model, via,
 prompt_version, at, paper_id`; sums `conversation.written`) and saves.
 A defined label may be used in that paper's answer (the parse closure's
 `allowed_now()` adds `tools.defined_labels()`). A proposal made for a
@@ -1143,7 +1166,7 @@ limits) only when given; with tools the closing guideline is
 `TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the
 supporting-passages line. Only a pending paper with no copy decided
 by hand is classified: `classify` raises `CannotClassify`
-(`classify_refusal`, a module function the dialogue uses too) before
+(`classify_refusal`, a module function the review TUI uses too, in its decide -i mode as in its list) before
 any request. **Quote check**: the run
 checks the reason against record + full text (`batch.passages`);
 `reason_quote_checks` (sessions show, report) adds the cached full
@@ -1208,6 +1231,30 @@ new `LLMBatchResult` fields `conversations`, `model_calls`,
 `tool_calls`, `read_characters` (`tally_turns`, also set on a single
 classification's batch), `failed`. Prompt version = one paper with
 tools (count 1, `tools` limits), so runs with different -n share it;
+`ReadingWithTools.confirmed_examples_only` (`llm classify
+--confirmed-examples-only`, #593) gives each first-screen conversation
+`PaperTools(confirmed_examples_only=True)`: label_examples' pool is
+`example_candidates(include_unreviewed=False)` (not `machine_hidden`,
+which would also hide proposals; a proposed meaning stays), the record
+gets `"examples": "confirmed"`, and the version gets
+`tool_examples="confirmed"` (`PaperConversation.tool_examples` ->
+`procedure["tool_examples"]`, only with `tools`; the default adds
+nothing, so default versions did not move;
+`require_examples=False` (`--no-examples`, #605) gives every
+conversation, first or second screen, `no_examples=True`
+(`classify_each_with_tools` reads it from the turn's options, so prompt
+and tool agree): record `"examples": "none"`, version
+`tool_examples="none"` (`PaperTools.examples_choice`: "none" beats
+"confirmed", so `--no-examples --confirmed-examples-only` is accepted
+and recorded as `--no-examples` alone; argued in cli.nw), a version
+new for such runs: before #605 their tool still showed examples under
+`examples="none"`; `TestToolsVersionPinned` in
+llmtools.nw pins the default tools version, c09bc1fcde598af3 as at
+4481cf4: a tool method's docstring is its description to the model and
+is hashed, so a docstring edit moves it; #592/PR #603 moves it on
+purpose, and whichever merges second updates the pin); `classify_each_with_tools`
+passes it only when not `screening` (a second screen shows confirmed
+examples already; its version and record stay);
 `--no-tools` = plain version, unchanged. Readability: with tools the
 first `count` papers lacking abstract+completed lookup count as
 readable when `cached_full_text(...).usable` (`readable_with_tools`);
@@ -1221,7 +1268,13 @@ model is shown the passages chosen for it and reads no further"),
 refused (exit 2) beside a typed `--tools`; --include-llm-examples
 refused with tools (exit 2, hint --no-tools; label_examples shows the
 machines' decisions itself, marked, after the human ones, whereas the
-plain prompt's examples carry no mark, `_format_paper_for_prompt`); --max-read/--max-tool-calls refused without
+plain prompt's examples carry no mark, `_format_paper_for_prompt`);
+--confirmed-examples-only (#593; new flag rather than letting
+--include-llm-examples steer the tools, argued in cli.nw) is refused
+with --include-llm-examples (exit 2), reaches the tools through
+`ReadingWithTools`, and is a no-op with --no-tools (same prompt and
+version), with --second-screen and with --no-examples (#605);
+--max-read/--max-tool-calls refused without
 tools; --without-abstract works. Model looked up right after the
 session opens (`model_for_tools(..., hint)`), before lookups: no tool
 support -> exit 2 "...; add --no-tools for the classifier that reads
@@ -1319,7 +1372,20 @@ note, `cost_line`. Blind: `tool_turns_allowed(blind=app.blind,
 machine_decided=paper_hidden(d), pending=classify_refusal is
 None)` (the paper's: any copy hidden; the review of PR #574 found it
 judged per record, so `m` on a pending copy of a sampled paper
-classified it and `?` asked without the dialog) and `tool_turn_ends_blindness` (one rule); before such a
+classified it and `?` asked without the dialog; since #589 hiding is
+the work's, `copy_of_hidden` by `llm_review.same_work_as_any` (shared
+`same_work_keys` key: id, version DOIs, title + first-author surname;
+broad, namesakes included), so a preprint under its own DOI counts;
+but a sight is noted and a copy unblinded only on sure copies,
+`copies_of` by `surely_same_work_as_any` (same id, a DOI linked as a
+version either way, or title + surname + first initial, whatever the
+DOIs and years: `plausibly_same_work` is left out, since it rejects an
+unlinked arXiv preprint and would record the next verdict as blind;
+the PR #599 review counted 1696 hidden pairs in 5 real sessions, 8
+namesake-like), as decide -i's `note_seen` (which returns the ids,
+added to `unblinded`): a namesake by another initial asks first but
+leaves the sampled record blind) and
+`tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
 `app.unblinded` (id → chat) while the turn runs; `settle_unblinding`
@@ -1371,17 +1437,22 @@ Never told: screenings (so a second screener's question shows nothing
 of the first screen), earlier calls kept by `--keep-trace`, the human's
 name (personal data). Hiding: `PaperConversation.ask(question,
 machine_shown=)` per question, the caller's rule: decide -i
-`DecisionDialogue.machine_shown(d)` (one method, also used by
-`show_paper`: a human decision's machine record only with
-`--show-machine` or `revealed`, else `not is_hidden(d)`; both now call
-the module functions `machine_shown_to`/`machine_hidden_from(d, by,
+(the TUI's mode `DecisionApp` since #602) `told_shown(d)` =
+`machine_shown(d)` (also what the paper screen shows: a human
+decision's machine record only with `--show-machine` or `revealed`,
+else `not is_hidden(d)`; both call the module functions `machine_shown_to`/`machine_hidden_from(d, by,
 show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
 `start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
 with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
-nothing revealed or noted), else hidden iff the paper is in
+nothing revealed or noted; needs no copy test, since it hides every
+unreviewed machine verdict until NAME screened or saw that record),
+else hidden iff the paper or a copy of its work is in
 `sampled_for_review(session)` (the TUI's blind queue, the papers its
-blind mode hides). Not shown → an unreviewed machine decision
+blind mode hides; `same_work_as_any`, the TUI's test, #589: before it
+only the sampled id was hidden, so a question about its preprint was
+told the verdict; the same predicate hides such a copy from
+`label_examples` and `proposal_shown`). Not shown → an unreviewed machine decision
 is not told at all; a human's decision without the machine call. Told
 once per conversation (`decision_known`: set when a question carrying
 it made a model call, or after a classification turn that made one, so
@@ -1405,7 +1476,8 @@ reload a logged thread with its exact messages (`cli.py`
 prompt`/`llm chat` (and plugins) call `log_to_db`; scholar never does,
 so there is nothing to reload. Tests: test_llmtools.py (decisions made
 by the real classifier path, `classified_paper`), `TestLLMToolsCommands`,
-`TestDecideAsksTheModel` (second screener), `TestModelInTheTUI`.
+`TestDecideInTheTUI` (second screener, in test_tui.py),
+`TestModelInTheTUI`.
 
 **Prompt cache (#581; llmtools.nw `sec:llmtools-prompt-cache`).**
 `PaperConversation.options = prompt_cache_options(model)`:
