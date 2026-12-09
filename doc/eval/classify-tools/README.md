@@ -21,6 +21,18 @@ B and C used the model `anthropic/claude-sonnet-5-5` with
 sessions and its own scratch cache (`run_arm.py`), so the two arms
 never saw each other's decisions or lookups.
 
+`--no-examples` made B zero-shot, but not quite C. Until issue #605 a
+run with tools still let the model call `label_examples`, which showed
+decided papers of the session that carry a label, with their verdicts
+and reasons, whatever `--no-examples` said. Arm C called it in 2 of the
+40 papers of sample 1 (one call each; the tool returned 188 and 142
+characters), and in none of the 23 papers of sample 3 or the 32 of
+sample 2 (counted by the orchestrator from the runs' records). So the
+other 93 of C's 95 readings were zero-shot as intended. No other arm
+can call tools. Since #605, `label_examples` in a `--no-examples` run
+gives a label's meaning only, so a rerun would make C strictly
+zero-shot.
+
 Three samples, all from the review sessions named in the scripts
 (`insecure-code`, `insecure-code-recent`,
 `insecure-code-recent-fulltext`, `insecure-code-newer`,

@@ -3,8 +3,11 @@
 Usage: python run_arm.py ARM SAMPLE.json SCRATCH LOGDIR {pilot|rest|all|first:N}
 
 ARM is B (no tools: `--ids FILE -n 1`) or C (`--tools --paper-id`).
-Both use --no-examples (the sessions hold no human-decided examples)
-and --no-enrich (no abstract lookups: no requests but the model's).
+Both use --no-examples (zero-shot: the prompt shows no examples, though
+the sessions hold papers the user decided, see sample 3 in README.md;
+before issue #605 arm C's label_examples tool could still show decided
+papers) and --no-enrich (no abstract lookups: no requests but the
+model's).
 Each arm has its own session copies and cache under SCRATCH
 (dataB/cacheB, dataC/cacheC). The output of every run is kept in
 LOGDIR/ARM/NN.log with a header line of JSON: paper, command, exit

@@ -1013,7 +1013,9 @@ reviewed by a human"; none of the unreviewed ones with
 `no_examples`, #605: the answer is then `Label "X". <meaning> This run
 classifies without examples, so no decided paper is shown.`, glossary
 or marked proposed meaning kept, no count, label spelled as glossary,
-proposal or the model's argument, never as a decision's tag), a
+proposal or the model's argument (the pool is empty; a decision's
+spelling would tell no more than the prompt's vocabulary, which lists
+every decided tag as stored)), a
 machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
 predicate: decide -i `hides(session)` (made once per conversation:
