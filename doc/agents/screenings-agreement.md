@@ -180,7 +180,7 @@ bar counts via `status_counts()` leave hidden papers out and add
 "Hidden: N"; every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
-before, in blind mode only non-hidden papers' tags of that status;
+before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
 the blind dialog preselects nothing. `blind_verdict(d, status,
 ask_tags, done)` runs first in K/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,

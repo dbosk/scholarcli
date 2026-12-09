@@ -629,7 +629,27 @@ name, then one line a paper `"  1. ID (title): decided: kept: tags.
 Reason: ..."` / `skipped[: why]` / `left by the quit` / `not reached`.
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
-130; `q` and the end of the queue exit 0.
+130; `q` and the end of the queue exit 0. Any other end is an error
+(PR #611 review; before, a crash exited 0 with every paper "not
+reached"): `DecisionApp.failure()` is the error (a refused save, which
+`run_papers` catches and keeps in `refused_save`, or Textual's private
+`_exception` unwrapped from `WorkerFailed`); a `SessionNotSaved` goes
+through `print_session_not_saved` and exits 1 (130 if interrupted),
+anything else prints "The decision screen stopped on an error: TYPE:
+words. N paper(s) decided in this run are saved." on stderr and exits
+1, after the closing lines. Three traps met in a real terminal and not
+under Pilot's `run_test`, which settles after each key: the paper
+screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
+children); a full `recompose()` right after the push replaced the
+Header before its mount-time `set_title` (NoMatches 'HeaderTitle').
+`DecisionApp` is declared `class DecisionApp(PaperReviewApp,
+inherit_bindings=False)`: Textual reads the class keyword, a class
+attribute `inherit_bindings = False` is ignored, and the review list's
+keys (C, T, r, n, a/A fetches, F) were live. The four modals take
+their first answer only (`TakesOneAnswer`): pasted keys reached a
+`ChoiceModal` twice and the second dismiss popped the paper screen.
+`TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
+auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
 One path for the record: every answer is a `DecisionAnswer` (status,
 tags, reason, untag, meanings) recorded by `decide_answer_on(session,
@@ -639,7 +659,11 @@ paper_id, answer, by=, all_copies=, strict_quotes=)`, the steps of
 `reason_quote_problems` under `--strict-quotes` only with a reason,
 `record_verdicts(..., channel="decide-i")`); a refusal is a value
 (`DecisionRefused(lines, advice)`), shown in a dialog box, and the paper
-is asked again. The app saves with `save_session` after each answer
+is asked again. It returns `(refused, warnings)`: the warnings are
+decide's for the same answer (`answer_warnings`: quote misses with
+"Recorded all the same; --strict-quotes refuses such an answer.",
+joined quotes, the one-reason batch check's `keep_label_finding`),
+notified and printed under the paper's closing line. The app saves with `save_session` after each answer
 (`persist`; no stdout capture, no merge-back). `human_decided_via` is
 `decide-i` (a parameter of `record_verdicts`, not an option; the
 `HUMAN_CHANNEL` context variable is gone). Meanings of new labels are
@@ -735,8 +759,9 @@ Tests: `TestDecideInTheTUI` (test_tui.py, Pilot, 61 tests; helpers
 `TestModelInTheTUI.model`) carries every assertion of the removed
 `TestDecideInteractively`/`TestDecideAsksTheModel` dialogue tests;
 `TestBlindReview.test_the_context_and_the_meanings` (#570);
-`TestDecideInteractively` (test_cli.py, 8 tests) drives the command
+`TestDecideInteractively` (test_cli.py, 10 tests) drives the command
 with `DecisionApp.run` replaced by a Pilot run (`driven`): the run and
 its closing lines, exit 130, the passages, the options reaching the
-TUI, and the refusals. Phase 2 (meanings in the classifier prompt) is
+TUI, and the refusals; and by a real headless run (`driven_for_real`):
+a crash and a refused save exit 1. Phase 2 (meanings in the classifier prompt) is
 not done.

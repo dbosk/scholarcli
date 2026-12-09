@@ -1142,7 +1142,7 @@ limits) only when given; with tools the closing guideline is
 `TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the
 supporting-passages line. Only a pending paper with no copy decided
 by hand is classified: `classify` raises `CannotClassify`
-(`classify_refusal`, a module function the dialogue uses too) before
+(`classify_refusal`, a module function the review TUI uses too, in its decide -i mode as in its list) before
 any request. **Quote check**: the run
 checks the reason against record + full text (`batch.passages`);
 `reason_quote_checks` (sessions show, report) adds the cached full
