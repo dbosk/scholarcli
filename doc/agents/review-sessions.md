@@ -549,9 +549,13 @@ glossary defines X already"). Closed is not settled (#594, kept on
 purpose): nothing marks the proposal closed, so `undefine LABEL` opens
 it again (listed, in the JSON, answerable), and the command prints "A
 model's proposal of X is open again: MEANING (accept or reject it)."
+for every open proposal whose label casefolds to the removed one (two
+concurrent runs can store `agent-harm` and `AGENT-HARM` apart, since
+the merge keys proposals as written); a rejected one is not named
 (`<<say which proposals the removals opened again>>`; marking it
 rejected instead would refuse the name to later models for an answer
-the author never gave; `test_undefine_opens_a_closed_proposal_again`).
+the author never gave; `test_undefine_opens_a_closed_proposal_again`,
+`test_undefine_names_every_proposal_it_opens`).
 A plain `define` drops a proposal of the label at once, so only a
 proposal merged in after the definition (or closed by a meaning set
 otherwise) can reopen. `sessions labels S` lists open proposals ("Proposed by

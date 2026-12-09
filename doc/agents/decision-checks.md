@@ -214,10 +214,13 @@ only). Not counted (PR #597 review N3): `no_abstract_discard(row)` =
 discarded + `has_abstract is False` + `no-abstract` tag,
 unconditionally (no condition on varied confidences or batch share,
 unlike the templated-group rule, which is about rows sharing a reason
-and so never applies to these rows with reasons of their own; nothing
-else refuses them, and they are discarded as not judged anyway; the
-review found an honest stored run of 23/34 at 0.4, all such
-discards); `has_abstract` None or True, or a keep, is counted. Assumes one file per screened batch: a file
+and so never applies to these rows with reasons of their own; they are
+discarded as not judged anyway; the review found an honest stored run
+of 23/34 at 0.4, all such discards); `has_abstract` None or True, or a
+keep, is counted. Only the dominant count leaves them out: the flat
+check (`_flat_confidence_finding`) still counts every rated row, so
+>= 20 such discards all on one value give `flat-confidence`
+(`test_the_flat_check_counts_no_abstract_discards`). Assumes one file per screened batch: a file
 holding one tag group of a batch (a reasons file is one verdict and
 tag set by construction) may trip it (the review found honest 16/21 at
 0.85 and 13/21 at 0.8 whose whole batches pass). Deliberately not
