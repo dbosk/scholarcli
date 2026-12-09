@@ -1435,3 +1435,21 @@ the rebuild round-trips). `test_the_prompt_caches_share_is_counted_and_shown`
 (run tally) and llm_review's `test_the_cache_share_is_part_of_the_input`
 (`response_usage`, `as_reported`, `RequestTally`, recorded call 2) check
 the counts against it.
+
+**A failed call in a tool turn (#587).** `ToolChainAnswer.text` counts
+a call whose `response.text()` raises (`count_call`): llm-anthropic
+0.31's `execute` calls `set_usage` before `raise_if_refused`, so a
+refused call (`ClaudeRefusal`, often the turn's largest input) has its
+usage on the response; it is read with `usage_left_by_failure` (never
+`usage()`, which re-sends), added to the answer's
+`input_tokens`/`output_tokens`/`token_details` (what `RequestTally.ask`
+reads after a failure) and passed to `on_model_call`, so the turn, the
+cost line, `spent_without_answer` and the run tally hold it and it is a
+model call. A failed call that recorded nothing (overloaded, connection)
+is not counted, neither tokens nor model call, as before. Before, the
+refused call's tokens were lost everywhere. Tests:
+`test_a_refused_call_of_a_turn_keeps_its_tokens` and
+`test_a_paper_refused_mid_turn_keeps_the_refused_calls_tokens` (the
+plugin's own `set_usage`/`raise_if_refused` in `caching_claude`, step
+`REFUSED`, recorded usages); `test_a_failed_paper_is_counted_and_the_run_goes_on`
+pins `model_calls == 2` (a usage-less failure is no model call).

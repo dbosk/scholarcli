@@ -110,6 +110,7 @@ from scholar.llm_review import (
     same_work_keys,
     select_grep_passages,
     source_value,
+    usage_left_by_failure,
 )
 from scholar.review import (
     BUILTIN_LABEL_MEANINGS,
@@ -3365,6 +3366,23 @@ them as a plugin's [[set_usage]] records them, the cache's share in the
 details ([[TokenUse.as_reported]]), so that the tally reads a turn as it
 reads any response and counts that share once.
 
+A call whose text raises is counted too (\#587).  A refused call
+records its usage before it raises: [[llm-anthropic]] calls
+[[set_usage]] before [[raise_if_refused]], and the request tally reads
+a refused plain request's tokens for that reason
+(\cref{sec:classify-refusals} in the LLM review module).  In a turn
+the refused call is the costliest one could miss, since it carries the
+whole conversation as its input; counted only after its text was read,
+it was left out of the turn, of the conversation's line, and of the
+answer's attributes, and so of the run's tally, which had only the
+calls before it.  Its usage is read as the tally reads a failed
+request's, from what [[set_usage]] left on the response
+([[usage_left_by_failure]]), never through [[usage()]], which would
+send the call again.  A failed call that recorded no usage is not
+counted at all, neither its tokens nor as a model call: it may have
+failed before it reached the provider (an overloaded service, a broken
+connection), and it adds nothing to count, as before.
+
 <<llmtools constants>>=
 CHAIN_LIMIT_ERROR = re.compile(r"Chain limit of \d+ exceeded\.?")
 <<llmtools definitions>>=
@@ -3388,12 +3406,14 @@ class ToolChainAnswer:
             last, response = "", None
             try:
                 for response in self.chain.responses():
-                    last = response.text()
-                    use = response_usage(response)
-                    self.used = self.used.plus(use)
-                    (self.input_tokens, self.output_tokens,
-                     self.token_details) = self.used.as_reported()
-                    self.on_model_call(use)
+                    try:
+                        last = response.text()
+                    except Exception:
+                        left = usage_left_by_failure(response)
+                        if left != TokenUse():
+                            self.count_call(left)
+                        raise
+                    self.count_call(response_usage(response))
                     if response.tool_calls() and self.tools.turn_over():
                         self.tools.leave_unanswered(response.tool_calls())
                         break
@@ -3407,6 +3427,13 @@ class ToolChainAnswer:
             self._text = last
             self.on_end(last)
         return self._text
+
+    def count_call(self, use: TokenUse) -> None:
+        """Add one model call's tokens to the turn's and tell of the call."""
+        self.used = self.used.plus(use)
+        (self.input_tokens, self.output_tokens,
+         self.token_details) = self.used.as_reported()
+        self.on_model_call(use)
 
     def usage(self):
         """The tokens of all the turn's model calls, as `llm` reports them."""
@@ -3804,14 +3831,29 @@ details, which [[set_usage]] passed on as it got them.  The texts of the
 answers and the tool calls are scripted, as in the other tests; the
 recording kept none.
 
+A step can also be a refusal ([[REFUSED]]): the provider's message then
+has the [[stop_reason]] and [[stop_details]] of a refusal, and the
+plugin's own [[set_usage]] and [[raise_if_refused]] run in the order
+[[execute]] runs them in [[llm-anthropic]]~0.31, so that the call
+records its usage and then raises [[ClaudeRefusal]], as a refused call
+does (\cref{sec:classify-refusals} in the LLM review module).  The
+category and the explanation are those the LLM review module's tests
+refuse with ([[CYBER_REFUSAL]]).
+
 <<test helpers>>=
+REFUSED = {"stop_reason": "refusal",
+           "stop_details": {"category": "cyber", "explanation":
+                            "Cyber safeguards flagged this message."}}
+
+
 def caching_claude(steps, usages):
   """llm-anthropic's model, its answers written in advance, never sent.
 
   `steps` as for `ScriptedModel`, or an exception, raised as a failed
-  request is, with no usage; `usages` the provider's usage of each
-  other call (keyword arguments of anthropic's `Usage`). `requests`
-  keeps every request the plugin built.
+  request is, with no usage, or `REFUSED`, refused after its usage is
+  recorded; `usages` the provider's usage of each call that records
+  one (keyword arguments of anthropic's `Usage`). `requests` keeps
+  every request the plugin built.
   """
   llm_anthropic = pytest.importorskip("llm_anthropic")
   from anthropic.types import Usage
@@ -3825,7 +3867,10 @@ def caching_claude(steps, usages):
         raise step
       response.response_json = {
         "usage": Usage(**self.usages.pop(0)).model_dump()}
+      if step is REFUSED:
+        response.response_json.update(REFUSED)
       self.set_usage(response)
+      self.raise_if_refused(response)
       if isinstance(step, str):
         return iter([step])
       for tool_call in step:
@@ -3969,6 +4014,42 @@ def test_the_prompt_caches_share_is_counted_and_shown():
   assert conversation.cost_line().endswith(
     "tokens: 8,496 in (of which 5,577 read from the prompt cache and "
     "2,909 written to it), 246 out")
+@
+
+A refused call costs its tokens too, and it can be the dearest of a
+turn, since it carries the whole conversation as its input (\#587).
+Here a question's turn calls a tool and is refused at its second call:
+the first call has the recorded first call's usage, the refused one the
+recorded second's.  The turn raises the plugin's [[ClaudeRefusal]], and
+both calls are counted, in the turn, in the conversation's line and in
+the counts the answer leaves for the request tally
+([[usage_left_by_failure]]).  The refused call is a model call of the
+turn, shown as the others are.
+
+<<test functions>>=
+def test_a_refused_call_of_a_turn_keeps_its_tokens():
+  from llm_anthropic import ClaudeRefusal
+  from scholar.llm_review import usage_left_by_failure
+  session, decision = session_with_paper()
+  model = caching_claude([[call("outline")], REFUSED],
+                         RECORDED_CACHED_CALLS)
+  shown = []
+  conversation = PaperConversation(session, decision, model,
+                                   full_text=full_text(),
+                                   watcher=line_watcher(shown.append))
+  answer = conversation.prompt("Which methods?", "question")
+  with pytest.raises(ClaudeRefusal):
+    answer.text()
+  assert usage_left_by_failure(answer) == TokenUse(
+    2739 + 2844, 48 + 43, 2735, 2735 + 107)
+  turn, = conversation.turns
+  assert (turn.model_calls, turn.input_tokens, turn.output_tokens,
+          turn.cache_read_tokens, turn.cache_written_tokens) == (
+    2, 2739 + 2844, 48 + 43, 2735, 2735 + 107)
+  assert any(line.startswith("  model call 2: 2,844 in") for line in shown)
+  assert conversation.cost_line().endswith(
+    "tokens: 5,583 in (of which 2,735 read from the prompt cache and "
+    "2,842 written to it), 91 out")
 @
 
 \subsection{Asking a question}
@@ -5635,6 +5716,35 @@ def test_a_runs_line_names_the_prompt_caches_share(tmp_path, monkeypatch):
     "cache and 5644 written to it), 294 out")
 @
 
+A paper refused at its second model call is refused, not failed: the
+classifier keeps it pending ([[refused]]), and the run's tally reads
+its tokens from the turn's answer ([[usage_left_by_failure]]).  Both of
+its calls are counted, the refused one with the recorded second call's
+usage, and both are model calls of the run.
+
+<<test functions>>=
+def test_a_paper_refused_mid_turn_keeps_the_refused_calls_tokens(
+  tmp_path, monkeypatch
+):
+  from scholar.llm_review import classify_papers_with_llm, run_cost_line
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  cache_the_text(tmp_path, monkeypatch, decision.paper)
+  model = caching_claude([[call("outline")], REFUSED],
+                         RECORDED_CACHED_CALLS)
+  batch = classify_papers_with_llm(
+    session, 10, require_examples=False, enrich_missing=False,
+    vocabulary={"supports-claim"}, reading=ReadingWithTools(model))
+  assert [r.category for r in batch.refused] == ["cyber"]
+  assert (batch.prompt_tokens, batch.completion_tokens) == (
+    2739 + 2844, 48 + 43)
+  assert (batch.cache_read_tokens, batch.cache_written_tokens) == (
+    2735, 2735 + 107)
+  assert batch.model_calls == 2
+  assert run_cost_line(batch).endswith(
+    "tokens: 5583 in (of which 2735 read from the prompt cache and "
+    "2842 written to it), 91 out")
+@
+
 Two pending copies of one paper, found by two providers, are one paper
 to the run: one conversation, and the verdict on both copies, as a plain
 run gives it (\cref{sec:classify-copies} in the LLM review module).
@@ -5662,7 +5772,9 @@ def test_a_paper_read_with_tools_decides_all_its_copies(
 
 A paper whose request fails is told to [[failed]] and counted, the run
 goes on with the next paper, and the failed conversation's model calls
-stay in the tally.
+stay in the tally.  The call that failed reported no usage, so it is
+not one of them: the run made two model calls that reached the model,
+one for each paper.
 
 <<test functions>>=
 def test_a_failed_paper_is_counted_and_the_run_goes_on(
@@ -5686,7 +5798,8 @@ def test_a_failed_paper_is_counted_and_the_run_goes_on(
     vocabulary={"off-topic-false-hit"}, reading=reading)
   assert told == batch.failed == [(decision.paper.id, "RuntimeError")]
   assert [d.paper_id for d in batch.decisions] == [other.paper.id]
-  assert (batch.conversations, batch.tool_calls) == (2, 1)
+  assert (batch.conversations, batch.model_calls, batch.tool_calls) \
+    == (2, 2, 1)
   assert "failed: 1" in run_cost_line(batch)
 @
 
