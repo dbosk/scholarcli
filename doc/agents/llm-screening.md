@@ -1142,7 +1142,7 @@ limits) only when given; with tools the closing guideline is
 `TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the
 supporting-passages line. Only a pending paper with no copy decided
 by hand is classified: `classify` raises `CannotClassify`
-(`classify_refusal`, a module function the dialogue uses too) before
+(`classify_refusal`, a module function the review TUI uses too, in its decide -i mode as in its list) before
 any request. **Quote check**: the run
 checks the reason against record + full text (`batch.passages`);
 `reason_quote_checks` (sessions show, report) adds the cached full
@@ -1413,10 +1413,10 @@ Never told: screenings (so a second screener's question shows nothing
 of the first screen), earlier calls kept by `--keep-trace`, the human's
 name (personal data). Hiding: `PaperConversation.ask(question,
 machine_shown=)` per question, the caller's rule: decide -i
-`DecisionDialogue.machine_shown(d)` (one method, also used by
-`show_paper`: a human decision's machine record only with
-`--show-machine` or `revealed`, else `not is_hidden(d)`; both now call
-the module functions `machine_shown_to`/`machine_hidden_from(d, by,
+(the TUI's mode `DecisionApp` since #602) `told_shown(d)` =
+`machine_shown(d)` (also what the paper screen shows: a human
+decision's machine record only with `--show-machine` or `revealed`,
+else `not is_hidden(d)`; both call the module functions `machine_shown_to`/`machine_hidden_from(d, by,
 show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
 `start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
@@ -1452,7 +1452,8 @@ reload a logged thread with its exact messages (`cli.py`
 prompt`/`llm chat` (and plugins) call `log_to_db`; scholar never does,
 so there is nothing to reload. Tests: test_llmtools.py (decisions made
 by the real classifier path, `classified_paper`), `TestLLMToolsCommands`,
-`TestDecideAsksTheModel` (second screener), `TestModelInTheTUI`.
+`TestDecideInTheTUI` (second screener, in test_tui.py),
+`TestModelInTheTUI`.
 
 **Prompt cache (#581; llmtools.nw `sec:llmtools-prompt-cache`).**
 `PaperConversation.options = prompt_cache_options(model)`:
