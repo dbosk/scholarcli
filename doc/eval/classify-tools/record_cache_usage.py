@@ -2,8 +2,11 @@
 
 Usage: python record_cache_usage.py OUT.json [MODEL]
 
-Not run by the tests: it makes two real requests to an Anthropic model
+Not run by the tests: it makes real requests to an Anthropic model
 (default anthropic/claude-sonnet-5-5) and costs a fraction of a cent.
+It was run once, on 2026-12-09 (llm 0.38, llm-anthropic 0.31); its
+output is tests/data/anthropic/cache_usage-2026-12-09.json, which the
+tests replay.
 Run it with scholar's Python, with the user's Anthropic key known to
 llm, and SCHOLAR_CACHE_DIR/SCHOLAR_DATA_DIR pointing at scratch
 directories (scholar itself is not imported).

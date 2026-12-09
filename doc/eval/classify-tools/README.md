@@ -61,7 +61,7 @@ the paper.
 | judge | a Fable agent with `judge-brief.md` (`$EVAL_DIR` is the directory of the working files, `<DIR>` the sample's `judge/`) | `judge-out/<sample>.jsonl` |
 | unblind | `judge-out/unblind.py GRADES.jsonl KEY.json` | the counts in `RESULTS.md` |
 | price the runs with the prompt cache (#581) | `cache_cost.py RUNS.jsonl ... [--read X]` | the table below; offline |
-| record calls with the prompt cache (not yet run) | `record_cache_usage.py OUT.json [MODEL]` | `OUT.json`: what llm reports for each real request: a question answered after one call of a trivial tool (a read inside the chain), then a follow-up |
+| record calls with the prompt cache (run once, 2026-12-09) | `record_cache_usage.py OUT.json [MODEL]` | `OUT.json`: what llm reports for each real request: a question answered after one call of a trivial tool (a read inside the chain), then a follow-up; the run's output is `tests/data/anthropic/cache_usage-2026-12-09.json` |
 
 The scripts that use scholar (`copy_fulltexts.py` and the three
 `sample_*`/`add_review_list.py`) run with scholar's Python and with
@@ -104,6 +104,33 @@ So `llm classify` with tools uses the cache (arm C saves on every
 sample) and `--no-tools` does not (arm B, one request a paper, only
 writes). With `--read 0.1`, the price on most other models, arm C saves
 9.1, 18.2 and 40.2 percent. The numbers are computed, not measured.
+
+`record_cache_usage.py` was run once, on 2026-12-09, with Claude Sonnet
+5.5 through llm 0.38 and llm-anthropic 0.31 (a fraction of a cent). Its
+output is kept as recorded in
+`tests/data/anthropic/cache_usage-2026-12-09.json`; the prompt was
+invented and the answers were not kept. It holds three model calls:
+
+| call | llm's input | read | written | whole input | output |
+|---|---|---|---|---|---|
+| question, with the tool call | 4 | 0 | 2735 | 2739 | 48 |
+| question, the answer | 2 | 2735 | 107 | 2844 | 43 |
+| follow-up | 4 | 2842 | 67 | 2913 | 155 |
+
+llm's `usage().input` is only the tokens after the cache breakpoint;
+the cache's counts are in the usage's details. The chain's second call
+read what the first wrote (a read inside the turn, as in a
+classification with tools), and the follow-up read 2842 = 2735 + 107,
+all the previous call had cached. The few tokens after a breakpoint are
+not read by the next call, so `cache_cost.py`'s rule (call k reads the
+whole input of call k-1) is off by a few tokens: applied to the three
+calls' whole inputs, its `paper_cost` prices their input at $0.0078408
+against $0.0078502 from the recorded counts, 0.12 percent low. This is
+one question, not a classification run; the table above is still
+computed. The tests of the counting (`src/scholar/llmtools.nw`,
+`sec:llmtools-prompt-cache`, and `test_the_cache_share_is_part_of_the_input`
+in `src/scholar/llm_review.nw`) replay the recorded usages through
+llm-anthropic's own `set_usage`.
 `parse_runs.py`'s `cost_usd_cached_estimate` priced reads at 0.1 times;
 Sonnet 5.5's are 0.05. The argument is in `src/scholar/llmtools.nw`,
 `sec:llmtools-prompt-cache`.
