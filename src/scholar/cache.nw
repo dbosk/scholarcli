@@ -752,10 +752,17 @@ An assignment writes its row at once.
 [[_write]] writes a batch in one transaction, [[BEGIN IMMEDIATE]]
 taking the write lock at the start rather than at the first write, so
 a batch never fails half-way for want of the lock.
-An entry whose write fails stays in memory and in [[_unwritten]].
-A value that cannot be pickled (a lock, a local function) is such a
-failure too: the old design met it only at the exit save, where it was
-logged, and a search must not crash on it now either.
+An entry whose write fails stays in memory and in [[_unwritten]], and
+[[flush]] tries it again.
+A value that cannot be pickled (a lock, a local function) is different:
+no later try can succeed, so it is not a failed write but a value that
+the process keeps for itself.
+The old design met such a value only at the exit save, where it was
+logged; a search must not crash on it now either.
+[[_pickled]] therefore logs it and leaves it out of the batch, and the
+batch's other entries are written: were the error to roll back the
+transaction, the entries written beside it would be retried with it at
+every [[flush]] and never reach the store.
 The values are pickled inside the transaction, one at a time, so a
 batch never holds all its pickles at once.
 
@@ -807,10 +814,11 @@ def _write(self, connection, encoded, entries) -> bool:
         connection.execute("BEGIN IMMEDIATE")
         try:
             for text, key in encoded:
-                connection.execute(
-                    UPSERT_VALUE,
-                    (text, pickle.dumps(entries[key]), written_at),
-                )
+                value = self._pickled(key, entries[key])
+                if value is not None:
+                    connection.execute(
+                        UPSERT_VALUE, (text, value, written_at)
+                    )
         except BaseException:
             connection.execute("ROLLBACK")
             raise
@@ -818,13 +826,18 @@ def _write(self, connection, encoded, entries) -> bool:
     except sqlite3.Error as error:
         self._failed(error, "write")
         return False
+    return True
+
+def _pickled(self, key: Any, value: Any) -> bytes | None:
+    """`value` pickled, or None, with a warning, if it cannot be."""
+    try:
+        return pickle.dumps(value)
     except Exception as error:
         logger.warning(
-            "Cache %s: a value cannot be stored (%s); it is kept for "
-            "this process only", self.name, error,
+            "Cache %s: the value of %r cannot be stored (%s); it is "
+            "kept for this process only", self.name, key, error,
         )
-        return False
-    return True
+        return None
 @
 
 [[flush]] tries the failed writes again; [[save_cache]] and the exit
@@ -1059,9 +1072,12 @@ def test_a_dblp_search_opens_no_other_cache():
 Memory is the point of the change, so a test measures it.
 The store holds a hundred answers of two hundred papers each, about
 ten megabytes, built by writing one list under a hundred keys.
-A fresh cache object, as a new process has, then adds one entry, and
-the exit hook runs; [[tracemalloc]] records the peak of what Python
-allocated meanwhile.
+A fresh cache object, as a new process has, then does what a provider
+does with it: it looks the new request up (a miss), reads one old
+answer (a hit), adds one entry, and the exit hook runs;
+[[tracemalloc]] records the peak of what Python allocated meanwhile.
+The lookups are part of the test because a cache could read its whole
+store at the first lookup as easily as at the open.
 The pickle design loaded the whole cache at start-up and re-read it at
 the save, so its peak was a multiple of the cache's size; the store's
 must be a small fraction of it, and it does not grow with the store.
@@ -1098,6 +1114,8 @@ def test_one_new_entry_reads_and_writes_only_itself(monkeypatch):
     try:
         cache = load_cache("openalex")
         register_cache("openalex", cache)
+        assert ("a new query", 5, "") not in cache
+        assert len(cache[("query 7", 200, "")]) == 200
         cache[("a new query", 5, "")] = [Paper(title="New", authors=[])]
         save_all_caches()
         _, peak = tracemalloc.get_traced_memory()
@@ -1263,11 +1281,13 @@ def test_threads_share_one_cache():
 def test_a_forked_child_opens_its_own_connection():
     cache = load_cache("arxiv")
     cache["parent"] = 1
+    parents = cache._connection
     pid = os.fork()
     if pid == 0:
         try:
             cache["child"] = 2
-            os._exit(0 if cache.flush() else 1)
+            own = cache._connection is not parents
+            os._exit(0 if cache.flush() and own else 1)
         except BaseException:
             os._exit(1)
     _, status = os.waitpid(pid, 0)
@@ -1358,6 +1378,27 @@ class TestUnreadableStore:
         save_cache("wos", cache)
         assert cache.changed is False
         assert load_cache("wos") == {"theirs": 1, "ours": 2}
+
+    def test_a_value_that_cannot_be_pickled_holds_up_no_other(
+            self, monkeypatch, caplog):
+        """Written beside it, also when both writes had to wait."""
+        monkeypatch.setattr("scholar.cache.CACHE_BUSY_TIMEOUT", 0.1)
+        save_cache("wos", {"theirs": 1})
+        other = sqlite3.connect(store_path("wos"), autocommit=True)
+        other.execute("BEGIN IMMEDIATE")
+        cache = load_cache("wos")
+        lock = threading.Lock()
+        cache["good"] = 2
+        cache["bad"] = lock
+        other.execute("COMMIT")
+        other.close()
+        with caplog.at_level("WARNING", logger="scholar.cache"):
+            assert cache.flush() is True
+        assert "'bad'" in caplog.text
+        assert cache["bad"] is lock
+        assert load_cache("wos") == {"theirs": 1, "good": 2}
+        cache["also good"] = 3
+        assert load_cache("wos")["also good"] == 3
 @
 
 
@@ -1539,20 +1580,21 @@ def import_pickle_file(name: str, path: Path) -> None:
     """Import the entries pickled in `path` that the store lacks."""
     if not path.exists():
         return
-    logger.info("Importing %s (%d bytes) into %s",
-                path, path.stat().st_size, store_path(name))
-    entries, error = read_cache_file(path)
-    if error is not None:
-        logger.warning(
-            "Cannot read %s (%s); it is left as it is and not imported",
-            path, error,
-        )
-        return
     try:
         connection = open_store(store_path(name))
     except sqlite3.Error as error:
         logger.warning("Cannot open %s (%s); %s is not imported",
                        store_path(name), error, path)
+        return
+    logger.info("Importing %s (%d bytes) into %s",
+                path, path.stat().st_size, store_path(name))
+    entries, error = read_cache_file(path)
+    if error is not None:
+        connection.close()
+        logger.warning(
+            "Cannot read %s (%s); it is left as it is and not imported",
+            path, error,
+        )
         return
     try:
         imported, refused = insert_missing(connection, entries)
@@ -1696,6 +1738,18 @@ class TestImportOfOldPickles:
         assert old.read_bytes() == TRUNCATED_PICKLE
         assert str(old) in caplog.text
         assert load_cache("s2") == {("new query", 10): ["fetched"]}
+
+    def test_an_unreadable_store_is_found_before_the_pickle_is_read(
+            self, caplog):
+        """Else every process would load the whole pickle for nothing."""
+        old = get_cache_dir() / "s2.pkl"
+        write_old_pickle(old, OLD_ENTRIES)
+        store_path("s2").write_bytes(b"not a database " * 100)
+        with caplog.at_level("INFO", logger="scholar.cache"):
+            assert ("machine learning", 100, "") not in load_cache("s2")
+        assert "Importing" not in caplog.text
+        assert str(store_path("s2")) in caplog.text
+        assert pickle.loads(old.read_bytes()) == OLD_ENTRIES
 
     def test_a_held_lock_skips_the_import(self, monkeypatch, caplog):
         """Another holder past the timeout: go on, import later."""
@@ -2438,7 +2492,10 @@ empties the store; and it shrinks the file when nobody else uses it.
 Both cases of someone else are tested: another connection writing,
 which stops the [[VACUUM]], and another connection reading, which stops
 the checkpoint.
-In both the entries are gone and the notice is given.
+In both the entries are gone and the notice is given, and the clear
+returns at once: the [[VACUUM]] runs with a busy timeout of zero, and
+a clear that waited the store's minute for every busy cache would look
+like a hang.
 
 <<test functions>>=
 def test_clear_cache_waits_for_a_write_in_progress():
@@ -2479,8 +2536,10 @@ class TestClearShrinks:
         reader = sqlite3.connect(store_path("openalex"), autocommit=True)
         reader.execute("BEGIN")
         reader.execute("SELECT COUNT(*) FROM entries").fetchall()
+        started = time.monotonic()
         with caplog.at_level("WARNING", logger="scholar.cache"):
             assert clear_cache() == 1
+        assert time.monotonic() - started < 10
         assert "once that process is done" in caplog.text
         assert store_path("openalex").stat().st_size >= before
         reader.execute("COMMIT")
@@ -2501,8 +2560,10 @@ class TestClearShrinks:
                 writer.close()
 
         monkeypatch.setattr("scholar.cache.shrink_store", with_a_writer)
+        started = time.monotonic()
         with caplog.at_level("WARNING", logger="scholar.cache"):
             assert clear_cache() == 1
+        assert time.monotonic() - started < 10
         assert "another process is writing to it" in caplog.text
         assert load_cache("openalex") == {}
 @

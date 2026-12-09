@@ -100,9 +100,11 @@ search or lookup path iterates a cache; `len`/iteration list keys only.
 
 **Writes** are write-through: each assignment is one upsert transaction
 (later write wins; `write_many` batches in one `BEGIN IMMEDIATE`). A
-write that fails (busy past 60 s, disk full, unpicklable value) keeps the
-entry in memory and in `_unwritten`; `flush()` (called by `save_cache`
-and the exit hook `save_all_caches`) retries; `changed` is true until no
+write that fails (busy past 60 s, disk full) keeps the entry in memory
+and in `_unwritten`; `flush()` (called by `save_cache` and the exit hook
+`save_all_caches`) retries. A value that cannot be pickled is left out
+of its batch with a warning (the rest is written) and kept in memory
+only, never retried; `changed` is true until no
 write is pending. `save_cache(name, plain_dict)` writes the dict in one
 transaction. A value changed in place after assignment is seen by the
 process (memo) but not stored: the store keeps answers as the service
@@ -125,7 +127,8 @@ row stays until a fresh fetch overwrites it.
 
 **Old pickle files** (cache.nw `sec:cache-migration`). At a cache's
 first use per process, `<name>.pkl` and `<name>.pkl.unmerged-*` (newest
-first, then the `.pkl`) are imported with `INSERT OR IGNORE` (the store
+first, then the `.pkl`; skipped when the store cannot be opened, before
+the pickle is read) are imported with `INSERT OR IGNORE` (the store
 wins) in one transaction, under `file_lock` on the `.pkl` (the old
 version's save lock; `CACHE_MIGRATION_TIMEOUT` 30 min, notices every
 30 s; past it the import is skipped with a warning), then renamed
