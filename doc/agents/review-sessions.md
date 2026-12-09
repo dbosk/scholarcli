@@ -671,9 +671,22 @@ all_copies=, strict_quotes=, open_pdfs=, model_id=, with_decision=)`,
 calls `run()`, then prints `closing_lines()` on stdout (Textual leaves
 nothing on the terminal): "Decided N of M paper(s) in session 'S'."
 plus counts of blind screenings / not-blind screenings without a
-decision and of papers skipped after consulting the model without a
+decision and of papers left after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
-Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <save refused>` (#614: the paper being asked when a save was refused; `run_papers` gives it that fate via `leave`, with what stands: a blind verdict is in `blind_screened` only after the save in `record_blind` succeeded, so the note "stays recorded as a screening" is true) / `not reached`.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` / `not reached`.
+A refused save (#614) ends the run and gives the paper being asked
+(`DecisionApp.current`) the fate `not recorded`, by `stop_on_refusal`:
+from the worker's `except` in `run_papers`, and from `finish_turn`'s
+override for the saves of the model pane (`keep_writes`, `classified`,
+the sight noted by `settle_unblinding`), which run in `call_later`
+callbacks outside the worker and would otherwise end the app with
+Textual's traceback. The words (`unsaved_words`) say where the answer is:
+in the kept `<name>.json.unsaved-*` file when `SessionNotSaved.unsaved`
+names one (`scholar sessions recover` merges it), else "Answer it again
+in a new run"; the meaning of a new label stored by an earlier save is
+said to be stored (`meanings_saved`). What stands comes from `leave`: a
+blind verdict is in `blind_screened` only after the save in
+`record_blind` succeeded, so "stays recorded as a screening" is true.
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
 130; `q` and the end of the queue exit 0. Any other end is an error
