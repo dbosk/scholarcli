@@ -813,7 +813,8 @@ TUI, and the refusals; and by a real headless run (`driven_for_real`):
 a crash and a refused save exit 1. Phase 2 (meanings in the classifier prompt) is
 not done.
 
-Keys in a burst in the tag dialog (#613; tui.nw "Keys in a burst"):
+Keys in a burst in the tag dialog (#613; tui.nw "Keys in a burst in
+the tag dialog", `sec:tag-dialog-burst`):
 `TagSelectionModal` has no priority Enter binding, since a priority
 binding runs when the key reaches the app, before the keys before it
 are handled in the focused widget's queue (a label and Enter written
