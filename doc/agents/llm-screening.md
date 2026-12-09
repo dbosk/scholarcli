@@ -317,9 +317,10 @@ records.
 
 Each decision applied by `llm classify` records `llm_model`,
 `llm_decided_at` (UTC ISO), `llm_prompt_version` (16 hex digits:
-`classification_prompt_version`, a hash of the prompt built for a fixed
-probe plus the run options and research context; not the session's
-tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
+`classification_prompt_version`, the hash of `classification_procedure`'s
+dict (#593 split them, so tests can see what an option adds): the prompt
+built for a fixed probe plus the run options and research context; not
+the session's tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
 `llm_abstract_truncated` (#168), and `llm_evidence` with `--grep`
 (#544, below). They live on `ReviewDecision`, named
 once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
@@ -999,7 +1000,8 @@ each marked (`example_decider`: "a human", "a human, who
 confirmed|changed the verdict of the classifier (scholar llm
 classify), model M, prompt version V", "the classifier (...), model M,
 prompt version V, not reviewed by a human", "an agent (NAME), not
-reviewed by a human"), a machine's example with its own reason cut
+reviewed by a human"; none of the unreviewed ones with
+`confirmed_examples_only`, #593), a machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
 predicate: decide -i `d.paper.id in selected and is_hidden(d)`, TUI a
 snapshot of blind mode's hidden decisions by `id(d)` taken in
@@ -1184,6 +1186,17 @@ new `LLMBatchResult` fields `conversations`, `model_calls`,
 `tool_calls`, `read_characters` (`tally_turns`, also set on a single
 classification's batch), `failed`. Prompt version = one paper with
 tools (count 1, `tools` limits), so runs with different -n share it;
+`ReadingWithTools.confirmed_examples_only` (`llm classify
+--confirmed-examples-only`, #593) gives each first-screen conversation
+`PaperTools(confirmed_examples_only=True)`: label_examples' pool is
+`example_candidates(include_unreviewed=False)` (not `machine_hidden`,
+which would also hide proposals; a proposed meaning stays), the record
+gets `"examples": "confirmed"`, and the version gets
+`tool_examples="confirmed"` (`PaperConversation.tool_examples` ->
+`procedure["tool_examples"]`, only with `tools`; the default adds
+nothing, so default versions did not move); `classify_each_with_tools`
+passes it only when not `screening` (a second screen shows confirmed
+examples already; its version and record stay);
 `--no-tools` = plain version, unchanged. Readability: with tools the
 first `count` papers lacking abstract+completed lookup count as
 readable when `cached_full_text(...).usable` (`readable_with_tools`);
@@ -1197,7 +1210,12 @@ model is shown the passages chosen for it and reads no further"),
 refused (exit 2) beside a typed `--tools`; --include-llm-examples
 refused with tools (exit 2, hint --no-tools; label_examples shows the
 machines' decisions itself, marked, after the human ones, whereas the
-plain prompt's examples carry no mark, `_format_paper_for_prompt`); --max-read/--max-tool-calls refused without
+plain prompt's examples carry no mark, `_format_paper_for_prompt`);
+--confirmed-examples-only (#593; new flag rather than letting
+--include-llm-examples steer the tools, argued in cli.nw) is refused
+with --include-llm-examples (exit 2), reaches the tools through
+`ReadingWithTools`, and is a no-op with --no-tools (same prompt and
+version) and with --second-screen; --max-read/--max-tool-calls refused without
 tools; --without-abstract works. Model looked up right after the
 session opens (`model_for_tools(..., hint)`), before lookups: no tool
 support -> exit 2 "...; add --no-tools for the classifier that reads
