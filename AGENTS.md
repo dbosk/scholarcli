@@ -134,7 +134,7 @@ In `doc/agents/`.
 |------|----------------------|----------|
 | `search-records.md` | `scholar.nw`'s data models, how a search is recorded in a session, `--limit`, `--in`, the order and places of answers, `prov found-via`, a session's known studies (`sessions known`) | Data Models; Search Limit (#301); Order of answers (#303); Title-and-Abstract Search (`--in`); Search Provenance (`prov found-via`); Known studies (`sessions known`, #375) |
 | `providers.md` | any provider in `providers.nw`: endpoints, errors and what a failed search records, health checks, DBLP, Scopus views, Semantic Scholar's two searches, the semantic check, the contact address; `query.nw`, the rows of `scholar syntax`, `scholar lint` | Semantic Scholar: relevance vs bulk search (#161); Preprint-Server Providers and Groups; Semantic Search Check (#136); Error Handling; Provider Health Checks; DBLP Query Sanitization; Scopus Empty Results; Scopus Views; Contact Email; Provider Text Cleaning; Query Structure and `scholar lint` (#379) |
-| `network-cache-ratelimits.md` | `network.nw`, `cache.nw`, `ratelimit.nw`: the proxy route and User-Agent, identifiers in URLs, what a cache may store and how it is saved, quotas and pacing (Crossref's two pools in detail: `enrichment.md`) | Network: proxy and User-Agent; Caching; Rate Limits and Quotas |
+| `network-cache-ratelimits.md` | `network.nw`, `cache.nw`, `ratelimit.nw`: the proxy route and User-Agent, identifiers in URLs, what a cache may store and how it is stored (SQLite per cache, keys, import of old pickles, clearing), quotas and pacing (Crossref's two pools in detail: `enrichment.md`) | Network: proxy and User-Agent; Caching; Rate Limits and Quotas |
 | `enrichment.md` | `pdf.nw`, `enrich.nw`, `unpaywall.nw`, `crossref.nw`, `europepmc.nw`: the PDF cache and `pdf import`, `scholar enrich` and its tallies, abstract sources, Europe PMC full texts, doubtful abstracts, retraction checks | PDF Cache and `scholar pdf import` (#296); Open-Access Lookup (Unpaywall); Abstracts from Crossref and Europe PMC (#260); Full texts from Europe PMC (#526); Abstracts stored as paragraphs (#290); Doubtful Abstracts (#287); Currency / Retraction Checks |
 | `versions-copies-renames.md` | `preprint.nw`, deduplication, `sessions reconcile`, tombstones (`folded`) and rename records (`renamed`), DOI-less ids | Preprint Fallback (adopt a preprint when no PDF is found), with Version-aware dedup, DOI-less copies and namesakes, Renames |
 | `review-sessions.md` | `search -n` appends, `sessions show`, `sessions decide` (sources, `--force`, tags, `--untag`, `--keep-trace`, agent reasons), `sessions decide -i` and its TUI mode (`DecisionApp`, tui.nw `sec:tui-decide`), `sessions labels` and the label glossary (`label_meanings`), who decided as shown in outputs | Headless Review Sessions (with Agent reasons, Unknown stored sources); Deciding a paper yourself (#561) |
@@ -204,10 +204,16 @@ the CLI's `logging.basicConfig(force=True)` (they printed "Logging
 error ... I/O operation on closed file" under `-s`).
 
 Per-test fixtures cannot protect state touched at import or at exit:
-provider caches load when their module is imported (during collection)
-and the `atexit` hook saves them after monkeypatch has restored the
-environment, which used to overwrite the real `~/.cache/scholar`
-(search and LLM caches) on every run (#132). `conftest.py` therefore
+until #612 provider caches loaded when their module was imported
+(during collection) and the `atexit` hook saved them after monkeypatch
+had restored the environment, which used to overwrite the real
+`~/.cache/scholar` (search and LLM caches) on every run (#132). Since
+#612 each cache is an SQLite store opened lazily at its first use, in
+the directory `SCHOLAR_CACHE_DIR` names at that moment (so every test
+gets the import-time providers' caches empty, and two providers of one
+test share the test's store), written per entry; the exit hook still
+flushes and closes, and any use outside a test goes to the directory
+of the moment. `conftest.py` therefore
 sets `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR` to a per-process temp dir
 at import time; keep it free of module-level `scholar` imports. It sets
 `LLM_USER_PATH` there too and unsets `LLM_LOAD_PLUGINS` (#367: the

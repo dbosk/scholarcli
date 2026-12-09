@@ -79,7 +79,7 @@ account of it.
   how many it kept. `get_pdf_cache_info` adds `imported`,
   `imported_bytes`, `orphaned_records`; `pdf info` shows them and
   `--list-imported` lists `list_imported_pdfs()`. `scholar cache clear`
-  deletes only top-level `*.pkl` files and never touches `pdfs/`
+  touches only top-level cache files (`*.sqlite`, old `*.pkl`) and never touches `pdfs/`
   (tested).
 - **Fetch** (#345, pdf.nw `sec:pdf-fetch`/`sec:pdf-text`, cli.nw
   `sec:pdf-fetch-cli`): `scholar pdf fetch [SOURCE ...] [--text] [-f
