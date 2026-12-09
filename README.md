@@ -158,9 +158,11 @@ question
 without the dialogue: `scholar llm ask my-review --doi 10.5555/example.3
 "Which language did the students use?"`, told the paper's decision in
 the same way (a machine verdict on a paper of a review sample is not
-told; a screener working blind adds `--by NAME`, which tells only what
-`decide -i --by NAME` would show, or `--without-decision`, which tells
-nothing);
+told; `--by NAME` tells only what `decide -i --by NAME` would show, and
+`--without-decision` tells nothing). The question is noted on a
+decided paper under the `--by` name, and, as in `decide -i`, it ends
+that screener's blind screening: a later `sessions screen` by the same
+name is recorded as not blind;
 `llm classify --tools --doi ...` classifies named papers this way. A
 model reading with tools may also propose a new label with its meaning
 or leave you a note (about the paper or the review); they are saved in

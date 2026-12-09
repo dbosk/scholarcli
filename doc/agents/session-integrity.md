@@ -113,7 +113,9 @@ context (#107). `review.save_session` now:
   Decision histories (`found_by`, `relabelled`, `resets`,
   `abstract_set`, `abstract_fetched`, `screenings`, `origins` of #380,
   `seen_by` of #564: who saw a machine verdict in `decide -i` without
-  screening it, review.nw `sec:seen-by`; not in the decision state, no
+  screening it, and since #590 who asked about it with `llm ask` (name
+  None for an unnamed asker; extra keys `told_decision`, `model`),
+  review.nw `sec:seen-by`; not in the decision state, no
   baseline codec needed, saved only when not empty, carried by an
   append and a fold) are united from the file copy paired with a
   decision, whatever the decision rules decide. **Decision identities** (#495 phase 2,

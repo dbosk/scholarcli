@@ -1184,7 +1184,8 @@ callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
 X|--doi D "Q"` (one-shot, new conversation each run, answer not
 stored, quotes checked, told the stored decision unless
 `--without-decision`, #582 below, exit 2 for a model without tools, 1 for a
-failed request named by class); `llm classify` reads with tools by
+failed request named by class; the question itself is noted in
+`seen_by`, #590, "A question noted" below); `llm classify` reads with tools by
 default since #580 (next section); `--paper-id X... --doi D...` name
 the papers, with or without tools (refuse `-n`, the paper-choosing
 options and --retry-refused when given on the command line, via
@@ -1474,11 +1475,55 @@ told_decision`; `print_paper_answer` (llm ask, decide -i) prints
 `with_decision=False` = `--without-decision` (cli.nw `<<constants>>`
 `WithoutDecisionOption`) in `llm ask`, `sessions decide -i` (refused
 without -i, exit 2), `sessions resume`, `search --review` (through
-`run_review(with_decision=)`): for a reading without the stored
-verdict, and for a blind screener who must not see a human's decision
-either. It is checked first (`stored_decision`), so with `--by` it
-still tells nothing. `sessions screen --blind`'s help names `llm ask
---by NAME` (or `--without-decision`).
+`run_review(with_decision=)`): for a reading that cannot draw on the
+stored decision; since #590 no help offers it for a blind screen (a
+question ends blindness either way;
+`test_no_help_offers_without_decision_for_a_blind_screen`). Known gap
+(#590 review N4, prose only): a question about a pending paper ends no
+blindness, in `llm ask` (nothing noted) as in
+`tool_turn_ends_blindness`, though the model may form its own verdict
+there too. It is checked first (`stored_decision`), so with `--by` it
+still tells nothing. `sessions screen --blind`'s help says that a
+question ends the asker's blind screening (#590, below; before it, it
+advised `llm ask --by NAME` or `--without-decision` for a blind read).
+
+**A question noted (#590; cli.nw `sec:llm-tools-commands` after
+`llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**
+`llm ask` notes its question on the paper's decision as a `seen_by`
+entry: `seen_record(name, "asked", at, via="llm-ask",
+told_decision=, model=)`, `name` = `--by` stripped or None (unnamed).
+`question_note(conversation, by, told, read_only)`: None with
+`--read-only` (issue 583's trace-free question; it opens the session
+`reading`, so a newer-format file could not be saved) or when no turn
+made a model call (`any(t.model_calls ...)`, decide -i's test of a
+failed turn: a request failing after one call is noted, one failing at
+the first is not); `told` = `conversation.stored_decision(machine_shown)
+is not None`, computed before the question so a failure has it (same
+as `PaperAnswer.told_decision` when sent). `keep_asked_writes(console,
+name, conversation, decision, note)` reopens the session, applies the
+writes and `note_question`: `add_seen` on every record with
+`is_decided` and `surely_same_work_as_any([decision])` (decide -i's
+sure copies), never a pending one (no verdict to tell or echo; a note
+there would outlive a later classification and reveal its verdict to
+the asker); saves only if something was written or noted; a vanished
+session loses a lone note silently. Line: "Noted in the session: NAME
+asked a model about this paper, which ends NAME's blind screening of
+it." / "... a model was asked about this paper without --by. A blind
+screening of it is warned of this." Effects, all through `seen_by`
+(merge: union by `add_seen`; fold, append, reset as for #564):
+`seen_by_names` (names only, so an unnamed entry counts for nobody)
+makes decide -i, the TUI blind mode (`seen_line`, `SEEN_VIA["llm-ask"]`
+"with scholar llm ask") and `llm ask --by NAME` itself treat the
+verdict as seen by NAME, so NAME's next `llm ask --by` is told it (as
+decide -i's next run reveals); `sessions screen` (screenings-agreement.md)
+records NAME's screening not blind. Tests: `TestLLMToolsCommands`
+(`test_ask_ends_the_askers_blind_screening`, real classifier path,
+checks the report's `double_screening_sentences`;
+`test_screen_says_which_screenings_are_not_blind`,
+`test_an_unnamed_question_is_warned_of` incl. `--read-only`,
+`test_a_question_about_a_pending_paper_is_not_noted`,
+`test_a_failed_question_is_noted_once_the_model_saw_it`),
+`TestSeenByLlmAsk` (review), `test_the_seen_line_names_llm_ask` (tui).
 The alternative, continuing the logged llm conversation: llm 0.38 can
 reload a logged thread with its exact messages (`cli.py`
 `load_conversation` → `LogStore.thread_messages`), but only `llm
