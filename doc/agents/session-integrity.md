@@ -355,7 +355,16 @@ context (#107). `review.save_session` now:
   reverted a hand verdict). The rewrite never takes the session lock,
   so no cycle. The lock file `.<kept>.lock` is deleted by the holder
   once the kept file is gone (safe: a kept file never comes back, so
-  any later holder, even on a new lock file, finds it gone).
+  any later holder, even on a new lock file, finds it gone; filelock
+  4.2.12's UnixFileLock also retries when the locked inode was unlinked,
+  `_finalize_locked_fd`, but pyproject allows >=3.12). A name that is
+  not a kept file's (`.json` + `UNSAVED_MARK`) or a missing file is
+  refused BEFORE the lock (`refuse_a_name_not_kept`, by recover and
+  discard: `read_kept_file`'s error, else "not the name of a kept
+  session"), so no stray lock file, no wait behind the session file's
+  own lock, and missing stays "No such file" (recover exit 1, discard
+  exit 2). A refused kept-file lock says "Kept file X ..."
+  (`lock_refusal(error, what=)`, `SessionNotSaved(what=)`).
   `scholar sessions recover FILE` (`recover_unsaved_session`) accepts
   only a `target` that is a plain non-hidden `<name>.json` the kept
   file's own name begins with, written in the sessions directory;

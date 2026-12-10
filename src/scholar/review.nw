@@ -29924,12 +29924,14 @@ class SessionNotSaved(Exception):
     holds this process's session instead (None if there is none);
     `reason` why it was not saved; `cause` one of
     `SAVE_REFUSALS`; `keep_error` why no file could be kept, if one was
-    tried and failed.
+    tried and failed; `what` names `path` in the message ("Kept file"
+    when a kept file's own lock was refused).
     """
 
     def __init__(
         self, path: Path, unsaved: Path | None, reason: str, *,
         cause: str = "held", keep_error: str | None = None,
+        what: str = "Session file",
     ) -> None:
         self.path = Path(path)
         self.unsaved = unsaved
@@ -29939,7 +29941,7 @@ class SessionNotSaved(Exception):
         when = SAVE_RETRY_WHEN[cause]
         merge = SAVE_MERGE_AFTER.get(cause, f"{when}, merge it in with")
         message = (
-            f"Session file {path} "
+            f"{what} {path} "
             + SAVE_REFUSALS[cause].format(reason=reason)
             + ", so nothing was written to it."
         )
@@ -29985,10 +29987,13 @@ def save_refusal_cause(error: BaseException) -> tuple[str, str]:
     return ("held" if error.held else "lock-file"), error.reason
 
 
-def lock_refusal(error: LockNotTaken) -> SessionNotSaved:
-    """The error of a command refused its lock before changing anything."""
+def lock_refusal(
+    error: LockNotTaken, what: str = "Session file"
+) -> SessionNotSaved:
+    """The error of a command refused its lock before changing anything;
+    `what` names the file, a kept file's lock being refused too."""
     cause, reason = save_refusal_cause(error)
-    return SessionNotSaved(error.path, None, reason, cause=cause)
+    return SessionNotSaved(error.path, None, reason, cause=cause, what=what)
 
 
 def refused_save(
@@ -30222,7 +30227,26 @@ others may be waiting on lets two of them hold \enquote{the} lock at
 once, one on the deleted file and one on a new one; that is harmless
 here, because a kept file once gone never comes back (its name is made
 unique when it is kept, and a rewrite reads the file before it writes),
-so every later holder finds it gone and changes nothing.  And
+so every later holder finds it gone and changes nothing.  The filelock
+in use when this was written (4.2.12) avoids even that on Unix: after
+taking the lock it looks at the file it locked, and if that was
+deleted meanwhile (its link count is 0, [[_finalize_locked_fd]] of its
+[[UnixFileLock]]) it lets go and tries again on the name.  The
+argument above does not rely on that, so it holds also for the older
+versions that [[pyproject.toml]] allows ([[filelock>=3.12]]).
+
+A name that is not a kept file's is refused before the lock is taken
+([[refuse_a_name_not_kept]]): the lock would otherwise leave a lock
+file beside any file named by mistake ([[sessions recover notes.txt]]
+left [[.notes.txt.lock]]), would take the session file's own lock when
+the session file was named, waiting behind a save up to
+[[SESSION_LOCK_TIMEOUT]], and would turn a missing file into a lock
+that cannot be opened.  The check outside the lock is safe by the same
+argument: a file named as a kept file that is gone does not come back,
+and one that is there is read again under the lock.  It refuses as the
+unlocked recovery used to: a missing file, or one that is not a kept
+file at all, with the error of reading it ([[read_kept_file]]), a kept
+file under another name as not named as one.  And
 [[unsaved_session_files]] leaves out hidden names, the lock files and
 the temporary file of an atomic write
 ([[atomic_write_text]], [[.<name>.<random>.tmp]]), which it used to
@@ -30231,6 +30255,17 @@ list, and [[sessions recover]] then refused.
 <<review constants>>=
 KEPT_REWRITE_TIMEOUT = 2  # seconds a rewrite waits for a kept file's lock
 <<review session functions>>=
+def refuse_a_name_not_kept(path: Path) -> None:
+    """Raise `SessionFileError` unless `path` exists and is named as a
+    kept file (its name holds `.json` + `UNSAVED_MARK`)."""
+    if path.exists() and f".json{UNSAVED_MARK}" in path.name:
+        return
+    read_kept_file(path)
+    raise SessionFileError(
+        path, ValueError("not the name of a kept session")
+    )
+
+
 @contextmanager
 def kept_file_lock(path: Path, timeout: float | None = None):
     """Hold the lock of the kept file `path` for one read and write or
@@ -30482,6 +30517,7 @@ temporary file of an atomic write, which it used to list.
       other.start()
       other.join(30)
     assert len(refused) == 1 and refused[0].unsaved is None
+    assert str(refused[0]).startswith(f"Kept file {kept} is locked")
     assert kept.exists() and unsaved_session_files() == [kept]
     assert discard_unsaved_session(kept) == kept
     assert not kept.exists() and not lock_path(kept).exists()
@@ -30491,6 +30527,68 @@ temporary file of an atomic write, which it used to list.
     lock_path(kept).write_text("")
     path.with_name(f".{kept.name}.x1y2.tmp").write_text("")
     assert unsaved_session_files() == [kept]
+@
+
+A name that is not a kept file's is refused before any lock, as the
+recovery refused it before it took the kept file's lock: a text file
+and a JSON file named by mistake leave their directory as it was; the
+session file named by mistake is refused at once as not kept, while
+another thread holds its lock (before, the recovery waited for that
+lock and then reported a refused lock); and a missing kept file is
+said to be missing, by the recovery and by the discard, with no lock
+file made, also in a directory that does not exist: taking a lock
+there made the directory (filelock makes the lock file's parents), or,
+where it could not, said that the lock file cannot be opened.
+
+<<test functions>>=
+class TestNotAKeptName:
+  """Names that are not kept files are refused before the lock (#633)."""
+
+  def test_files_named_by_mistake_are_left_alone(self, tmp_path):
+    other = tmp_path / "x"
+    other.mkdir()
+    (other / "notes.txt").write_text("hi")
+    (other / "data.json").write_text("{}")
+    for name in ("notes.txt", "data.json"):
+      with pytest.raises(SessionFileError):
+        recover_unsaved_session(other / name)
+    assert sorted(p.name for p in other.iterdir()) == ["data.json",
+                                                        "notes.txt"]
+
+  def test_the_session_file_is_refused_at_once(self, tmp_path, monkeypatch):
+    import threading
+    import scholar.review as review
+    from scholar.utils import file_lock
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    monkeypatch.setattr(review, "SESSION_LOCK_TIMEOUT", 1)
+    taken, done = threading.Event(), threading.Event()
+
+    def hold():
+      with file_lock(path):
+        taken.set()
+        done.wait(30)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+      assert taken.wait(30)
+      with pytest.raises(SessionFileError) as raised:
+        recover_unsaved_session(path)
+    finally:
+      done.set()
+      holder.join(30)
+    assert "not a session kept by a refused save" in str(raised.value)
+
+  def test_a_missing_kept_file_is_said_missing(self, tmp_path, monkeypatch):
+    TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    for gone in (tmp_path / "held.json.unsaved-20261123T0-x",
+                 tmp_path / "nowhere" / "held.json.unsaved-20261123T0-x"):
+      for refuse in (recover_unsaved_session, discard_unsaved_session):
+        with pytest.raises(SessionFileError) as raised:
+          refuse(gone)
+        assert "No such file" in str(raised.value)
+      assert not lock_path(gone).exists()
+    assert not (tmp_path / "nowhere").exists()
 @
 
 \paragraph{The baseline as JSON.}
@@ -30820,11 +30918,12 @@ def recover_unsaved_session(path: str | os.PathLike) -> Path:
     path = Path(path)
     if not path.exists() and not path.is_absolute():
         path = _get_sessions_dir() / path
+    refuse_a_name_not_kept(path)
     with ExitStack() as held:
         try:
             held.enter_context(kept_file_lock(path))
         except LockNotTaken as error:
-            raise lock_refusal(error) from error
+            raise lock_refusal(error, what="Kept file") from error
         return merge_kept_session(path)
 
 
@@ -31147,11 +31246,12 @@ def discard_unsaved_session(path: str | os.PathLike) -> Path:
         raise SessionFileError(
             path, ValueError("not the name of a kept session")
         )
+    refuse_a_name_not_kept(path)
     with ExitStack() as held:
         try:
             held.enter_context(kept_file_lock(path))
         except LockNotTaken as error:
-            raise lock_refusal(error) from error
+            raise lock_refusal(error, what="Kept file") from error
         read_kept_file(path)
         path.unlink()
     return path
@@ -31498,10 +31598,12 @@ a path, a file its own name does not begin with, a hidden or
 non-session name.  Each is
 refused before anything is read as a session, the marker is never
 made and no session file is written.  The one file a refusal leaves
-since \url{https://github.com/dbosk/scholarcli/issues/633} is the kept
-file's lock file, taken before the read and deleted only once the kept
-file is gone (\enquote{The kept file's lock}), so the comparison of the
-directory leaves that name out, and only that one.
+since \url{https://github.com/dbosk/scholarcli/issues/633} is the lock
+file of a file named as a kept file, taken before the read and deleted
+only once the kept file is gone (\enquote{The kept file's lock}); a
+file named otherwise is refused before any lock.  So the comparison of
+the directory leaves out that lock file for a well-named kept file
+only.
 
 <<test functions>>=
 class TestKeptFilesAreData:
@@ -31554,8 +31656,10 @@ class TestKeptFilesAreData:
     before = sorted(p.name for p in path.parent.iterdir())
     with pytest.raises(SessionFileError):
       recover_unsaved_session(kept)
+    lock = (lock_path(kept).name if f".json{UNSAVED_MARK}" in kept.name
+            else None)
     assert sorted(p.name for p in path.parent.iterdir()
-                  if p.name != lock_path(kept).name) == before
+                  if p.name != lock) == before
 @
 
 A kept file nested ten thousand levels deep, or with baseline keys that
