@@ -4215,7 +4215,9 @@ def _take_reason(self, decision: ReviewDecision, words: str | None,
 
 The prompt itself is a small dialog: the record's title, the machine's
 and the human's present reasons, the earlier reasons in an
-[[OptionList]] and an input that has the focus.  Enter on the input
+[[OptionList]] and an input that has the focus, empty unless a caller
+fills it in ([[prefill]]: the edit of a model's proposal,
+\cref{sec:tui-proposal}).  Enter on the input
 gives its text, stripped (an empty one is [[None]]); Tab moves to the
 list, where Enter picks the highlighted reason; Escape gives [[None]].
 Stored strings are shown as plain text, never as markup, as everywhere
@@ -4246,9 +4248,10 @@ class ReasonModal(ModalScreen[str | None]):
 
     def __init__(self, title: str, machine: str, machine_reason: str | None,
                  current: str | None, choices: list[str],
-                 confirms: str | None = None) -> None:
+                 confirms: str | None = None, prefill: str = "") -> None:
         super().__init__()
         self.confirms = confirms
+        self.prefill = prefill
         self.title_text = title
         self.machine = machine
         self.machine_reason = machine_reason
@@ -4271,7 +4274,8 @@ class ReasonModal(ModalScreen[str | None]):
                 yield Static("Earlier reasons (Tab, then Enter, to pick one):")
                 yield OptionList(*(Text(c) for c in self.choices),
                                  id="reason-choices")
-            yield Input(placeholder="Your reason (Enter; Escape skips)",
+            yield Input(self.prefill,
+                        placeholder="Your reason (Enter; Escape skips)",
                         id="reason-input")
 
     def on_mount(self) -> None:
@@ -6857,6 +6861,9 @@ conversation into the TUI.  It has five parts, met in this order:
 \item[A classification] goes through the classifier's own path and is
   stored as an unreviewed decision of the classifier, which the
   reviewer then confirms ([[C]]) or changes, as any other.
+\item[Classifying together] [[ctrl+t]] in the pane gives the model a
+  tool to propose its classification in the conversation; the reviewer
+  records it, edits it or leaves it on leaving the pane.
 \end{description}
 
 \subsection{The keys}
@@ -6952,6 +6959,7 @@ class PaperChat:
         self.pane = None
         self.thread = None
         self.hidden: set[int] = set()
+        self.proposal_told = None
 
     def add(self, text: str, kind: str = "") -> None:
         """Keep a line of `kind` (see `line_widgets`) and show it in the
@@ -7000,8 +7008,20 @@ of the model's own, beside [[--without-decision]], which every command
 that starts a conversation about a paper takes (below, at
 [[start_turn]]):
 the limits of reading keep their defaults, which were chosen to let a
-model read a whole paper in a turn (\cref{sec:llmtools-limits}), and a
-reviewer who wants others has [[llm ask]].  [[search --review]] takes no
+model read a whole paper in a turn (\cref{sec:llmtools-limits}), but
+for the budget of reading, which is the setting [[SCHOLAR_MAX_READ]]
+when it is set ([[max_read_setting]]): the maintainer wanted to give
+the model of the pane 300,000 characters at times
+(\url{https://github.com/dbosk/scholarcli/issues/624}), and a setting
+holds for every paper of a run without an option on each command that
+opens the TUI.  It is read when a paper's conversation is made, so a
+value that cannot be used is a notification at the first key, in the
+setting's own words, and the TUI goes on without the model; a value
+changed while the TUI runs holds for the papers asked about after it.
+A classification with [[m]] runs in the paper's conversation, so it
+reads with the setting's budget too, which its prompt version records;
+[[llm classify]] leaves the setting aside (\cref{sec:llm-tools-commands}).
+[[search --review]] takes no
 [[--model]] and asks the default.  A model whose plugin reports no tool
 support, or a name [[llm]] does not know, is a notification, and the
 TUI goes on without the model; any other failure is named by its class
@@ -7034,7 +7054,9 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
     model = self.model_for_tools()
     if model is None:
         return None
-    from scholar.llmtools import PaperConversation, WriteBudget
+    from scholar.llmtools import (
+        PaperConversation, ToolLimits, WriteBudget, max_read_setting,
+    )
 
     if self.writes is None:
         self.writes = WriteBudget()
@@ -7042,6 +7064,7 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
     try:
         chat.conversation = PaperConversation(
             self.session, decision, model,
+            ToolLimits(max_read=max_read_setting()),
             watcher=pane_watcher(
                 lambda text, kind: self.from_turn(chat.add, text, kind)),
             with_decision=self.with_decision, writes=self.writes,
@@ -7164,6 +7187,9 @@ def start_turn(self, chat: PaperChat, kind: str, question: str = "",
                     "tool call).")
     conversation = chat.conversation
     excluded = self.hidden_labels() if kind == "classification" else set()
+    if conversation.limits.proposals:
+        conversation.tools.proposal_excluded = frozenset(
+            self.hidden_labels())
     hidden = self.copy_of_hidden()
     shown = self.told_shown(chat.decision, hidden)
     chat.hidden = self.hidden_decisions(hidden)
@@ -7319,10 +7345,15 @@ def finish_turn(self, chat: PaperChat, kind: str, outcome: dict) -> None:
     self.tell_turn_end(chat, "The model has answered")
 
 def tell_turn_end(self, chat: PaperChat, words: str) -> None:
-    """Notify of a turn's end when its pane is not open."""
+    """Tell what a turn that reached the model leaves: a new proposal,
+    after the answer; and notify of the turn's
+    end when its pane is not open."""
+    proposed = self.tell_proposal(chat)
     if chat.pane is None or not chat.pane.is_attached:
         title = chat.decision.paper.title or ""
-        self.notify(f"{words} about '{title[:30]}'", markup=False)
+        self.notify(f"{words} about '{title[:30]}'"
+                    + (" and proposes a classification" if proposed else ""),
+                    markup=False)
 @
 
 \paragraph{What the model wrote.}  The model's tools may propose a
@@ -7799,6 +7830,953 @@ def take_classification(self, chat: PaperChat, result) -> None:
         self._update_status()
 @
 
+\subsection{Classifying together: [[ctrl+t]]}
+\label{sec:tui-proposal}
+
+The maintainer asked for a model that classifies the paper with the
+reviewer, in the conversation, and on the reviewer's say-so: \enquote{I
+also want to give it tools to classify the paper so that I can ask it
+to classify the paper with me. Then I can confirm once I leave chat.
+But I only want to make those tools available at my discretion}
+(\url{https://github.com/dbosk/scholarcli/issues/624}).  The tool is
+the conversation's [[propose_classification]] (\cref{sec:llmtools-proposal}
+in the tools' chapter): it checks the model's classification as the
+classifier and [[sessions decide]] check one, and keeps it as a
+proposal; nothing is stored until the reviewer says so.  The TUI adds
+three things.
+\begin{description}
+\item[The key] [[ctrl+t]] in the pane gives the tool, for the rest of
+  the conversation about the paper, and a line of the log says so; the
+  footer shows the key.  [[ctrl+c]] was the first wish and is taken
+  (Textual's [[App]] and [[Screen]] bind it, and the mode of
+  [[decide -i]] stops its run with it); [[ctrl+t]] is bound by neither
+  [[App]], [[Screen]] nor [[Input]] (read in Textual 8.2.8).  The key is
+  refused where [[m]] is: a paper the rule does not let the model
+  classify (decided, a copy decided by hand, or hidden by blind
+  review) gets no tool, in the words of [[m]]'s refusal.  It is also
+  refused while a turn runs: the tools of a turn are fixed when it
+  starts, and a classification under way would be stored under a
+  version that names a tool it was not offered.
+\item[The proposal] When a turn ends with a new proposal, the log shows
+  it after the answer ([[tell_proposal]], from [[tell_turn_end]], which
+  every turn that reached the model ends with, a failed one too): the
+  verdict and tags, the reason, and that
+  the reviewer is asked about it on leaving the pane.  A later proposal
+  replaces it.  The labels blind mode hides are kept out of a proposal
+  as out of [[m]]'s classification ([[hidden_labels]], passed to the
+  tools at each turn's start, on the application's thread).
+\item[Leaving the pane] Escape with a proposal waiting, and no turn
+  running, opens a dialog with it: the verdict, each tag with its
+  meaning (the glossary's, a built-in's, or the meaning the model
+  proposed for a label it defined), the reason and the confidence.  It
+  asks: [[r]] record it, [[e]] edit it, [[l]] leave it; Escape goes back
+  to the conversation, with the proposal still waiting.  A reviewer
+  who leaves during a turn leaves at once, and is asked when leaving
+  the pane next; the notice of the turn's end then says that the model
+  proposes a classification.  The dialog scrolls when it is taller than
+  the screen, so a long reason (a model may quote the paper at length)
+  would push the keys out of sight at 80 by 24: the dialog shows the
+  reason's first [[REASON_SHOWN]] characters and says that the whole is
+  in the conversation, which keeps it.
+\item[Quitting] A proposal not yet answered is the reviewer's to
+  answer, so a quit ([[q]], [[ctrl+q]], and the [[ctrl+c]] of
+  [[decide -i]]) with proposals waiting asks first, naming the papers
+  ([[quit_unless_kept]]); a second quit key while it asks quits.
+\end{description}
+
+What [[r]] records is the question of provenance.  The proposal is the
+model's classification, made in a conversation whose questions the
+reviewer asked, and the reviewer then said it is right.  Scholar has a
+record for exactly that: an unreviewed decision of the model, with its
+evidence, which a human confirms ([[mark_as_reviewed]], the [[C]] of
+the paper screen).  So [[r]] stores the proposal as the model's
+decision, as [[m]] stores a classification ([[apply_llm_decisions]],
+with the conversation's record, the questions and every tool call, as
+its evidence, marked as a proposal, under the proposal's version), and
+then confirms it as [[C]] confirms one.  The audit shows both: the
+model decided, from that conversation, and the reviewer confirmed.
+Recording it as the reviewer's own decision instead would lose that the
+model made it, and recording it unreviewed would ask for a confirmation
+the reviewer already gave.  [[e]] is the same with the reviewer's own
+answer in between, as a classification of [[m]] answered with [[T]] or
+[[d]]: the tag dialog for the proposal's verdict, its tags chosen;
+then the proposal is stored as the model's and the answer decides it
+([[decide_as_human]]), so that an answer that keeps the verdict and the
+category confirms it, and any other changes it (the source the
+reviewed model's, [[is_example]] set, as for any machine verdict a
+human changed).  Storing the edit as a decision of the reviewer's
+alone was the first version; the review of the change found that it
+put the model's words (its tags, its reason in the prompt) in the
+record as purely human, with nothing to say the model proposed them.
+The reason prompt follows, the model's reason shown and filled in.
+[[l]] records nothing.  A proposal taken by any of the three no longer
+waits, but one taken to edit and then left (Escape in the tag dialog,
+or tags the rule refuses) waits again ([[proposal_back]]), unless a
+newer one came meanwhile, and the reviewer is told which.
+
+The proposal is checked again when it is recorded: the reviewer may
+have decided the paper while the model worked, as for [[m]]
+([[classify_refusal]]); the refusal is said in the log and in a
+notice, since the pane is closed by then.  No sight is noted ([[note_seen]]): the tool is
+only given where blind review hides nothing, and what it shows is the
+model's own answer in a conversation the reviewer holds.
+
+<<app methods for the model>>=
+def grant_proposals(self, chat: PaperChat) -> None:
+    """Give `chat`'s model the tool that proposes a classification, if
+    the rule allows a classification of the paper."""
+    from scholar.llmtools import classify_refusal, tool_turns_allowed
+
+    if chat.conversation.limits.proposals:
+        self.notify("The model has the tool already")
+        return
+    if chat.busy:
+        self.notify("The model is on its turn; give the tool after it",
+                    severity="warning")
+        return
+    hidden = self.paper_hidden(chat.decision)
+    refusal = classify_refusal(self.session, chat.decision)
+    if "classification" not in tool_turns_allowed(
+            blind=self.blind, machine_decided=hidden,
+            pending=refusal is None):
+        self.notify(
+            "The model gets no classification tool here: "
+            + ("its machine decision is hidden until you give your verdict"
+               if hidden else refusal) + ".",
+            severity="warning", markup=False, timeout=RULE_NOTICE_TIMEOUT)
+        return
+    chat.conversation.grant_proposals()
+    chat.add("You gave the model a tool to propose its classification of "
+             "this paper; ask it to classify the paper when you are ready. "
+             "You record, edit or leave its proposal when you leave this "
+             "pane.", "dim")
+
+def tell_proposal(self, chat: PaperChat) -> bool:
+    """Show a proposal the last turn made, once; app thread only.
+    Whether one was shown."""
+    proposal = chat.conversation.proposal
+    if proposal is None or proposal is chat.proposal_told:
+        return False
+    chat.proposal_told = proposal
+    answer = proposal.answer
+    chat.add(f"The model proposes: {proposal_verdict(answer)}", "bold")
+    chat.add(f"Its reason: {answer.reasoning}")
+    chat.add("You are asked to record, edit or leave it when you leave "
+             "this pane (Escape).")
+    return True
+
+def leave_conversation(self, pane: "ConversationScreen") -> None:
+    """Leave the pane; with a proposal waiting, ask about it first."""
+    chat = pane.chat
+    proposal = chat.conversation.proposal
+    if proposal is None or chat.busy:
+        pane.dismiss(None)
+        return
+
+    def answered(choice: str | None) -> None:
+        if choice is None:
+            return
+        chat.conversation.take_proposal()
+        pane.dismiss(None)
+        if choice == "r":
+            self.record_proposal(chat, proposal)
+        elif choice == "e":
+            self.edit_proposal(chat, proposal)
+        else:
+            chat.add("You left the model's proposal unrecorded.", "dim")
+
+    self.push_screen(ChoiceModal(self.proposal_lines(proposal),
+                                 PROPOSAL_CHOICES), answered)
+
+def proposal_lines(self, proposal) -> list:
+    """The proposal as the dialog shows it, each tag with its meaning."""
+    from scholar.review import label_meaning, label_proposal
+
+    answer = proposal.answer
+    lines = [Text("The model proposes a classification of this paper",
+                  style="bold"),
+             Text(proposal_verdict(answer))]
+    for label in answer.tags:
+        meaning = label_meaning(self.session, label)
+        if meaning is None:
+            held = label_proposal(self.session, label)
+            meaning = (f"proposed meaning: {held[1].get('meaning', '')}"
+                       if held is not None else "no meaning recorded")
+        lines.append(Text(f"  {label}: {meaning}"))
+    lines.append(Text(f"Its reason: {shown_reason(answer.reasoning)}"))
+    lines.append(Text("Escape: back to the conversation", style="dim"))
+    return lines
+<<tui model helpers>>=
+PROPOSAL_CHOICES = {
+    "r": "record it as the model's, confirmed by you",
+    "e": "edit it; your answer confirms or changes the model's",
+    "l": "leave it unrecorded",
+}
+REASON_SHOWN = 300  # characters of the reason in the dialog
+
+
+def shown_reason(reason: str) -> str:
+    """The reason as the dialog shows it: whole, or its start."""
+    if len(reason) <= REASON_SHOWN:
+        return reason
+    return (reason[:REASON_SHOWN].rsplit(" ", 1)[0]
+            + " ... (the whole reason is in the conversation)")
+
+
+def proposal_verdict(answer) -> str:
+    """A proposal's verdict in one line: status, confidence, tags."""
+    text = answer.status
+    if answer.confidence is not None:
+        text += f" ({round(answer.confidence * 100)}%)"
+    if answer.tags:
+        text += f": {', '.join(answer.tags)}"
+    return text
+@
+
+Recording and editing.  [[store_proposal]] is the part both
+applications share: the checks, and the model's decision stored as
+[[m]] stores one; [[classified]] is the application's own step after
+it ([[decide -i]]'s reveals and saves).  The review TUI then confirms
+every copy the decision went to, as [[C]] confirms one (a confirmation
+the rule refuses leaves the decision stored and unreviewed, and the
+log says so), or decides each with the reviewer's answer, and draws
+the screens of those decisions again, as [[take_classification]]
+does.
+The mode of [[decide -i]] records through its own path instead
+(\cref{sec:tui-decide}), so it overrides [[record_proposal]] and
+[[edit_proposal]].
+
+<<app methods for the model>>=
+def store_proposal(self, chat: PaperChat, proposal):
+    """Store `proposal` as the model's unreviewed decision of `chat`'s
+    paper; the decisions it went to, or None (said in the log)."""
+    from scholar.llm_review import apply_llm_decisions
+    from scholar.llmtools import classify_refusal
+
+    hidden = self.paper_hidden(chat.decision)
+    refusal = classify_refusal(self.session, chat.decision)
+    updated = None
+    if hidden or refusal is not None:
+        why = ("its machine decision is hidden until your verdict"
+               if hidden else refusal)
+    else:
+        updated = apply_llm_decisions(
+            self.session, chat.conversation.proposal_batch(proposal))
+        self.session._invalidate_cache()
+        why = "the paper changed meanwhile"
+    if not updated:
+        words = f"The model's proposal is not recorded: {why}."
+        chat.add(words, "yellow")
+        self.notify(words, severity="warning", markup=False,
+                    timeout=RULE_NOTICE_TIMEOUT)
+        return None
+    self.classified(updated)
+    return updated
+
+def record_proposal(self, chat: PaperChat, proposal) -> None:
+    """Store the proposal as the model's decision, confirmed by you."""
+    updated = self.store_proposal(chat, proposal)
+    if updated is None:
+        return
+    confirmed = [d for d in updated if self.confirm_as_human(d)]
+    if len(confirmed) == len(updated):
+        chat.add("Recorded: the model's classification, confirmed by you: "
+                 f"{proposal_verdict(proposal.answer)}", "green")
+    else:
+        chat.add("The model's classification is stored, but not confirmed: "
+                 "the confirmation was refused (see the notice); it waits "
+                 "for your review as any unreviewed decision does.", "yellow")
+    self.redraw_decisions(updated)
+
+def edit_proposal(self, chat: PaperChat, proposal) -> None:
+    """Decide the paper yourself, from the proposal's verdict, tags and
+    reason."""
+    decision = chat.decision
+    answer = proposal.answer
+    keep = answer.status == "kept"
+    status = DecisionStatus.KEPT if keep else DecisionStatus.DISCARDED
+    available, counts = self.tag_choices(keep)
+
+    def chosen(tags: list[str] | None) -> None:
+        if tags is None:
+            self.proposal_back(chat, proposal)
+            return
+        refusal = decision_refusal(status, tags,
+                                   named_by="the chosen tags name")
+        if refusal is not None:
+            self.notify(refusal, severity="error",
+                        timeout=RULE_NOTICE_TIMEOUT)
+            self.proposal_back(chat, proposal)
+            return
+        updated = self.store_proposal(chat, proposal)
+        if updated is None:
+            return
+        changed = [self.decide_as_human(d, status, tags) for d in updated]
+        chat.add(("Recorded: you changed the model's classification to "
+                  if any(changed) else
+                  "Recorded: you agree with the model's classification: ")
+                 + status.value + (f": {', '.join(tags)}" if tags else ""),
+                 "green")
+        self.redraw_decisions(updated)
+        self.push_screen(
+            ReasonModal(title=decision.paper.title or "", machine="model",
+                        machine_reason=answer.reasoning, current=None,
+                        choices=earlier_reasons(self.session.decisions),
+                        prefill=answer.reasoning),
+            lambda words: self._take_reason(
+                decision, words, lambda: self.redraw_decisions(updated)))
+
+    self.push_screen(
+        TagSelectionModal(
+            title=("Themes" if keep else "Motivations")
+            + f" (the model's proposal): {(decision.paper.title or '')[:50]}",
+            available_tags=[*available,
+                            *(t for t in answer.tags if t not in available)],
+            tag_counts=counts, selected_tags=answer.tags,
+            require_at_least_one=not keep),
+        chosen)
+
+def proposal_back(self, chat: PaperChat, proposal) -> None:
+    """The reviewer left the edit of `proposal`: let it wait again,
+    unless a newer one does; say which."""
+    if chat.conversation.put_back(proposal):
+        words = ("Nothing recorded; the model's proposal still waits: you "
+                 "are asked about it when you leave its conversation again.")
+    else:
+        words = ("Nothing recorded; a newer proposal of the model waits in "
+                 "its conversation.")
+    chat.add(words, "dim")
+    self.notify(words, markup=False)
+
+def waiting_proposals(self) -> list[PaperChat]:
+    """The conversations whose proposal waits for the reviewer."""
+    return [chat for chat in self.chats.values()
+            if chat.conversation.proposal is not None]
+
+def quit_question(self, waiting: list[PaperChat]) -> str:
+    """What a quit asks when proposals of the model wait."""
+    titles = "; ".join(repr((c.decision.paper.title or "")[:40])
+                       for c in waiting[:3])
+    more = f" and {len(waiting) - 3} more" if len(waiting) > 3 else ""
+    return (f"{len(waiting)} proposal(s) of the model not recorded "
+            f"({titles}{more}). Quit anyway?")
+
+def quit_unless_kept(self, exit_now) -> None:
+    """Call `exit_now`, after asking when proposals of the model wait;
+    a second quit key while asking quits at once."""
+    waiting = self.waiting_proposals()
+    if not waiting or isinstance(self.screen, ConfirmModal):
+        exit_now()
+        return
+    self.push_screen(ConfirmModal(self.quit_question(waiting)),
+                     lambda yes: exit_now() if yes else None)
+
+async def action_quit(self) -> None:
+    """Quit (q, ctrl+q); asks first when proposals of the model wait."""
+    self.quit_unless_kept(self.exit)
+
+def redraw_decisions(self, decisions) -> None:
+    """Draw the screens of `decisions` again, and the list."""
+    changed = {id(d) for d in decisions}
+    for screen in self.screen_stack:
+        if id(getattr(screen, "decision", None)) in changed:
+            screen.refresh(recompose=True)
+    if len(self.screen_stack) == 1:
+        self._refresh_list()
+        self._update_status()
+@
+
+\paragraph{Tests.}  The model is scripted as in the other tests of the
+pane: a turn whose model calls the tool, then answers.  The session's
+theme [[recursion]] gets a meaning, which the dialog shows.  Without
+[[ctrl+t]] the tool is not offered and Escape leaves the pane at once;
+with it, the log says so, the footer shows the key, the next question
+offers the tool, and the proposal is shown in the log.
+
+<<model in the TUI test methods>>=
+PROPOSAL = dict(decision="kept", tags=["recursion"],
+                reasoning="It studies novices tracing recursion.",
+                confidence=0.8)
+
+def proposing(self, monkeypatch, *proposals):
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  return self.model(monkeypatch, [
+    [call(PROPOSAL_TOOL, **p)] for p in proposals or [self.PROPOSAL]]
+    + ["I proposed it."])
+
+def proposal_session(self):
+  session = self.session()
+  session.label_meanings = {"recursion": "Recursive calls traced."}
+  return session
+
+async def propose(self, pilot, app, grant=True):
+  """Open the pane on the first paper, give the tool, ask to classify."""
+  await pilot.press("enter", "question_mark")
+  if grant:
+    await pilot.press("ctrl+t")
+  await self.ask(pilot, app, "Classify it as we discussed.")
+  await self.settle(pilot, app)
+
+def test_without_ctrl_t_there_is_no_tool_and_no_dialog(self, monkeypatch):
+  from scholar.llmtools import PROPOSAL_TOOL
+  model = self.model(monkeypatch, ["It is about recursion."])
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app, grant=False)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["screen"] = type(app.screen).__name__
+
+  app, session = self.run(script, session=self.proposal_session())
+  assert PROPOSAL_TOOL not in [t.name for t in model.prompts[0].tools]
+  assert "## Your classification" not in model.prompts[0].prompt
+  assert seen["screen"] == "AbstractScreen"
+  assert session.decisions[0].status == DecisionStatus.PENDING
+
+def test_ctrl_t_gives_the_tool_and_the_proposal_is_shown(self, monkeypatch):
+  from scholar.llmtools import PROPOSAL_TOOL
+  model = self.proposing(monkeypatch)
+  seen = {}
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    shown = {binding.key: binding.description
+             for _, binding, _, _ in app.screen.active_bindings.values()
+             if binding.show}
+    seen["footer"] = shown.get("ctrl+t")
+    await pilot.press("ctrl+t")
+    await self.ask(pilot, app, "Classify it as we discussed.")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script, session=self.proposal_session())
+  assert seen["footer"] == "Classify tool"
+  assert PROPOSAL_TOOL in [t.name for t in model.prompts[0].tools]
+  assert "## Your classification" in model.prompts[0].prompt
+  assert "For a kept paper, themes: recursion." in model.prompts[0].prompt
+  text = self.lines(app, session.decisions[0])
+  assert "You gave the model a tool to propose its classification" in text
+  assert "The model proposes: kept (80%): recursion" in text
+  assert text.index("I proposed it.") < text.index("The model proposes")
+  assert "Its reason: It studies novices tracing recursion." in text
+  assert session.decisions[0].status == DecisionStatus.PENDING
+@
+
+The three answers of the dialog.  [[r]] stores the model's decision,
+with the conversation as its evidence, and confirms it under the
+reviewer's name: the source is the reviewed classifier's, the decision
+the reviewer's too.  The dialog showed the tag with its meaning and
+the reason.  [[e]] with the tags left as proposed is the same
+confirmation, with the reviewer's reason (filled in with the model's,
+then changed) beside the model's.
+
+<<model in the TUI test methods>>=
+def test_r_records_the_proposal_as_the_models_confirmed(self, monkeypatch):
+  self.proposing(monkeypatch)
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["dialog"] = self.pane_text(app)
+    await pilot.press("r")
+    await pilot.pause()
+    seen["screen"] = type(app.screen).__name__
+
+  app, session = self.run(script, session=self.proposal_session())
+  decision = session.decisions[0]
+  assert "recursion: Recursive calls traced." in seen["dialog"]
+  assert "r: record it as the model's, confirmed by you" in seen["dialog"]
+  assert seen["screen"] == "AbstractScreen"
+  assert (decision.status, decision.tags, decision.source) == (
+    DecisionStatus.KEPT, ["recursion"], ReviewSource.LLM_REVIEWED)
+  assert decision.llm_model == "scripted-tools"
+  assert decision.llm_reason == "It studies novices tracing recursion."
+  assert decision.llm_evidence["questions"] == [
+    "Classify it as we discussed."]
+  assert decision.llm_evidence["proposed"] == decision.llm_decided_at
+  assert decision.human_by == "alice"
+  assert app.chats[id(decision)].conversation.proposal is None
+  assert "Recorded: the model's classification, confirmed by you" \
+    in self.lines(app, decision)
+
+def test_e_edits_the_proposal_as_your_own(self, monkeypatch):
+  self.proposing(monkeypatch)
+  from textual.widgets import Input
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "e")
+    await pilot.pause()
+    seen["chosen"] = sorted(app.screen.query_one("#tag-list").selected)
+    app.screen.query_one("#tag-list").focus()
+    await pilot.press("enter")
+    await pilot.pause()
+    reason = app.screen.query_one("#reason-input", Input)
+    seen["reason"] = reason.value
+    reason.value = "Traces recursion, as the model said."
+    await pilot.press("enter")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.proposal_session())
+  decision = session.decisions[0]
+  assert seen["chosen"] == ["recursion"]
+  assert seen["reason"] == "It studies novices tracing recursion."
+  assert (decision.status, decision.tags, decision.source) == (
+    DecisionStatus.KEPT, ["recursion"], ReviewSource.LLM_REVIEWED)
+  assert (decision.human_by, decision.is_example) == ("alice", False)
+  assert decision.human_reason == "Traces recursion, as the model said."
+  assert decision.llm_model == "scripted-tools"
+  assert decision.llm_reason == "It studies novices tracing recursion."
+  assert "Recorded: you agree with the model's classification: kept: " \
+    "recursion" in self.lines(app, decision)
+
+def test_l_leaves_it_and_escape_goes_back(self, monkeypatch):
+  self.proposing(monkeypatch)
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "escape")
+    await pilot.pause()
+    seen["back"] = type(app.screen).__name__
+    await pilot.press("escape", "l")
+    await pilot.pause()
+    seen["left"] = type(app.screen).__name__
+
+  app, session = self.run(script, session=self.proposal_session())
+  decision = session.decisions[0]
+  assert seen == {"back": "ConversationScreen", "left": "AbstractScreen"}
+  assert decision.status == DecisionStatus.PENDING
+  assert app.chats[id(decision)].conversation.proposal is None
+  assert "You left the model's proposal unrecorded." \
+    in self.lines(app, decision)
+@
+
+A paper whose copy was decided by hand while the proposal waited is
+not given the model's decision on [[r]]: the proposal is checked again
+when it is recorded, as [[m]]'s classification is ([[classify_refusal]]).
+The copy is added to the session as another screen of the TUI or a
+reload would add it.
+
+<<model in the TUI test methods>>=
+def test_a_proposal_after_a_copy_was_decided_by_hand(self, monkeypatch):
+  from scholar.review import ReviewDecision, ReviewSource
+  from scholar.scholar import Paper
+  self.proposing(monkeypatch)
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    first = app.session.decisions[0]
+    app.session.decisions.append(ReviewDecision(
+      paper=Paper(title=first.paper.title, authors=["T. Tolvansson"],
+                  doi=first.paper.doi),
+      provider="p", status=DecisionStatus.KEPT, source=ReviewSource.HUMAN))
+    app.session._invalidate_cache()
+    await pilot.press("escape", "r")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.proposal_session())
+  decision = session.decisions[0]
+  assert (decision.status, decision.llm_model) == (
+    DecisionStatus.PENDING, None)
+  assert "The model's proposal is not recorded: " \
+    f"{decision.paper.id} has a copy decided by hand" \
+    in self.lines(app, decision)
+  assert any(n.startswith("The model's proposal is not recorded: ")
+             for n in app.notices)
+@
+
+The key is refused where [[m]] is: on a decided paper, and on the paper
+blind mode hides, whose copies a proposal would judge; nothing is
+granted, and the model is offered no tool.
+
+<<model in the TUI test methods>>=
+def test_ctrl_t_is_refused_where_m_is(self, monkeypatch):
+  from scholar.llmtools import PROPOSAL_TOOL
+  model = self.model(monkeypatch, ["Kept, I read."])
+
+  async def script(pilot, app):
+    await pilot.press("j", "enter", "question_mark", "ctrl+t")
+    await self.ask(pilot, app, "Anything?")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script)
+  assert any(n.startswith("The model gets no classification tool here: ")
+             and "is decided already" in n for n in app.notices)
+  assert PROPOSAL_TOOL not in [t.name for t in model.prompts[0].tools]
+  assert not app.chats[id(session.decisions[1])].conversation.limits \
+    .proposals
+
+def test_blind_ctrl_t_is_refused_on_the_hidden_paper(self, monkeypatch):
+  self.model(monkeypatch, [])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark", "ctrl+t")
+    await pilot.pause()
+
+  app, session = self.run(script, session=TestBlindReview.session(),
+                          blind=True)
+  assert any("its machine decision is hidden until you give your verdict"
+             in n for n in app.notices)
+  assert not any(c.conversation.limits.proposals
+                 for c in app.chats.values())
+@
+
+A proposal of a label blind mode withholds is refused as one the
+review does not have: the labels the TUI hides are passed to the tools
+at the turn's start.
+
+<<model in the TUI test methods>>=
+def test_a_proposal_cannot_name_a_hidden_label(self, monkeypatch):
+  from test_llmtools import tool_outputs
+  session = self.proposal_session()
+  model = self.proposing(monkeypatch,
+                         dict(self.PROPOSAL, tags=["recursion"]))
+
+  async def script(pilot, app):
+    app.hidden_labels = lambda: {"recursion"}
+    await self.propose(pilot, app)
+
+  app, _ = self.run(script, session=session)
+  [output] = tool_outputs(model.prompts[1])
+  assert output.startswith("Error: these are not labels of the review")
+  assert "recursion" not in model.prompts[0].prompt.split(
+    "## Your classification")[1]
+  assert app.chats[id(session.decisions[0])].conversation.proposal is None
+@
+
+During a turn the key is refused, since the turn's tools are fixed;
+after it, the key gives the tool.  Escape during a turn leaves the pane
+at once, the proposal kept: the dialog comes when the pane is left
+next.  The model's call waits until the test has pressed the key, as
+in the test of [[ctrl+s]].
+
+<<model in the TUI test methods>>=
+def test_ctrl_t_waits_for_the_turn(self, monkeypatch):
+  import threading
+  from scholar.llmtools import PROPOSAL_TOOL
+  started, go = threading.Event(), threading.Event()
+
+  def first(prompt):
+    started.set()
+    go.wait(10)
+    return "First answer."
+
+  model = self.model(monkeypatch, [first, "Second answer."])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "First?")
+    await self.until(pilot, started)
+    await pilot.press("ctrl+t")
+    go.set()
+    await self.settle(pilot, app)
+    await pilot.press("ctrl+t")
+    await self.ask(pilot, app, "Second?")
+    await self.settle(pilot, app)
+
+  app, _ = self.run(script, session=self.proposal_session())
+  assert any("The model is on its turn" in n for n in app.notices)
+  assert [PROPOSAL_TOOL in [t.name for t in p.tools]
+          for p in model.prompts] == [False, True]
+
+def test_escape_during_a_turn_keeps_the_proposal(self, monkeypatch):
+  import threading
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  started, go = threading.Event(), threading.Event()
+
+  def second(prompt):
+    started.set()
+    go.wait(10)
+    return "Second answer."
+
+  self.model(monkeypatch, [[call(PROPOSAL_TOOL, **self.PROPOSAL)],
+                           "I proposed it.", second])
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await self.ask(pilot, app, "Anything else?")
+    await self.until(pilot, started)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["during"] = type(app.screen).__name__
+    go.set()
+    await self.settle(pilot, app)
+    await pilot.press("question_mark", "escape")
+    await pilot.pause()
+    seen["after"] = type(app.screen).__name__
+    await pilot.press("l")
+
+  app, session = self.run(script, session=self.proposal_session())
+  assert seen == {"during": "AbstractScreen", "after": "ChoiceModal"}
+@
+
+An edit that changes the category changes the model's classification:
+the model's part stays recorded, under the reviewer's correction
+([[is_example]]).  The session uses categories here, and another kept
+paper offers the second one to choose.
+
+<<model in the TUI test methods>>=
+def category_session(self):
+  session = self.proposal_session()
+  session.decisions[1].tags = ["supports-claim", "recursion"]
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title="Recursion schemas", authors=["Ada Lovelace"],
+                doi="10.5555/model-2", year=2022),
+    provider="openalex", status=DecisionStatus.KEPT,
+    tags=["qualifies-claim", "recursion"], source=ReviewSource.HUMAN))
+  return session
+
+def test_e_with_another_category_changes_the_models(self, monkeypatch):
+  self.proposing(monkeypatch,
+                 dict(self.PROPOSAL, tags=["supports-claim", "recursion"]))
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "e")
+    await pilot.pause()
+    tags = app.screen.query_one("#tag-list")
+    tags.deselect("supports-claim")
+    tags.select("qualifies-claim")
+    tags.focus()
+    await pilot.press("enter")
+    await pilot.pause()
+    await pilot.press("escape")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.category_session())
+  decision = session.decisions[0]
+  assert (decision.source, sorted(decision.tags), decision.is_example) == (
+    ReviewSource.LLM_REVIEWED, ["qualifies-claim", "recursion"], True)
+  assert decision.llm_model == "scripted-tools"
+  assert "Recorded: you changed the model's classification to kept" \
+    in self.lines(app, decision)
+@
+
+An edit left in the tag dialog records nothing and lets the proposal
+wait again: leaving the pane once more asks about it.
+
+<<model in the TUI test methods>>=
+def test_leaving_the_edit_lets_the_proposal_wait(self, monkeypatch):
+  self.proposing(monkeypatch)
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "e")
+    await pilot.pause()
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["after"] = type(app.screen).__name__
+    await pilot.press("question_mark", "escape")
+    await pilot.pause()
+    seen["asked"] = type(app.screen).__name__
+    await pilot.press("l")
+
+  app, session = self.run(script, session=self.proposal_session())
+  decision = session.decisions[0]
+  assert seen == {"after": "AbstractScreen", "asked": "ChoiceModal"}
+  assert decision.status == DecisionStatus.PENDING
+  assert "Nothing recorded; the model's proposal still waits" \
+    in self.lines(app, decision)
+  assert any("still waits" in n for n in app.notices)
+@
+
+Tags the rule refuses (here two categories) leave the edit as Escape
+does: nothing is stored, the model's part neither, and the proposal
+waits again.
+
+<<model in the TUI test methods>>=
+def test_tags_the_rule_refuses_leave_the_edit(self, monkeypatch):
+  self.proposing(monkeypatch,
+                 dict(self.PROPOSAL, tags=["supports-claim", "recursion"]))
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "e")
+    await pilot.pause()
+    tags = app.screen.query_one("#tag-list")
+    tags.select("qualifies-claim")
+    tags.focus()
+    await pilot.press("enter")
+    await pilot.pause()
+
+  app, session = self.run(script, session=self.category_session())
+  decision = session.decisions[0]
+  assert (decision.status, decision.llm_model) == (
+    DecisionStatus.PENDING, None)
+  assert app.chats[id(decision)].conversation.proposal is not None
+  assert any("one category" in n for n in app.notices), app.notices
+@
+
+[[r]] confirms every copy the model's decision went to, not only the
+paper on screen.
+
+<<model in the TUI test methods>>=
+def test_r_confirms_every_copy(self, monkeypatch):
+  self.proposing(monkeypatch)
+  session = self.proposal_session()
+  first = session.decisions[0]
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title=first.paper.title, authors=["Ada Lovelace"],
+                doi=first.paper.doi), provider="s2"))
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape", "r")
+    await pilot.pause()
+
+  app, session = self.run(script, session=session)
+  copies = [d for d in session.decisions
+            if d.paper.doi == first.paper.doi]
+  assert len(copies) == 2
+  assert [(d.source, d.human_by) for d in copies] == [
+    (ReviewSource.LLM_REVIEWED, "alice")] * 2
+@
+
+The dialog gives a label the model defined in the conversation with
+the meaning it proposed; the log tells a proposal once, however many
+turns follow, its confidence rounded (0.29 is 29, not the 28 that
+truncation gives).
+
+<<model in the TUI test methods>>=
+def test_the_dialog_gives_a_defined_labels_proposed_meaning(
+  self, monkeypatch
+):
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  self.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls."),
+     call(PROPOSAL_TOOL, **dict(self.PROPOSAL,
+                                tags=["recursion", "tracing"]))],
+    "I proposed it."])
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["dialog"] = self.pane_text(app)
+    await pilot.press("l")
+
+  self.run(script, session=self.proposal_session())
+  assert "tracing: proposed meaning: Tracing recursive calls." \
+    in seen["dialog"]
+
+def test_a_proposal_is_told_once(self, monkeypatch):
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  self.model(monkeypatch, [
+    [call(PROPOSAL_TOOL, **dict(self.PROPOSAL, confidence=0.29))],
+    "I proposed it.", "Nothing new."])
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await self.ask(pilot, app, "Anything else?")
+    await self.settle(pilot, app)
+
+  app, session = self.run(script, session=self.proposal_session())
+  text = self.lines(app, session.decisions[0])
+  assert "Nothing new." in text
+  assert text.count("The model proposes: ") == 1
+  assert "The model proposes: kept (29%): recursion" in text
+@
+
+A quit asks while a proposal waits: no stays, yes quits.  The
+application's [[exit]] is wrapped to count the exits, since the test's
+run ends the application itself.
+
+<<model in the TUI test methods>>=
+def test_a_quit_asks_while_a_proposal_waits(self, monkeypatch):
+  self.proposing(monkeypatch)
+  seen = {}
+
+  async def script(pilot, app):
+    exits = []
+    real = app.exit
+    app.exit = lambda *args, **kwargs: (exits.append(1),
+                                        real(*args, **kwargs))
+    await self.propose(pilot, app)
+    await pilot.press("ctrl+q")
+    await pilot.pause()
+    seen["question"] = self.pane_text(app)
+    await pilot.press("n")
+    await pilot.pause()
+    seen["after no"] = (type(app.screen).__name__, len(exits))
+    await pilot.press("ctrl+q")
+    await pilot.pause()
+    await pilot.press("y")
+    await pilot.pause()
+    seen["after yes"] = len(exits)
+
+  self.run(script, session=self.proposal_session())
+  assert "1 proposal(s) of the model not recorded ('Tracing recursion'). " \
+    "Quit anyway?" in seen["question"]
+  assert seen["after no"] == ("ConversationScreen", 0)
+  assert seen["after yes"] == 1
+@
+
+A long reason, here about 1,100 characters, at the terminal size the
+tests run at, 80 by 24: the dialog needs no scrolling, so its keys are
+in sight, and it says that the whole reason is in the conversation,
+which keeps it whole.
+
+<<model in the TUI test methods>>=
+def test_a_long_reason_leaves_the_keys_in_sight(self, monkeypatch):
+  reason = " ".join(["The paper traces recursion in novices' code."] * 25)
+  self.proposing(monkeypatch, dict(self.PROPOSAL, reasoning=reason))
+  seen = {}
+
+  async def script(pilot, app):
+    await self.propose(pilot, app)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["size"] = tuple(app.size)
+    seen["scroll"] = app.screen.query_one("#choice-dialog").max_scroll_y
+    seen["text"] = self.pane_text(app)
+    await pilot.press("l")
+
+  app, session = self.run(script, session=self.proposal_session())
+  assert seen["size"] == (80, 24)
+  assert seen["scroll"] == 0
+  assert "(the whole reason is in the conversation)" in seen["text"]
+  assert reason in self.lines(app, session.decisions[0])
+@
+
+The same flow as a terminal runs it: [[App.run]], headless, with real
+pauses between the keys ([[run_for_real]] of the tests of
+[[decide -i]]'s mode), [[ctrl+t]], the question, the turn, Escape and
+[[r]].
+
+<<model in the TUI test methods>>=
+def test_a_proposal_recorded_as_a_terminal_runs_it(self, monkeypatch):
+  self.proposing(monkeypatch)
+  session = self.proposal_session()
+  app = PaperReviewApp(session, reviewer="alice")
+
+  async def ask(app, pilot):
+    from textual.widgets import Input
+    app.screen.query_one("#chat-question", Input).value = "Classify it."
+    await pilot.press("enter")
+
+  async def settled(app, pilot):
+    await self.settle(pilot, app)
+
+  TestDecideInTheTUI.run_for_real(
+    app, ["enter", "question_mark", "ctrl+t", ask, settled, "escape", "r",
+          "ctrl+q"], pause=0.3)
+  decision = session.decisions[0]
+  assert (decision.status, decision.source, decision.human_by) == (
+    DecisionStatus.KEPT, ReviewSource.LLM_REVIEWED, "alice")
+@
+
 \subsection{The pane}
 
 The pane is a screen of its own over the paper screen: the paper's
@@ -8141,6 +9119,7 @@ class ConversationScreen(PagedScreen):
         Binding("escape", "dismiss_screen", "Back"),
         Binding("ctrl+g", "go_on", "Go on"),
         Binding("ctrl+s", "stop_model", "Stop"),
+        Binding("ctrl+t", "grant_tool", "Classify tool"),
     ]
 
     DEFAULT_CSS = """
@@ -8233,8 +9212,11 @@ class ConversationScreen(PagedScreen):
     def action_stop_model(self) -> None:
         self.app.stop_model(self.chat)
 
+    def action_grant_tool(self) -> None:
+        self.app.grant_proposals(self.chat)
+
     def action_dismiss_screen(self) -> None:
-        self.dismiss(None)
+        self.app.leave_conversation(self)
 @
 
 The dialog before a question that ends a blind screening asks yes or
@@ -9812,6 +10794,38 @@ def test_an_unknown_model_is_a_notice(self, monkeypatch):
              for n in app.notices)
 @
 
+The budget of reading is [[SCHOLAR_MAX_READ]]'s when set, read when the
+paper's conversation is made, and its default otherwise; a value that
+cannot be used is a notification in the setting's words, and no
+conversation is made.
+
+<<model in the TUI test methods>>=
+def test_the_budget_of_reading_is_the_setting(self, monkeypatch):
+  from scholar.llmtools import MAX_READ
+  self.model(monkeypatch, [])
+  budgets = []
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    budgets.append(app.screen.chat.conversation.limits.max_read)
+
+  for value in (None, "300000"):
+    if value is not None:
+      monkeypatch.setenv("SCHOLAR_MAX_READ", value)
+    self.run(script)
+  assert budgets == [MAX_READ, 300_000]
+  monkeypatch.setenv("SCHOLAR_MAX_READ", "300k")
+
+  async def refused(pilot, app):
+    await pilot.press("enter", "question_mark")
+
+  app, _ = self.run(refused)
+  assert app.chats == {}
+  assert ("The model cannot read this paper: SCHOLAR_MAX_READ must be a "
+          "whole number of characters above 0, such as 300000, not "
+          "'300k'; unset it for the default of 200,000") in app.notices
+@
+
 \section{Deciding chosen papers: the mode of [[sessions decide -i]]}
 \label{sec:tui-decide}
 
@@ -10040,8 +11054,9 @@ def find(self, paper_id: str) -> ReviewDecision | None:
                  if d.paper.id == paper_id), None)
 
 def action_stop_run(self) -> None:
-    """Ctrl-C: end the run at once; what was recorded is saved."""
-    self.exit(return_code=130)
+    """Ctrl-C: end the run at once, after asking when proposals of the
+    model wait; what was recorded is saved."""
+    self.quit_unless_kept(lambda: self.exit(return_code=130))
 @
 
 \paragraph{The rule.}  The methods below are the plugs of the table
@@ -10117,6 +11132,90 @@ def classified(self, updated) -> None:
     """The model's decision is shown: reveal it, and save it."""
     self.revealed.update(d.paper.id for d in updated)
     self.persist()
+@
+
+\paragraph{A model's proposal.}  The answers of the dialog on leaving
+the pane with a model's proposal (\cref{sec:tui-proposal}) are answers
+to the paper, so they go to the worker that waits for one
+([[next_verdict]]), as a key of the paper screen does, and are recorded
+by its path: [[r]] stores the model's decision as [[m]] stores one
+([[store_proposal]]) and then records the reviewer's answer, the
+proposal's verdict and tags, through [[decide_answer_on]], in one save
+([[saves_together]], as at the end of a model turn: the model's part
+and the confirmation stand together, and a refused save ends the run
+through the worker's handler with neither),
+as [[K]] with those tags would record it; decide then marks the
+model's decision reviewed and confirmed, under the channel
+[[decide-i]], or refuses it with its reasons (the copies decided apart,
+a reason's quotes under [[--strict-quotes]]), which are shown as any
+refusal is, the paper asked again with the model's decision stored
+(saved before that dialog opens).  Nothing in the one save waits:
+[[record]] is split into its part that records and saves
+([[record_now]]) and the dialog of a refusal ([[show_refusal]]), and
+the dialog opens after the save.  The first version awaited the dialog
+inside [[saves_together]], and the review of the change found the
+crash that allowed: a model turn on another paper, left running when
+the reviewer moved on, could end while the dialog was open, and its
+end entered [[saves_together]] again (\enquote{[[saves_together does not
+nest]]}), which ended the run.
+[[e]] asks the answer's questions with the proposal's category, tags
+and reason filled in ([[ask_answer]]), then the summary, which says
+whether the answer agrees with the proposal (by the category alone,
+since [[e]] keeps the proposal's verdict); recorded, it is the
+proposal stored and then the reviewer's answer, in the same one save,
+as [[m]]'s classification answered with [[K]] or [[d]]: decide confirms
+it or records the change.  The proposal's tags the answer left out are
+dropped explicitly ([[untag]]), since decide keeps a stored decision's
+tags beside a same-status answer's.  An edit left before it is recorded
+(Escape at a question, the summary's [[e]] or [[s]], a no to a change)
+lets the proposal wait again ([[proposal_back]]).  A paper no longer
+asked about (the worker moved on) takes no answer, and the log says
+so; a proposal still waiting when the run ends is named in its paper's
+closing line, and [[q]] and [[ctrl+c]] ask first, as [[ctrl+q]] does.
+
+<<decision app methods>>=
+def record_proposal(self, chat, proposal) -> None:
+    """Answer the paper with the proposal, recorded (decide's path)."""
+    self.answer_with_proposal(chat, "record", proposal)
+
+def edit_proposal(self, chat, proposal) -> None:
+    """Answer the paper with the proposal, to edit (decide's path)."""
+    self.answer_with_proposal(chat, "edit", proposal)
+
+def answer_with_proposal(self, chat, how: str, proposal) -> None:
+    """Hand the proposal to the worker waiting for the paper's answer."""
+    screen = next((s for s in self.screen_stack
+                   if isinstance(s, DecideScreen)
+                   and s.decision.paper.id == chat.decision.paper.id), None)
+    if screen is None or screen.waiting is None or screen.waiting.done():
+        chat.add("Not recorded: the paper is no longer asked about.",
+                 "yellow")
+        return
+    screen.waiting.set_result((how, proposal))
+
+async def record_proposal_answer(self, paper_id: str, decision,
+                                 proposal, answer=None) -> bool:
+    """Store the proposal as the model's, then record your `answer`
+    (else the proposal's verdict and tags, which confirm it), in one
+    save; whether it was recorded."""
+    from scholar.cli import DecisionAnswer
+    from scholar.review import DecisionStatus
+
+    chat = self.chats.get(id(decision))
+    if chat is None:
+        return False
+    proposed = proposal.answer
+    if answer is None:
+        answer = DecisionAnswer(DecisionStatus(proposed.status),
+                                list(proposed.tags), None, [], {})
+    with self.saves_together():
+        if self.store_proposal(chat, proposal) is None:
+            return False
+        refused = self.record_now(paper_id, answer)
+    if refused is None:
+        return True
+    await self.show_refusal(refused)
+    return False
 @
 
 \subsection{The run}
@@ -10224,9 +11323,6 @@ No the default.
 <<decision app methods>>=
 async def ask_paper(self, screen: "DecideScreen", paper_id: str) -> str:
     """Ask for the paper's answer until it is recorded or left."""
-    from scholar.cli import machine_record_lines, machine_words
-    from scholar.review import decided_by_hand
-
     while True:
         decision = self.find(paper_id)
         if decision is None:
@@ -10234,35 +11330,79 @@ async def ask_paper(self, screen: "DecideScreen", paper_id: str) -> str:
         screen.decision = decision
         await screen.redraw()
         verdict = await screen.next_verdict()
+        if verdict == "quit" and self.waiting_proposals() and not \
+                await self.push_screen_wait(ConfirmModal(
+                    self.quit_question(self.waiting_proposals()))):
+            continue
         if verdict in ("skip", "quit"):
             return self.leave(paper_id, verdict)
-        hidden = self.is_hidden(decision)
-        answer = await self.ask_answer(decision, verdict)
-        if answer is None:
-            continue
-        after: list[str] = []
-        if hidden:
-            if not await self.record_blind(decision, answer):
+        proposal = None
+        if isinstance(verdict, tuple):
+            how, proposal = verdict
+            if how == "record":
+                if await self.record_proposal_answer(paper_id, decision,
+                                                     proposal):
+                    self.decided += 1
+                    return self.leave(paper_id, "decided")
                 continue
-            self.revealed.add(paper_id)
-            after.append(machine_words(decision))
-        elif paper_id not in self.revealed:
-            if decided_by_hand(decision):
-                after += machine_record_lines(decision)
-            self.revealed.add(paper_id)
-        answer.untag = await self.ask_carried(decision, answer, hidden)
-        if answer.untag is None:
-            continue
-        choice = await self.push_screen_wait(ChoiceModal(
-            self.summary_lines(decision, answer, after),
-            {"y": "record it", "e": "edit", "s": "skip"}, escape="e"))
-        if choice == "s":
-            return self.leave(paper_id, "skip")
-        if choice != "y" or not await self.confirm_change(decision, answer):
-            continue
-        if await self.record(paper_id, answer):
-            self.decided += 1
-            return self.leave(paper_id, "decided")
+            verdict = proposal.answer.status
+        held = [proposal]
+        try:
+            fate = await self.answer_paper(paper_id, decision, verdict,
+                                           held)
+        finally:
+            chat = self.chats.get(id(decision))
+            if held[0] is not None and chat is not None:
+                self.proposal_back(chat, held[0])
+        if fate is not None:
+            return fate
+
+async def answer_paper(self, paper_id: str, decision, verdict: str,
+                       held: list) -> str | None:
+    """Ask the answer to `verdict` and record it: the paper's fate, or
+    None to ask the paper again. `held` holds the proposal being edited,
+    if any, until it is stored (then None)."""
+    from scholar.cli import machine_record_lines, machine_words
+    from scholar.review import decided_by_hand
+
+    proposal = held[0]
+    hidden = self.is_hidden(decision)
+    answer = await self.ask_answer(decision, verdict, proposal)
+    if answer is None:
+        return None
+    after: list[str] = []
+    if hidden:
+        if not await self.record_blind(decision, answer):
+            return None
+        self.revealed.add(paper_id)
+        after.append(machine_words(decision))
+    elif paper_id not in self.revealed:
+        if decided_by_hand(decision):
+            after += machine_record_lines(decision)
+        self.revealed.add(paper_id)
+    answer.untag = await self.ask_carried(decision, answer, hidden)
+    if answer.untag is None:
+        return None
+    choice = await self.push_screen_wait(ChoiceModal(
+        self.summary_lines(decision, answer, after, proposal),
+        {"y": "record it", "e": "edit", "s": "skip"}, escape="e"))
+    if choice == "s":
+        return self.leave(paper_id, "skip")
+    if choice != "y" or not await self.confirm_change(decision, answer):
+        return None
+    if proposal is None:
+        recorded = await self.record(paper_id, answer)
+    else:
+        held[0] = None
+        answer.untag = list(dict.fromkeys(
+            [*answer.untag,
+             *(t for t in proposal.answer.tags if t not in answer.tags)]))
+        recorded = await self.record_proposal_answer(
+            paper_id, decision, proposal, answer)
+    if recorded:
+        self.decided += 1
+        return self.leave(paper_id, "decided")
+    return None
 
 async def confirm_change(self, decision, answer) -> bool:
     """Whether to go on: yes, unless the answer changes a human's
@@ -10307,16 +11447,21 @@ checklist asked again.  The reason comes last.  Escape at any step goes
 back to the paper.
 
 <<decision app methods>>=
-async def ask_answer(self, decision, verdict: str):
-    """Ask the category, tags and reason of a verdict; None if left."""
+async def ask_answer(self, decision, verdict: str, proposal=None):
+    """Ask the category, tags and reason of a verdict; None if left.
+
+    A model's `proposal` fills in the answers to change."""
     from scholar.cli import DecisionAnswer
-    from scholar.review import DecisionStatus, uses_categories
+    from scholar.review import AUDIT_CATEGORIES, DecisionStatus, uses_categories
 
     status = DecisionStatus(verdict)
+    proposed = list(proposal.answer.tags) if proposal is not None else []
     chosen: list[str] = []
     if uses_categories(self.session.decisions):
-        category = await self.push_screen_wait(
-            CategoryModal(self.session, self.session_name, status))
+        category = await self.push_screen_wait(CategoryModal(
+            self.session, self.session_name, status,
+            default=next((t for t in proposed if t in AUDIT_CATEGORIES),
+                         None)))
         if category is None:
             return None
         if category:
@@ -10324,12 +11469,14 @@ async def ask_answer(self, decision, verdict: str):
     kind = "theme" if status == DecisionStatus.KEPT else "motivation"
     counts = self.label_counts()[kind]
     meanings: dict[str, str] = {}
-    picked: list[str] = []
+    picked = [t for t in proposed if t not in AUDIT_CATEGORIES]
+    offered = list(dict.fromkeys([*counts, *picked]))
     while True:
         tags = await self.push_screen_wait(TagSelectionModal(
             ("Themes" if kind == "theme" else "Motivations")
             + " (Space: choose; Tab, type and Enter: a new label)",
-            list(counts), counts, selected_tags=picked,
+            offered, counts,
+            selected_tags=picked,
             require_at_least_one=(status == DecisionStatus.DISCARDED
                                   and not chosen),
             required_message="A discard needs a motivation."))
@@ -10340,8 +11487,9 @@ async def ask_answer(self, decision, verdict: str):
             break
         self.notify(problem, severity="warning", markup=False)
         picked = tags
-    reason = await self.push_screen_wait(
-        LineModal("Reason, one line (Enter for none):"))
+    reason = await self.push_screen_wait(LineModal(
+        "Reason, one line (Enter for none):",
+        " ".join(proposal.answer.reasoning.split()) if proposal else ""))
     if reason is None:
         return None
     return DecisionAnswer(status, chosen + tags, reason.strip() or None,
@@ -10505,10 +11653,12 @@ that a refused answer or a Ctrl-C cannot leave a label in use without
 its meaning.
 
 <<decision app methods>>=
-def summary_lines(self, decision, answer, after: list[str]) -> list:
-    """The answer as it will be stored, and what was revealed."""
+def summary_lines(self, decision, answer, after: list[str],
+                  proposal=None) -> list:
+    """The answer as it will be stored, and what was revealed; with a
+    model's `proposal`, whether the answer agrees with it."""
     from scholar.cli import tags_after_answer
-    from scholar.review import changes_the_verdict
+    from scholar.review import audit_category, changes_the_verdict
 
     stored = tags_after_answer(decision, answer, answer.untag)
     lines = [Text("Your answer", style="bold"),
@@ -10527,11 +11677,28 @@ def summary_lines(self, decision, answer, after: list[str]) -> list:
         agrees = not changes_the_verdict(decision, answer.status, stored)
         lines.append(Text("You agree with it." if agrees
                           else "You change it."))
+    if proposal is not None:
+        proposed = proposal.answer
+        agrees = audit_category(list(proposed.tags)) == \
+            audit_category(answer.tags)
+        lines += [Text(""),
+                  Text(f"The model proposed: {proposal_verdict(proposed)}"),
+                  Text("You agree with it." if agrees
+                       else "You change it.")]
     return lines
 
 async def record(self, paper_id: str, answer) -> bool:
     """Record `answer` as `sessions decide` records it, and save; say
     decide's warnings, and keep them for the closing lines."""
+    refused = self.record_now(paper_id, answer)
+    if refused is None:
+        return True
+    await self.show_refusal(refused)
+    return False
+
+def record_now(self, paper_id: str, answer):
+    """The part of `record` that records and saves, without waiting;
+    decide's refusal, or None."""
     from scholar.cli import decide_answer_on, store_label_meanings
 
     if answer.meanings:
@@ -10540,19 +11707,22 @@ async def record(self, paper_id: str, answer) -> bool:
     refused, warnings = decide_answer_on(
         self.session, paper_id, answer, by=self.reviewer,
         all_copies=self.all_copies, strict_quotes=self.strict_quotes)
-    if refused is None:
-        self.persist()
-        if warnings:
-            self.warnings[paper_id] = warnings
-            self.notify("\n".join(warnings), severity="warning",
-                        markup=False, timeout=30)
-        return True
+    if refused is not None:
+        return refused
+    self.persist()
+    if warnings:
+        self.warnings[paper_id] = warnings
+        self.notify("\n".join(warnings), severity="warning",
+                    markup=False, timeout=30)
+    return None
+
+async def show_refusal(self, refused) -> None:
+    """Show decide's refusal; the paper is then asked again."""
     await self.push_screen_wait(ChoiceModal(
         [Text(line) for line in refused.lines]
         + [Text(refused.advice),
            Text("Not recorded; the paper is asked again.")],
         {"enter": "go on"}, escape="enter"))
-    return False
 @
 
 A save refused while a paper is asked ends the run, and that paper gets
@@ -10730,8 +11900,14 @@ def closing_lines(self) -> list[str]:
                     "decisions again.")
     lines = [closing]
     titles = {d.paper.id: d.paper.title for d in self.session.decisions}
+    waiting = {chat.decision.paper.id: chat.conversation.proposal
+               for chat in self.waiting_proposals()}
     for number, paper_id in enumerate(self.paper_ids, 1):
         fate, notes = self.outcomes.get(paper_id, ("not reached", ""))
+        if paper_id in waiting:
+            notes = (f"{notes} The model's proposal "
+                     f"({proposal_verdict(waiting[paper_id].answer)}) "
+                     "was not recorded.").strip()
         lines.append(f"{number:>3}. {paper_id} "
                      f"({titles.get(paper_id) or 'no title'}): {fate}"
                      + (f": {notes}" if notes else ""))
@@ -10809,8 +11985,9 @@ class DecideScreen(PagedScreen):
                 self.decision, self.number, self.total, self.all_passages)
         yield Footer()
 
-    async def next_verdict(self) -> str:
-        """Wait for the key that answers the paper."""
+    async def next_verdict(self) -> str | tuple:
+        """Wait for the key that answers the paper, or a model's proposal
+        answered on leaving the pane (`answer_with_proposal`)."""
         import asyncio
 
         self.waiting = asyncio.get_running_loop().create_future()
@@ -11161,14 +12338,15 @@ class LineModal(TakesOneAnswer, ModalScreen[str | None]):
     }
     """
 
-    def __init__(self, question: str) -> None:
+    def __init__(self, question: str, value: str = "") -> None:
         super().__init__()
         self.question = question
+        self.value = value
 
     def compose(self) -> ComposeResult:
         with Container(id="line-dialog"):
             yield Static(Text(self.question, style="bold"))
-            yield Input(id="line-input")
+            yield Input(self.value, id="line-input")
 
     def on_mount(self) -> None:
         self.query_one("#line-input", Input).focus()
@@ -11193,11 +12371,13 @@ class CategoryModal(TakesOneAnswer, ModalScreen[str | None]):
     }
     """
 
-    def __init__(self, session, name: str, status) -> None:
+    def __init__(self, session, name: str, status,
+                 default: str | None = None) -> None:
         super().__init__()
         self.session = session
         self.session_name = name
         self.status = status
+        self.default = default
 
     def compose(self) -> ComposeResult:
         from textual.widgets import OptionList
@@ -11218,7 +12398,13 @@ class CategoryModal(TakesOneAnswer, ModalScreen[str | None]):
             yield OptionList(*options, id="category-list")
 
     def on_mount(self) -> None:
-        self.query_one("#category-list").focus()
+        options = self.query_one("#category-list")
+        options.focus()
+        if self.default is not None:
+            options.highlighted = next(
+                (i for i in range(options.option_count)
+                 if options.get_option_at_index(i).id == self.default),
+                options.highlighted)
 
     def on_option_list_option_selected(self, event) -> None:
         self.dismiss(event.option.id)
@@ -13624,6 +14810,344 @@ def test_without_a_name_the_skip_says_it_is_not_kept(
   assert "You consulted the model on this paper without a name, which " \
     "cannot be recorded" in lines[1]
   assert self.decision("agent").seen_by == []
+@
+
+A model's proposal in this mode (\cref{sec:tui-proposal}).  [[r]] goes
+through decide: the model's decision is stored, then the reviewer's
+answer confirms it, under the channel [[decide-i]], saved to the file
+(the test reads the decision from it) and counted as decided in the
+closing lines.  [[e]] asks the category, tags and reason with the
+proposal's filled in (the category highlighted, the tags chosen, the
+reason in the input), and the summary says that the answer agrees with
+the proposal; the model's decision is then stored and the answer
+confirms it, the reviewer's reason beside the model's; its category is
+one the dialog does not highlight first.
+[[l]] records nothing, and the paper is still asked about.
+The proposal names a category and a theme in use, so the dialog shows
+both meanings, the built-in and the glossary's.
+
+<<decide mode test methods>>=
+DECIDE_PROPOSAL = dict(decision="kept", tags=["supports-claim", "loops"],
+                       reasoning="It traces loops in novices' code.",
+                       confidence=0.7)
+
+def proposing(self, monkeypatch, **changes):
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  return TestModelInTheTUI.model(monkeypatch, [
+    [call(PROPOSAL_TOOL, **{**self.DECIDE_PROPOSAL, **changes})],
+    "I proposed it."])
+
+def proposed(self):
+  return ["enter", "?", "ctrl+t", self.ask("Classify it with me."),
+          self.turn_ends, "escape"]
+
+def test_a_proposal_recorded_through_decide(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  model = self.proposing(monkeypatch)
+  dialog = []
+  app = self.run([*self.proposed(), self.look(dialog), "r"])
+  assert "propose_classification" in [t.name for t in model.prompts[0].tools]
+  assert "kept (70%): supports-claim, loops" in dialog[0]
+  assert "loops: Iteration in programs." in dialog[0]
+  assert "supports-claim: The paper supports the claim." in dialog[0]
+  one = self.decision("one")
+  assert (one.source.value, one.status.value, sorted(one.tags)) == (
+    "llm_reviewed", "kept", ["loops", "supports-claim"])
+  assert one.llm_model == "scripted-tools"
+  assert one.llm_reason == "It traces loops in novices' code."
+  assert one.llm_evidence["proposed"] == one.llm_decided_at
+  assert one.human_by == "Tester" and one.screenings == []
+  assert app.closing_lines()[0].startswith("Decided 1 of 1 paper(s)")
+
+def test_a_proposal_edited_through_decide(self, tmp_path, monkeypatch):
+  from textual.widgets import Input
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch, tags=["qualifies-claim", "loops"])
+  seen = {}
+
+  def category(app, pilot):
+    options = app.screen.query_one("#category-list")
+    seen["category"] = options.get_option_at_index(options.highlighted).id
+    return pilot.press("enter")
+
+  def chosen(app, pilot):
+    seen["tags"] = sorted(app.screen.query_one("#tag-list").selected)
+    app.screen.query_one("#tag-list").focus()
+    return pilot.press("enter")
+
+  def reason(app, pilot):
+    seen["reason"] = app.screen.query_one(Input).value
+    return self.line("Loops, as the model said.")(app, pilot)
+
+  summary = []
+  self.run([*self.proposed(), "e", category, chosen, reason,
+            self.checklist(), self.look(summary), "y"])
+  assert seen == {"category": "qualifies-claim", "tags": ["loops"],
+                  "reason": "It traces loops in novices' code."}
+  assert "The model proposed: kept (70%): qualifies-claim, loops" \
+    in summary[0]
+  assert "You agree with it." in summary[0]
+  one = self.decision("one")
+  assert (one.source.value, one.status.value, sorted(one.tags)) == (
+    "llm_reviewed", "kept", ["loops", "qualifies-claim"])
+  assert (one.is_example, one.human_by) == (False, "Tester")
+  assert one.human_reason == "Loops, as the model said."
+  assert one.llm_model == "scripted-tools"
+
+def test_a_proposal_left_through_decide(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  app = self.run([*self.proposed(), "escape", self.look(back := []),
+                  "escape", "l", "s"])
+  assert "Classify it with me." in back[0]
+  assert "You left the model's proposal unrecorded." in self.chat_text(app)
+  one = self.decision("one")
+  assert (one.status.value, one.llm_model) == ("pending", None)
+  assert app.closing_lines()[1].endswith("(First pending): skipped")
+@
+
+An edit through decide is the model's proposal stored and then the
+reviewer's answer, as for [[m]] answered with [[K]] or [[d]]: another
+category changes it (an example for later rounds), and a tag the
+reviewer took out of the proposal's is gone from the record, not
+carried beside the answer as decide carries a stored decision's tags.
+
+<<decide mode test methods>>=
+def test_a_proposal_changed_through_decide(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  summary = []
+  self.run([*self.proposed(), "e", self.pick("qualifies-claim"),
+            self.tags(), self.line(""), self.checklist(),
+            self.look(summary), "y"])
+  assert "You change it." in summary[0]
+  one = self.decision("one")
+  assert (one.source.value, sorted(one.tags), one.is_example) == (
+    "llm_reviewed", ["loops", "qualifies-claim"], True)
+  assert one.llm_model == "scripted-tools"
+
+def test_a_tag_taken_out_of_a_proposal_is_gone(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+
+  def without_loops(app, pilot):
+    tags = app.screen.query_one("#tag-list")
+    tags.deselect("loops")
+    tags.focus()
+    return pilot.press("enter")
+
+  self.run([*self.proposed(), "e", "enter", without_loops, self.line(""),
+            self.checklist(), "y"])
+  one = self.decision("one")
+  assert (one.source.value, one.tags, one.is_example) == (
+    "llm_reviewed", ["supports-claim"], False)
+@
+
+An edit left at its first question records nothing, and the proposal
+waits again; the paper is asked about again, and leaving the pane
+asks about the proposal once more.
+
+<<decide mode test methods>>=
+def test_leaving_the_edit_lets_the_proposal_wait_in_decide(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  dialog = []
+  app = self.run([*self.proposed(), "e", "escape", "?", "escape",
+                  self.look(dialog), "l", "s"])
+  assert "The model proposes a classification of this paper" in dialog[0]
+  assert "Nothing recorded; the model's proposal still waits" \
+    in self.chat_text(app)
+  assert self.decision("one").status.value == "pending"
+@
+
+A proposal left waiting: the reviewer leaves the pane while the turn
+runs (the model's last call waits until then), so the dialog is not
+shown; the turn's end is a notice that says the model proposes, [[q]]
+and [[ctrl+c]] ask before they quit (no, here), and the paper's closing
+line names the proposal.
+
+<<decide mode test methods>>=
+def test_a_proposal_left_waiting_is_named_at_the_end(
+  self, tmp_path, monkeypatch
+):
+  import threading
+  from scholar.llmtools import PROPOSAL_TOOL
+  from test_llmtools import call
+  self.session(tmp_path, monkeypatch)
+  started, go = threading.Event(), threading.Event()
+
+  def answer(prompt):
+    started.set()
+    go.wait(10)
+    return "I proposed it."
+
+  TestModelInTheTUI.model(monkeypatch, [
+    [call(PROPOSAL_TOOL, **self.DECIDE_PROPOSAL)], answer])
+
+  async def proposed(app, pilot):
+    await TestModelInTheTUI.until(pilot, started)
+
+  def release(app, pilot):
+    go.set()
+
+  asked = []
+  app = self.run(["enter", "?", "ctrl+t", self.ask("Classify it with me."),
+                  proposed, "escape", release, self.turn_ends, "q",
+                  self.look(asked), "n", "ctrl+c", self.look(asked), "n",
+                  "s"])
+  assert "The model has answered about 'First pending' and proposes a " \
+    "classification" in self.said(app)
+  assert all("1 proposal(s) of the model not recorded ('First pending'). "
+             "Quit anyway?" in text for text in asked)
+  assert app.return_code == 0
+  assert app.closing_lines()[1].endswith(
+    "(First pending): skipped: The model's proposal (kept (70%): "
+    "supports-claim, loops) was not recorded.")
+@
+
+A refused [[r]] while a turn on another paper still runs (M1 of the
+review of PR \#634): the reviewer asked about paper one, left it during
+the turn and went on; on paper two, whose copy from another provider an
+agent decided meanwhile (set in the session the application holds, as
+a load would bring it), so that decide refuses an answer without
+[[--all-copies]] for copies decided apart, [[r]] is refused, and the
+turn on paper one ends while the refusal is shown.
+That end saves in a block of its own, which may not begin inside
+another: the proposal's block is closed before the refusal is shown.
+The run then goes on, and the paper is asked again with the model's
+decision stored, unconfirmed, beside the agent's on the copy.
+
+<<decide mode test methods>>=
+def test_a_refused_proposal_meets_another_papers_turn(
+  self, tmp_path, monkeypatch
+):
+  import asyncio
+  import threading
+  from scholar.llmtools import PROPOSAL_TOOL
+  from scholar.review import ReviewDecision, load_session, save_session
+  from scholar.scholar import Paper
+  from test_llmtools import call
+
+  self.session(tmp_path, monkeypatch)
+  session = load_session("inter")
+  two = next(d for d in session.decisions
+             if d.paper.doi == "10.5555/i-two")
+  session.decisions.append(ReviewDecision(
+    paper=Paper(title=two.paper.title, authors=list(two.paper.authors),
+                doi=two.paper.doi), provider="s2"))
+  save_session(session)
+  started, go = threading.Event(), threading.Event()
+
+  def first(prompt):
+    started.set()
+    go.wait(10)
+    return "About paper one."
+
+  TestModelInTheTUI.model(monkeypatch, [
+    first, [call(PROPOSAL_TOOL, **self.DECIDE_PROPOSAL)], "I proposed it."])
+
+  async def one_asked(app, pilot):
+    await TestModelInTheTUI.until(pilot, started)
+
+  def ends(doi):
+    async def step(app, pilot):
+      for _ in range(500):
+        chats = [c for c in app.chats.values() if doi is None
+                 or c.decision.paper.doi == doi]
+        if chats and not any(c.busy for c in chats):
+          return
+        await pilot.pause()
+        await asyncio.sleep(0.01)
+      raise AssertionError("the turn did not end")
+    return step
+
+  def release(app, pilot):
+    go.set()
+
+  def copy_decided(app, pilot):
+    from scholar.review import DecisionStatus, ReviewSource
+    copy = next(d for d in app.session.decisions
+                if d.paper.doi == "10.5555/i-two" and d.provider == "s2")
+    copy.status, copy.tags = DecisionStatus.DISCARDED, ["wrong-field"]
+    copy.source, copy.agent_by = ReviewSource.AGENT_UNREVIEWED, "screener"
+    app.session._invalidate_cache()
+
+  refusal, again = [], []
+  app = self.run(["enter", "?", self.ask("First?"), one_asked, "escape",
+                  "s", "?", "ctrl+t", self.ask("Classify it with me."),
+                  ends("10.5555/i-two"), copy_decided, "escape", "r",
+                  self.look(refusal),
+                  release, ends(None), "enter", self.look(again), "s"],
+                 keys=("one", "two"))
+  assert app.return_code == 0
+  assert "Not recorded; the paper is asked again." in refusal[0]
+  assert "Second pending" in again[0]
+  lines = app.closing_lines()
+  assert lines[1].endswith("(First pending): skipped"), lines
+  assert lines[2].endswith("(Second pending): skipped"), lines
+  copies = [d for d in load_session("inter").decisions
+            if d.paper.doi == "10.5555/i-two"]
+  assert [d.source.value for d in copies] == ["llm", "agent"]
+@
+
+Recording a proposal is one save, as the end of a model turn is: the
+model's decision and the reviewer's confirmation stand together or not
+at all.  The question's turn saves first (what the model wrote, here
+nothing); the second save is the proposal's.  Refused, nothing of it
+stands and the run ends as at any refused save; a refusal of a third
+save meets no save of the proposal, which is then recorded whole.
+
+<<decide mode test methods>>=
+def test_a_refused_save_of_a_proposal_leaves_nothing(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  self.refuse_save_number(monkeypatch, 2)
+  app = self.run([*self.proposed(), "r"])
+  assert app.return_code == 1
+  assert app.closing_lines()[1].endswith(
+    "(First pending): not recorded: " + self.NOT_KEPT)
+  one = self.decision("one")
+  assert (one.status.value, one.llm_model) == ("pending", None)
+
+def test_a_proposal_is_recorded_in_one_save(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  self.refuse_save_number(monkeypatch, 3)
+  app = self.run([*self.proposed(), "r"])
+  assert app.return_code == 0
+  one = self.decision("one")
+  assert (one.source.value, one.human_by) == ("llm_reviewed", "Tester")
+@
+
+The same as a terminal runs it, headless with real pauses: [[ctrl+t]],
+the question, the turn, Escape, [[r]], and the run goes on to the next
+paper.
+
+<<decide mode test methods>>=
+def test_a_proposal_recorded_as_a_terminal_runs_it(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+
+  self.session(tmp_path, monkeypatch)
+  self.proposing(monkeypatch)
+  session = load_session("inter")
+  ids = [d.paper.id for key in ("one", "two") for d in session.decisions
+         if d.paper.doi == f"10.5555/i-{key}"]
+  app = self.run_for_real(
+    DecisionApp(session, "inter", ids, by="Tester"),
+    ["enter", "?", "ctrl+t", self.ask("Classify it with me."),
+     self.turn_ends, "escape", "r", "s"], pause=0.3)
+  lines = app.closing_lines()
+  assert lines[0].startswith("Decided 1 of 2 paper(s)"), lines
+  assert lines[2].endswith("(Second pending): skipped"), lines
+  one = self.decision("one")
+  assert (one.source.value, one.human_by) == ("llm_reviewed", "Tester")
 @
 
 A follow-up sees the earlier question, and going on needs one;
