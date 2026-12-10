@@ -790,8 +790,15 @@ every hidden copy under the id), then the machine's verdict is revealed
 (`machine_words`). A paper is hidden when any record under its id is
 (`hidden_copies`, #636), not only the one on the screen (the first): a
 pending record beside an agent's hidden discard from another provider
-is answered as the discard's blind verdict, the carried tags and
-agree/change line about the first hidden record. Carried tags in a `ChecklistModal`
+is answered as the discard's blind verdict. Every question after the
+verdict is asked of all records under the id (`records_of`, PR #650
+review): carried tags are the union (`carried_over`; hidden-only tags
+marked unseen and dropped by default), the summary shows each record's
+tags when they differ and "You agree with/change the agent's decision
+(provider)." per machine record when there are several, and
+`confirm_change` asks when the answer changes a human's decision on any
+record. `record_proposal_answer` gets the screen's record (the chat's
+key); a missing chat is said ("Not recorded: the conversation ..."). Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
