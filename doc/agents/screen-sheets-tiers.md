@@ -238,3 +238,55 @@ Part of the documents of a double screen (screenings-agreement.md,
   Since #580 `--top`/`--min-providers`/`--tier-sample` runs read each
   paper with tools by default (`--no-tools` for the plain batch);
   the selection is unchanged (llm-screening.md, "Tools by default").
+- **Sample of the rest per group** (#651, review.nw
+  `sec:tier-sample-groups`, llm_review.nw after `draw_tier_sample`,
+  cli.nw `sec:rest-sample-sheet`; the groups themselves:
+  search-records.md "Groups of searches"). `--rest-sample N --seed S
+  --sample-group G [--sample-group H]` (repeatable, deduplicated; only
+  with `--rest-sample`, a bad name exit 2 before loading; a group no
+  current search holds exit 2 after loading, naming the session's
+  groups, `search_groups`). One INDEPENDENT draw per group, same seed,
+  all in one export (a later draw would miss the papers the first
+  sample screened, since they are no longer pending); a group's pool =
+  the population (rest, after `--year`) limited to paper ids a current
+  search of the group found (`paper_groups`: union of `found_by` links
+  via `link_group`; an old key-None link that several current records
+  fit counts when they are all of one group; all copies of an id
+  count). Draw = `smallest_keys(sorted pool, Random(seed), N)`, i.e.
+  the pooled draw of the pool alone (tested); coordinated keys were
+  rejected (about 5.1 vs 0.4 shared of 120 on the issue's numbers, and
+  each draw would depend on the others). Overlap rule as read here: a
+  paper in both pools is drawn per draw; drawn for both -> listed once
+  on the sheet (union in draw order), screened once, counted in BOTH
+  draws' rates (counts go by the paper's decision); drawn for one ->
+  counts in that one only. Record (`TierSample`, only for group draws,
+  else byte-identical): `group`, `rest` = pool size, `rest_digest` of
+  the pool, `rest_before_group` (after years), `in_no_group` (of that
+  population, found by no group's search), `group_searches` (record
+  ids of the group's current searches when drawn). Empty pool ->
+  ValueError "...no pending paper [years] found by searches of the
+  group G to sample" (export exit 1, nothing saved). `draw_rest_sample`
+  returns (tier, list of draws, union decisions); `BASE-tier.json`:
+  `rest_sample` for one draw (as before), `rest_samples` list for
+  several (`rest_sample_data`). Lines: `rest_draw_line` adds "outside
+  the tier found by searches of the group G" (`tier_group_words`);
+  `rest_draws_lines` adds "N papers drawn for K groups; M of them drawn
+  for more than one group and listed once."; failure message
+  `recorded_draws_text` ("The draw ID is recorded" / "The draws ID, ID
+  are recorded"). `tier_sample_line` (show) and the `tier-sample`
+  listing (`listed_group_words`) name the group; JSON adds `shared`
+  [{sample_id, group, shared}] per group draw (`group_shares`); after
+  the draws one line per pair of draws of DIFFERENT groups
+  (`group_draw_overlaps`, also 0: "share no drawn record"),
+  `group_overlap_sentence(ids=True)`; LaTeX report the same sentence
+  without ids after the draw sentences. Sentence
+  (`tier_sample_population_text` + `tier_group_clause`): "Of the 13
+  records ..., 6 were found by searches of the group counter (1 current
+  search when drawn; 1 of the 13 was found by no search of a group);
+  ..." (with years: "..., 7 were published in 2026 (...), and 3 of them
+  were found ..."); census/interval clauses say "the 6 records found
+  by searches of the group counter". Small denominators: a group draw
+  says "k of the n bore" (n = judged); no size threshold and no
+  withholding for smallness (the modified Wilson interval is the
+  small-sample choice; its width carries it; a census is exact); the
+  pooled sentence is unchanged.
