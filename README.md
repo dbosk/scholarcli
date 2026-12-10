@@ -143,11 +143,21 @@ human` would save it. `--pdf` opens each paper's PDF in your viewer as
 it is shown (the key `o` opens it on demand). An agent's earlier
 verdict is shown only after yours, which is kept as a blind
 screening, and so is the machine's record kept on a decision a human
-already made (`--show-machine` shows both first). The keys `a`, `+`
-and `m` ask a language model that reads the paper's cached full text
-with tools: a question about it, more of the last answer, or a
-classification, which is stored unreviewed for you to confirm or
-change; every tool call is shown with the tokens. While the agent's
+already made (`--show-machine` shows both first). The keys `?` and
+`m` ask a language model that reads the paper's cached full text with
+tools: `?` opens a conversation about the paper (Enter asks, `ctrl+g`
+asks for more of the last answer), `m` a classification, which is
+stored unreviewed for you to confirm or change; every tool call is
+shown with the tokens. In the conversation, `ctrl+t` gives the model a
+tool to propose its classification, so that you can classify the paper
+together; nothing is recorded until you leave the conversation, when
+you record the proposal (as the model's, confirmed by you), edit it as
+your own decision, or leave it. The review TUI (`sessions resume`) has
+the same keys on a paper's screen. A model reads at most 200,000
+characters of the paper a turn; `SCHOLAR_MAX_READ=300000` raises that
+for the conversations and for `llm ask` (`--max-read` still wins
+there), not for `llm classify`, whose budget is part of its pinned
+prompt version. While the agent's
 verdict is hidden, the model answers questions but does not classify,
 and asking it ends your blind screening of that paper (you are asked
 first): your verdict is then recorded as not blind, with what the model

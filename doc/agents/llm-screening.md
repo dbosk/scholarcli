@@ -1120,7 +1120,8 @@ does not validate them, `_implementation_arguments`), before any
 charge or span; stored call arguments are cut and float-free
 (`stored_arguments`).
 **Limits per turn** (`ToolLimits`; every `ask`, `go_on`, `classify` is
-a turn with fresh budgets): `max_read` (default 200,000, `--max-read`)
+a turn with fresh budgets): `max_read` (default 200,000, `--max-read`;
+`SCHOLAR_MAX_READ`, below)
 characters a turn returns: reads (spans an EARLIER turn returned are
 free, `earlier_read`; a reread in the same turn is charged again, so a
 turn never returns more than its budget, tested), search passages in
@@ -1536,6 +1537,87 @@ there too. It is checked first (`stored_decision`), so with `--by` it
 still tells nothing. `sessions screen --blind`'s help says that a
 question ends the asker's blind screening (#590, below; before it, it
 advised `llm ask --by NAME` or `--without-decision` for a blind read).
+
+**The reading budget as a setting (#624; llmtools.nw
+`sec:llmtools-limits` "The budget as a setting", cli.nw
+`sec:llm-tools-commands`).** `SCHOLAR_MAX_READ` (`MAX_READ_VAR`) is read
+at use by `max_read_setting()`: unset or blank = `MAX_READ` (200,000);
+not a whole number or <= 0 = `SettingError` (a `ValueError`) in the
+setting's words ("... must be a whole number of characters above 0,
+such as 300000, not '300k'; unset it for the default of 200,000").
+Where it applies: the TUI's conversations (review TUI and `decide -i`,
+`chat_for`, read when a paper's conversation is made; a bad value is a
+notification "The model cannot read this paper: ..." and no
+conversation), so also `m`'s classification there (its version records
+the budget), and `llm ask` (`tool_limits(..., setting=True)`;
+`--max-read` wins; a bad value exits 2 with the message). Not `llm
+classify`: its cost multiplies by its papers, and the budget is part
+of the prompt version, so one command would classify under two
+versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`).
+`ToolLimits()` keeps the constant default, so the pinned versions
+(`TestToolsVersionPinned`, `TestPromptVersionPinned`) did not move.
+`tests/conftest.py` unsets it (`MODEL_SETTING_VARS`, cache.nw).
+
+**A classification proposed in the conversation (#624; llmtools.nw
+`sec:llmtools-proposal`, tui.nw `sec:tui-proposal`).** The tool
+`propose_classification(decision, tags, reasoning, confidence)`
+(`PROPOSAL_TOOL`) exists only when `ToolLimits.proposals` is True:
+`PaperConversation.grant_proposals()` sets it for the rest of the
+conversation; `tool_specs(names)`, `PaperTools.tools()` and
+`as_dict()` (adds `procedure["proposal"]`) see it, so without the grant
+tools, prompt and every pinned version are unchanged
+(`test_the_tool_is_offered_only_once_given`). The grant is told once,
+in the next question turn's text (`granted_text`: the
+`PROPOSAL_GRANTED` template with the kept/discarded vocabulary of
+`answer_vocabulary`, llm_review.nw, and the categories). The tool
+checks like the classifier and decide (`checked_proposal`):
+`parse_llm_response` with the vocabulary (+ labels the model defined
+this conversation; tags outside it are refused, not dropped), the
+category rule, `decision_refusal`; and `classify_refusal` (paper
+decided meanwhile; the words name no verdict). Each refusal is a
+`ToolInputError`, so the model can correct it. A valid one is held
+(`PaperTools.proposal`, `Proposal(answer, at, excluded)`; a later one
+replaces it); nothing is stored. `proposal_batch(proposal)` makes the
+`LLMBatchResult` that `apply_llm_decisions` stores: evidence =
+`record()` + `proposed: at`, version `proposal_version(...)` (a
+procedure of kind "proposal": limits, `ASK_GUIDELINE`, research
+context, excluded tags, tool examples; `TestProposalVersionPinned`
+2a4e9d3aeb565edf). TUI: `ctrl+t` on `ConversationScreen` (footer
+"Classify tool"; free in Textual 8.2.8's App/Screen/Input bindings,
+`ctrl+c` was taken) → `grant_proposals(chat)`: refused while `busy`
+(a turn's tools are fixed at its start), and where `m` is refused
+(`tool_turns_allowed(...)` "classification": decided, copy decided by
+hand, hidden by blind rule), a dim log line on success. Each turn's
+start passes `hidden_labels()` as `tools.proposal_excluded` (app
+thread). `tell_turn_end` (every turn that reached the model, a
+failed one too) calls `tell_proposal` after the answer (log: "The
+model proposes: kept (80%): tags", reason); `finish_turn` is
+unchanged. Escape → `leave_conversation`:
+proposal waiting and not busy → `ChoiceModal` (verdict, each tag with
+its meaning or the model's proposed meaning, reason; `r` record, `e`
+edit, `l` leave; Escape back to the pane, proposal kept); during a turn
+Escape leaves at once and the dialog comes on the next leave. `r`
+(review TUI): `store_proposal` (re-checks `paper_hidden` and
+`classify_refusal`, `apply_llm_decisions`, the `classified` hook) then
+`confirm_as_human` on each updated copy: source LLM_REVIEWED with
+`human_by`. `e`: `TagSelectionModal` for the proposal's status with
+its tags chosen, `decide_as_human`, then `ReasonModal(prefill=reason)`:
+a human decision, no model recorded. `decide -i` (`DecisionApp`):
+`record_proposal`/`edit_proposal` hand `("record"|"edit", proposal)`
+to the waiting `DecideScreen.next_verdict()` future
+(`answer_with_proposal`; no paper asked → "Not recorded" line);
+`ask_paper`: record → `record_proposal_answer` = `store_proposal`
+(saves) + `self.record(DecisionAnswer(status, tags, None, [], {}))`
+through `decide_answer_on` (agreeing with the unreviewed model
+decision → LLM_REVIEWED, channel decide-i; refusals shown, the paper
+asked again); edit → `ask_answer(decision, status, proposal)` with
+`CategoryModal(default=)`, tags chosen, `LineModal(value=reason)`, then
+the summary. No sight is noted (only where blind hides nothing). Tests:
+test_llmtools.py (`session_with_labels`, `proposing`, the checks, the
+pin), `TestModelInTheTUI` (no ctrl+t, ctrl+t + footer, r/e/l/escape,
+refused where m is, blind, hidden label, busy, escape during a turn,
+headless `App.run`), `TestDecideInTheTUI` (r/e/l through decide,
+headless `run_for_real`).
 
 **A question noted (#590; cli.nw `sec:llm-tools-commands` after
 `llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**

@@ -800,7 +800,14 @@ empty question, a turn failed at its first call or one stopped before
 it was sent keep it blind. `m` on a hidden paper or a decided one is
 refused before anything is sent; on a pending paper the classification
 is stored unreviewed, revealed (`classified` hook) and saved, and the
-answer reviews it (`mark_as_reviewed`), no screening. Deviation from
+answer reviews it (`mark_as_reviewed`), no screening. `ctrl+t` in the pane
+(#624, llm-screening.md "A classification proposed in the
+conversation") gives the model `propose_classification` where `m` is
+allowed; leaving the pane with a proposal asks `r`/`e`/`l`, and the
+answer goes to the paper's waiting `next_verdict()`: `r` stores the
+model's decision and records the proposal's verdict and tags through
+`decide_answer_on` (LLM_REVIEWED, decide-i), `e` asks category, tags
+and reason with the proposal's filled in, then the summary. Deviation from
 the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once
@@ -808,7 +815,7 @@ model's writes (#583) are kept per turn and saved at once
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
-Tests: `TestDecideInTheTUI` (test_tui.py, Pilot, 61 tests; helpers
+Tests: `TestDecideInTheTUI` (test_tui.py, Pilot, 71 tests; helpers
 `session`, `run`, `drive`, `line`, `pick`, `tags`, `checklist`, `look`,
 `pdf_seams`, `pdf_said`; the model scripted with
 `TestModelInTheTUI.model`) carries every assertion of the removed
