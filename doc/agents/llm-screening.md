@@ -1611,8 +1611,10 @@ tested with a 1,100-character reason); during a turn Escape leaves at
 once and the dialog comes on the next leave. A quit (`q`/`ctrl+q`,
 `action_quit`; decide -i's `q` and `ctrl+c`) with proposals waiting
 asks `ConfirmModal` "N proposal(s) of the model not recorded (titles).
-Quit anyway?" (`quit_unless_kept`; a second quit key while it asks
-quits); decide -i's closing line of such a paper adds "The model's
+Quit anyway?" (`quit_unless_kept`; the question is its own screen class,
+`QuitQuestionModal`, which the guard tests for, not any `ConfirmModal`
+(#637: the blind-ask warning on top let a quit pass); while it asks
+`ctrl+q`/`ctrl+c`/`y` quit, `n`/Escape stay and `q` does nothing); decide -i's closing line of such a paper adds "The model's
 proposal (...) was not recorded." `r`
 (review TUI): `store_proposal` (re-checks `paper_hidden` and
 `classify_refusal`, `apply_llm_decisions`, the `classified` hook) then
