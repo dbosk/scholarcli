@@ -174,6 +174,7 @@ pending review, along with the motivation for discards. These data structures
 are now provided by the [[review]] module.
 
 <<tui imports>>=
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -7248,9 +7249,14 @@ def abandon_turns(self) -> None:
     for chat in running:
         if chat.thread is not None:
             chat.thread.join(max(0.0, deadline - time.monotonic()))
-        self.settle_unblinding(chat)
-        if chat.thread is None or not chat.thread.is_alive():
-            self.keep_writes(chat)
+        self.end_abandoned(chat)
+
+def end_abandoned(self, chat: PaperChat) -> None:
+    """Settle an abandoned turn and keep what it wrote, once its
+    thread has ended."""
+    self.settle_unblinding(chat)
+    if chat.thread is None or not chat.thread.is_alive():
+        self.keep_writes(chat)
 @
 
 \paragraph{Stopping a turn.}  [[ctrl+s]] stops the turn at its next
@@ -10617,6 +10623,11 @@ class DecisionApp(PaperReviewApp, inherit_bindings=False):
         self.unrecorded_seen = 0
         self.decided = 0
         self.refused_save = None
+        self.current: str | None = None
+        self.batching = False
+        self.save_pending = False
+        self.changed_after_refusal = False
+        self.meanings_saved: dict[str, list[str]] = {}
 
     <<decision app methods>>
 @
@@ -10637,7 +10648,8 @@ merges into ([[save_session]]), so that the conversation with the
 model and the facts kept by object identity ([[unblinded]], [[chats]])
 stay valid until the paper is left.  [[persist]] saves it, after every
 change: an answer, a screening, a sight, what the model wrote, its
-classification.  A quit or Ctrl-C therefore loses nothing done.  A save
+classification (the changes at the end of a model turn together,
+[[saves_together]], and none after a refused save).  A quit or Ctrl-C therefore loses nothing done.  A save
 refused ([[SessionNotSaved]]) ends the run with status~1, the error
 kept in [[refused_save]], so that the command says it as every command
 says a refused save rather than as a fault; [[failure]] gives the
@@ -10667,10 +10679,32 @@ def load(self):
     return open_session_argument(self.session_name)
 
 def persist(self) -> None:
-    """Save the session now, merged with what others saved."""
+    """Save the session now, merged with what others saved; inside
+    `saves_together` once at its end; not at all after a refusal."""
     from scholar.review import save_session
 
+    if self.refused_save is not None:
+        self.changed_after_refusal = True
+        return
+    if self.batching:
+        self.save_pending = True
+        return
     save_session(self.session)
+
+@contextmanager
+def saves_together(self):
+    """Make the changes of a model turn's end in memory, then save
+    once: a refused save then keeps all of them in the kept file, which
+    does not depend on the order of the changes."""
+    assert not self.batching, "saves_together does not nest"
+    self.batching = True
+    try:
+        yield
+    finally:
+        self.batching = False
+        if self.save_pending:
+            self.save_pending = False
+            self.persist()
 
 def failure(self) -> BaseException | None:
     """The error that ended the run, or None: a refused save, or what
@@ -10826,7 +10860,8 @@ then shows the research context and the glossary, and then each paper.
 The worker is a Textual async worker, so that it can wait for a
 screen's answer ([[push_screen_wait]]) while the application goes on
 drawing and taking keys.  A paper is left decided, skipped, or by a
-quit, which ends the run; the application then exits, and the summary
+quit, which ends the run, or not recorded when a save is refused
+(below); the application then exits, and the summary
 is printed by the command after it (\cref{sec:decide-interactive} in
 the CLI module).
 
@@ -10851,8 +10886,7 @@ async def run_papers(self) -> None:
             if await self.decide_paper(paper_id, number, total) == "quit":
                 break
     except SessionNotSaved as error:
-        self.refused_save = error
-        self.exit(return_code=1)
+        self.stop_on_refusal(error)
         return
     self.exit(return_code=0)
 
@@ -10881,6 +10915,7 @@ async def decide_paper(self, paper_id: str, number: int,
     from scholar.cli import copies_refusal
 
     self.session = self.load()
+    self.current = paper_id
     decisions = [d for d in self.session.decisions
                  if d.paper.id == paper_id]
     if not decisions:
@@ -11198,6 +11233,7 @@ async def record_blind(self, decision, answer) -> bool:
                     markup=False)
         return False
     store_label_meanings(self.session, dict(answer.meanings))
+    self.keep_meanings(paper_id, answer)
     self.blind_screened.add(paper_id)
     self.notify("Your verdict is recorded as a blind screening." if blind
                 else "Your verdict is recorded as a screening, not blind: "
@@ -11252,6 +11288,7 @@ async def record(self, paper_id: str, answer) -> bool:
 
     if answer.meanings:
         store_label_meanings(self.session, dict(answer.meanings))
+        self.keep_meanings(paper_id, answer)
     refused, warnings = decide_answer_on(
         self.session, paper_id, answer, by=self.reviewer,
         all_copies=self.all_copies, strict_quotes=self.strict_quotes)
@@ -11268,6 +11305,114 @@ async def record(self, paper_id: str, answer) -> bool:
            Text("Not recorded; the paper is asked again.")],
         {"enter": "go on"}, escape="enter"))
     return False
+@
+
+A save refused while a paper is asked ends the run, and that paper gets
+its own line, which says what the human did and what became of it.
+Without the line the paper was listed as not reached, as if it had
+never been shown (\url{https://github.com/dbosk/scholarcli/issues/614}).
+The refusal may come from the worker ([[run_papers]]: the saves of the
+answer) or from a callback of the model's pane ([[finish_turn]]: what
+the model wrote, a classification, a sight noted), which runs on the
+application's thread outside the worker, where an exception would end
+the application with Textual's traceback, and the end of the
+application settles the turns still running ([[end_abandoned]]); all
+end in [[stop_on_refusal]], which keeps the error for the command
+([[refused_save]]) and exits with status~1.  It tells the paper the
+save was for: the paper being asked ([[current]]) for a save of the
+worker, the paper of the turn ([[chat]]'s decision) for a save of a
+turn, which may have been left since the question was asked.  A paper
+not left yet gets the fate \enquote{not recorded}; one already left
+(skipped, or by the quit) keeps its fate and gets the words added
+(what the model wrote about it is in the kept file, not in the
+session), instead of being relabelled.  The paper being asked, when
+it is not the one the save was for, was shown and not answered and
+nothing of it was lost: it gets \enquote{left by the refused save},
+as a quit would leave it, and not \enquote{not reached}, which says it
+was never shown.
+
+What the line says depends on the outcome.  [[save_session]] keeps
+the process's session, with the answer, beside the session file when
+it can ([[SessionNotSaved]]'s [[unsaved]]), and the command's message
+after the closing lines names that file and says that [[scholar
+sessions recover]] merges it in; the line then says the answer is in
+that file, not that it must be given again, which would be false.
+Only when no file was kept does it say to answer in a new run.  What
+stands in the session file is told by [[leave]] as for a skip: a blind
+verdict is added to [[blind_screened]] only after the save in
+[[record_blind]] succeeded (it is [[store_label_meanings]] that saves
+there, after the screening is recorded in memory), so a screening in
+[[blind_screened]] is on disk, and one whose save was refused is in no
+note.  The same goes for the meaning of a new label, stored by its own
+save before the answer's ([[record]], [[record_blind]]): if that save
+succeeded and a later one was refused, the meaning is in the session
+file, and the line says so ([[keep_meanings]]).
+
+<<decision app methods>>=
+def keep_meanings(self, paper_id: str, answer) -> None:
+    """Remember that the meanings of `answer`'s new labels are saved."""
+    self.meanings_saved.setdefault(paper_id, []).extend(
+        label for label in answer.meanings
+        if label not in self.meanings_saved.get(paper_id, []))
+
+def stop_on_refusal(self, error, turn_paper: str | None = None) -> None:
+    """End the run on a refused save: keep the error for the command,
+    say what became of the paper the save was for (`turn_paper`, the
+    paper of a model turn, else the one being asked), and exit with
+    status 1."""
+    if self.refused_save is not None:
+        return
+    self.refused_save = error
+    paper_id = turn_paper or self.current
+    left = paper_id in self.outcomes
+    words = unsaved_words(
+        error, "Ask the model again in a new run." if left
+        else "Answer it again in a new run.")
+    labels = self.meanings_saved.get(paper_id)
+    if labels:
+        words += (f" The meaning of the new label(s) {', '.join(labels)} "
+                  "is stored in the session file.")
+    if paper_id is not None and paper_id not in self.outcomes:
+        self.leave(paper_id, "not recorded", words)
+    elif paper_id is not None:
+        fate, notes = self.outcomes[paper_id]
+        self.outcomes[paper_id] = (fate, f"{notes} {words}".strip())
+    if self.current is not None and self.current not in self.outcomes:
+        self.leave(self.current, "left by the refused save")
+    self.exit(return_code=1)
+
+def finish_turn(self, chat, kind: str, outcome: dict) -> None:
+    """End a model turn; a refused save in it ends the run like one in
+    the worker, not with the traceback of a failed callback, and is
+    told of the paper the turn was about."""
+    from scholar.review import SessionNotSaved
+
+    try:
+        with self.saves_together():
+            super().finish_turn(chat, kind, outcome)
+    except SessionNotSaved as error:
+        self.stop_on_refusal(error, chat.decision.paper.id)
+
+def end_abandoned(self, chat) -> None:
+    """Settle an abandoned turn as the application ends; a refused
+    save then is the run's, told of the turn's paper."""
+    from scholar.review import SessionNotSaved
+
+    try:
+        with self.saves_together():
+            super().end_abandoned(chat)
+    except SessionNotSaved as error:
+        self.stop_on_refusal(error, chat.decision.paper.id)
+<<tui decide mode>>=
+def unsaved_words(error, again: str = "Answer it again in a new run.") -> str:
+    """What a paper's line says of a refused save `error`: where its
+    answer is, by whether the session was kept beside the file."""
+    words = ("The save was refused, so what you did on this paper since "
+             "its last save is not in the session file.")
+    if error.unsaved is not None:
+        return (words + f" It is in the kept file {error.unsaved}; "
+                "scholar sessions recover merges it in.")
+    return f"{words} {again}"
 @
 
 \paragraph{Leaving a paper.}  A blind verdict recorded on a paper that
@@ -11324,14 +11469,14 @@ def closing_lines(self) -> list[str]:
     if self.blind_only:
         closing += (f" {self.blind_only} blind screening"
                     f"{'' if self.blind_only == 1 else 's'} recorded "
-                    "without a decision (skipped after the reveal).")
+                    "without a decision (left after the reveal).")
     if self.screened_only:
         closing += (f" {self.screened_only} screening"
                     f"{'' if self.screened_only == 1 else 's'} recorded "
                     "without a decision, not blind (you asked the model "
                     "first).")
     if self.unrecorded_seen:
-        closing += (f" {self.unrecorded_seen} paper(s) skipped after you "
+        closing += (f" {self.unrecorded_seen} paper(s) left after you "
                     "consulted the model without a name: that is not "
                     "recorded, and a later run hides their machine "
                     "decisions again.")
@@ -11344,6 +11489,11 @@ def closing_lines(self) -> list[str]:
                      + (f": {notes}" if notes else ""))
         lines += [f"     {warning}"
                   for warning in self.warnings.get(paper_id, [])]
+    if self.changed_after_refusal:
+        lines.append(
+            "A model turn still running when the save was refused ended "
+            "after it: what it wrote, if anything, is in neither the "
+            "session file nor the kept file.")
     return lines
 @
 
@@ -12765,13 +12915,516 @@ def test_a_skip_after_the_reveal_is_said(self, tmp_path, monkeypatch):
   lines = app.closing_lines()
   assert lines[0] == ("Decided 0 of 2 paper(s) in session 'inter'. 1 "
                       "blind screening recorded without a decision "
-                      "(skipped after the reveal).")
+                      "(left after the reveal).")
   assert lines[1].endswith("skipped: Your blind verdict stays recorded "
                            "as a screening; the decision is left as it "
                            "was.")
   assert self.blind_screens() == [("discarded", ["novelty"], "Tester", True)]
   assert load_session("inter").label_meanings["novelty"] == "New to us."
   assert self.decision("agent").source.value == "agent"
+@
+
+A save refused while a paper is asked ends the run, and the paper's
+line says what became of the answer: the saves are counted, and the
+Nth is refused, with the others real.  A paper shown without its
+machine verdict is saved once, at the record; a hidden one twice, at
+the blind verdict (where the labels' meanings are stored) and at the
+record.  Refused at the first, nothing of the answer stands; at the
+second, the blind verdict stands as a screening and the decision is
+left as it was.  The paper is never listed as not reached, and the
+closing sentence counts the screening that stands, not the paper as
+decided.
+
+<<decide mode test methods>>=
+NOT_KEPT = ("The save was refused, so what you did on this paper since "
+            "its last save is not in the session file. "
+            "Answer it again in a new run.")
+
+def refuse_save_number(self, monkeypatch, number):
+  """Make the `number`th save of the run raise SessionNotSaved."""
+  from pathlib import Path
+  from scholar import review
+  from scholar.review import SessionNotSaved
+
+  real = review.save_session
+  saves = []
+
+  def counted(session, *args, **options):
+    saves.append(1)
+    if len(saves) == number:
+      raise SessionNotSaved(Path("inter.json"), None, "its lock is held")
+    return real(session, *args, **options)
+
+  monkeypatch.setattr(review, "save_session", counted)
+
+def test_a_refused_save_is_not_not_reached(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(["enter", "K", *self.keep(), "y"], keys=("one", "two"))
+  assert app.return_code == 1
+  lines = app.closing_lines()
+  assert lines[0] == "Decided 0 of 2 paper(s) in session 'inter'."
+  assert lines[1].endswith(
+    "(First pending): not recorded: " + self.NOT_KEPT)
+  assert lines[2].endswith("(Second pending): not reached")
+  assert self.decision("one").status == DecisionStatus.PENDING
+
+def test_a_refused_blind_save_leaves_nothing(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(["enter", "d", self.pick(""), self.tags("wrong-field"),
+                  self.line(""), "y"], keys=("agent",))
+  lines = app.closing_lines()
+  assert lines[0] == "Decided 0 of 1 paper(s) in session 'inter'."
+  assert lines[1].endswith("(Agent discarded): not recorded: "
+                           + self.NOT_KEPT)
+  assert self.blind_screens() == []
+  assert self.decision("agent").source.value == "agent"
+
+def test_a_refused_record_keeps_the_blind_screening(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  self.refuse_save_number(monkeypatch, 2)
+  app = self.run(["enter", "d", self.pick(""), self.tags("wrong-field"),
+                  self.line(""), "y", self.checklist(), "y"],
+                 keys=("agent",))
+  lines = app.closing_lines()
+  assert lines[0] == ("Decided 0 of 1 paper(s) in session 'inter'. 1 "
+                      "blind screening recorded without a decision "
+                      "(left after the reveal).")
+  assert lines[1].endswith(
+    "(Agent discarded): not recorded: " + self.NOT_KEPT
+    + " Your blind verdict stays recorded as a screening; the decision "
+    "is left as it was.")
+  assert self.blind_screens() == [("discarded", ["wrong-field"],
+                                   "Tester", True)]
+  assert self.decision("agent").source.value == "agent"
+@
+
+A real refusal keeps the session beside the file (\cref{sec:session-lock}
+in the review chapter), so the line says where the answer is, and the
+tests hold the lock in another process, with a short timeout, as
+[[test_a_refused_save_on_exit_keeps_the_review]] does.  The kept file
+holds the answer.  The saves of the model pane run in callbacks outside
+the worker, and a turn still running when the run ends is settled by
+the application's end: what the model wrote, a classification, and the sight noted
+for a hidden paper; each ends the run in the same way, without the
+traceback of a failed callback.  The first save of each of the first
+and the last is the one refused (a question to a paper with its
+verdict shown, or a hidden paper's, saves first at the writes or at the
+sight); the classification is the second save, so there the lock is
+taken by a stand-in that does what [[save_session]] does on a held
+lock, keeping the session ([[keep_unsaved_session]]) before it raises.
+
+<<decide mode test methods>>=
+@staticmethod
+def lock_held(monkeypatch):
+  """A context in which another process holds the lock of session
+  `inter`, with the review's timeouts short."""
+  import contextlib
+  import subprocess
+  import sys
+  import textwrap
+  import scholar.review as review
+
+  monkeypatch.setattr(review, "SESSION_LOCK_TIMEOUT", 0.5)
+  monkeypatch.setattr(review, "SESSION_LOCK_NOTICE", 0.2)
+  path = review._get_sessions_dir() / "inter.json"
+
+  @contextlib.contextmanager
+  def holding():
+    holder = subprocess.Popen(
+      [sys.executable, "-c", textwrap.dedent("""
+          import sys
+          from scholar.utils import file_lock
+          with file_lock(sys.argv[1]):
+            print("holding", flush=True)
+            sys.stdin.readline()
+      """), str(path)],
+      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+      assert holder.stdout.readline().strip() == "holding"
+      yield
+    finally:
+      holder.communicate("\n", timeout=30)
+
+  return holding()
+
+@staticmethod
+def keep_after_save_number(monkeypatch, number):
+  """The `number`th save keeps the session and raises, as a save on a
+  held lock does (the others are real)."""
+  from scholar import review
+
+  real = review.save_session
+  saves = []
+
+  def counted(session, *args, **options):
+    saves.append(1)
+    if len(saves) != number:
+      return real(session, *args, **options)
+    path = review._get_sessions_dir() / "inter.json"
+    raise review.SessionNotSaved(
+      path, review.keep_unsaved_session(session, path), "its lock is held")
+
+  monkeypatch.setattr(review, "save_session", counted)
+
+def assert_answer_kept(self, app, paper, fate="not recorded"):
+  """The run ended on a refused save that kept the session, and the
+  paper's line says so; return the kept session's data."""
+  import json
+
+  error = app.refused_save
+  assert error is not None and error.unsaved is not None
+  assert app.return_code == 1
+  lines = app.closing_lines()
+  [line] = [line for line in lines if f"({paper}): " in line]
+  assert f"({paper}): {fate}: The save was refused" in line
+  assert f"It is in the kept file {error.unsaved}; scholar sessions " \
+    "recover merges it in." in line
+  assert "Answer it again" not in line and "not reached" not in line
+  return json.loads(error.unsaved.read_text())
+
+def test_a_held_lock_keeps_the_answer_in_a_file(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  with self.lock_held(monkeypatch):
+    app = self.run(["enter", "K", *self.keep(), "y"])
+  kept = self.assert_answer_kept(app, "First pending")
+  [one] = [d for d in kept["decisions"] if d["paper"]["doi"] == "10.5555/i-one"]
+  assert one["status"] == "kept"
+  assert self.decision("one").status == DecisionStatus.PENDING
+
+def test_a_held_lock_at_the_models_writes_ends_the_run(
+  self, tmp_path, monkeypatch
+):
+  from test_llmtools import call
+
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls.")], "It studies tracing."])
+  with self.lock_held(monkeypatch):
+    app = self.run(["enter", "?", self.ask("What does it study?"),
+                    self.turn_ends, "escape"], keys=("one", "two"))
+  kept = self.assert_answer_kept(app, "First pending")
+  assert "tracing" in kept["label_proposals"]
+  assert app.closing_lines()[2].endswith("(Second pending): not reached")
+
+def test_a_held_lock_at_a_sight_ends_the_run(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, ["It studies tools."])
+  with self.lock_held(monkeypatch):
+    app = self.run(["enter", "?", self.ask("What does it study?"), "y",
+                    self.turn_ends, "escape"], keys=("agent",))
+  kept = self.assert_answer_kept(app, "Agent discarded")
+  assert self.decision("agent").seen_by == []
+  [agent] = [d for d in kept["decisions"]
+             if d["paper"]["doi"] == "10.5555/i-agent"]
+  assert [seen["name"] for seen in agent["seen_by"]] == ["Tester"]
+
+def test_a_refused_save_of_a_classification_ends_the_run(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, [self.classified()])
+  self.keep_after_save_number(monkeypatch, 1)
+  app = self.run(["enter", "m", self.turn_ends, "escape"])
+  kept = self.assert_answer_kept(app, "First pending")
+  [one] = [d for d in kept["decisions"] if d["paper"]["doi"] == "10.5555/i-one"]
+  assert one["status"] == "kept"
+
+def test_a_label_meaning_saved_before_a_refusal_is_said(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+
+  self.session(tmp_path, monkeypatch)
+  self.keep_after_save_number(monkeypatch, 2)
+  app = self.run(["enter", "K", self.pick("supports-claim"),
+                  self.tags(new=["fresh"]), self.line("New here."),
+                  self.line(""), self.checklist(), "y"])
+  [line] = [line for line in app.closing_lines()
+            if "(First pending): " in line]
+  assert "not recorded: The save was refused" in line
+  assert "The meaning of the new label(s) fresh is stored in the " \
+    "session file." in line
+  assert load_session("inter").label_meanings["fresh"] == "New here."
+  assert self.decision("one").status == DecisionStatus.PENDING
+@
+
+A model turn ends with its changes made in memory first and one save
+after them ([[saves_together]]), so that a refused save keeps all of
+them in the kept file whatever their order: the sight noted for a
+hidden paper and what the model wrote (the sight's save used to be
+refused before the writes were applied).  After a refusal no save is
+made, since the unmount's save of a turn still running could write the
+whole session, answer included, and make the line \enquote{not
+recorded} false.  What a turn writes after the refusal is lost, and
+the closing lines say so ([[changed_after_refusal]], set when a save is
+asked for after the refusal) rather than writing it into the kept
+file: that file is made by [[keep_unsaved_session]] with the session's
+baseline of the moment, and a second writer of it would need its own
+rule in the review module for a gain of the writes of a turn that was
+still running, so the loss is said instead.  The batch is saved in a
+[[finally]], so that a fault in the turn's end does not leave the
+sight unsaved either.
+
+<<decide mode test methods>>=
+def test_a_hidden_papers_sight_keeps_the_models_writes(
+  self, tmp_path, monkeypatch
+):
+  from test_llmtools import call
+
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls.")], "It studies tracing."])
+  with self.lock_held(monkeypatch):
+    app = self.run(["enter", "?", self.ask("What does it study?"), "y",
+                    self.turn_ends, "escape"], keys=("agent",))
+  kept = self.assert_answer_kept(app, "Agent discarded")
+  assert "tracing" in kept["label_proposals"]
+  [agent] = [d for d in kept["decisions"]
+             if d["paper"]["doi"] == "10.5555/i-agent"]
+  assert [seen["name"] for seen in agent["seen_by"]] == ["Tester"]
+
+@staticmethod
+def writing_model(monkeypatch):
+  """A model whose first call defines a label (run at once) and whose
+  second waits for `go`; `started` is set when the second is under way."""
+  import threading
+  from test_llmtools import call
+
+  started, go = threading.Event(), threading.Event()
+
+  def second(prompt):
+    started.set()
+    go.wait(20)
+    return "It studies tracing."
+
+  TestModelInTheTUI.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls.")], second, "Done."])
+  return started, go
+
+@staticmethod
+def release_at_unmount(monkeypatch, go):
+  from scholar.tui import DecisionApp
+
+  real = DecisionApp.abandon_turns
+
+  def release_first(self):
+    go.set()
+    real(self)
+
+  monkeypatch.setattr(DecisionApp, "abandon_turns", release_first)
+
+def test_a_fault_in_a_turns_end_still_saves_the_sight(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import seen_by_names
+  import scholar.llmtools as llmtools
+
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, ["It studies tools."])
+
+  def broken(*args, **options):
+    raise RuntimeError("an invented fault")
+
+  monkeypatch.setattr(llmtools, "apply_writes", broken)
+  try:
+    self.run(["enter", "?", self.ask("What does it study?"), "y",
+              self.turn_ends, "escape"], keys=("agent",))
+  except Exception:
+    pass
+  assert seen_by_names(self.decision("agent")) == {"Tester"}
+
+def test_the_batch_at_unmount_keeps_the_sight_and_the_writes(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.writing_model(monkeypatch)
+  self.release_at_unmount(monkeypatch, go)
+  with self.lock_held(monkeypatch):
+    app = self.run(
+      ["enter", "?", self.ask("What does it study?"), "y",
+       lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+       "escape", "q"], keys=("agent",))
+  kept = self.assert_answer_kept(app, "Agent discarded",
+                                 fate="left by the quit")
+  assert "tracing" in kept["label_proposals"]
+  [agent] = [d for d in kept["decisions"]
+             if d["paper"]["doi"] == "10.5555/i-agent"]
+  assert [seen["name"] for seen in agent["seen_by"]] == ["Tester"]
+
+def test_a_write_after_the_refusal_is_said_lost(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.writing_model(monkeypatch)
+  self.release_at_unmount(monkeypatch, go)
+  self.keep_after_save_number(monkeypatch, 1)
+  app = self.run(
+    ["enter", "?", self.ask("What does it study?"),
+     lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+     "escape", "K", *self.keep(), "y"])
+  last = app.closing_lines()[-1]
+  assert last.startswith("A model turn still running when the save was "
+                         "refused ended after it")
+  assert "neither the session file nor the kept file" in last
+
+def test_no_such_line_without_a_later_change(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(["enter", "K", *self.keep(), "y"])
+  assert not any("still running" in line for line in app.closing_lines())
+
+def test_no_save_follows_a_refusal(self, tmp_path, monkeypatch):
+  from scholar.tui import DecisionApp
+
+  self.session(tmp_path, monkeypatch)
+  started, go = self.slow_model(monkeypatch)
+  real = DecisionApp.abandon_turns
+
+  def release_first(self):
+    go.set()
+    real(self)
+
+  monkeypatch.setattr(DecisionApp, "abandon_turns", release_first)
+  self.keep_after_save_number(monkeypatch, 1)
+  app = self.run(
+    ["enter", "?", self.ask("What does it study?"),
+     lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+     "escape", "K", *self.keep(), "y"])
+  line = app.closing_lines()[1]
+  assert "(First pending): not recorded: The save was refused" in line
+  assert app.return_code == 1
+  assert self.decision("one").status == DecisionStatus.PENDING
+
+def test_a_left_papers_turn_is_asked_again_not_answered(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.slow_model(monkeypatch)
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(
+    ["enter", "?", self.ask("What does it study?"),
+     lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+     "escape", "s", lambda app, pilot: go.set(), self.turn_ends],
+    keys=("one", "two"))
+  line = app.closing_lines()[1]
+  assert line.endswith("Ask the model again in a new run.")
+  assert "Answer it again" not in line
+@
+
+
+A turn may end after its paper was left: the save of what the model
+wrote is then refused with the next paper on the screen.  The turn's
+paper keeps its fate (skipped) and is told that its writes are in the
+kept file; the paper on the screen is not made \enquote{not recorded},
+for nothing was asked of it and nothing of it lost.  The model's first
+call waits for the test, so that the paper is skipped while the turn
+runs.  A turn still running when the run is quit is settled by the
+application's end ([[end_abandoned]]); a save refused there ends the
+command cleanly too, with the closing lines.
+
+<<decide mode test methods>>=
+@staticmethod
+def slow_model(monkeypatch):
+  """A model whose first call defines a label once `go` is set; the
+  events are `started` (the call is under way) and `go`."""
+  import threading
+  from test_llmtools import call
+
+  started, go = threading.Event(), threading.Event()
+
+  def first(prompt):
+    started.set()
+    go.wait(20)
+    return [call("define_label", label="tracing", kind="theme",
+                 meaning="Tracing recursive calls.")]
+
+  TestModelInTheTUI.model(monkeypatch, [first, "It studies tracing."])
+  return started, go
+
+def test_a_turn_that_ends_after_its_paper_was_left(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.slow_model(monkeypatch)
+  with self.lock_held(monkeypatch):
+    app = self.run(
+      ["enter", "?", self.ask("What does it study?"),
+       lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+       "escape", "s", lambda app, pilot: go.set(), self.turn_ends],
+      keys=("one", "two"))
+  lines = app.closing_lines()
+  assert lines[1].split("(First pending): ")[1].startswith(
+    "skipped: The save was refused")
+  assert "It is in the kept file" in lines[1]
+  assert lines[2].endswith("(Second pending): left by the refused save")
+  assert app.return_code == 1
+
+def test_a_refusal_at_the_end_of_the_run_is_said(self, tmp_path, monkeypatch):
+  from scholar.tui import DecisionApp
+
+  self.session(tmp_path, monkeypatch)
+  started, go = self.slow_model(monkeypatch)
+  real = DecisionApp.abandon_turns
+
+  def release_first(self):
+    go.set()
+    real(self)
+
+  monkeypatch.setattr(DecisionApp, "abandon_turns", release_first)
+  with self.lock_held(monkeypatch):
+    app = self.run(
+      ["enter", "?", self.ask("What does it study?"),
+       lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+       "escape", "q"])
+  lines = app.closing_lines()
+  assert lines[1].split("(First pending): ")[1].startswith(
+    "left by the quit: The save was refused")
+  assert "It is in the kept file" in lines[1]
+  assert app.return_code == 1
+  assert app.refused_save is not None
+
+def test_a_blind_refusal_with_a_new_label(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  steps = ["enter", "d", self.pick(""), self.tags(new=["novelty"]),
+           self.line("New to us."), self.line(""), "y", self.checklist(),
+           "y"]
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(steps, keys=("agent",))
+  [line] = app.closing_lines()[1:]
+  assert "not recorded: The save was refused" in line
+  assert "novelty" not in line and "stays recorded" not in line
+  assert self.blind_screens() == []
+
+def test_a_record_refusal_after_a_blind_label_says_it_is_stored(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  steps = ["enter", "d", self.pick(""), self.tags(new=["novelty"]),
+           self.line("New to us."), self.line(""), "y", self.checklist(),
+           "y"]
+  self.refuse_save_number(monkeypatch, 2)
+  app = self.run(steps, keys=("agent",))
+  [line] = app.closing_lines()[1:]
+  assert "The meaning of the new label(s) novelty is stored in the " \
+    "session file." in line
+  assert "Your blind verdict stays recorded as a screening" in line
+
+def test_earlier_saves_of_the_paper_are_not_called_lost(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, [self.classified()])
+  self.keep_after_save_number(monkeypatch, 2)
+  app = self.run(["enter", "m", self.turn_ends, "escape", "K",
+                  *self.keep(), self.checklist(), "y"])
+  [line] = app.closing_lines()[1:]
+  assert "what you did on this paper since its last save" in line
+  assert self.decision("one").source.value == "llm"
 @
 
 A human's decision is shown with the human's reason, and an answer that
@@ -13728,7 +14381,7 @@ def test_without_a_name_the_skip_says_it_is_not_kept(
                   self.ask("What does it study?"), "y", self.turn_ends,
                   "escape", "s"], keys=("agent",), by=None)
   lines = app.closing_lines()
-  assert "1 paper(s) skipped after you consulted the model without a " \
+  assert "1 paper(s) left after you consulted the model without a " \
     "name" in lines[0]
   assert "You consulted the model on this paper without a name, which " \
     "cannot be recorded" in lines[1]
