@@ -700,13 +700,23 @@ wait for the lock again): `keep_after_refusal` (#633) compares
 text, read back; without a kept file the text it would have had), so a
 turn that changed nothing is no change, and writes a change into the
 kept file (`rewrite_kept_session`, review.nw; same baseline, so
-`sessions recover` merges it with the answer). `after_refusal` is
-`"kept"` (closing line "... its changes are in the kept file too.") or
-`"lost"` (no kept file, or the rewrite failed: "... could not be kept:
-they are in neither the session file nor a kept file."); the last
-rewrite's outcome counts, since each writes the whole session. Inside
-`saves_together` the batch check comes first, so one comparison per
-batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
+`sessions recover` merges it with the answer; it holds the kept file's
+lock, session-integrity.md). `after_refusal` is the last rewrite's
+outcome, `"kept"` or `"lost"` (no kept file, or the rewrite failed:
+gone, a recovery holds its lock, disk full); each writes the whole
+session, so a later success covers earlier failures. `later_changes`
+counts changes (one per turn's batch), `kept_changes` the count at the
+last success; `later_line()` says "A model turn / N model turns that
+ended after the save was refused changed the session" + "; the changes
+are in the kept file too." / ", and the changes could not be kept:
+they are in neither the session file nor a kept file." / "; the changes
+of the first K went into the kept file, and those of the last M could
+not be kept: ...". `baseline_data_now()` caches `baseline_data` per
+baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
+decisions; the rewrite's read and check another 0.5 s; abandoned turns
+share one `EXIT_TURN_WAIT` of 2 s).
+Inside `saves_together` the batch check comes first, so one comparison
+per batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
 in `record_blind` succeeded, so "stays recorded as a screening" is true. A verdict
