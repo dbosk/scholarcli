@@ -1445,7 +1445,11 @@ unlinked arXiv preprint and would record the next verdict as blind;
 the PR #599 review counted 1696 hidden pairs in 5 real sessions, 8
 namesake-like), as decide -i's `note_seen` (which returns the ids,
 added to `unblinded`): a namesake by another initial asks first but
-leaves the sampled record blind) and
+leaves the sampled record blind; decide -i overrides `paper_hidden`
+the same way since #636: a pending paper whose same-id copy or
+preprint carries a verdict hidden from the `--by` reviewer refuses
+`m`/`ctrl+t`, where it had stored the model's decision and decide's
+copies refusal then printed the hidden verdict) and
 `tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
