@@ -358,6 +358,21 @@ kept/discarded agreement, kappa with "(prevalence index …, bias index
 only"; unknown-origin count) in one print, and JSON
 `double_screening` (`pairs`, `conflicts`, `unknown_origin`); neither
 without screenings (`TestSessionsConflicts.test_show_unchanged_without_screenings`).
+**Proposals not compared (#635; agreement.nw `sec:agreement-screeners`
+"A verdict proposed in a conversation").** `screener_verdicts` returns
+a snapshot of a proposal (`proposal_snapshot`: origin decision, the
+decision `proposed_in_conversation`, and kind llm with the decision's
+model and time, or `confirmed_from == "llm"`) as a copy marked
+`PROPOSAL_MARK` (`is_proposal`); stored records unchanged. Agreement
+skips marked verdicts (`screening_agreement`, `screener_pairs`,
+`records_in_common`, `pair_conflicts`); `ScreenerProfile.proposals`
+(counted in `records`, not in snapshots/bases; label and caption use
+`compared` = records - proposals); conflicts still list them
+(`conflicts`, `conflict_counts`, the TUI filter, `sessions conflicts`).
+Counted: `ScreeningOverview.proposals` (`proposal_count`), line
+`proposals_line` in `sessions show` and `sessions agreement` (+ JSON
+`proposals`, also 0), report `PROPOSAL_PHRASE` in the screener's
+sentence, caption `screening_proposals[_one]` (en/sv) last.
 TUI filter `x` (`conflicts`): decisions with an unresolved conflict;
 a TUI confirm resolves (tested with a pilot). A blind TUI screening
 that differs from the machine's is a status conflict, unresolved until

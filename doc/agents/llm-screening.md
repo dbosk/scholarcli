@@ -1657,6 +1657,35 @@ proposed meaning, told once, quit asks, long reason at 80x24, headless
 untagged tag, leaving the edit, a proposal left waiting (notice, `q`,
 closing line), M1, headless `run_for_real`).
 
+**Proposals told apart from classifier runs (#635; review.nw
+`sec:llm-audit-fields` "A classification proposed in a conversation").**
+`review.proposed_in_conversation(decision)` (the one reader of
+`llm_evidence["proposed"]`) marks a proposal recorded by `r`/`e`; every
+reader that counts or describes the model's classifications uses it:
+the report's `llm_screening_sentence` adds "; N of them was/were
+proposed by the model in a conversation with the reviewer [and
+confirmed by the reviewer | , C of these confirmed by the reviewer],
+not screened by the model alone" (confirmed = `decision_trace().confirmed`;
+proposals stay in the model/version/date counts); `decision_source_rows`
+(sessions show, report rows and abstract, synthesis summaries) adds
+"N proposed by the model in a conversation with the reviewer" to the
+source row's note (`PROPOSAL_NOTE`, `proposal_counts`; with the record
+note as "(k with a record of the review; N proposed ...)");
+`review_record_sentence` now asks `records_missing` instead of reading
+the notes; the audit caption appends `audit_proposal_clause`
+(`AuditRow.proposed` "confirmed"/"unreviewed", en/sv strings
+`proposed[_confirmed][_one]`); `sample_population` never draws one
+(`SampleDraw.proposals` counts those left out, `llm sample` prints a
+line); llmtools `machine_name(part, decision)` names the call
+`PROPOSAL_MACHINE_NAME` ("a model asked in a conversation with the
+reviewer (a proposed classification, not scholar llm classify)") in
+`stored_classification` and `example_decider`; agreement: see
+screenings-agreement.md. Not changed: the TUI's list label ("LLM"),
+`spans_read`'s "The classifier read ..." wording, `label_examples`'
+confirmed pool (a confirmed proposal is a human-confirmed example).
+Tests build both kinds with `test_review.classified_and_proposed`
+(`apply_llm_decisions` + `mark_as_reviewed` + `record_human_decision`).
+
 **A question noted (#590; cli.nw `sec:llm-tools-commands` after
 `llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**
 `llm ask` notes its question on the paper's decision as a `seen_by`
