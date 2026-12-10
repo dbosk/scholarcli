@@ -695,7 +695,7 @@ memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
 `persist` saves nothing (an unmount save could otherwise write the
 refused answer and make "not recorded" false, and wait for the lock
-again), so what a turn writes afterwards is lost. For a paper already
+again), so what a turn writes afterwards is lost, and `closing_lines` says so (`changed_after_refusal`; the kept file is not rewritten: it holds the baseline of its moment). The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
 in `record_blind` succeeded, so "stays recorded as a screening" is true.

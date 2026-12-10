@@ -7973,6 +7973,7 @@ class DecisionApp(PaperReviewApp, inherit_bindings=False):
         self.current: str | None = None
         self.batching = False
         self.save_pending = False
+        self.changed_after_refusal = False
         self.meanings_saved: dict[str, list[str]] = {}
 
     <<decision app methods>>
@@ -8030,6 +8031,7 @@ def persist(self) -> None:
     from scholar.review import save_session
 
     if self.refused_save is not None:
+        self.changed_after_refusal = True
         return
     if self.batching:
         self.save_pending = True
@@ -8041,14 +8043,15 @@ def saves_together(self):
     """Make the changes of a model turn's end in memory, then save
     once: a refused save then keeps all of them in the kept file, which
     does not depend on the order of the changes."""
+    assert not self.batching, "saves_together does not nest"
     self.batching = True
     try:
         yield
     finally:
         self.batching = False
-    if self.save_pending:
-        self.save_pending = False
-        self.persist()
+        if self.save_pending:
+            self.save_pending = False
+            self.persist()
 
 def failure(self) -> BaseException | None:
     """The error that ended the run, or None: a refused save, or what
@@ -8763,6 +8766,11 @@ def closing_lines(self) -> list[str]:
                      + (f": {notes}" if notes else ""))
         lines += [f"     {warning}"
                   for warning in self.warnings.get(paper_id, [])]
+    if self.changed_after_refusal:
+        lines.append(
+            "A model turn still running when the save was refused ended "
+            "after it: what it wrote, if anything, is in neither the "
+            "session file nor the kept file.")
     return lines
 @
 
@@ -10324,7 +10332,15 @@ hidden paper and what the model wrote (the sight's save used to be
 refused before the writes were applied).  After a refusal no save is
 made, since the unmount's save of a turn still running could write the
 whole session, answer included, and make the line \enquote{not
-recorded} false.  What a turn writes after the refusal is lost.
+recorded} false.  What a turn writes after the refusal is lost, and
+the closing lines say so ([[changed_after_refusal]], set when a save is
+asked for after the refusal) rather than writing it into the kept
+file: that file is made by [[keep_unsaved_session]] with the session's
+baseline of the moment, and a second writer of it would need its own
+rule in the review module for a gain of the writes of a turn that was
+still running, so the loss is said instead.  The batch is saved in a
+[[finally]], so that a fault in the turn's end does not leave the
+sight unsaved either.
 
 <<decide mode test methods>>=
 def test_a_hidden_papers_sight_keeps_the_models_writes(
@@ -10345,6 +10361,95 @@ def test_a_hidden_papers_sight_keeps_the_models_writes(
              if d["paper"]["doi"] == "10.5555/i-agent"]
   assert [seen["name"] for seen in agent["seen_by"]] == ["Tester"]
 
+@staticmethod
+def writing_model(monkeypatch):
+  """A model whose first call defines a label (run at once) and whose
+  second waits for `go`; `started` is set when the second is under way."""
+  import threading
+  from test_llmtools import call
+
+  started, go = threading.Event(), threading.Event()
+
+  def second(prompt):
+    started.set()
+    go.wait(20)
+    return "It studies tracing."
+
+  TestModelInTheTUI.model(monkeypatch, [
+    [call("define_label", label="tracing", kind="theme",
+          meaning="Tracing recursive calls.")], second, "Done."])
+  return started, go
+
+@staticmethod
+def release_at_unmount(monkeypatch, go):
+  from scholar.tui import DecisionApp
+
+  real = DecisionApp.abandon_turns
+
+  def release_first(self):
+    go.set()
+    real(self)
+
+  monkeypatch.setattr(DecisionApp, "abandon_turns", release_first)
+
+def test_a_fault_in_a_turns_end_still_saves_the_sight(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import seen_by_names
+  import scholar.llmtools as llmtools
+
+  self.session(tmp_path, monkeypatch)
+  TestModelInTheTUI.model(monkeypatch, ["It studies tools."])
+
+  def broken(*args, **options):
+    raise RuntimeError("an invented fault")
+
+  monkeypatch.setattr(llmtools, "apply_writes", broken)
+  try:
+    self.run(["enter", "?", self.ask("What does it study?"), "y",
+              self.turn_ends, "escape"], keys=("agent",))
+  except Exception:
+    pass
+  assert seen_by_names(self.decision("agent")) == {"Tester"}
+
+def test_the_batch_at_unmount_keeps_the_sight_and_the_writes(
+  self, tmp_path, monkeypatch
+):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.writing_model(monkeypatch)
+  self.release_at_unmount(monkeypatch, go)
+  with self.lock_held(monkeypatch):
+    app = self.run(
+      ["enter", "?", self.ask("What does it study?"), "y",
+       lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+       "escape", "q"], keys=("agent",))
+  kept = self.assert_answer_kept(app, "Agent discarded",
+                                 fate="left by the quit")
+  assert "tracing" in kept["label_proposals"]
+  [agent] = [d for d in kept["decisions"]
+             if d["paper"]["doi"] == "10.5555/i-agent"]
+  assert [seen["name"] for seen in agent["seen_by"]] == ["Tester"]
+
+def test_a_write_after_the_refusal_is_said_lost(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  started, go = self.writing_model(monkeypatch)
+  self.release_at_unmount(monkeypatch, go)
+  self.keep_after_save_number(monkeypatch, 1)
+  app = self.run(
+    ["enter", "?", self.ask("What does it study?"),
+     lambda app, pilot: TestModelInTheTUI.until(pilot, started),
+     "escape", "K", *self.keep(), "y"])
+  last = app.closing_lines()[-1]
+  assert last.startswith("A model turn still running when the save was "
+                         "refused ended after it")
+  assert "neither the session file nor the kept file" in last
+
+def test_no_such_line_without_a_later_change(self, tmp_path, monkeypatch):
+  self.session(tmp_path, monkeypatch)
+  self.refuse_save_number(monkeypatch, 1)
+  app = self.run(["enter", "K", *self.keep(), "y"])
+  assert not any("still running" in line for line in app.closing_lines())
+
 def test_no_save_follows_a_refusal(self, tmp_path, monkeypatch):
   from scholar.tui import DecisionApp
 
@@ -10362,7 +10467,7 @@ def test_no_save_follows_a_refusal(self, tmp_path, monkeypatch):
     ["enter", "?", self.ask("What does it study?"),
      lambda app, pilot: TestModelInTheTUI.until(pilot, started),
      "escape", "K", *self.keep(), "y"])
-  [line] = app.closing_lines()[1:]
+  line = app.closing_lines()[1]
   assert "(First pending): not recorded: The save was refused" in line
   assert app.return_code == 1
   assert self.decision("one").status == DecisionStatus.PENDING
