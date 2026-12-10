@@ -330,6 +330,15 @@ context (#107). `review.save_session` now:
   from `BASELINE_ENUMS` = DecisionStatus, ReviewSource; leaves str,
   int, float, bool, null); `baseline_from_data` checks tags, field
   names and types, else `ValueError` -> `SessionFileError`.
+  The text is `kept_session_text(session, session_path)`.
+  `rewrite_kept_session(unsaved, text)` (#633) writes a later state of
+  the same process's session over its kept file (atomic): the baseline
+  is not renewed after a refusal (only a successful save or a load
+  does), so the file stays one recovery with the same merge; refused
+  (`ValueError`) when `text` has another `target` or baseline, and
+  (`SessionFileError`) when the kept file is gone or not one (no new
+  file is made). Used by `decide -i` for model turns ending after the
+  refusal (review-sessions.md).
   `scholar sessions recover FILE` (`recover_unsaved_session`) accepts
   only a `target` that is a plain non-hidden `<name>.json` the kept
   file's own name begins with, written in the sessions directory;
