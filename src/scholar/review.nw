@@ -134,7 +134,7 @@ from scholar.utils import (
     clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     given_name_first, legacy_hash_paper_id, strip_dblp_homonym_number,
     atomic_write_text, atomic_write_bytes, backup_path, file_lock,
-    LOCK_TIMEOUT, LockNotTaken,
+    lock_path, LOCK_TIMEOUT, LockNotTaken,
 )
 
 logger = logging.getLogger(__name__)
@@ -30101,15 +30101,20 @@ newest format ([[save_session]], also for a recovery).
 UNSAVED_MARK = ".unsaved-"
 UNSAVED_KEY = "scholar_unsaved"
 <<review session functions>>=
-def kept_session_text(session: ReviewSession, session_path: Path) -> str:
+def kept_session_text(
+    session: ReviewSession, session_path: Path, baseline: dict | None = None
+) -> str:
     """The text of the file that keeps `session`, refused a save to
-    `session_path`."""
+    `session_path`; `baseline` is `baseline_data(session._baseline)`,
+    computed if not given."""
+    if baseline is None:
+        baseline = baseline_data(session._baseline)
     return json.dumps({
         **session_file_data(session),
         "format": min(session._file_format, SESSION_FORMAT),
         UNSAVED_KEY: {
             "target": session_path.name,
-            "baseline": baseline_data(session._baseline),
+            "baseline": baseline,
             "baseline_keys": [d.baseline_key for d in session.decisions],
         },
     }, indent=2, ensure_ascii=False)
@@ -30138,7 +30143,9 @@ def keep_unsaved_session(session: ReviewSession, session_path: Path) -> Path:
 
 def unsaved_session_files() -> list[Path]:
     """The files of refused saves in the sessions directory, oldest first."""
-    return sorted(_get_sessions_dir().glob(f"*.json{UNSAVED_MARK}*"))
+    return sorted(path for path in
+                  _get_sessions_dir().glob(f"*.json{UNSAVED_MARK}*")
+                  if not path.name.startswith("."))
 <<review imports>>=
 import os
 import tempfile
@@ -30173,26 +30180,96 @@ away.  The write is atomic ([[atomic_write_text]]), so a failure leaves
 the kept file as it was, and a recovery reads either version whole.
 The caller passes the text ([[kept_session_text]]), so that it can
 compare it with what it kept before without serialising the session
-twice.
+twice; it may pass the baseline's data too ([[baseline]]), computed
+once after the refusal, since that part of the text does not change
+and costs about half of it: for an invented session of 5,000 decisions
+the text took 0.42--0.47~seconds, and 0.20~seconds with the baseline's
+data given (measured on the machine of this change).
 
+\paragraph{The kept file's lock.}
+A rewrite and a recovery (or [[--discard]]) of the same kept file are a
+read and a write each, and between them the other may act.  Without a
+lock, two orders lost a change, as the review of the change showed with
+real processes.  A recovery read the file, the rewrite then wrote a
+later state of it and was told it succeeded, and the recovery merged
+its older read and deleted the file: the later change was lost, and the
+TUI said it was kept.  Or the rewrite checked the file, the recovery
+merged it and deleted it, and the rewrite's write made the file anew:
+it was listed again, and recovering it later took back the merge of
+its old part, a hand verdict made meanwhile included.  So each of them
+holds the kept file's own lock ([[kept_file_lock]]) from its read to
+its write or deletion: the rewrite from [[read_kept_file]] to the write,
+the recovery from its read to the deletion, with the save between, and
+the discard around its read and deletion.  The recovery takes it before
+the session file's lock and the rewrite never takes the session file's
+lock, so no two processes wait for each other's lock in turn.
+
+The recovery and the discard wait for it as a save waits for the
+session file's lock ([[SESSION_LOCK_TIMEOUT]], saying so), since the
+other holder may be a recovery waiting for that lock.  The rewrite
+waits briefly ([[KEPT_REWRITE_TIMEOUT]]) and then fails
+([[LockNotTaken]]): it runs while the TUI ends, and a recovery holding
+the lock will most often merge the file and delete it, after which the
+rewrite would find it gone anyway.  The change is then said lost, also
+in the rare case that the recovery is refused the session file's lock
+again and the kept file stays: the rewrite cannot know which way it
+went.
+
+The lock file ([[lock_path]], a hidden name beside the kept file) is
+deleted once the kept file is gone, by whoever holds the lock then, so
+that recovered files leave nothing behind.  Deleting a lock file that
+others may be waiting on lets two of them hold \enquote{the} lock at
+once, one on the deleted file and one on a new one; that is harmless
+here, because a kept file once gone never comes back (its name is made
+unique when it is kept, and a rewrite reads the file before it writes),
+so every later holder finds it gone and changes nothing.  And
+[[unsaved_session_files]] leaves out hidden names, the lock files and
+the temporary file of an atomic write
+([[atomic_write_text]], [[.<name>.<random>.tmp]]), which it used to
+list, and [[sessions recover]] then refused.
+
+<<review constants>>=
+KEPT_REWRITE_TIMEOUT = 2  # seconds a rewrite waits for a kept file's lock
 <<review session functions>>=
+@contextmanager
+def kept_file_lock(path: Path, timeout: float | None = None):
+    """Hold the lock of the kept file `path` for one read and write or
+    deletion; its lock file is deleted when `path` is gone.
+
+    Waits up to `timeout` seconds (default `SESSION_LOCK_TIMEOUT`,
+    saying so), and raises `LockNotTaken` if the lock is not taken.
+    """
+    with file_lock(
+        path, timeout=SESSION_LOCK_TIMEOUT if timeout is None else timeout,
+        required=True, notice_after=SESSION_LOCK_NOTICE,
+        notice_every=SESSION_LOCK_REPEAT, notice_hint=NOTHING_CHANGED_HINT,
+    ):
+        try:
+            yield
+        finally:
+            if not path.exists():
+                lock_path(path).unlink(missing_ok=True)
+
+
 def rewrite_kept_session(unsaved: Path, text: str) -> None:
     """Replace the kept file `unsaved` with `text`, the same process's
     session (`kept_session_text`) changed since its refused save.
 
     Raises `SessionFileError` when `unsaved` is gone or is not a kept
     file, `ValueError` when `text` names another session file or holds
-    another baseline, `OSError` when it cannot be written; `unsaved` is
-    then left as it was.
+    another baseline, `LockNotTaken` when a recovery or discard of it
+    holds its lock (`KEPT_REWRITE_TIMEOUT`), `OSError` when it cannot be
+    written; `unsaved` is then left as it was.
     """
-    kept = read_kept_file(unsaved)[UNSAVED_KEY]
-    new = json.loads(text)[UNSAVED_KEY]
-    if (new["target"], new["baseline"]) != (kept.get("target"),
-                                            kept.get("baseline")):
-        raise ValueError(
-            f"{unsaved} keeps another session file or baseline"
-        )
-    atomic_write_text(unsaved, text)
+    with kept_file_lock(unsaved, timeout=KEPT_REWRITE_TIMEOUT):
+        kept = read_kept_file(unsaved)[UNSAVED_KEY]
+        new = json.loads(text)[UNSAVED_KEY]
+        if (new["target"], new["baseline"]) != (kept.get("target"),
+                                                kept.get("baseline")):
+            raise ValueError(
+                f"{unsaved} keeps another session file or baseline"
+            )
+        atomic_write_text(unsaved, text)
 @
 
 Let's verify it on a real refused save's file, kept as the save keeps
@@ -30249,6 +30326,171 @@ class TestRewriteKeptFile:
     with pytest.raises(SessionFileError):
       rewrite_kept_session(kept, kept_session_text(ours, path))
     assert unsaved_session_files() == []
+    assert not lock_path(kept).exists()
+@
+
+The two orders that lost a change are tested with real processes, each
+held at the point where the other must act; the session file of
+[[TestSaveWhenTheLockIsHeld]] serves, and its holder of the session
+file's lock too.  First, a recovery that has read the kept file waits
+for the session file's lock, which the holder keeps: a rewrite now
+waits for the kept file's lock and fails, and once the holder lets go
+the recovery merges what it read and deletes the file, so the rewrite's
+failure is true.  Second, a rewrite that has checked the kept file is
+held before its write (a stand-in for [[atomic_write_text]] in that
+process waits for a line); a recovery started then must wait for the
+kept file's lock, which it says on its standard error, and once the
+rewrite has written, it merges the later state and deletes the file,
+and nothing is made anew.  Each process says where it is on its
+output, which the test reads, so no step depends on a sleep.
+
+<<test functions>>=
+class TestKeptFileLock:
+  """A rewrite and a recovery of one kept file take turns (#633)."""
+
+  RECOVERER = """
+    import logging
+    import sys
+    import scholar.review as review
+    logging.basicConfig(level=logging.WARNING)
+    review.SESSION_LOCK_NOTICE = 0.1
+    review.recover_unsaved_session(sys.argv[1])
+  """
+  REWRITER = """
+    import sys
+    from pathlib import Path
+    import scholar.review as review
+    real = review.atomic_write_text
+    def held_before_the_write(path, text, **options):
+      print("checked", flush=True)
+      sys.stdin.readline()
+      return real(path, text, **options)
+    review.atomic_write_text = held_before_the_write
+    review.rewrite_kept_session(
+      Path(sys.argv[1]), Path(sys.argv[2]).read_text(encoding="utf-8"))
+  """
+
+  @staticmethod
+  def _start(code, *args, **pipes):
+    import subprocess
+    import sys
+    import textwrap
+    return subprocess.Popen([sys.executable, "-c", textwrap.dedent(code),
+                             *map(str, args)], text=True, **pipes)
+
+  @staticmethod
+  def _until_waiting(process, path):
+    """Read `process`'s standard error until it says it waits for the
+    lock of `path`; False if it ended first."""
+    for line in process.stderr:
+      if f"{path} is locked by another scholar process" in line:
+        return True
+    return False
+
+  @staticmethod
+  def _kept_and_later(tmp_path, monkeypatch):
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    ours = load_session("held")
+    ours.decisions[0].status = DecisionStatus.KEPT
+    ours.decisions[0].tags = ["at-the-refusal"]
+    kept = keep_unsaved_session(ours, path)
+    ours.decisions[2].status = DecisionStatus.DISCARDED
+    ours.decisions[2].tags = ["after-it"]
+    return path, kept, kept_session_text(ours, path)
+
+  @staticmethod
+  def _saved():
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      return [(d.status.value, d.tags)
+              for d in load_session("held").decisions]
+
+  def test_a_rewrite_during_a_recovery_fails(self, tmp_path, monkeypatch):
+    import subprocess
+    import scholar.review as review
+    path, kept, later = self._kept_and_later(tmp_path, monkeypatch)
+    monkeypatch.setattr(review, "KEPT_REWRITE_TIMEOUT", 0.5, raising=False)
+    holder = TestSaveWhenTheLockIsHeld()._hold()
+    recovery = None
+    try:
+      recovery = self._start(self.RECOVERER, kept, stderr=subprocess.PIPE)
+      assert self._until_waiting(recovery, path)
+      with pytest.raises(LockNotTaken):
+        rewrite_kept_session(kept, later)
+      TestSaveWhenTheLockIsHeld._release(holder)
+      recovery.stderr.read()
+      assert recovery.wait(60) == 0
+    finally:
+      for process in (holder, recovery):
+        if process is not None and process.poll() is None:
+          process.kill()
+    assert self._saved() == [("kept", ["at-the-refusal"]),
+                             ("kept", ["theirs"]), ("pending", [])]
+    assert unsaved_session_files() == [] and not kept.exists()
+    assert not lock_path(kept).exists()
+
+  def test_a_recovery_during_a_rewrite_waits(self, tmp_path, monkeypatch):
+    import subprocess
+    path, kept, later = self._kept_and_later(tmp_path, monkeypatch)
+    text = tmp_path / "later.txt"
+    text.write_text(later, encoding="utf-8")
+    rewrite = self._start(self.REWRITER, kept, text, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE)
+    recovery = None
+    try:
+      assert rewrite.stdout.readline().strip() == "checked"
+      recovery = self._start(self.RECOVERER, kept, stderr=subprocess.PIPE)
+      assert self._until_waiting(recovery, kept)
+      rewrite.communicate("go\n", timeout=60)
+      assert rewrite.returncode == 0
+      recovery.stderr.read()
+      assert recovery.wait(60) == 0
+    finally:
+      for process in (rewrite, recovery):
+        if process is not None and process.poll() is None:
+          process.kill()
+    assert self._saved() == [("kept", ["at-the-refusal"]), ("pending", []),
+                             ("discarded", ["after-it"])]
+    assert unsaved_session_files() == [] and not kept.exists()
+    assert not lock_path(kept).exists()
+@
+
+A discard waits for the lock as a recovery does, and refuses when it
+is not taken, deleting nothing; and the listing of kept files leaves
+out the hidden names beside them, the lock file of a kept file and the
+temporary file of an atomic write, which it used to list.
+
+<<test functions>>=
+  def test_a_discard_while_the_lock_is_held_deletes_nothing(
+    self, tmp_path, monkeypatch
+  ):
+    import scholar.review as review
+    from scholar.utils import file_lock
+    path, kept, _ = self._kept_and_later(tmp_path, monkeypatch)
+    monkeypatch.setattr(review, "SESSION_LOCK_TIMEOUT", 0.3)
+    with file_lock(kept):
+      import threading
+      refused = []
+
+      def discard():
+        try:
+          discard_unsaved_session(kept)
+        except SessionNotSaved as error:
+          refused.append(error)
+
+      other = threading.Thread(target=discard)
+      other.start()
+      other.join(30)
+    assert len(refused) == 1 and refused[0].unsaved is None
+    assert kept.exists() and unsaved_session_files() == [kept]
+    assert discard_unsaved_session(kept) == kept
+    assert not kept.exists() and not lock_path(kept).exists()
+
+  def test_hidden_names_are_not_kept_files(self, tmp_path, monkeypatch):
+    path, kept, _ = self._kept_and_later(tmp_path, monkeypatch)
+    lock_path(kept).write_text("")
+    path.with_name(f".{kept.name}.x1y2.tmp").write_text("")
+    assert unsaved_session_files() == [kept]
 @
 
 \paragraph{The baseline as JSON.}
@@ -30571,11 +30813,23 @@ def recover_unsaved_session(path: str | os.PathLike) -> Path:
     Raises:
         SessionFileError: `path` is not such a file, or cannot be read.
         SessionFormatTooNew: a newer scholar wrote `path`; it is kept.
-        SessionNotSaved: the lock was refused again; `path` is kept.
+        SessionNotSaved: the lock was refused again, or the kept file's
+            own lock (another recovery or a rewrite holds it); `path`
+            is kept.
     """
     path = Path(path)
     if not path.exists() and not path.is_absolute():
         path = _get_sessions_dir() / path
+    with ExitStack() as held:
+        try:
+            held.enter_context(kept_file_lock(path))
+        except LockNotTaken as error:
+            raise lock_refusal(error) from error
+        return merge_kept_session(path)
+
+
+def merge_kept_session(path: Path) -> Path:
+    """`recover_unsaved_session` of `path`, its kept file's lock held."""
     <<read what the refused save kept in [[path]]>>
     session = read_session_file(path, record_baseline=False)
     if session._file_format > SESSION_FORMAT:
@@ -30883,7 +31137,8 @@ def discard_unsaved_session(path: str | os.PathLike) -> Path:
     directory); return it.
 
     Raises `SessionFileError`, deleting nothing, unless its name holds
-    `.json` + `UNSAVED_MARK` and it reads as a kept file.
+    `.json` + `UNSAVED_MARK` and it reads as a kept file, and
+    `SessionNotSaved` when its lock is held (`kept_file_lock`).
     """
     path = Path(path)
     if not path.exists() and not path.is_absolute():
@@ -30892,8 +31147,13 @@ def discard_unsaved_session(path: str | os.PathLike) -> Path:
         raise SessionFileError(
             path, ValueError("not the name of a kept session")
         )
-    read_kept_file(path)
-    path.unlink()
+    with ExitStack() as held:
+        try:
+            held.enter_context(kept_file_lock(path))
+        except LockNotTaken as error:
+            raise lock_refusal(error) from error
+        read_kept_file(path)
+        path.unlink()
     return path
 @
 
