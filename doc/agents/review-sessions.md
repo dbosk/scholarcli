@@ -766,10 +766,18 @@ headings (title, record line, Abstract, PDF/text state, Passages,
 Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
 alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
 stop a model turn, `j`/`k` scroll (never `k` for keep); the footer
-shows them. Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
+shows them; PgUp/PgDn page, unshown (`PagedScreen`, tui.nw
+`sec:tui-paging`, #619: bound on the screen, so they work after a
+classification redraws it and the scrolled column loses the focus; the
+paper screen `AbstractScreen` and the model pane are `PagedScreen`s
+too; `PagedScreen.recompose` refocuses the column when the screen's own
+focus is None, so End/Home/arrows scroll again after a redraw;
+`ContextScreen` pages by its focused `VerticalScroll` and is never
+redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
 with meanings; a discard also offers the criteria and none, which then
 needs a motivation), `TagSelectionModal` (themes for keep, motivations
-for discard, each "label (count): meaning" or "no meaning recorded";
+for discard, each "label (count): meaning" or "no meaning recorded",
+the highlighted one's whole meaning in a box under the list, #625;
 new labels typed; a category typed as a tag is refused; meanings asked
 in `LineModal`s and checked with `label_meaning_problem`), reason. On a
 hidden paper: confirm the blind verdict (`y` record, `e` edit, still
@@ -837,3 +845,59 @@ its closing lines, exit 130, the passages, the options reaching the
 TUI, and the refusals; and by a real headless run (`driven_for_real`):
 a crash and a refused save exit 1. Phase 2 (meanings in the classifier prompt) is
 not done.
+
+Keys in a burst in the tag dialog (#613; tui.nw "Keys in a burst in
+the tag dialog", `sec:tag-dialog-burst`):
+`TagSelectionModal` has no priority Enter binding, since a priority
+binding runs when the key reaches the app, before the keys before it
+are handled in the focused widget's queue (a label and Enter written
+at once lost letters; Space and Enter lost the toggle). `TagList`
+binds Enter to post `TagList.Confirmed` to itself, behind the toggles
+of earlier Spaces (which `SelectionList` applies when its
+`OptionSelected` is handled); `TagInput` gives its line and empties
+itself in its own key handler. The modal takes an answer only while
+`is_active`, since every Enter of a burst now posts one. A Tab in a
+burst still moves the focus late (the keys written with it go to the
+checklist). Tests: `TestTagDialogInBursts` with `type_in_bursts`
+(`App.run` headless, each write parsed by Textual's `XTermParser` and
+posted by the driver's `process_message`, as the Linux driver does,
+real pauses), not Pilot, whose `press` waits for idle after each key.
+
+The whole meaning in the tag dialog (#625; tui.nw "Reading a label's
+whole meaning", `sec:tag-meaning-box`): `TagSelectionModal` (review
+TUI `T`/`d` on the list, the paper screen and blind verdicts; `decide
+-i`) is 90% wide and keeps one line per label ("label (count):
+meaning", cut with an ellipsis where too long: `SelectionList`'s CSS
+is `text-wrap: nowrap; text-overflow: ellipsis`, and Textual 8.2.8's
+`SelectionList.render_line` draws a wrapped option wrongly, a checkbox
+on every line). Under the list a box (`#tag-meaning-box`, a
+`VerticalScroll` that cannot take the focus, so Tab still goes list ->
+field, holding the `Static` `#tag-meaning`; `show_meaning`, on
+`SelectionHighlighted`) shows the highlighted label and its whole
+meaning, wrapped, or "no meaning recorded"; hidden without labels.
+`fit_checklist` (after the first layout, on resize, after a label is
+added) gives the box the height of the longest meaning
+(`wrapped_lines`, Textual's `visualize(...).get_height`, at the box's
+width; the 1-column scroll bar shows only for a meaning that overflows) so the dialog does not move with
+the cursor, but no more than leaves the list `LABELS_KEPT` (5) labels
+(all when fewer) and at least one line; the list gets the rest of the
+screen less a line above and below (`SCREEN_MARGIN`; at least
+`CHECKLIST_MIN_HEIGHT` 3); margins are counted as Textual stacks them
+(`stacked_margins`: the larger of two that meet). A meaning longer than
+the box gets a dim "(Shift+Down/Up scrolls) " before it and scrolls
+with Shift+Down/Shift+Up (modal bindings; the list and field bind
+neither). Then the list scrolls to its highlight (Textual 8.2.8's
+`OptionList._on_resize` only clears caches, so a list shrunk by a
+resize showed its top). A label typed in the field, new or existing, is
+highlighted (scrolled into view, its meaning in the box); a new one's
+line is `tag_label` ("no meaning recorded"). Before, at 80x24 with 14
+labels the field for a new label and the key line were off the dialog.
+CSS cannot do it: a `1fr` list in an `auto` dialog makes the dialog its
+maximum height. `decide -i`'s `ChecklistModal` (carried tags with their note)
+has the same line under its list (`#checklist-whole`, `show_whole`,
+`fit_whole`); `CategoryModal` is an `OptionList`, which wraps, so it
+cuts nothing. Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
+60x14, and across `pilot.resize_terminal`, reads the screen as drawn
+(`_compositor.render_strips`), with 14 labels and meanings written for
+the tests (one of 727 characters for the cap and the scrolling);
+`TestDecideInTheTUI.drive` takes a `size`.
