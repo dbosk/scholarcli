@@ -1614,7 +1614,7 @@ asks `ConfirmModal` "N proposal(s) of the model not recorded (titles).
 Quit anyway?" (`quit_unless_kept`; the question is its own screen class,
 `QuitQuestionModal`, which the guard tests for, not any `ConfirmModal`
 (#637: the blind-ask warning on top let a quit pass); while it asks
-`ctrl+q`/`ctrl+c`/`y` quit, `n`/Escape stay and `q` does nothing); decide -i's closing line of such a paper adds "The model's
+`y` quits, as does a second `ctrl+q` (review TUI; `ctrl+c` does nothing there) or `ctrl+c` (decide -i; `ctrl+q` is unbound there); `n`/Escape stay and `q` does nothing); decide -i's closing line of such a paper adds "The model's
 proposal (...) was not recorded." `r`
 (review TUI): `store_proposal` (re-checks `paper_hidden` and
 `classify_refusal`, `apply_llm_decisions`, the `classified` hook) then
