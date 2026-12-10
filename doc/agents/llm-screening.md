@@ -1606,8 +1606,10 @@ a human decision, no model recorded. `decide -i` (`DecisionApp`):
 `record_proposal`/`edit_proposal` hand `("record"|"edit", proposal)`
 to the waiting `DecideScreen.next_verdict()` future
 (`answer_with_proposal`; no paper asked → "Not recorded" line);
-`ask_paper`: record → `record_proposal_answer` = `store_proposal`
-(saves) + `self.record(DecisionAnswer(status, tags, None, [], {}))`
+`ask_paper`: record → `record_proposal_answer` = `store_proposal` +
+`self.record(DecisionAnswer(status, tags, None, [], {}))` in one
+`saves_together` (#620's; a refused save leaves neither, run ends via
+`run_papers`' handler; tested by `refuse_save_number` 2 and 3)
 through `decide_answer_on` (agreeing with the unreviewed model
 decision → LLM_REVIEWED, channel decide-i; refusals shown, the paper
 asked again); edit → `ask_answer(decision, status, proposal)` with
