@@ -832,8 +832,12 @@ allowed; leaving the pane with a proposal asks `r`/`e`/`l`, and the
 answer goes to the paper's waiting `next_verdict()`: `r` stores the
 model's decision and records the proposal's verdict and tags through
 `decide_answer_on` (LLM_REVIEWED, decide-i) in one save
-(`saves_together`), `e` asks category, tags
-and reason with the proposal's filled in, then the summary. Deviation from
+(`saves_together`; decide's refusal shown after it, `record_now` +
+`show_refusal`), `e` asks category, tags and reason with the
+proposal's filled in, then the summary, and records the proposal and
+the answer the same way (confirmed or changed, as `m` then `K`/`d`); an
+edit left lets it wait again; `q`/`ctrl+c` ask while one waits, and the
+paper's closing line names one left. Deviation from
 the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once

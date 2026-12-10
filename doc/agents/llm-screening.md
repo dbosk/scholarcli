@@ -1566,15 +1566,23 @@ versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`
 conversation; `tool_specs(names)`, `PaperTools.tools()` and
 `as_dict()` (adds `procedure["proposal"]`) see it, so without the grant
 tools, prompt and every pinned version are unchanged
-(`test_the_tool_is_offered_only_once_given`). The grant is told once,
+(`test_the_tool_is_offered_only_once_given`); `classification_turn`
+(the TUI's `m`) runs with `proposals=False` even after a grant, so `m`
+keeps the classifier's version (PR #634 review N1,
+`test_a_classification_after_a_grant_is_the_classifiers`). The grant is told once,
 in the next question turn's text (`granted_text`: the
 `PROPOSAL_GRANTED` template with the kept/discarded vocabulary of
 `answer_vocabulary`, llm_review.nw, and the categories). The tool
 checks like the classifier and decide (`checked_proposal`):
 `parse_llm_response` with the vocabulary (+ labels the model defined
 this conversation; tags outside it are refused, not dropped), the
-category rule, `decision_refusal`; and `classify_refusal` (paper
-decided meanwhile; the words name no verdict). Each refusal is a
+category rule, no category at all in a review without categories
+(`uses_categories`; decide -i refuses a category typed there, so `r`
+and `e` agree; N6); and `classify_refusal` (paper decided meanwhile;
+the words name no verdict). `decision_refusal` was dropped from the
+check: the category rule covers its category part, its
+`bears-on-claim` part is never in a proposal's vocabulary (tried), and
+both record paths apply it again. Each refusal is a
 `ToolInputError`, so the model can correct it. A valid one is held
 (`PaperTools.proposal`, `Proposal(answer, at, excluded)`; a later one
 replaces it); nothing is stored. `proposal_batch(proposal)` makes the
@@ -1591,35 +1599,63 @@ hand, hidden by blind rule), a dim log line on success. Each turn's
 start passes `hidden_labels()` as `tools.proposal_excluded` (app
 thread). `tell_turn_end` (every turn that reached the model, a
 failed one too) calls `tell_proposal` after the answer (log: "The
-model proposes: kept (80%): tags", reason); `finish_turn` is
-unchanged. Escape → `leave_conversation`:
+model proposes: kept (80%): tags", reason; once, `proposal_told`;
+percent `round()`ed); `finish_turn` is unchanged; with the pane closed
+the turn-end notice adds "and proposes a classification". Escape → `leave_conversation`:
 proposal waiting and not busy → `ChoiceModal` (verdict, each tag with
 its meaning or the model's proposed meaning, reason; `r` record, `e`
-edit, `l` leave; Escape back to the pane, proposal kept); during a turn
-Escape leaves at once and the dialog comes on the next leave. `r`
+edit, `l` leave; Escape back to the pane, proposal kept; the reason cut
+to `REASON_SHOWN` 300 characters, `shown_reason`, so the keys stay in
+sight at 80x24: the dialog is a `VerticalScroll`, `max_scroll_y` 0
+tested with a 1,100-character reason); during a turn Escape leaves at
+once and the dialog comes on the next leave. A quit (`q`/`ctrl+q`,
+`action_quit`; decide -i's `q` and `ctrl+c`) with proposals waiting
+asks `ConfirmModal` "N proposal(s) of the model not recorded (titles).
+Quit anyway?" (`quit_unless_kept`; a second quit key while it asks
+quits); decide -i's closing line of such a paper adds "The model's
+proposal (...) was not recorded." `r`
 (review TUI): `store_proposal` (re-checks `paper_hidden` and
 `classify_refusal`, `apply_llm_decisions`, the `classified` hook) then
 `confirm_as_human` on each updated copy: source LLM_REVIEWED with
-`human_by`. `e`: `TagSelectionModal` for the proposal's status with
-its tags chosen, `decide_as_human`, then `ReasonModal(prefill=reason)`:
-a human decision, no model recorded. `decide -i` (`DecisionApp`):
+`human_by` (a refused confirmation is said, N3). `e` (option b of the
+PR #634 review, S4: never the model's words as a purely human
+decision): `TagSelectionModal` for the proposal's status with its tags
+chosen, then `store_proposal` and `decide_as_human` on each copy (the
+path of `m` then `T`/`d`: same status and category = confirmation,
+else `is_example`), then `ReasonModal(machine_reason=, prefill=reason)`.
+An edit left (Escape, or tags the rule refuses) puts the proposal back
+(`PaperConversation.put_back`, unless a newer one waits;
+`proposal_back` says which in the log and a notice, S1). `decide -i` (`DecisionApp`):
 `record_proposal`/`edit_proposal` hand `("record"|"edit", proposal)`
 to the waiting `DecideScreen.next_verdict()` future
 (`answer_with_proposal`; no paper asked → "Not recorded" line);
 `ask_paper`: record → `record_proposal_answer` = `store_proposal` +
-`self.record(DecisionAnswer(status, tags, None, [], {}))` in one
+`record_now(DecisionAnswer(status, tags, None, [], {}))` in one
 `saves_together` (#620's; a refused save leaves neither, run ends via
 `run_papers`' handler; tested by `refuse_save_number` 2 and 3)
 through `decide_answer_on` (agreeing with the unreviewed model
-decision → LLM_REVIEWED, channel decide-i; refusals shown, the paper
-asked again); edit → `ask_answer(decision, status, proposal)` with
-`CategoryModal(default=)`, tags chosen, `LineModal(value=reason)`, then
-the summary. No sight is noted (only where blind hides nothing). Tests:
+decision → LLM_REVIEWED, channel decide-i); decide's refusal is shown
+by `show_refusal` AFTER the block (`record` = `record_now` +
+`show_refusal`): awaiting the dialog inside `saves_together` let
+another paper's turn end meanwhile and crash on "saves_together does
+not nest" (PR #634 review M1,
+`test_a_refused_proposal_meets_another_papers_turn`: copies decided
+apart make decide refuse); the paper is asked again. edit →
+`answer_paper`: `ask_answer(decision, status, proposal)` with
+`CategoryModal(default=)`, tags chosen, `LineModal(value=reason)`, the
+summary (says "The model proposed: ..." and agree/change), then
+`record_proposal_answer(..., answer)` with `answer.untag` += the
+proposal's tags left out (decide keeps a stored decision's tags beside
+a same-status answer's); left before that (Escape, summary `e`/`s`, a
+no) → `proposal_back`. No sight is noted (only where blind hides nothing). Tests:
 test_llmtools.py (`session_with_labels`, `proposing`, the checks, the
 pin), `TestModelInTheTUI` (no ctrl+t, ctrl+t + footer, r/e/l/escape,
 refused where m is, blind, hidden label, busy, escape during a turn,
-headless `App.run`), `TestDecideInTheTUI` (r/e/l through decide,
-headless `run_for_real`).
+e changing the category, leaving the edit, r on every copy, the
+proposed meaning, told once, quit asks, long reason at 80x24, headless
+`App.run`), `TestDecideInTheTUI` (r/e/l through decide, a change, an
+untagged tag, leaving the edit, a proposal left waiting (notice, `q`,
+closing line), M1, headless `run_for_real`).
 
 **A question noted (#590; cli.nw `sec:llm-tools-commands` after
 `llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**

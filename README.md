@@ -101,7 +101,9 @@ or with `SCOPUS_INST_TOKEN`; Scholar asks for it and falls back by
 itself, and `scholar providers check` says which view you get.
 `scholar --proxy socks5h://127.0.0.1:1081 search ...` (or
 `SCHOLAR_PROXY`) routes the requests through a proxy, for example an
-SSH tunnel to that network. Searches are cached without expiry
+SSH tunnel to that network. `SCHOLAR_MAX_READ` sets how many
+characters of a paper a language model may read in a turn of a
+conversation (default 200,000; see the review section below). Searches are cached without expiry
 (`scholar cache info`, `scholar cache clear`), and the quotas of the
 providers that have one (IEEE's requests a day, Scopus's weekly quota,
 OpenAlex's daily budget) are tracked across runs
@@ -151,13 +153,14 @@ stored unreviewed for you to confirm or change; every tool call is
 shown with the tokens. In the conversation, `ctrl+t` gives the model a
 tool to propose its classification, so that you can classify the paper
 together; nothing is recorded until you leave the conversation, when
-you record the proposal (as the model's, confirmed by you), edit it as
-your own decision, or leave it. The review TUI (`sessions resume`) has
+you record the proposal (as the model's, confirmed by you), edit it
+(your answer then confirms or changes the model's), or leave it; a
+quit asks first while a proposal waits. The review TUI (`sessions resume`) has
 the same keys on a paper's screen. A model reads at most 200,000
 characters of the paper a turn; `SCHOLAR_MAX_READ=300000` raises that
 for the conversations and for `llm ask` (`--max-read` still wins
-there), not for `llm classify`, whose budget is part of its pinned
-prompt version. While the agent's
+there), not for `llm classify`, whose cost the budget multiplies by
+the number of papers it classifies (it takes `--max-read`). While the agent's
 verdict is hidden, the model answers questions but does not classify,
 and asking it ends your blind screening of that paper (you are asked
 first): your verdict is then recorded as not blind, with what the model

@@ -4975,6 +4975,8 @@ def classification_turn(self, *, without_abstract=False, **options):
     """
     from scholar.llm_review import classify_papers_with_llm
 
+    granted = self.limits
+    self.limits = self.tools.limits = replace(granted, proposals=False)
     try:
         if self.tools.stopped.is_set():
             return None
@@ -4998,6 +5000,7 @@ def classification_turn(self, *, without_abstract=False, **options):
             return None
         raise
     finally:
+        self.limits = self.tools.limits = granted
         self.tools.end_turn()
 <<llmtools definitions>>=
 def classify_refusal(session, decision) -> str | None:
@@ -5327,7 +5330,10 @@ proposal.  The parts:
   Without the grant the list of tools, and every version computed from
   it, is what it was: [[as_dict]] adds the tool only to the limits
   that give it.  A classification ([[classify]]) after the grant is
-  made with the tool on offer, and its version says so.
+  made without the tool, under the classifier's own version: the
+  classifier answers in its own format, so the tool has no use there,
+  and with it on offer the same classification would have two versions
+  by whether the reviewer had pressed a key before.
 \item[Telling the model] A question's prompt, unlike the classifier's,
   names no labels, and a tool's description cannot name them either:
   it is the same for every review, and part of the version.  So the
@@ -5341,9 +5347,12 @@ proposal.  The parts:
   ([[answer_vocabulary]] in the classifier's module, the labels the
   conversation defined or was told to use added, the labels hidden
   from the reader left out), the one-category rule and the fit of the
-  category, and then the rule that [[sessions decide]] applies to a
-  human's decision ([[decision_refusal]]), since the reviewer is asked
-  to stand behind it.  A paper that may no longer be classified
+  category; and in a review without categories, no category.  That is
+  the rule [[sessions decide]] applies to a human's decision
+  ([[decision_refusal]]) as far as a proposal can reach it (its other
+  part, the mark [[bears-on-claim]], is never in a proposal's
+  vocabulary), and the reviewer's record goes through that rule again
+  in either application.  A paper that may no longer be classified
   (decided meanwhile, or a copy decided by hand, [[classify_refusal]])
   refuses it too.  Every refusal is a tool error, so the model reads
   why and may propose again.  Unlike the classifier, which drops a tag
@@ -5478,6 +5487,22 @@ class Proposal:
     excluded: frozenset[str] = frozenset()
 @
 
+A review that uses no categories takes none from a proposal: the
+reviewer's own answer in [[decide -i]] refuses a category typed as a
+tag there (\enquote{this screen does not start them}), so a proposal
+recorded with [[r]] must not start them either, or [[r]] would store
+what [[e]], the same proposal edited, cannot.  The check comes first,
+so the model is told plainly rather than that the label is unknown.
+
+<<refuse a category in a review without categories>>=
+named = [t for t in item.get("tags") or []
+         if isinstance(t, str) and t.strip().casefold() in AUDIT_CATEGORIES]
+if named and not uses_categories(session.decisions):
+    raise ToolInputError(
+        "this review uses no categories (supports-claim and the like); "
+        "leave them out of the tags", argument_text(named))
+@
+
 The check builds the classifier's answer for paper~0 and reads it with
 the classifier's parser, on the paper's vocabulary, so that a proposal
 is refused for exactly what would withhold a classification.  The
@@ -5499,8 +5524,9 @@ def checked_proposal(session, decision, item: dict, *,
     from scholar.llm_review import (
         NOTE_TAGS, answer_vocabulary, parse_llm_response,
     )
-    from scholar.review import DecisionStatus, decision_refusal
+    from scholar.review import uses_categories
 
+    <<refuse a category in a review without categories>>
     vocabulary = answer_vocabulary(session, decision,
                                    excluded_tags=excluded_tags,
                                    hidden_works=hidden_works)
@@ -5523,16 +5549,18 @@ def checked_proposal(session, decision, item: dict, *,
     if answer.category_problem:
         raise ToolInputError("the tags do not fit the review's categories",
                              answer.category_problem)
-    refusal = decision_refusal(DecisionStatus(answer.status), answer.tags,
-                               named_by="your tags name")
-    if refusal is not None:
-        raise ToolInputError("the review's rules refuse it", refusal)
     return answer
 @
 
 The conversation's side.  [[grant_proposals]] is called by the caller,
 on its thread, between turns; [[take_proposal]] hands the proposal over
-once.  [[proposal_batch]] makes of it the classifier's result for one
+once, and [[put_back]] lets it wait again when the reviewer, having
+taken it to edit, leaves the edit (a newer proposal made meanwhile
+stays: it is the model's latest word).  A classification turn
+([[classification_turn]], the [[m]] of the TUI) runs without the tool
+even after a grant: the classifier answers in its own format, and its
+version is then the classifier's, as for a conversation without the
+grant.  [[proposal_batch]] makes of it the classifier's result for one
 paper, which [[apply_llm_decisions]] stores; its tokens are left out,
 since they are the conversation's, counted in its cost line.
 
@@ -5564,6 +5592,15 @@ def take_proposal(self) -> "Proposal | None":
     """The proposal waiting for the reviewer, which no longer waits."""
     proposal, self.tools.proposal = self.tools.proposal, None
     return proposal
+
+
+def put_back(self, proposal: "Proposal") -> bool:
+    """Let `proposal`, taken and then left unrecorded, wait again;
+    False when a newer one waits, which it does not replace."""
+    if self.tools.proposal is not None:
+        return False
+    self.tools.proposal = proposal
+    return True
 
 
 def proposal_batch(self, proposal: "Proposal") -> "LLMBatchResult":
@@ -5707,21 +5744,45 @@ def test_a_proposal_is_checked_and_kept(tmp_path, monkeypatch):
   assert decision.status == DecisionStatus.PENDING
 
 
-def test_a_proposal_breaking_decides_rule_is_refused(tmp_path, monkeypatch):
-  """A session without labels holds an answer to no vocabulary and no
-  categories, as the classifier holds it; the fit of a category binds
-  all the same, as sessions decide binds it (decision_refusal)."""
+def test_a_review_without_categories_takes_none(tmp_path, monkeypatch):
+  """A session without categories: a proposal naming one is refused,
+  whatever its verdict, as decide -i refuses a category typed there."""
   session, decision = saved_session_with_paper(tmp_path, monkeypatch)
-  model = ScriptedModel(proposing(dict(
-    decision="discarded", tags=["supports-claim"],
-    reasoning="Not about novices.", confidence=0.7)))
+  model = ScriptedModel(proposing(
+    dict(decision="kept", tags=["Supports-Claim"],
+         reasoning="About novices.", confidence=0.7),
+    dict(decision="discarded", tags=["off-topic-false-hit", "noise"],
+         reasoning="Not about novices.", confidence=0.7)))
   conversation = PaperConversation(session, decision, model,
                                    full_text=full_text())
   conversation.grant_proposals()
   conversation.ask("Classify it.")
-  [output] = tool_outputs(model.prompts[1])
-  assert output.startswith("Error: the review's rules refuse it:")
+  outputs = [tool_outputs(prompt)[0] for prompt in model.prompts[1:]]
+  assert all(o.startswith("Error: this review uses no categories")
+             for o in outputs), outputs
   assert conversation.take_proposal() is None
+
+
+def test_a_classification_after_a_grant_is_the_classifiers(
+  tmp_path, monkeypatch
+):
+  """m after ctrl+t: no proposal tool in the classification turn, and
+  the classifier's version, as without the grant; the grant stays."""
+  versions = []
+  for grant in (False, True):
+    session, decision = saved_session_with_paper(tmp_path / str(grant),
+                                                 monkeypatch)
+    model = ScriptedModel(classifying_steps())
+    conversation = PaperConversation(session, decision, model,
+                                     full_text=full_text())
+    if grant:
+      conversation.grant_proposals()
+    result = conversation.classify(enrich_missing=False)
+    versions.append(result.prompt_version)
+    assert all(PROPOSAL_TOOL not in [t.name for t in p.tools]
+               for p in model.prompts)
+    assert conversation.limits.proposals == grant
+  assert versions[0] == versions[1]
 
 
 def test_a_decided_paper_takes_no_proposal(tmp_path, monkeypatch):
