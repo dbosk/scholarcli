@@ -232,9 +232,11 @@ subprocess with fake `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
 `XDG_CONFIG_HOME`.
 
 Outside pytest nothing is isolated. When you run `scholar` (or import
-it) from a checkout to try something, set `SCHOLAR_CACHE_DIR` and
-`SCHOLAR_DATA_DIR` to scratch directories on that command, so that a
-development build never reads or writes the real cache and sessions.
+it) from a checkout to try something, set `SCHOLAR_CACHE_DIR`,
+`SCHOLAR_DATA_DIR` and `SCHOLAR_CONFIG_DIR` to scratch directories on
+that command, so that a development build never reads or writes the
+real cache, sessions and configuration (`scholar config -s` writes
+`~/.config/scholar/config.json`, and every command reads it).
 
 ## Adding Features
 

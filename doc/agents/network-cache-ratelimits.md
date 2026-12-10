@@ -11,6 +11,8 @@ identity of every outgoing request:
   `network.set_proxy`, called by the app callback on every invocation)
   wins over `SCHOLAR_PROXY`, which wins over `proxy` in the
   configuration file (`configuration.md`; source `"proxy in <file>"`);
+  the CLI callback pins the answer for the command (`pin_proxy`, reset
+  by `set_proxy`), so a file edited mid-run cannot switch the route;
   with none of them, requests' own
   `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` handling applies. The proxy is
   passed per request (`proxies=`), because requests lets the environment

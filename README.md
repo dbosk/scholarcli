@@ -139,7 +139,9 @@ you only.
 `scholar config` refuses names Scholar does not read. API keys stay in
 the environment (the provider table above names the variables): the
 file is meant to be shown and copied, and keys should not travel with
-it. `tui.keys.<binding id>` gives a binding of the review TUI other
+it. For the same reason a proxy with a user name or password stays in
+`SCHOLAR_PROXY`. A command keeps the proxy it started with, even if the
+file changes while it runs. `tui.keys.<binding id>` gives a binding of the review TUI other
 keys, several separated by commas (`scholar config tui.keys.keep -s
 s,K`); the TUI's bindings get their ids with the key changes of
 [#618](https://github.com/dbosk/scholarcli/issues/618),
