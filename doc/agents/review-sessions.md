@@ -710,7 +710,8 @@ last success; `later_line()` says "A model turn / N model turns that
 ended after the save was refused changed the session" + "; the changes
 are in the kept file too." / ", and the changes could not be kept:
 they are in neither the session file nor a kept file." / "; the changes
-of the first K went into the kept file, and those of the last M could
+of the first turn / K turns went into the kept file, and those of the
+last turn / M turns could
 not be kept: ...". `baseline_data_now()` caches `baseline_data` per
 baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
 decisions; the rewrite's read and check another 0.5 s; abandoned turns
