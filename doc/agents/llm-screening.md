@@ -1183,9 +1183,9 @@ search_text, read_passage, read_section) in a conversation begins,
 outside the frame, with `version_line` ("Note: this full text is of
 the preprint DOI, not of the version the record names; the two may
 differ."), via `guarded` -> `told_version(name, arguments, result)`
-(once: `version_told`; only on a result that holds some of the full
-text: not `label_examples`, not `search_text` with fields lacking
-"fulltext", review of PR #668);
+(once: `version_told`; on the first call that reads the full text,
+even one that finds nothing in it: not `label_examples`, not
+`search_text` with fields lacking "fulltext", review of PR #668);
 the ask prompt's `full_text_line` adds ", of the preprint DOI, which
 may differ from the version the record names". The classifier's
 prompt and the tools version (docstrings) are unchanged, so no pin
