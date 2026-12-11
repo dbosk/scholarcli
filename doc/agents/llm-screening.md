@@ -1303,11 +1303,11 @@ known link for those head papers, since they have no abstract; the
 second screen's leftover count passes no fetch);
 **Just in time (#672)**: `PaperTools(fetch=)` / `PaperConversation(fetch=)`
 / `ReadingWithTools.fetch`; `reach_full_text()` (called by
-`usable_text` and `search_text` with fulltext) downloads once
-(`fetch_tried`) when the cached text is `no-pdf`; `fetchable()` (no
+`usable_text` and `search_text` with fulltext) downloads while the
+text is `no-pdf` (its outcome replaces it, so no second try; no flag); `fetchable()` (no
 request) makes `llm ask`'s prompt say "Full text: not downloaded yet;
-reading or searching it with the tools downloads it from the paper's
-link first." (`full_text_line(full_text, fetchable)`);
+reading or searching it with the tools downloads it first, from a
+link known for the paper or a version of it." (`full_text_line(full_text, fetchable)`);
 `classification_turn` -> `text_for_the_unread()` downloads
 before the turn only for a paper with no abstract and no completed
 lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds

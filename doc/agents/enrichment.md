@@ -343,8 +343,16 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
   nothing opened.
 - Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
-  classify`, `llm ask`) or setting `pdf.fetch` = off
-  (`SCHOLAR_PDF_FETCH`); `pdf.reader_fetch(no_fetch)` -> fetch or None;
+  classify`, `llm ask`) or setting `pdf.fetch` = off. It also keeps
+  `llm classify --full-text` (and `rq --full-text`, setting only) to
+  the cache: `classify_papers_with_llm(fulltext_fetch=False)` ->
+  `_gather_supporting_quotes(offline=True)` ->
+  `find_quote_candidates(offline=True)` -> `pdf.cached_pdf_of` (no
+  `get_pdf`, no DOI resolution; test
+  `test_full_text_reads_only_the_cache_without_fetching`). With
+  fetching on, `--full-text` still uses `get_pdf` (moving it onto the
+  known-link fetch is #676). Setting: `SCHOLAR_PDF_FETCH`;
+  `pdf.reader_fetch(no_fetch)` -> fetch or None;
   a bad value warns once and counts as on.
 - Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
   and the recorded Cloudflare 403; timeout injected at `network.get`.
@@ -363,13 +371,18 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
 - Records: `missing_records(session)` = distinct papers with
   `has_cached_text` false (paths only), session order. `--missing`
   needs `--session`, takes no sources/`--ids` (exit 2 before any
-  request); none missing -> "Every record of S has a cached text;
+  request), and goes with `fetch` only (`pdf open --missing`: exit 2);
+  none missing -> "Every record of S has a cached text;
   nothing to fetch.", exit 0.
 - Plan line on stderr before the first request (`missing_plan` ->
-  `missing_plan_words`): records, known links, then upper bounds per
-  route in order: ceil(dois/500) S2 batch requests, one page per DOI,
-  one Unpaywall request per DOI (0 without SCHOLAR_EMAIL; that route is
-  then skipped with one progress line, no per-record reason).
+  `missing_plan_words`): records, known links, then per route in
+  order: ceil(dois/500) S2 batch requests "more if a batch fails"
+  (NOT a bound: a failed batch is halved and resent, then one GET per
+  DOI; test `test_a_failing_batch_costs_more_than_the_plan_says`), at
+  most one page per DOI, at most one Unpaywall request per DOI (0
+  without SCHOLAR_EMAIL; that route is then skipped with one progress
+  line, no per-record reason); the downloads of the links the routes
+  find are "on top" (not counted).
 - `fetch_missing(papers, order, text=)`: step 1 every `links_to_fetch`
   link (own first, then versions; via "a known link" / "a known link of
   its <kind>", `other_version` for a version); then per route of
