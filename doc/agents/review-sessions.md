@@ -848,7 +848,8 @@ decided paper lists each record's verdict by provider when they differ. Carried 
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
-`e` edit, `s` skip) with "You agree with it." / "You change it."
+`e` edit, `J` skip; `s` until the #618 fix round, which threw away the
+composed answer on a keep key) with "You agree with it." / "You change it."
 (`changes_the_verdict`); a human's decision changed asks to confirm.
 Passages: `grep_evidence` as `llm classify --grep`, shown by
 `passage_lines` with hits highlighted (`marked_text`: the `**` marks
@@ -996,6 +997,9 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `F` "Paper filters" (label was "Search"), `e` notes (was `n`),
   `a`/`A`, `b`, `c`, F1 the keys' panel (`toggle_help`: Textual's
   `HelpPanel`, also the palette's "Keys"). On the list widget itself
+  also `J`/`K` (cursor down/up, ids `next-paper`/`previous-paper`) and
+  `p` (`app.open_pdf` → `open_paper_pdf`, the threaded opener of decide
+  -i, now an app method; the issue's bug 1).
   (`PaperList(ListView)`, so they act only with the list focused and
   Screen's Tab focus binding loses to the widget's): `/` search
   (`LineModal`, last query prefilled), `n`/`N` next/previous match,
@@ -1004,7 +1008,9 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   "hidden"`, else pending or `source.is_unreviewed`). Search
   (`paper_matches`): case- and spacing-insensitive substring of title,
   authors, venue, year, abstract only (never status/tags/reasons/notes);
-  search and jumps wrap ("Search wrapped to the top./bottom.").
+  search and jumps wrap ("Wrapped to the top./bottom."; "No other paper in
+  the list matches 'q'./is still to be screened." when only the paper
+  under the cursor matches).
 - Paper screen (`AbstractScreen`): `s` keep, `T`, `d`, `p`, `e` notes,
   `G` enrich (was `e`; "press G to enrich it"), `C`, `r`, `a`/`A`, `?`,
   `m`, `c`, `J`/`K` next/previous paper of the filtered list
@@ -1019,8 +1025,9 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
 - Every dialog: `ctrl+g` = Escape (`<<cancel on ctrl+g>>`, id `abort`,
   unshown; `ChoiceModal` in `on_key`). Tag dialog checklist and decide
   -i's `ChecklistModal` take `j`/`k` (`VimSelectionList`).
-- Not done (not among the decisions): `p` in the list (the issue's bug
-  1; the notes-mode status line no longer claims it), Space/Home/End/
+- decide -i's summary line: "N paper(s) was/were left without an
+  answer." when papers end `skipped` (J/K passed them, or gone).
+- Not done (not among the decisions; a follow-up issue): Space/Home/End/
   `z`/`Z` list moves, `B` browser, `i` back, `l` alias, sort dialog
   `d`/`f`/`s` aliases. The filter dialog keeps `K` for Kept.
 - Ids: every binding has one (`test_every_binding_has_an_id`; within a
@@ -1029,8 +1036,16 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   replaces all keys of the id. Textual 8.2.8's `apply_keymap` deletes
   a binding whose key a setting takes and reports it to
   `handle_bindings_clash` only if it has no id, so with ids every clash
-  is silent; `usable_keymap` therefore checks every class of the module
-  (`binding_holders`, `_merge_bindings`) plus the app's class and leaves
-  out, with a notification at start (`tell_keymap_warnings`, 30 s), a
-  setting that takes a key from an unmoved binding or puts two meanings
-  on a key (iterated: half a swap) or names an unknown id.
+  is silent; `usable_keymap` therefore checks the chains Textual
+  resolves a key along (`binding_chains`: PaperList > Screen > app;
+  AbstractScreen/ContextScreen/ConversationScreen > PaperReviewApp;
+  DecideScreen/ContextScreen/ConversationScreen > DecisionApp; TagList >
+  TagSelectionModal; VimSelectionList > ChecklistModal; every other
+  class alone; the first node binding a key acts, `acting_bindings`),
+  each class with `_merge_bindings`, and leaves out, with a notification
+  at start (`tell_keymap_warnings`, 30 s), a setting that takes a key
+  from an unmoved binding, lands on a key an earlier node of the chain
+  holds for another meaning (`tui.keys.keep = slash`: the list's search
+  acts first), puts two meanings on a key (iterated: half a swap), or
+  names an unknown id. Before the #618 fix round each class was checked
+  alone and clashes between the list widget and the app passed.

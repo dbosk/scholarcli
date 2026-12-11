@@ -169,7 +169,8 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 `sessions resume` opens the review screen (lesson
 `reviewing-in-the-tui`). Its keys follow the mail reader mutt's: `s`
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
-`n`/`N` find the next or previous match, Tab goes to the next paper
+`n`/`N` find the next or previous match, `J`/`K` move to the next or
+previous paper, `p` opens a paper's PDF, Tab goes to the next paper
 still to be screened; on a paper's screen `J` and `K` show the next
 and the previous paper, `G` enriches it, and Enter, Backspace, Space
 and `-` scroll; `ctrl+g` cancels a dialog; F1 lists every key.

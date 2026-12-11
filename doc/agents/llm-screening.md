@@ -1699,7 +1699,7 @@ apart make decide refuse); the paper is asked again. edit →
 summary (says "The model proposed: ..." and agree/change), then
 `record_proposal_answer(..., answer)` with `answer.untag` += the
 proposal's tags left out (decide keeps a stored decision's tags beside
-a same-status answer's); left before that (Escape, summary `e`/`s`, a
+a same-status answer's); left before that (Escape, summary `e`/`J`, a
 no) → `proposal_back`. No sight is noted (only where blind hides nothing). Tests:
 test_llmtools.py (`session_with_labels`, `proposing`, the checks, the
 pin), `TestModelInTheTUI` (no ctrl+t, ctrl+t + footer, r/e/l/escape,
