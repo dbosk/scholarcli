@@ -113,6 +113,9 @@ account of it.
   --unknown | pdf fetch --session`, then grep again): `cached_pdf_for(doi,
   url, page_url)` order: DOI key, Unpaywall link, recorded DOI download,
   `pdf_url`, `url`, imports first (textsearch passes `paper.url`).
+  `cached_pdf_for` knows nothing of versions; textsearch calls it again
+  per known version (preprint/published/newer links) when the record
+  has no text of its own (#663, text-search.md "Known versions").
   The fetch does NOT fetch by `url` (indexer landing pages, none a PDF):
   a record with neither DOI nor `pdf_url` is an error row telling to
   `scholar pdf import FILE --url URL`, which grep then finds.
