@@ -44,8 +44,30 @@ itself when decided (`via: "decision"`). Order `verdict_order`: time =
 the second of its reset is later; a snapshot before its screening). A
 decision verdict held twice (same `_snapshot_key`: decision and its
 snapshot, or snapshot and the reset that cleared it) is listed once,
-the first. No reset is classified (override/redo/change of mind):
+the first. No reset is classified as an override or a change of mind:
 screeners are kind+name, latest verdict each (agreement.nw).
+**Declared redo (#665 option B, maintainer 2026-12-11: "declared redo
+is left out").** A redo = the criterion changed, so a verdict made
+before it measures another standard; Scholar never guesses it from a
+reset's note or author. Declared with `sessions reset --redo` (reset
+record gets `"redo": true`, `REDO_MARK`, written only when true) or
+afterwards with `sessions mark-redo` (below). `record_verdicts` drops
+everything stored at or before the decision's latest declared redo
+(`last_redo`, `before_redo`: the cleared verdicts of that and earlier
+resets, and snapshots/screenings with `recorded_at` <= the redo; same
+second = before); they stay in `resets`/`screenings`. So
+`counted_verdicts`, `informed_decision` (its screenings list comes from
+`record_verdicts`), the pairs, `screened_twice` and the sheet's
+`--undecided-by`/the screen refusal (`verdict_by`) all ignore them.
+`redo_left_out(decision)` counts them; `ScreeningOverview.redone` sums
+it. Deviation from the literal instruction (only the verdict the redo
+cleared): earlier resets' verdicts and screenings before the redo are
+dropped too, as made to the same earlier standard (reported to the
+coordinator). `reset_key` = the reset record without the marker:
+`add_reset` unites a marked and an unmarked copy as one reset, kept
+marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
+concurrent save of the unmarked version is no new reset (would set
+aside screenings).
 `verdict_by(decision, name)`: any verdict of `record_verdicts` with that
 name (kind ignored); asked by `sessions screen`'s refusal and the
 sheet's `--undecided-by`. "Human takes precedence" = the decision
@@ -57,7 +79,7 @@ status/tags, so the machine's verdict survives only in a snapshot taken
 before; a machine `decide` replacing another machine's decision without
 a reset loses the earlier verdict; a human confirmation adds no machine
 verdict. Existing sessions are read, not rewritten (resets are in the
-file). help-answers-terminal (read-only copy, 2026-12-11): of 129
+file). help-answers-terminal before marking (read-only copy, 2026-12-11): of 129
 screened records, 105 hold a "claims-bd-redo (appendix E)" reset of
 2026-11-27 (101 with no later reset), 6 an appendix-e reset of
 2026-12-10; the 111 cleared verdicts (mostly the November llm
@@ -66,9 +88,17 @@ screeners, 74 pairs, pooled 355 pairs of verdicts on 129 records, cells
 ((27,19),(5,304)), 331 agree, 93.2 %, kappa 0.656 (PI -0.78, BI 0.04),
 vs 125/129, kappa 0.734 without cleared verdicts; 199 of the 355 pairs
 are agent vs that llm, whose reset note says it was superseded by a
-redo "to the tier standard" (so these pairs may compare two versions of
-the criteria; flagged to the coordinator, not settled). Recounted with
-a script that does not use Scholar's code: same cells. Snapshot screener (`verdict_screener`):
+redo "to the tier standard" (so these pairs compared two versions of
+the criteria; settled by option B: the maintainer marks that reset).
+Recounted with a script that does not use Scholar's code: same cells.
+After marking the copy with `sessions mark-redo --by "claims-bd-redo
+(appendix E)"` (4278 resets marked, nothing else changed): 32 screeners,
+39 pairs, 141 pairs on 129 records, cells ((13,6),(2,120)), 133 agree,
+94.3 %, kappa 0.733 (PI -0.76, BI 0.03); not 125/129 because the 6
+appendix-e resets (12-10, "the reading agent read the full text ...
+and decides again") are no redo, so each keeps a third screener (+12
+pairs, 8 agree). Same cells by the independent recount (agreement.nw "One
+figure for many pairs"). Snapshot screener (`verdict_screener`):
 unreviewed llm/agent → kind llm/agent named by `llm_model`/`agent_by`
 with its confidence, reason, time; `human`/`llm_reviewed`/
 `agent_reviewed` → kind `human`, `name` = `human_by`, `at` =
@@ -112,7 +142,10 @@ subprocesses in both save orders (`TestScreeningRaces`). `screenings_summary`
 gives `sessions show`'s line ("Screenings: N on P paper(s), S of them
 snapshots of the decision; K recorded before a reset; C verdict(s)
 cleared by a reset, compared as their screeners'; M malformed,
-skipped."; until #665 "K set aside by a reset", C absent); `show -f json` adds `screenings` per decision when
+skipped."; until #665 "K set aside by a reset", C absent; with a
+declared redo "; R verdict(s) before a declared redo, left out" before
+the malformed part, and C counts only the cleared verdicts after the
+redo); `show -f json` adds `screenings` per decision when
 non-empty. Checked: the pre-change pipx build (1.29) loads such a file
 and drops the list on save. Size in indented JSON: ~670 bytes per
 screening, ~690 per snapshot, plus reasons.
@@ -497,6 +530,12 @@ ground), `unstated` (blind True, unknown ground), `not blind`,
 paper's lone screening is not. The overview is still made of the
 records holding a screening (a session never screened a second time
 gets no double-screen sentences, even with resets by other screeners).
+This gate and the left-out adjudication (`informed_decision`) are
+departures from "compare every verdict" that the maintainer accepted
+(2026-12-11); the audit caption ends with them as its limits
+(`screening_limits`, en/sv, always when there is an overview), then
+`screening_redone[_one]` ("N verdict(s) made before a declared redo, to
+a criterion since changed, ... left out.") when `overview.redone`.
 `ScreeningOverview.screened_again`,
 `screened_without_decision` (pending papers with a counted screening
 and not screened twice), `second_screen_groups()` → {(kind, ground): (decisions,

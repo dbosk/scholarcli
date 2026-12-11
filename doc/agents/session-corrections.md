@@ -49,11 +49,27 @@ its `to`; JSON `relabelled` when set) and the CSV column
 A Scholar from before this loads such files but drops the list on its
 next save (checked under 528d933).
 **`scholar sessions reset S (--doi D|--paper-id ID|--source SRC|--all)
-[--dry-run] [--note TEXT] [--by NAME] [--all-copies]`** (#248, cli.nw
+[--dry-run] [--note TEXT] [--by NAME] [--all-copies] [--redo]`** (#248, cli.nw
 `sec:sessions-reset`, review.nw `sec:reset-decision`) sets decided
 papers back to pending so a flawed screen can be redone in place
 (`llm classify` takes pending papers only) without re-running the
-searches. `review.reset_decision(decision, at, note, by)`: status →
+searches. `--redo` (#665) declares that the criterion changed: each
+reset record gets `"redo": true` and agreement leaves out what was
+stored before it (screenings-agreement.md, "Declared redo"); never
+inferred from `--note`. **`scholar sessions mark-redo S (--by NAME
+| --at TIME | both) [--dry-run]`** (cli.nw `sec:sessions-reset`,
+"Marking a reset already made") marks resets already made: selects
+reset records by `by` (exact, stripped) and `at` (as a time, so `Z` =
+`+00:00`), both narrowing, at least one (else exit 2; `--at` not a
+time exit 2); no exact range (`--before`) on purpose: one reset run
+gives one time to all its records. Prints "Would mark/Marked N
+reset(s) ... as redos (K already marked):" and per (by, at) counts;
+no match at all exit 1; `--dry-run` writes nothing; else
+`keep_copy_before_run(session, "pre-mark-redo")` and `save_session`.
+`review.mark_redo(decision, by, at)` changes only the marker, skips
+marked ones, returns the count; clears nothing (a separate command, not
+a reset option, because reset selects decisions and clears them).
+`review.reset_decision(decision, at, note, by, redo=False)`: status →
 pending, tags → [], `llm_confidence` → None, `clear_machine_audit`,
 `is_example` → False, source → `human` (the default of an undecided
 paper; a pending `llm` would still get "(LLM, unreviewed)" from
