@@ -1182,12 +1182,20 @@ first result of a full-text tool (`FULL_TEXT_TOOLS`: outline,
 search_text, read_passage, read_section) in a conversation begins,
 outside the frame, with `version_line` ("Note: this full text is of
 the preprint DOI, not of the version the record names; the two may
-differ."), via `guarded` -> `told_version` (once: `version_told`);
+differ."), via `guarded` -> `told_version(name, arguments, result)`
+(once: `version_told`; only on a result that holds some of the full
+text: not `label_examples`, not `search_text` with fields lacking
+"fulltext", review of PR #668);
 the ask prompt's `full_text_line` adds ", of the preprint DOI, which
 may differ from the version the record names". The classifier's
 prompt and the tools version (docstrings) are unchanged, so no pin
-moved; `llm classify --grep` (llm_review `grep_evidence`) does NOT
-yet say a version's text in its prompt (follow-up). The prompt
+moved. `llm classify --grep` (llm_review `grep_evidence`) keeps
+the version in the decision's evidence (`GrepEvidence.version`;
+`record()["version"]` only when not None; test
+`TestClassifyWithGrep.test_a_versions_passages_are_recorded_as_such`)
+but does NOT say it in its prompt (pinned; #669). `--full-text`
+(`use_fulltext`) fetches with `get_pdf`, not `cached_full_text`, so
+versions do not reach it. The prompt
 version hashes `tools` (ToolLimits.as_dict: tool schemas, guideline,
 limits) only when given; with tools the closing guideline is
 `TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the
