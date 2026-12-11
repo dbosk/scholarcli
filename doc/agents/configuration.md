@@ -37,15 +37,17 @@ The file is read at each call (no cache), and reading never raises: an
 unusable file or a value that is not a string is a WARNING once per
 message (`warn_once`, `WARNED`) and counts as unset, because the
 providers swallow errors. Only `Setting.numeric` settings (`max_read`)
-take a number written by hand (`300000` -> `"300000"`); `true`, `null`,
-lists, objects and numbers elsewhere are refused ("must be a string,
-not true"). `load_config` names JSON kinds (`null`, `a list`), never
+take a whole number written by hand (`300000` and `3e5` -> `"300000"`;
+`is_whole_number`); `true`, `null`, `2.5`, lists, objects and numbers
+elsewhere are refused ("must be a string,
+not true"; for `max_read`: "must be a whole number or a string"). `load_config` names JSON kinds (`null`, `a list`), never
 Python types.
 
 Read at each use: Crossref/Unpaywall address and the User-Agent (per
 request), `max_read` (per conversation). **Once per command**, not per
 use: the proxy (`network.pin_proxy()`, called by the CLI callback after
-validation; `set_proxy()` unpins, the fixtures reset
+validation; `set_proxy()` and `network.unpin_proxy()` unpin, the latter
+registered with `ctx.call_on_close` so the pin ends with the command, #657; the fixtures reset
 `network._proxy_pinned`), so a file edited mid-run cannot switch the
 route; `scopus.view` (`ScopusProvider.__init__` -> `view_mode`, at the
 import of `scholar.providers`, like `SCOPUS_VIEW` before; the provider's
@@ -69,8 +71,10 @@ variables), the per-service email overrides, and every API key/token.
 ## Names, values, keys
 
 - `check_name` accepts `SETTINGS` and `tui.keys.<id>` (exactly three
-  parts) and refuses the rest with the list of names. A name matching
-  `key|token|secret|password` (not a TUI key) gets
+  parts) and refuses the rest with the list of names. A name with a whole word
+  `key|token|secret|password` (or a plural, or `apikey`; words split at
+  `.`, `_`, `-` and camelCase; `is_credential_name`; `tui.keys` and
+  everything below it never counts, `monkey` does not, #657) gets
   `CREDENTIAL_REFUSAL`: API keys stay env-only (file is meant to be
   shown and copied; the mode does not travel with a copy; every key
   already has its variable). Decision argued in config.nw
@@ -86,7 +90,7 @@ variables), the per-service email overrides, and every API key/token.
 - Show: `scholar config [NAME]` prints `name = value` leaves (typerconf's
   form); a missing name exits 1 (like `git config`). A proxy is shown
   via `redact_proxy` everywhere (show, `--settings`). A leaf whose name
-  matches `CREDENTIAL_WORDS` (not `tui.keys.*`), which only a hand edit
+  is a credential's (`is_credential_name`), which only a hand edit
   can put there, shows `(hidden: keys belong in the environment)`.
 - `--settings`: the file's path, then each setting's value and source
   (proxy from `configured_proxy`, so `--proxy` shows), or its default
