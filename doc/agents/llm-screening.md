@@ -689,7 +689,11 @@ before, it was ignored), so its prompt is the first run's. Tests:
 `test_a_real_second_screen_of_listed_ids` (run: screening with
 evidence, "not screened" count, `--exclude-tag`).
 **Passages** only through textsearch: `cached_full_text(paper,
-pdf_sha256=False)` (never downloads), `grep_record(..., cut_long=True)`
+pdf_sha256=False, fetch=options.fetch)` (#672: `GrepEvidenceOptions.fetch`,
+compare=False, not in `as_dict`/prompt version; the CLI sets
+`reader_fetch(no_fetch)`; a known link is downloaded when the paper's
+evidence is made; `GrepEvidence.fetched`/`fetch_error` ->
+`record()["fetched"]`, `["fetch_error"]`), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
 long middle is cut by `passage_cuts`, not only near windows, keeping
 a match of every group the passage holds (#548); passed to
@@ -1293,7 +1297,22 @@ passes it only when not `screening` (a second screen shows confirmed
 examples already; its version and record stay);
 `--no-tools` = plain version, unchanged. Readability: with tools the
 first `count` papers lacking abstract+completed lookup count as
-readable when `cached_full_text(...).usable` (`readable_with_tools`);
+readable when `cached_full_text(..., fetch=reading.fetch).usable`
+(`readable_with_tools`; #672: with the run's fetch it DOWNLOADS a
+known link for those head papers, since they have no abstract; the
+second screen's leftover count passes no fetch);
+**Just in time (#672)**: `PaperTools(fetch=)` / `PaperConversation(fetch=)`
+/ `ReadingWithTools.fetch`; `reach_full_text()` (called by
+`usable_text` and `search_text` with fulltext) downloads while the
+text is `no-pdf` (its outcome replaces it, so no second try; no flag); `fetchable()` (no
+request) makes `llm ask`'s prompt say "Full text: not downloaded yet;
+reading or searching it with the tools downloads it first, from a
+link known for the paper or a version of it." (`full_text_line(full_text, fetchable)`);
+`classification_turn` -> `text_for_the_unread()` downloads
+before the turn only for a paper with no abstract and no completed
+lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds
+`fetched` (link) and, for `fetch-failed`, `fetch_error`. Tool
+docstrings unchanged (tools version pin unmoved);
 the walk past the head still needs abstract or completed lookup. Dry
 run: each paper's prompt under "--- Paper i of n, in a conversation of
 its own ---" (`dry_run_prompts`), after "System prompt (dry run):" and

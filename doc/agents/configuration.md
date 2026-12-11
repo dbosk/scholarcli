@@ -60,6 +60,8 @@ command (the TUI) keeps the values it started with.
 | `user_agent` | `SCHOLAR_USER_AGENT` | `network.user_agent` |
 | `max_read` | `SCHOLAR_MAX_READ` | `llmtools.max_read_setting` -> `parse_max_read(value, source)`; the `SettingError` names the source |
 | `scopus.view` | `SCOPUS_VIEW` | `providers.scopus_view_mode` (an explicit `value` argument still wins; the warning names the source) |
+| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others) |
+| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default) |
 | `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
