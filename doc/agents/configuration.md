@@ -23,7 +23,14 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   "cannot be locked (...; check its permissions)", as notes do), by `utils.atomic_write_text`, and created mode 600 in a
   directory made 700 (`create_private` first, since
   `atomic_write_text` keeps the replaced file's mode; a user's own
-  chmod is kept). `test_writers_at_once_lose_nothing` runs three
+  chmod is kept). The lock file is **left** after each store (empty,
+  same inode next time: `test_the_lock_file_is_left_and_reused`; the
+  mutant that unlinks it after use failed it): removing the file
+  after the release is unsafe (a waiter takes the lock between release
+  and unlink, passes filelock 4.2.12's `st_nlink` check, and is left
+  holding a nameless inode while a third process locks a new file;
+  removal while held is caught by that check, `_unix.py`
+  `_finalize_locked_fd`), and the directory is private (700). `test_writers_at_once_lose_nothing` runs three
   writer processes of 100 stores each that start together (ready files
   and a start file); the no-lock mutant failed it 10 of 10 runs.
 
@@ -63,6 +70,10 @@ command (the TUI) keeps the values it started with.
 | `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others) |
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default) |
 | `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
+
+The variable names live in `SETTINGS` (config.nw) only: network.nw's
+`PROXY_VAR`/`USER_AGENT_VAR` were unused after #638 and are removed
+(network cannot import the table: config is imported by network, #649).
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
 (the cache compares its directory at every use; tests isolate by the
