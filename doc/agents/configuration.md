@@ -37,7 +37,7 @@ The file is read at each call (no cache), and reading never raises: an
 unusable file or a value that is not a string is a WARNING once per
 message (`warn_once`, `WARNED`) and counts as unset, because the
 providers swallow errors. Only `Setting.numeric` settings (`max_read`)
-take a whole number written by hand (`300000` and `3e5` -> `"300000"`;
+take a whole number written by hand (`300000` and `3e5` -> `"300000"`; `-s 3e5` and `SCHOLAR_MAX_READ=3e5` are still refused;
 `is_whole_number`); `true`, `null`, `2.5`, lists, objects and numbers
 elsewhere are refused ("must be a string,
 not true"; for `max_read`: "must be a whole number or a string"). `load_config` names JSON kinds (`null`, `a list`), never
@@ -71,10 +71,12 @@ variables), the per-service email overrides, and every API key/token.
 ## Names, values, keys
 
 - `check_name` accepts `SETTINGS` and `tui.keys.<id>` (exactly three
-  parts) and refuses the rest with the list of names. A name with a whole word
-  `key|token|secret|password` (or a plural, or `apikey`; words split at
-  `.`, `_`, `-` and camelCase; `is_credential_name`; `tui.keys` and
-  everything below it never counts, `monkey` does not, #657) gets
+  parts) and refuses the rest with the list of names. A name with a word that is
+  `key(s)`/`apikey(s)` or ends in `token|secret|password` (plural too:
+  `clientsecret` counts; no suffix rule for `key`: `monkey`, `turkey`;
+  words split at `.`, `_`, `-`, digits and camelCase;
+  `is_credential_name`; `tui.keys` and everything below it never counts,
+  `tui.keys_secret` does, #657)) gets
   `CREDENTIAL_REFUSAL`: API keys stay env-only (file is meant to be
   shown and copied; the mode does not travel with a copy; every key
   already has its variable). Decision argued in config.nw
