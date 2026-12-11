@@ -59,13 +59,14 @@ stored before it (screenings-agreement.md, "Declared redo"); never
 inferred from `--note`. **`scholar sessions mark-redo S (--by NAME
 | --at TIME | both) [--dry-run]`** (cli.nw `sec:sessions-reset`,
 "Marking a reset already made") marks resets already made: selects
-reset records by `by` (exact, stripped) and `at` (as a time, so `Z` =
+reset records by `by` (exact, both sides stripped) and `at` (as a time, so `Z` =
 `+00:00`), both narrowing, at least one (else exit 2; `--at` not a
 time exit 2); no exact range (`--before`) on purpose: one reset run
 gives one time to all its records. Prints "Would mark/Marked N
 reset(s) ... as redos (K already marked):" and per (by, at) counts;
 no match at all exit 1; `--dry-run` writes nothing; else
-`keep_copy_before_run(session, "pre-mark-redo")` and `save_session`.
+`keep_copy_before_run(session, "pre-mark-redo")` (tested: the `.bak.gz`
+equals the file before) and `save_session`.
 `review.mark_redo(decision, by, at)` changes only the marker, skips
 marked ones, returns the count; clears nothing (a separate command, not
 a reset option, because reset selects decisions and clears them).

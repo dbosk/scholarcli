@@ -52,7 +52,9 @@ before it measures another standard; Scholar never guesses it from a
 reset's note or author. Declared with `sessions reset --redo` (reset
 record gets `"redo": true`, `REDO_MARK`, written only when true) or
 afterwards with `sessions mark-redo` (below). `record_verdicts` drops
-everything stored at or before the decision's latest declared redo
+everything stored at or before the decision's latest declared redo,
+before the dedupe of verdicts held twice (re-review S3: a timeless
+decision made again with the same verdict has the cleared one's key)
 (`last_redo`, `before_redo`: the cleared verdicts of that and earlier
 resets, and snapshots/screenings with `recorded_at` <= the redo; same
 second = before); they stay in `resets`/`screenings`. So
@@ -379,7 +381,10 @@ name): header line "same model: m" plus both sides' prompt versions
 ("none recorded"), show line "(same model)". `screener_verdicts(decision)`: latest counted
 record per screener by `at` else `recorded_at` (ties: later in list);
 reads `counted_verdicts(decision)` = `record_verdicts` minus
-`informed_decision`s: a verdict of a decision (origin decision:
+`informed_decision`s (never for `made_blind`: kind llm, no
+`confirmed_from`, a classifier's unreviewed call, which cannot see the
+paper's screenings: `label_examples` hides the paper's own work, read in
+llmtools; re-review S2 of 981594b): a verdict of a decision (origin decision:
 cleared, snapshot or live) whose own `at` is strictly after any
 screening's `recorded_at`, the screener's own included (an
 adjudication, a redo, the TUI blind review's confirmation after the
@@ -533,7 +538,11 @@ gets no double-screen sentences, even with resets by other screeners).
 This gate and the left-out adjudication (`informed_decision`) are
 departures from "compare every verdict" that the maintainer accepted
 (2026-12-11); the audit caption ends with them as its limits
-(`screening_limits`, en/sv, always when there is an overview), then
+(`screening_limits`, en/sv, always when there is an overview; it also
+says that a classifier's unreviewed call is compared even after a
+screening, and the asymmetry: a machine call a human changed in the TUI
+without a reset leaves no machine verdict, reset-then-decide keeps
+one), then
 `screening_redone[_one]` ("N verdict(s) made before a declared redo, to
 a criterion since changed, ... left out.") when `overview.redone`.
 `ScreeningOverview.screened_again`,
@@ -620,13 +629,22 @@ screeners)} over records screened twice, `screen_sample` (the one
   Orientation matters for kappa (margins), not for observed agreement;
   earlier-vs-later = first-vs-second for the usual record. Sentence en
   "Pooled agreement on kept/discarded between the screeners of each
-  record, over n pairs of verdicts on m records{proposals}: P (Cohen's
-  kappa K, ...; each pair counted as a comparison of its own, also where
-  several pairs share a record)." sv "Sammanräknad överensstämmelse om
-  behållen/utesluten mellan granskarna av varje post, över n par av
-  utlåtanden, på sammanlagt m poster...: P (Cohens kappa K, ...; varje
-  par räknat som en egen jämförelse, även där flera par gäller samma
-  post)." Always the pairs form (`screening_pooled_over` removed).
+  record, over n pairs of verdicts on m records{proposals}: P (kappa of
+  the pooled table K, ...; each pair counted as a comparison of its own,
+  also where several pairs share a record, although the pairs of one
+  record are not independent of each other)." sv "Sammanräknad
+  överensstämmelse om behållen/utesluten mellan granskarna av varje
+  post, över n par av utlåtanden, på sammanlagt m poster...: P (kappa
+  för den sammanräknade tabellen K, ...; varje par räknat som en egen
+  jämförelse, även där flera par gäller samma post, fast paren på en
+  post inte är oberoende av varandra)." Always the pairs form
+  (`screening_pooled_over` removed). Not "Cohen's kappa" since the
+  re-review of 981594b: Hallgren 2012 (TQMP 8(1):23-34, p. 28, entry
+  `Hallgren2012` in doc/bibliography.bib with provenance) says Cohen's is
+  "only suitable for fully-crossed designs with exactly two coders", and
+  Fleiss's (p. 29) assumes a constant m coders; the pooled table is
+  neither, so it is named by what it is computed from, with the formula
+  in agreement.nw. Pair sentences keep "Cohen's kappa".
   Non-independence (pairs of one record share the paper and verdicts; a
   4-screener record counts 6 times) is stated in the prose; no CI or
   test is given and no record-weighted statistic was offered, since none
