@@ -4901,15 +4901,21 @@ def fetch_pdf(
     outcome = PDFFetch(named, path=path)
     <<note the route that delivered a DOI's copy>>
     if text:
-        try:
-            outcome.text = write_pdf_text(path)
-            outcome.text_source = PDF_TEXT_SOURCE
-            outcome.text_check = judge_fetched_text(outcome.text)
-        except PDFTextError as error:
-            outcome.error = f"text not written: {error}"
-        except OSError as error:
-            outcome.error = f"text not written: {error.strerror or error}"
+        write_fetched_text(outcome)
     return outcome
+
+
+def write_fetched_text(outcome: PDFFetch) -> None:
+    """Write the text of `outcome`'s PDF beside it and judge it; a text
+    that cannot be written makes the outcome a failure."""
+    try:
+        outcome.text = write_pdf_text(outcome.path)
+        outcome.text_source = PDF_TEXT_SOURCE
+        outcome.text_check = judge_fetched_text(outcome.text)
+    except PDFTextError as error:
+        outcome.error = f"text not written: {error}"
+    except OSError as error:
+        outcome.error = f"text not written: {error.strerror or error}"
 <<pdf constants>>=
 FETCH_SCHEMES = ("http", "https")
 PDF_TEXT_SOURCE = "pdf"
@@ -6301,6 +6307,548 @@ def test_reader_fetch_is_on_unless_switched_off(monkeypatch, caplog):
   with caplog.at_level("WARNING"):
     assert isinstance(reader_fetch(), KnownLinkFetch)
   assert "pdf.fetch (SCHOLAR_PDF_FETCH) must be on or off" in caplog.text
+@
+
+\section{Fetching a session's missing texts}
+\label{sec:pdf-fetch-missing}
+
+[[scholar pdf fetch --session S --missing]] fetches the PDFs of every
+record of $S$ that has no cached text, of its own or of a version it
+links to: the records a reader would download one by one, and the ones
+it cannot, since a reader knows no link for them
+(\cref{sec:pdf-reader-fetch}).  [[sessions grep]] names the command
+when it is about to fetch records as it reaches them.
+
+A run of [[pdf fetch]] with sources goes paper by paper: the cache, the
+paper's link, then for its DOI Unpaywall (one request each),
+Semantic Scholar (one request per 500 DOIs, \cref{sec:pdf-fetch-batch})
+and last the publisher's page.  For a whole session the work is better
+done route by route, so that each route asks only about what the
+routes before it left without a PDF:
+\begin{enumerate}
+\item Every known link is downloaded: the record's [[pdf_url]], the link
+  of a cached Unpaywall answer, and the links of its known versions
+  ([[links_to_fetch]] of the text search, in the order a reader takes
+  them).  No API is asked.
+\item The records still without a PDF that have a DOI go through the
+  three routes that find links, in the order of the setting
+  [[pdf.order]] (below): Semantic Scholar, asked about all of them in
+  batches of 500; the publisher's page ([[doi.org]], then the page's
+  [[citation_pdf_url]]); Unpaywall, one request per DOI.
+\item After each route, the links it found are downloaded, so that the
+  next route is not asked about a record the last one delivered.
+\end{enumerate}
+Downloading after each route rather than once at the end is what the
+order is for: a link found is only worth something once it delivers,
+and a refused or dead link leaves the record to the next route.
+
+\paragraph{The order of the routes.}  The three routes differ in what
+they cost and in what they reach.  Semantic Scholar costs a request per
+500 records, Unpaywall a request per record (its answers are cached,
+so a session that [[enrich]] went through has them already, and those
+are known links of the first step); both list copies open to everyone
+(\cref{sec:doi-resolution}).  The publisher's page costs no quota but
+is the heaviest route, a redirect, up to [[LANDING_PAGE_BYTES]] of
+HTML, then the PDF, and its link is open to those the publisher admits
+(the same section): through a proxy that grants an institution's
+access, subscribed PDFs too.
+
+So the default depends on whether a proxy is configured
+([[network.configured_proxy]]: [[--proxy]], [[SCHOLAR_PROXY]] or the
+setting [[proxy]]).  Without one, Semantic Scholar first, as the
+cheapest, then Unpaywall, then the publisher's page, which without a
+subscription most often ends at a login page or a refusal.  With one,
+the publisher's page first, since it may reach what the open routes
+cannot and gives the version of record, which the text search prefers
+to other copies; then Semantic Scholar and Unpaywall for the rest.
+A proxy does not say that it grants an institution's access: it may be
+there for privacy or to pass a firewall, and the measurement of the
+publisher's route above (\cref{sec:doi-resolution}: six publishers,
+the same refusals from a home network and a subscribing university's)
+says that even from campus the large publishers refuse scripted
+clients.  Hence a setting, [[pdf.order]], rather than an inference the
+user cannot see: a list of the routes' names, [[s2]], [[publisher]] and
+[[unpaywall]], separated by commas, each at most once; a route left
+out is not asked.  The run says which order it takes and why, and its
+summary counts the PDFs each route delivered, so that the user sees
+whether the publisher's page earns its place.
+
+<<pdf constants>>=
+PDF_ORDER_SETTING = "pdf.order"
+PDF_ORDER_ROUTES = {
+    "s2": "Semantic Scholar",
+    "publisher": "the publisher's page",
+    "unpaywall": "Unpaywall",
+}
+PDF_ORDER_WITH_PROXY = ("publisher", "s2", "unpaywall")
+PDF_ORDER_WITHOUT_PROXY = ("s2", "unpaywall", "publisher")
+<<pdf fetch functions>>=
+def parse_pdf_order(value: str) -> tuple[str, ...]:
+    """The routes a `pdf.order` value names, in order.
+
+    Raises:
+        ValueError: When a name is not a route's, a name is repeated,
+            or none is given.
+    """
+    names = [name.strip().lower() for name in value.split(",")]
+    names = [name for name in names if name]
+    if (
+        not names
+        or any(name not in PDF_ORDER_ROUTES for name in names)
+        or len(set(names)) != len(names)
+    ):
+        raise ValueError(
+            f"{PDF_ORDER_SETTING} must name some of s2, publisher and "
+            f"unpaywall, each once, separated by commas, not {value!r}"
+        )
+    return tuple(names)
+
+
+def default_pdf_order() -> tuple[str, ...]:
+    """The order without the setting: the publisher's page first when a
+    proxy is configured, last when none is."""
+    if network.configured_proxy():
+        return PDF_ORDER_WITH_PROXY
+    return PDF_ORDER_WITHOUT_PROXY
+
+
+def pdf_order() -> tuple[tuple[str, ...], str]:
+    """The routes of a run in order, and where the order came from, in
+    words; a setting that cannot be read is a warning and the default."""
+    from scholar.config import setting_source, warn_once
+
+    found = setting_source(PDF_ORDER_SETTING)
+    if found:
+        try:
+            return parse_pdf_order(found[0]), f"{PDF_ORDER_SETTING} ({found[1]})"
+        except ValueError as error:
+            warn_once(f"{error} ({found[1]}); taking the default order")
+    if network.configured_proxy():
+        return default_pdf_order(), "the default with a proxy"
+    return default_pdf_order(), "the default without a proxy"
+@
+
+The order follows the proxy, the setting overrides it, and a setting
+that cannot be read is a warning and the default.  The proxy is given
+by its variable, which [[configured_proxy]] reads; nothing is sent.
+
+<<test functions>>=
+def test_the_order_follows_the_proxy_unless_set(monkeypatch, caplog):
+  for name in ("SCHOLAR_PDF_ORDER", "SCHOLAR_PROXY"):
+    monkeypatch.delenv(name, raising=False)
+  assert pdf_order() == (("s2", "unpaywall", "publisher"),
+                         "the default without a proxy")
+  monkeypatch.setenv("SCHOLAR_PROXY", "socks5h://127.0.0.1:1080")
+  assert pdf_order() == (("publisher", "s2", "unpaywall"),
+                         "the default with a proxy")
+  monkeypatch.setenv("SCHOLAR_PDF_ORDER", " Unpaywall , s2")
+  assert pdf_order() == (("unpaywall", "s2"),
+                         "pdf.order (SCHOLAR_PDF_ORDER)")
+  for bad in ("s2,s2", "s2,arxiv", " , "):
+    with pytest.raises(ValueError, match="must name some of s2"):
+      parse_pdf_order(bad)
+  monkeypatch.setenv("SCHOLAR_PDF_ORDER", "s2,arxiv")
+  with caplog.at_level("WARNING"):
+    assert pdf_order()[0] == ("publisher", "s2", "unpaywall")
+  assert "pdf.order must name some of s2" in caplog.text
+@
+
+\subsection{The records and what the run will ask}
+
+The records are those of the session without a cached text, each paper
+once, in the session's order, found as [[sessions grep]] counts them:
+by the paths alone ([[has_cached_text]]), so that choosing them opens
+no PDF.
+
+<<pdf fetch functions>>=
+def missing_records(session) -> list:
+    """The papers of `session` with no cached text of their own or of a
+    version, each once, in the session's order."""
+    from scholar.textsearch import has_cached_text
+
+    seen, papers = set(), []
+    for decision in session.decisions:
+        paper = decision.paper
+        if paper.id not in seen:
+            seen.add(paper.id)
+            if not has_cached_text(paper):
+                papers.append(paper)
+    return papers
+@
+
+Before it starts, the run says what it will ask, so that a user who
+did not expect a thousand requests can stop it.  Every count after the
+known links is an upper bound, since a route asks only about the
+records the routes before it left: the DOIs of the records ([[dois]]),
+[[ceil(dois / 500)]] batch requests to Semantic Scholar, one request
+per DOI to Unpaywall (none without a contact address, which Unpaywall
+requires: \cref{sec:doi-resolution}), and one page per DOI from the
+publisher.
+
+<<pdf fetch functions>>=
+def missing_plan(papers: list, order: tuple[str, ...]) -> dict:
+    """What `fetch_missing` will ask for `papers`, before it starts:
+    `records`, `links` (known links) and `linked` (records with one),
+    `dois`, and `requests`, the most each route of `order` may send."""
+    import math
+
+    from scholar.providers import S2_BATCH_MAX
+    from scholar.textsearch import links_to_fetch
+    from scholar.unpaywall import is_configured
+
+    links = [links_to_fetch(paper) for paper in papers]
+    dois = sum(1 for paper in papers if paper_doi(paper))
+    most = {
+        "s2": math.ceil(dois / S2_BATCH_MAX),
+        "publisher": dois,
+        "unpaywall": dois if is_configured() else 0,
+    }
+    return {
+        "records": len(papers),
+        "links": sum(map(len, links)),
+        "linked": sum(1 for found in links if found),
+        "dois": dois,
+        "requests": {route: most[route] for route in order},
+    }
+
+
+def paper_doi(paper) -> str | None:
+    """The DOI of `paper`, or None for a record without one."""
+    doi = getattr(paper, "doi", None)
+    return doi if isinstance(doi, str) and doi.strip() else None
+@
+
+\subsection{The routes, one after the other}
+
+[[fetch_missing]] runs the steps and returns an outcome for each
+record, a [[PDFFetch]] as [[fetch_pdf]] gives, so that the command
+prints the rows of a run with sources: the record's id, the PDF, and in
+[[via]] the route that delivered it.  A link is downloaded at most once
+in a run, whatever routes name it: a refused or dead link named again
+by a later route is the same failure.  A PDF a route found for a DOI is
+recorded under the DOI ([[record_doi_download]]), as a download by
+[[get_pdf]] is, so that the text search finds it by the record's DOI
+next time.  When no route delivers, the outcome is a failure whose
+reason lists every link tried and every route that found none; it is a
+refusal when a publisher answered 403, and \enquote{no open copy}
+when no route named a link at all.
+
+<<pdf fetch functions>>=
+def fetch_missing(
+    papers: list,
+    order: tuple[str, ...],
+    *,
+    text: bool = False,
+    progress_callback: Callable[[str], None] | None = None,
+) -> list[PDFFetch]:
+    """Fetch the PDFs of `papers` route by route: their known links,
+    then for those still without one each route of `order` in turn,
+    downloading what each finds before the next is asked.  One outcome
+    per paper, in order, named by the paper's id."""
+    <<start an outcome for each missing record>>
+    <<download every known link>>
+    for route in order:
+        <<ask [[route]] about the records still without a PDF>>
+    <<close the outcomes of the missing records>>
+    return [outcome for outcome, _, _ in runs]
+@
+
+Each record carries its outcome, the reasons of its failed attempts,
+and whether any route named a link for it.
+
+<<start an outcome for each missing record>>=
+runs = [(PDFFetch(paper.id), paper, []) for paper in papers]
+tried: dict[str, Path | Exception] = {}
+named_a_link: set[int] = set()
+
+
+def download_once(url: str) -> Path | Exception:
+    if url not in tried:
+        try:
+            tried[url] = download_pdf(url, progress_callback)
+        except PDFDownloadError as error:
+            tried[url] = error
+        except OSError as error:
+            tried[url] = PDFDownloadError(error.strerror or str(error))
+    return tried[url]
+
+
+def take(index: int, url: str, via: str, other_version=False) -> bool:
+    outcome, paper, failures = runs[index]
+    named_a_link.add(index)
+    got = download_once(url)
+    if isinstance(got, Path):
+        outcome.path, outcome.via = got, via
+        outcome.other_version = other_version
+        return True
+    reason = got.reason if isinstance(got, PDFRefusedError) else one_line(
+        str(got)
+    )
+    if isinstance(got, PDFRefusedError):
+        outcome.refusals += (got,)
+    failures.append(f"{via}: {reason} ({url})")
+    return False
+@
+
+The known links come first, the record's own before its versions', and
+the first that delivers ends the record's step.
+
+<<download every known link>>=
+from scholar.textsearch import links_to_fetch
+from scholar.unpaywall import is_configured as unpaywall_configured
+
+for index, (outcome, paper, failures) in enumerate(runs):
+    for version, link in links_to_fetch(paper):
+        via = (
+            KNOWN_LINK_ROUTE
+            if version is None
+            else f"{KNOWN_LINK_ROUTE} of its {version['kind']}"
+        )
+        if take(index, link, via, other_version=version is not None):
+            break
+<<pdf constants>>=
+KNOWN_LINK_ROUTE = "a known link"
+@
+
+A route is asked only about the records still without a PDF that have
+a DOI.  Semantic Scholar's links come from one [[S2PdfLookups]] made of
+exactly those DOIs, so the first lookup sends them all, 500 to a batch
+([[resolve_doi_s2]], which falls back to a single request for a DOI a
+batch could not send); the other two routes are asked one DOI at a
+time.  Every link is looked up before any is downloaded, so that the
+progress lines of one route stay together.  Unpaywall is not asked
+without a contact address, which it requires; the run says so once
+instead of giving every record a reason that is not one.
+
+<<ask [[route]] about the records still without a PDF>>=
+waiting = [
+    (index, paper_doi(paper))
+    for index, (outcome, paper, _) in enumerate(runs)
+    if outcome.path is None and paper_doi(paper)
+]
+if route == "unpaywall" and not unpaywall_configured():
+    if waiting and progress_callback:
+        progress_callback(
+            "Unpaywall not asked: it needs a contact address (SCHOLAR_EMAIL)"
+        )
+elif waiting:
+    if progress_callback:
+        progress_callback(
+            f"Asking {PDF_ORDER_ROUTES[route]} about {len(waiting)} DOIs..."
+        )
+    lookups = S2PdfLookups(doi for _, doi in waiting)
+    resolvers = {
+        "s2": lambda doi: resolve_doi_s2(doi, None, lookups),
+        "publisher": lambda doi: resolve_doi_landing(doi),
+        "unpaywall": lambda doi: resolve_doi_unpaywall(doi),
+    }
+    found = [(index, doi, resolvers[route](doi)) for index, doi in waiting]
+    for index, doi, url in found:
+        if not url:
+            runs[index][2].append(f"{PDF_ORDER_ROUTES[route]}: no PDF link")
+        elif take(index, url, PDF_ORDER_ROUTES[route]):
+            path = runs[index][0].path
+            if import_record_of(path) is None:
+                record_doi_download(doi, path, PDF_ORDER_ROUTES[route], url)
+@
+
+A record no route delivered gets its reasons, one line; a record whose
+PDF was had gets its text when the run was asked for texts, as a run
+with sources writes it.
+
+<<close the outcomes of the missing records>>=
+for index, (outcome, paper, failures) in enumerate(runs):
+    if outcome.path is not None:
+        if text:
+            write_fetched_text(outcome)
+        continue
+    outcome.not_found = index not in named_a_link
+    outcome.error = (
+        "no route delivered a PDF: " + "; ".join(failures)
+        if failures
+        else "no known link and no DOI to look one up by"
+    )
+@
+
+The test runs the steps against one stand-in for every host
+([[S2PdfStandIn]] of the batch tests, \cref{sec:pdf-fetch-batch}, with
+pages of its own): Semantic Scholar's batch answers with the recorded
+open-access entry for one DOI, the same entry naming a refused link for
+another, and the closed-access entry for the third; the publisher's
+page of the second names its PDF in the meta tag; Unpaywall answers in
+the shape its own tests use (\cref{sec:doi-resolution}), for the
+third.  Five records: one by a link that delivers, one whose link
+Semantic Scholar's batch has, one whose own link is refused (the
+recorded Cloudflare 403), which Semantic Scholar names too, and whose
+publisher's page names a PDF, one that no route delivers, and one
+whose only link is dead and that has no DOI.
+
+In the default order without a proxy, the one batch holds the three
+DOIs whose records have no PDF yet, no request reaches Semantic
+Scholar before the known links are done, every page comes after the
+batch, and the refused link is asked once.  The routes are counted in
+[[via]], and the failures by kind (no open copy, another error); the
+DOI's download is recorded; afterwards only the last two records lack
+a text, so a second run would take only those.  With the order
+[[publisher,s2]] the pages come first, and the batch holds only the
+DOIs the publisher's page did not deliver.  With a contact address and
+[[unpaywall]] in the order, Unpaywall delivers the record no other
+route did, asked about the two DOIs Semantic Scholar left, before any
+publisher's page.
+
+<<test functions>>=
+class RoutesStandIn(S2PdfStandIn):
+  """`S2PdfStandIn` with pages: `pages[host + path]` answers first."""
+
+  def __init__(self):
+    super().__init__()
+    self.pages = {}
+
+  def answer(self, request):
+    from urllib.parse import unquote, urlsplit
+
+    url = urlsplit(request.url)
+    key = url.netloc + unquote(url.path)
+    if key in self.pages:
+      self.sent.append((request.method, url.netloc, unquote(url.path)))
+      return self.pages[key]
+    return super().answer(request)
+
+  def hosts(self):
+    return [host for _, host, _ in self.sent]
+
+
+class TestFetchMissing:
+  """`fetch_missing`: known links, then the routes in order (#672)."""
+
+  OPEN = "https://open.example/paper.pdf"
+  REFUSED = "https://refusing.example/paper.pdf"
+  FROM_PAGE = "https://publisher.example/paper.pdf"
+  FROM_UNPAYWALL = "https://repository.example/paper.pdf"
+  S2_DOI, PAGE_DOI, NONE_DOI = (
+    "10.5555/missing-s2", "10.5555/missing-page", "10.5555/missing-none")
+
+  @pytest.fixture
+  def routes(self, tmp_path, monkeypatch):
+    import io
+
+    import requests
+    import requests.adapters
+
+    from scholar import ratelimit
+    from scholar.providers import PROVIDERS, SemanticScholarProvider
+
+    for name in ("SCHOLAR_PDF_ORDER", "SCHOLAR_PROXY"):
+      monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+    now = [ratelimit._now()]
+    monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+    monkeypatch.setattr(ratelimit, "_sleep",
+                        lambda seconds: now.__setitem__(0, now[0] + seconds))
+    monkeypatch.setitem(PROVIDERS, "s2", SemanticScholarProvider())
+    stand_in = RoutesStandIn()
+    stand_in.entries[self.S2_DOI] = TestFetchPdfsAsksS2InBatches.OPEN_ACCESS
+    stand_in.entries[self.PAGE_DOI] = dict(
+      TestFetchPdfsAsksS2InBatches.OPEN_ACCESS,
+      openAccessPdf={"url": self.REFUSED, "status": "GREEN"})
+    pdf = {"Content-Type": "application/pdf"}
+    for url in (self.OPEN, self.FROM_PAGE, self.FROM_UNPAYWALL):
+      stand_in.pages[RecordedHosts.key(url)] = (200, pdf, pdf_document())
+    stand_in.pages[RecordedHosts.key(self.REFUSED)] = (
+      403, RECORDED_CLOUDFLARE_HEADERS, RECORDED_CLOUDFLARE_403)
+    page = (f'<html><head><meta name="citation_pdf_url" '
+            f'content="{self.FROM_PAGE}"></head></html>').encode()
+    stand_in.pages[f"doi.org/{self.PAGE_DOI}"] = (
+      200, {"Content-Type": "text/html"}, page)
+
+    def send(adapter, request, **kwargs):
+      status, headers, body = stand_in.answer(request)
+      response = requests.Response()
+      response.status_code = status
+      response.headers.update(headers)
+      response.raw = io.BytesIO(body)
+      response.url = request.url
+      response.request = request
+      return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return stand_in
+
+  def papers(self):
+    from scholar.scholar import Paper
+    return [
+      Paper(title="By its link", authors=["A. Author"], pdf_url=self.OPEN),
+      Paper(title="By Semantic Scholar", authors=["B. Author"],
+            doi=self.S2_DOI),
+      Paper(title="By the publisher", authors=["C. Author"],
+            doi=self.PAGE_DOI, pdf_url=self.REFUSED),
+      Paper(title="By nobody", authors=["D. Author"], doi=self.NONE_DOI),
+      Paper(title="By a dead link", authors=["E. Author"],
+            pdf_url="https://open.example/gone.pdf"),
+    ]
+
+  <<tests of [[fetch_missing]]>>
+@
+
+<<tests of [[fetch_missing]]>>=
+def test_known_links_then_the_routes_in_order(self, routes):
+  from scholar.textsearch import has_cached_text
+  papers = self.papers()
+  order, _ = pdf_order()
+  plan = missing_plan(papers, order)
+  assert plan == {"records": 5, "links": 3, "linked": 3, "dois": 3,
+                  "requests": {"s2": 1, "unpaywall": 0, "publisher": 3}}
+  outcomes = fetch_missing(papers, order)
+  assert [o.source for o in outcomes] == [p.id for p in papers]
+  assert [o.via for o in outcomes] == [
+    "a known link", "Semantic Scholar", "the publisher's page", None, None]
+  assert routes.batches == [
+    [f"DOI:{doi}" for doi in (self.S2_DOI, self.PAGE_DOI, self.NONE_DOI)]]
+  hosts = routes.hosts()
+  assert hosts.index(S2_HOST) > hosts.index("refusing.example")
+  assert hosts.index("doi.org") > hosts.index(S2_HOST)
+  assert hosts.count("refusing.example") == 1
+  assert "api.unpaywall.org" not in hosts
+  assert doi_download_of(self.S2_DOI)[1]["source"] == "Semantic Scholar"
+  last = outcomes[3]
+  assert last.failure == "no-open-copy" and last.path is None
+  assert outcomes[4].failure == "error"
+  assert last.error == ("no route delivered a PDF: Semantic Scholar: no "
+                        "PDF link; the publisher's page: no PDF link")
+  assert outcomes[2].refusals and outcomes[2].error is None
+  assert [has_cached_text(p) for p in papers] == [
+    True, True, True, False, False]
+  from types import SimpleNamespace
+  session = SimpleNamespace(decisions=[
+    SimpleNamespace(paper=paper) for paper in papers + papers[:1]])
+  assert missing_records(session) == papers[3:]
+
+def test_the_order_decides_who_is_asked(self, routes, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_PDF_ORDER", "publisher,s2")
+  papers = self.papers()[1:4]
+  order, why = pdf_order()
+  assert why == "pdf.order (SCHOLAR_PDF_ORDER)"
+  outcomes = fetch_missing(papers, order)
+  assert [o.via for o in outcomes] == [
+    "Semantic Scholar", "the publisher's page", None]
+  hosts = routes.hosts()
+  assert hosts.index(S2_HOST) > hosts.index("doi.org")
+  assert routes.batches == [
+    [f"DOI:{doi}" for doi in (self.S2_DOI, self.NONE_DOI)]]
+
+def test_unpaywall_is_asked_last_for_what_is_left(self, routes,
+                                                  monkeypatch):
+  monkeypatch.setenv("SCHOLAR_EMAIL", "scholar-tests@example.org")
+  routes.pages[f"api.unpaywall.org/v2/{self.NONE_DOI}"] = (
+    200, JSON_HEADERS, json.dumps({
+      "doi": self.NONE_DOI, "is_oa": True, "oa_status": "green",
+      "best_oa_location": {"url_for_pdf": self.FROM_UNPAYWALL}}).encode())
+  outcomes = fetch_missing(self.papers(), pdf_order()[0], text=True)
+  assert outcomes[3].via == "Unpaywall"
+  assert outcomes[3].text is not None
+  hosts = routes.hosts()
+  assert hosts.count("api.unpaywall.org") == 2
+  assert hosts.index("api.unpaywall.org") < hosts.index("doi.org")
 @
 
 \section{Opening PDFs}

@@ -357,6 +357,45 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   `test_a_conversation_fetches_the_text_of_an_unread_paper`,
   llm_review `test_a_missing_text_is_fetched_when_the_paper_is_reached`.
 
+### `pdf fetch --session S --missing` (#672, commit 2)
+
+pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
+- Records: `missing_records(session)` = distinct papers with
+  `has_cached_text` false (paths only), session order. `--missing`
+  needs `--session`, takes no sources/`--ids` (exit 2 before any
+  request); none missing -> "Every record of S has a cached text;
+  nothing to fetch.", exit 0.
+- Plan line on stderr before the first request (`missing_plan` ->
+  `missing_plan_words`): records, known links, then upper bounds per
+  route in order: ceil(dois/500) S2 batch requests, one page per DOI,
+  one Unpaywall request per DOI (0 without SCHOLAR_EMAIL; that route is
+  then skipped with one progress line, no per-record reason).
+- `fetch_missing(papers, order, text=)`: step 1 every `links_to_fetch`
+  link (own first, then versions; via "a known link" / "a known link of
+  its <kind>", `other_version` for a version); then per route of
+  `order`, only records still without a PDF that have a DOI: all links
+  looked up, then downloaded; a DOI route's PDF is recorded with
+  `record_doi_download(doi, path, route name, url)`. A link is
+  downloaded at most once per run (`tried`). Outcomes are `PDFFetch`
+  (rows/JSON unchanged; `via` = route); failure reasons joined with
+  "; "; `not_found` when no route named a link (failure
+  `no-open-copy`), `refused` when a 403 was met, else `error`. No
+  OpenAlex other-copies step and no Europe PMC text (unlike a run with
+  sources). Not parallel (commit 3 of the issue not done).
+- Summary line after the rows: "PDFs by route: N a known link, M
+  Semantic Scholar, ...; K records without a PDF." (`missing_summary`).
+- Setting `pdf.order` (`SCHOLAR_PDF_ORDER`): comma list of `s2`,
+  `publisher`, `unpaywall`, each at most once, left out = not asked
+  (`parse_pdf_order`; `check_setting_value` refuses others; a bad value
+  warns once and takes the default). Default by
+  `network.configured_proxy()`: with a proxy `publisher,s2,unpaywall`,
+  without `s2,unpaywall,publisher` (argued in pdf.nw). Only the
+  `--missing` run follows it: `doi_pdf_candidates` (single-source
+  `pdf fetch`, `get_pdf`) keeps Unpaywall, S2, publisher.
+- Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
+  + pages), `test_the_order_follows_the_proxy_unless_set`, cli
+  `test_fetch_missing_takes_the_records_without_a_text`.
+
 ## Open-Access Lookup (Unpaywall)
 
 `unpaywall.py` mirrors `crossref.py`: a cached per-DOI lookup, **not** a
