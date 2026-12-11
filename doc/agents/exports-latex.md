@@ -486,23 +486,38 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   provider strings like `openalex; dblp` are split, mapped to codes and
   deduplicated, keeping only the names `decision_provider_evidence`
   supports (#191, see Data Models); the best copy gives the row its reason,
-  category, confidence, status and order (#204, one sort key
+  category, confidence, status, order and year (#204, one sort key
   `audit_copy_rank` = (tier, order, unreviewed): tier 0 = a keep or
   discard of the *work* by a confirmed source, i.e. not
-  `is_unreviewed`, topical criterion discards included; a discard of
-  the *record* (an `AUDIT_VERSION_NOTES` note, or a criterion in
+  `is_unreviewed`, topical criterion discards included; tier 1 = such a
+  keep or discard by an unreviewed/unknown source (#664); tier 2 =
+  pending copies and discards of the *record* (an
+  `AUDIT_VERSION_NOTES` note, or a criterion in
   `AUDIT_RECORD_CRITERIA` = `no-abstract`, `insufficient-information`;
-  the criterion skips named `--theme`s), pending
-  copies and unreviewed/unknown sources are tier 1; on equal order a
-  confirmed copy wins, not the machine's copy and its confidence; a human
-  "qualifies, excluded" discard thus beats an unreviewed "supports"
-  keep and stays out of `--bearing-only`), but the notes of every copy
+  the criterion skips named `--theme`s), whoever made them; on equal
+  order a confirmed copy wins, not the machine's copy and its
+  confidence; a human "qualifies, excluded" discard thus beats an
+  unreviewed "supports" keep and stays out of `--bearing-only`; an
+  unreviewed theme keep "ml (0.80)" beats even a human
+  `duplicate-record-of-cited-source` discard at equal order 6, whose
+  note then shows as another copy's. Year (#664): the winning copy's,
+  in the `rank < best_rank` branch; a winner without a year keeps the
+  first copy's that had one, `<<merge the copy's year into the row>>`),
+  but the notes of every copy
   are united, #196: `collect_audit_rows` passes the other copies'
   `audit_note_tags` (what each copy's own row shows as notes: note
   tags, plus stray tags under `--theme`; pending copies included, after
   the pending label; none for criterion discards, whose other tags are
-  earlier criteria) to `audit_reason(..., also_notes=)`, best copy's
-  first, then in decision order, each once; themes are not united; a
+  earlier criteria), one list per copy, to
+  `audit_reason(..., also_notes=)`; the row's own notes first, then the
+  lent ones in decision order, each once, after
+  `AUDIT_STRINGS[lang]["other_copy"]` "another copy: {notes}" /
+  "en annan kopia: {notes}" (`other_copies` "other copies:" / "andra
+  kopior:" when 2+ copies lend a note the row does not show already;
+  #664: a record-level note such as a review's `dataset-record` on a
+  discarded Zenodo copy read as the cited paper's own; Scholar cannot
+  tell record notes from work notes like `cited-in-report`, so every
+  lent note is marked, none dropped); themes are not united; a
   lent version note makes the row a version row for the caption). The
   per-decision CSV is unaffected. The *last* category tag
   is the decision (`decide -t` appends while the status stays the
