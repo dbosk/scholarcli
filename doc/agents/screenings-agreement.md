@@ -488,3 +488,38 @@ screeners)} over records screened twice, `screen_sample` (the one
   `TestDoubleScreeningCompiles` (marker `latex`) compiles report
   fragment + sv table in the pdfLaTeX T1 host with a name full of
   specials.
+  **Pooled figure (#662; agreement.nw "One figure for many pairs").**
+  Order: groups sentence, pooled sentence (only from 2 pairs on, and
+  only when it counts something), then the pair sentences when
+  `len(pairs) <= CAPTION_PAIRS` (3), else `screening_pairs_elsewhere`
+  ("The figures of each of the 81 pairs of screeners are given by
+  \texttt{scholar sessions agreement}." / "Siffrorna för vart och ett av
+  de 81 granskarparen ges av ..."), then conflicts and proposals as
+  before. One pair: caption unchanged. `first_against_second(records,
+  question)` → `(AgreementTable(FIRST_SCREEN, SECOND_SCREEN, ...),
+  records_counted)`: per record, every (snapshot `origin: decision`,
+  screening `origin: screen`) pair of screeners that `pair_compares`
+  (so the #635 proposal rule holds) adds one cell, snapshot as row;
+  screen-vs-screen and snapshot-vs-snapshot pairs are left out. So it
+  equals the sum of the per-pair status cells (`sessions show -f json`
+  `double_screening.pairs[*].status.cells`) when every screener is only
+  a decider or only a screener (a pair may be transposed: BI sign).
+  Sentence en "Agreement on kept/discarded between the first screen (the
+  decision as it stood when a second screen was recorded) and the second
+  screen, over {over}{proposals}: P (Cohen's kappa ...)." (sv "mellan
+  den första granskningen (beslutet som det stod när en andra granskning
+  registrerades) och den andra granskningen, över ..."); `over` = "n
+  records" when comparisons = records, else "n pairs of verdicts on m
+  records" / "n par av utlåtanden på m poster". The wording is exact on
+  purpose: a snapshot is taken when a screening is recorded, so a
+  decision overridden before that (help-answers-terminal's full-text
+  overrides) counts as the first screen; that is #665, not fixed here.
+  `sessions agreement` has no pooled figure (none existed; the 0.734 of
+  the lecture notes was a hand sum of the pair cells, 125/129, which the
+  pooled figure reproduces). Tests: `_many_screeners_session` (27 agent
+  deciders x 3 agent screeners, 129 records, cells [[6,3],[1,119]] as
+  counted from that session), `TestAuditCaptionDoubleScreening`
+  (`test_many_pairs_give_one_pooled_figure`,
+  `test_the_pooled_table_is_the_sum_of_the_pairs`,
+  `test_few_pairs_keep_their_sentences`, `test_many_screeners_build_in_latex`
+  with the `caption` package, en+sv, marker `latex`).
