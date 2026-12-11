@@ -258,6 +258,40 @@ Details: `session-integrity.md` (merge, format) and
   build loads such a file and drops the mark on save; the searches
   then count as current again in every report. Both sides retiring one
   run with different notes: ours (the last save) wins.
+- Groups of searches (#651, review.nw `sec:search-groups`,
+  `sec:carry-groups`, `sec:groups-in-merge`). `SearchRecord.group`:
+  one name or None (one group per search, argued there; a second split
+  would need a second field). Name = `GROUP_NAME_PATTERN` (`\w[\w.-]*`,
+  not starting `_`/`.`/`-`; `check_group_name` raises ValueError
+  "...one word..."). Saved only when set (`"group"` key), loaded with
+  `rec.get`; older Scholar drops it. Not in `key`, not in
+  `record_rank`. Belongs to the search, not the run:
+  `create_review_session(..., group=None)` gives this run's records the
+  group; after the merge `<<carry the groups of the searches over>>`
+  sets every key of this run to `group` if given, else the previous
+  record's group, whichever record `preferred_record` kept (a
+  narrower re-run with `--group` regroups the kept wider record); a
+  replaced legacy record hands its group on; a legacy record kept over
+  a FAILED run of this run's search takes this run's `--group`
+  (`this_run` grows by `replaced_links`). Concurrent merge:
+  `SessionBaseline.groups` (key -> group; in `BASELINE_FIELD_TYPES`,
+  and in `BASELINE_FIELDS_ADDED_LATER` so older kept files load;
+  `baseline_from_data` gives every `record_keys` key without an entry
+  None, else recovering a file kept before groups took a search out of
+  the group another process gave it),
+  `merged_group` three-way, applied WHATEVER the runs (unlike the
+  retirement mark's `same_run` condition). `search_groups(records)`:
+  sorted groups of current records (retired ones do not count). Set by
+  `search -n S --group G` (cli.nw `sec:search-group-option`; exit 2
+  without `-n`, with `--review`, or a bad name, before searching) or
+  `sessions group-search S GROUP|--clear --query Q [-p P]
+  [--filters-like T] | --record ID...` (`sec:sessions-group-search`;
+  selection by `records_of_query`, shared with retire-search, but a
+  query run under several filter sets is grouped whole,
+  `one_filter_set=False`, since its direction is one;
+  `--dry-run`; copy `pre-group-search`; exit 2 usage, 1 no match).
+  `sessions show`: " — group: G" after the dates; JSON `group` only
+  when set. Used by the rest sample per group (screen-sheets-tiers.md).
 
 ## Search Limit (#301)
 
