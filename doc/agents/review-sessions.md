@@ -798,7 +798,12 @@ tags when they differ and "You agree with/change the agent's decision
 (provider)." per machine record when there are several, and
 `confirm_change` asks when the answer changes a human's decision on any
 record. `record_proposal_answer` gets the screen's record (the chat's
-key); a missing chat is said ("Not recorded: the conversation ..."). Carried tags in a `ChecklistModal`
+key); a missing chat is said ("Not recorded: the conversation ...").
+`carried_over` returns (carried, dropped with words, unseen with each
+tag's own record's machine; a tag a shown record carries is never
+unseen). `records`/`copies` are read after `ask_answer` (a save during
+the questions may merge in a hidden copy). The closing line of a
+decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
