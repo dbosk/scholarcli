@@ -639,10 +639,10 @@ screeners)} over records screened twice, `screen_sample` (the one
   jämförelse, även där flera par gäller samma post, fast paren på en
   post inte är oberoende av varandra)." Always the pairs form
   (`screening_pooled_over` removed). Not "Cohen's kappa" since the
-  re-review of 981594b: Hallgren 2012 (TQMP 8(1):23-34, p. 28, entry
+  re-review of 981594b: Hallgren 2012 (TQMP 8(1):23-34, p. 27, entry
   `Hallgren2012` in doc/bibliography.bib with provenance) says Cohen's is
   "only suitable for fully-crossed designs with exactly two coders", and
-  Fleiss's (p. 29) assumes a constant m coders; the pooled table is
+  Fleiss's (p. 28) assumes a constant m coders; the pooled table is
   neither, so it is named by what it is computed from, with the formula
   in agreement.nw. Pair sentences keep "Cohen's kappa".
   Non-independence (pairs of one record share the paper and verdicts; a
