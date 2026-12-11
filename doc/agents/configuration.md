@@ -25,10 +25,12 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   `atomic_write_text` keeps the replaced file's mode; a user's own
   chmod is kept). The lock file is **left** after each store (empty,
   same inode next time: `test_the_lock_file_is_left_and_reused`; the
-  mutant that unlinks it after use failed it): removing a `flock` file
-  lets a waiter lock the removed inode while a third process locks a
-  new file of that name (shown with two `flock` calls, 2026-12-11), and
-  the directory is private (700). `test_writers_at_once_lose_nothing` runs three
+  mutant that unlinks it after use failed it): removing the file
+  after the release is unsafe (a waiter takes the lock between release
+  and unlink, passes filelock 4.2.12's `st_nlink` check, and is left
+  holding a nameless inode while a third process locks a new file;
+  removal while held is caught by that check, `_unix.py`
+  `_finalize_locked_fd`), and the directory is private (700). `test_writers_at_once_lose_nothing` runs three
   writer processes of 100 stores each that start together (ready files
   and a start file); the no-lock mutant failed it 10 of 10 runs.
 
