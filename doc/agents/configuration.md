@@ -143,11 +143,13 @@ silent for id'd bindings (`apply_keymap` reports a deleted binding to
 `handle_bindings_clash` only when it has no id), so
 `PaperReviewApp.__init__` passes the keymap through `usable_keymap`
 first, which checks the chains of nodes Textual resolves a key along
-(focused widget, screen, app; review-sessions.md "The TUI's keys"): a
-setting that takes a key from a binding the keymap does not move, lands
-on a key an earlier node of its chain holds, puts two meanings on one
-key, or names no id is left out, with a notification when the TUI
-starts. Actions keep their guards, so a
+(focused widget, screen, app, with the app's priority bindings in front
+of every chain, dialogs included, and a focused field's typed keys;
+review-sessions.md "The TUI's keys"): a setting that takes a key from a
+binding the keymap does not move, lands on a key an earlier node of its
+chain holds, puts two meanings on one key, gives a priority binding a
+key without Ctrl or Alt, or names no id is left out, with a
+notification when the TUI starts. Actions keep their guards, so a
 rebinding cannot weaken blind review. `scholar config` does not check
 ids or clashes (config does not import the TUI); the TUI says it.
 `test_keys_from_the_configuration` proves the plumbing with a test

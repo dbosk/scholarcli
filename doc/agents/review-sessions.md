@@ -1037,15 +1037,36 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   a binding whose key a setting takes and reports it to
   `handle_bindings_clash` only if it has no id, so with ids every clash
   is silent; `usable_keymap` therefore checks the chains Textual
-  resolves a key along (`binding_chains`: PaperList > Screen > app;
-  AbstractScreen/ContextScreen/ConversationScreen > PaperReviewApp;
-  DecideScreen/ContextScreen/ConversationScreen > DecisionApp; TagList >
-  TagSelectionModal; VimSelectionList > ChecklistModal; every other
-  class alone; the first node binding a key acts, `acting_bindings`),
-  each class with `_merge_bindings`, and leaves out, with a notification
-  at start (`tell_keymap_warnings`, 30 s), a setting that takes a key
-  from an unmoved binding, lands on a key an earlier node of the chain
-  holds for another meaning (`tui.keys.keep = slash`: the list's search
-  acts first), puts two meanings on a key (iterated: half a swap), or
-  names an unknown id. Before the #618 fix round each class was checked
-  alone and clashes between the list widget and the app passed.
+  resolves a key along (`binding_chains`, `KeyChain(nodes, app, cut,
+  home)`, one set per app: the focused widget first, then the screen,
+  then the app. PaperList > Screen and VerticalScroll > DecideScreen
+  are `home` (the app's bindings are theirs); VerticalScroll >
+  AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
+  focusable widget (`dialog_chains`: TagList or TagInput >
+  TagSelectionModal, VimSelectionList > ChecklistModal, Input >
+  LineModal/ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  OptionList > ReasonModal/CategoryModal, Button > SearchFiltersModal,
+  VerticalScroll > ChoiceModal), every other class alone).
+  `chain_maps` lays the bindings out in Textual's order: the app's
+  priority bindings first in every chain, dialogs included
+  (`App._check_bindings(priority=True)` walks the whole
+  `_binding_chain`), then the focused widget up; a dialog (`cut`) drops
+  the app's other bindings; a focused Input's `check_consume_key` makes
+  every printable key a later node binds typed text (`TYPED`) and takes
+  it from later priority bindings. The first part binding a key acts
+  (`acting_bindings`). Left out, with a notification at start
+  (`tell_keymap_warnings`, 30 s): an app priority binding given a key
+  without Ctrl/Alt or a function key (`tui.keys.stop-run = y` would
+  pre-empt `ChoiceModal.on_key`'s `y`); a setting that takes a key from
+  an unmoved binding, or lands on (or leaves) a key whose other bindings
+  of the node Textual then deletes; one that lands on a key an earlier
+  part of the chain holds for another meaning (`keep = slash`: the
+  list's search; `ask-model = home`: the paper screen's scroll; `cancel
+  = j`: the tag dialog's list), but not an app binding outside the
+  `home` chains (the screen's key by design) and not a key the field
+  types while the binding keeps a key that acts there or had none before
+  (`back = q,escape` passes, `back = h` does not); two meanings on a
+  key; an unknown id. Iterated (half a swap). Textual's scroll actions
+  raise `SkipAction` when there is nothing to scroll; the check takes
+  their keys as held. Before the #618 fix rounds each class was checked
+  alone, then without focused widgets and priority bindings.
