@@ -330,6 +330,41 @@ context (#107). `review.save_session` now:
   from `BASELINE_ENUMS` = DecisionStatus, ReviewSource; leaves str,
   int, float, bool, null); `baseline_from_data` checks tags, field
   names and types, else `ValueError` -> `SessionFileError`.
+  The text is `kept_session_text(session, session_path, baseline=None)`
+  (`baseline` = precomputed `baseline_data`, else computed).
+  `rewrite_kept_session(unsaved, text)` (#633) writes a later state of
+  the same process's session over its kept file (atomic): the baseline
+  is not renewed after a refusal (only a successful save or a load
+  does), so the file stays one recovery with the same merge; refused
+  (`ValueError`) when `text` has another `target` or baseline, and
+  (`SessionFileError`) when the kept file is gone or not one (no new
+  file is made). Used by `decide -i` for model turns ending after the
+  refusal (review-sessions.md).
+  **Kept file's lock** (#633 review): `kept_file_lock(path, timeout=
+  SESSION_LOCK_TIMEOUT)` = `file_lock(path, required=True)` with the
+  session-lock notices and `NOTHING_CHANGED_HINT`; held by the rewrite
+  from `read_kept_file` to the write (`KEPT_REWRITE_TIMEOUT` = 2 s, then
+  `LockNotTaken`), by `recover_unsaved_session` from its read to the
+  unlink (taken before the session lock; body in `merge_kept_session`),
+  and by `discard_unsaved_session` around read and unlink; recover and
+  discard turn `LockNotTaken` into `lock_refusal` (`SessionNotSaved`,
+  exit 1). Without it, real processes lost a change: recover read, the
+  rewrite succeeded, recover merged its older read and deleted (change
+  lost, "kept" said); or the rewrite checked, recover merged and
+  deleted, the rewrite made the file anew (listed again; recovering it
+  reverted a hand verdict). The rewrite never takes the session lock,
+  so no cycle. The lock file `.<kept>.lock` is deleted by the holder
+  once the kept file is gone (safe: a kept file never comes back, so
+  any later holder, even on a new lock file, finds it gone; filelock
+  4.2.12's UnixFileLock also retries when the locked inode was unlinked,
+  `_finalize_locked_fd`, but pyproject allows >=3.12). A name that is
+  not a kept file's (`.json` + `UNSAVED_MARK`) or a missing file is
+  refused BEFORE the lock (`refuse_a_name_not_kept`, by recover and
+  discard: `read_kept_file`'s error, else "not the name of a kept
+  session"), so no stray lock file, no wait behind the session file's
+  own lock, and missing stays "No such file" (recover exit 1, discard
+  exit 2). A refused kept-file lock says "Kept file X ..."
+  (`lock_refusal(error, what=)`, `SessionNotSaved(what=)`).
   `scholar sessions recover FILE` (`recover_unsaved_session`) accepts
   only a `target` that is a plain non-hidden `<name>.json` the kept
   file's own name begins with, written in the sessions directory;
@@ -367,7 +402,10 @@ context (#107). `review.save_session` now:
   save raises through `run_review`/`sessions resume` to `main`; a
   refused `search -n` / `llm synthesize` prints nothing of its work
   (both save first; results in the kept file and the caches).
-  `sessions list` warns about kept files (`unsaved_session_files`).
+  `sessions list` warns about kept files (`unsaved_session_files`;
+  hidden names are left out since #633: kept-file locks and
+  `atomic_write_text`'s `.<name>.<random>.tmp`, once listed and then
+  refused by recover).
   Notes never write unlocked either (#319, notes.nw
   `sec:notes-lock`): `_holding_notes_lock` = `file_lock(required=True,
   timeout=NOTES_LOCK_TIMEOUT (30 s), notice_after=NOTES_LOCK_NOTICE

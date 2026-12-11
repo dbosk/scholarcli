@@ -693,12 +693,37 @@ by an earlier save is said to be in the session file (`meanings_saved`,
 added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
 memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
-`persist` saves nothing (an unmount save could otherwise write the
-refused answer and make "not recorded" false, and wait for the lock
-again), so what a turn writes afterwards is lost, and `closing_lines` says so (`changed_after_refusal`; the kept file is not rewritten: it holds the baseline of its moment). The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
+`persist` saves nothing to the session file (an unmount save could
+otherwise write the refused answer and make "not recorded" false, and
+wait for the lock again): `keep_after_refusal` (#633) compares
+`kept_session_text` with `last_state` (at the refusal the kept file's
+text, read back; without a kept file the text it would have had), so a
+turn that changed nothing is no change, and writes a change into the
+kept file (`rewrite_kept_session`, review.nw; same baseline, so
+`sessions recover` merges it with the answer; it holds the kept file's
+lock, session-integrity.md). `after_refusal` is the last rewrite's
+outcome, `"kept"` or `"lost"` (no kept file, or the rewrite failed:
+gone, a recovery holds its lock, disk full); each writes the whole
+session, so a later success covers earlier failures. `later_changes`
+counts changes (one per turn's batch), `kept_changes` the count at the
+last success; `later_line()` says "A model turn / N model turns that
+ended after the save was refused changed the session" + "; the changes
+are in the kept file too." / ", and the changes could not be kept:
+they are in neither the session file nor a kept file." / "; the changes
+of the first turn / K turns went into the kept file, and those of the
+last turn / M turns could
+not be kept: ...". `baseline_data_now()` caches `baseline_data` per
+baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
+decisions; the rewrite's read and check another 0.5 s; abandoned turns
+share one `EXIT_TURN_WAIT` of 2 s).
+Inside `saves_together` the batch check comes first, so one comparison
+per batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
-in `record_blind` succeeded, so "stays recorded as a screening" is true.
+in `record_blind` succeeded, so "stays recorded as a screening" is true. A verdict
+given after asking the model on the hidden paper (unblinded) stays as a
+screening "not blind" (`screened_only`, its own count in the closing
+sentence; tested since #633).
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
 130; `q` and the end of the queue exit 0. Any other end is an error
