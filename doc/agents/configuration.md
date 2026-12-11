@@ -23,7 +23,12 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   "cannot be locked (...; check its permissions)", as notes do), by `utils.atomic_write_text`, and created mode 600 in a
   directory made 700 (`create_private` first, since
   `atomic_write_text` keeps the replaced file's mode; a user's own
-  chmod is kept). `test_writers_at_once_lose_nothing` runs three
+  chmod is kept). The lock file is **left** after each store (empty,
+  same inode next time: `test_the_lock_file_is_left_and_reused`; the
+  mutant that unlinks it after use failed it): removing a `flock` file
+  lets a waiter lock the removed inode while a third process locks a
+  new file of that name (shown with two `flock` calls, 2026-12-11), and
+  the directory is private (700). `test_writers_at_once_lose_nothing` runs three
   writer processes of 100 stores each that start together (ready files
   and a start file); the no-lock mutant failed it 10 of 10 runs.
 
@@ -61,6 +66,10 @@ command (the TUI) keeps the values it started with.
 | `max_read` | `SCHOLAR_MAX_READ` | `llmtools.max_read_setting` -> `parse_max_read(value, source)`; the `SettingError` names the source |
 | `scopus.view` | `SCOPUS_VIEW` | `providers.scopus_view_mode` (an explicit `value` argument still wins; the warning names the source) |
 | `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
+
+The variable names live in `SETTINGS` (config.nw) only: network.nw's
+`PROXY_VAR`/`USER_AGENT_VAR` were unused after #638 and are removed
+(network cannot import the table: config is imported by network, #649).
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
 (the cache compares its directory at every use; tests isolate by the
