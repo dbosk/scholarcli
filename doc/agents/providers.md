@@ -822,6 +822,7 @@ them apart). COMPLETE caps pages at 25, which is `MAX_LIMIT` anyway.
 `ScopusProvider._get_best_view()` asks for COMPLETE and, on refusal,
 falls back to the default view for the rest of the process (one INFO
 line, one wasted request). `SCOPUS_VIEW=auto|complete|standard`
+(else `scopus.view` in the configuration file, `configuration.md`)
 overrides: `standard` never asks, `complete` never falls back.
 `providers check` reports which view it got.
 
@@ -863,7 +864,9 @@ stored the old form are reconciled at append in `review.py`
 `SCHOLAR_EMAIL` is the one contact address for every service that asks for
 one: OpenAlex and Crossref (polite pools, optional) and Unpaywall
 (mandatory). `scholar.utils.contact_email(*override_vars)` resolves it;
-`OPENALEX_EMAIL` / `CROSSREF_MAILTO` still work as per-service overrides.
+`OPENALEX_EMAIL` / `CROSSREF_MAILTO` still work as per-service overrides;
+after `SCHOLAR_EMAIL` comes `email` in the configuration file
+(`configuration.md`).
 The test `conftest.py` unsets all three so unit tests never make live calls.
 Read the address when a request is built, never at construction or
 import (#241): the Crossref and Unpaywall clients are built at import

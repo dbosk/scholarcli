@@ -154,7 +154,11 @@ LaTeX report (summary "Decided: <source>" rows, abstract sentence,
 `llm synthesize` (both formats' summary), `sessions show` ("Decided
 by:", marks after titles; JSON `source` per decision and
 `decision_sources`), `llm status` (Agent rows) and the export's
-confirmed/changed table (`machine_review_rows`, LLM and agent apart).
+confirmed/changed table (`machine_review_rows`, LLM and agent apart;
+since #635 the classifications the model proposed in a conversation get
+rows of their own, "LLM proposed in a conversation confirmed/changed",
+and the LLM rows count the classifier's calls alone,
+`review_outcome_rows`).
 Labels come from `review.DECISION_SOURCE_LABELS` /
 `decision_source_items` (decided papers only).
 
@@ -693,12 +697,37 @@ by an earlier save is said to be in the session file (`meanings_saved`,
 added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
 memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
-`persist` saves nothing (an unmount save could otherwise write the
-refused answer and make "not recorded" false, and wait for the lock
-again), so what a turn writes afterwards is lost, and `closing_lines` says so (`changed_after_refusal`; the kept file is not rewritten: it holds the baseline of its moment). The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
+`persist` saves nothing to the session file (an unmount save could
+otherwise write the refused answer and make "not recorded" false, and
+wait for the lock again): `keep_after_refusal` (#633) compares
+`kept_session_text` with `last_state` (at the refusal the kept file's
+text, read back; without a kept file the text it would have had), so a
+turn that changed nothing is no change, and writes a change into the
+kept file (`rewrite_kept_session`, review.nw; same baseline, so
+`sessions recover` merges it with the answer; it holds the kept file's
+lock, session-integrity.md). `after_refusal` is the last rewrite's
+outcome, `"kept"` or `"lost"` (no kept file, or the rewrite failed:
+gone, a recovery holds its lock, disk full); each writes the whole
+session, so a later success covers earlier failures. `later_changes`
+counts changes (one per turn's batch), `kept_changes` the count at the
+last success; `later_line()` says "A model turn / N model turns that
+ended after the save was refused changed the session" + "; the changes
+are in the kept file too." / ", and the changes could not be kept:
+they are in neither the session file nor a kept file." / "; the changes
+of the first turn / K turns went into the kept file, and those of the
+last turn / M turns could
+not be kept: ...". `baseline_data_now()` caches `baseline_data` per
+baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
+decisions; the rewrite's read and check another 0.5 s; abandoned turns
+share one `EXIT_TURN_WAIT` of 2 s).
+Inside `saves_together` the batch check comes first, so one comparison
+per batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
-in `record_blind` succeeded, so "stays recorded as a screening" is true.
+in `record_blind` succeeded, so "stays recorded as a screening" is true. A verdict
+given after asking the model on the hidden paper (unblinded) stays as a
+screening "not blind" (`screened_only`, its own count in the closing
+sentence; tested since #633).
 `return_code == 130` (Ctrl-C, the app's `ctrl+c` binding, priority)
 prints "Stopped. N paper(s) decided in this run are saved." and exits
 130; `q` and the end of the queue exit 0. Any other end is an error
@@ -761,7 +790,10 @@ name asked once in a `LineModal` if no `--by` (empty = none); the
 glossary with meanings and counts; "Press Enter to begin."; `c` shows
 it again); per paper the session is reloaded (`load`), a paper gone
 meanwhile is skipped (`GONE_WORDS`), copies decided apart without
-`--all-copies` are skipped with that advice, else the `DecideScreen`:
+`--all-copies` are skipped with that advice unless a record under the
+id is hidden (`hidden_copies`; the advice would name the hidden
+verdict, #636: the paper is asked, the blind verdict recorded, and
+decide's refusal shown after it), else the `DecideScreen`:
 headings (title, record line, Abstract, PDF/text state, Passages,
 Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
 alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
@@ -784,7 +816,23 @@ hidden paper: confirm the blind verdict (`y` record, `e` edit, still
 blind), `record_blind` (`record_human_screening(..., via="decide-i",
 blind=id(d) not in unblinded, evidence=consulted(d) when not blind)` on
 every hidden copy under the id), then the machine's verdict is revealed
-(`machine_words`). Carried tags in a `ChecklistModal`
+(`machine_words`). A paper is hidden when any record under its id is
+(`hidden_copies`, #636), not only the one on the screen (the first): a
+pending record beside an agent's hidden discard from another provider
+is answered as the discard's blind verdict. Every question after the
+verdict is asked of all records under the id (`records_of`, PR #650
+review): carried tags are the union (`carried_over`; hidden-only tags
+marked unseen and dropped by default), the summary shows each record's
+tags when they differ and "You agree with/change the agent's decision
+(provider)." per machine record when there are several, and
+`confirm_change` asks when the answer changes a human's decision on any
+record. `record_proposal_answer` gets the screen's record (the chat's
+key); a missing chat is said ("Not recorded: the conversation ...").
+`carried_over` returns (carried, dropped with words, unseen with each
+tag's own record's machine; a tag a shown record carries is never
+unseen). `records`/`copies` are read after `ask_answer` (a save during
+the questions may merge in a hidden copy). The closing line of a
+decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
@@ -805,9 +853,13 @@ Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
 "The blind rule, and how it relates to blind mode"): `is_hidden` /
 `machine_shown` call `machine_hidden_from` / `machine_shown_to`
 (cli.nw; also used by `llm ask --by`) with `show_machine`, `revealed`,
-`noted_seen=noted_ids`; `copy_of_hidden` hides a chosen paper's hidden
-decision and hidden decisions on copies of its work
-(`same_work_as_any`, broad, #589) from label examples;
+`noted_seen=noted_ids`; `copy_of_hidden` hides the hidden decisions
+on copies of a chosen paper's work (`same_work_as_any`, broad, #589;
+since #636 of every chosen paper's work, not only of a hidden one's, so
+a pending paper's hidden preprint is covered) from label examples;
+`paper_hidden` (overridden, #636) is true when such a hidden decision
+is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
+refuse and `?` asks first on a pending paper whose copy is hidden;
 `label_hider` = the same rule for `labels_only_hidden` /
 `label_uses_shown` (glossary, checklists, a classification's excluded
 tags); `told_shown` = `machine_shown_to` (what a question is told,
@@ -822,7 +874,7 @@ before the verdict asks first (`BLIND_ASK_WARNING`, default No, nothing
 sent); once a turn made a model call the paper is `unblinded` and the
 verdict is recorded not blind with the conversation as evidence; an
 empty question, a turn failed at its first call or one stopped before
-it was sent keep it blind. `m` on a hidden paper or a decided one is
+it was sent keep it blind. `m` on a hidden paper (one with a hidden copy, #636) or a decided one is
 refused before anything is sent; on a pending paper the classification
 is stored unreviewed, revealed (`classified` hook) and saved, and the
 answer reviews it (`mark_as_reviewed`), no screening. `ctrl+t` in the pane
@@ -892,11 +944,17 @@ added) gives the box the height of the longest meaning
 (`wrapped_lines`, Textual's `visualize(...).get_height`, at the box's
 width; the 1-column scroll bar shows only for a meaning that overflows) so the dialog does not move with
 the cursor, but no more than leaves the list `LABELS_KEPT` (5) labels
-(all when fewer) and at least one line; the list gets the rest of the
+(all when fewer) and at least one line, except on a small screen
+(#632): there the list gives up labels down to `LABELS_FLOOR` (3), when
+the screen has the room (60x16 keeps 2 labels, 60x14 one), so that the
+box has up to `BOX_ROWS_WANTED` (3) lines (60x20: 4 labels and 3
+lines instead of 5 and 2; 60x18: 3 labels, 2 lines); a box of one line (60x14) shows no scroll
+note, so that the line holds the label and the start of the meaning
+(Shift+Down/Up still scrolls); the list gets the rest of the
 screen less a line above and below (`SCREEN_MARGIN`; at least
 `CHECKLIST_MIN_HEIGHT` 3); margins are counted as Textual stacks them
 (`stacked_margins`: the larger of two that meet). A meaning longer than
-the box gets a dim "(Shift+Down/Up scrolls) " before it and scrolls
+a box of two or more lines gets a dim "(Shift+Down/Up scrolls) " before it and scrolls
 with Shift+Down/Shift+Up (modal bindings; the list and field bind
 neither). Then the list scrolls to its highlight (Textual 8.2.8's
 `OptionList._on_resize` only clears caches, so a list shrunk by a

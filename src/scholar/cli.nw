@@ -80,6 +80,7 @@ across bibliographic databases.
 <<syntax command>>
 <<lint command>>
 <<cache command>>
+<<config command>>
 <<pdf command>>
 <<notes command>>
 <<themes command>>
@@ -167,6 +168,7 @@ app = typer.Typer(
            "Web: https://github.com/dbosk/scholarcli",
 )
 def callback(
+    ctx: typer.Context,
     verbose: Annotated[
         int,
         typer.Option(
@@ -214,8 +216,8 @@ lookups and PDF downloads of one command should all leave from the same
 place.
 The network module (\cref{ch:network}) applies it to every request.
 
-The callback also validates the proxy, whether it came from the option
-or from [[SCHOLAR_PROXY]].
+The callback also validates the proxy, whether it came from the option,
+from [[SCHOLAR_PROXY]] or from the configuration file (\cref{ch:config}).
 A bad proxy URL---a typo in the scheme, or SOCKS without PySocks---would
 otherwise make every provider fail its requests and, as providers do,
 return nothing: a search that silently finds no papers.
@@ -224,6 +226,15 @@ clear message before any request is made.
 [[set_proxy]] is called even without the option, with [[None]], so a
 long-lived process that invokes the app twice (the test runner does)
 never keeps the previous invocation's proxy.
+The usage error names the source of the bad proxy: the variable, or the
+setting and its file.
+Once checked, the route is pinned for the rest of the command
+([[pin_proxy]]), so that a proxy changed in the configuration file
+while the command runs does not switch the route half-way
+(\cref{ch:network}).
+[[scholar config]] is exempt from the check of a stored proxy, since it
+is how a user removes a bad one ([[scholar config proxy -s ""]]); an
+invalid [[--proxy]] given to it is still refused.
 
 <<configure the network route>>=
 from scholar import network
@@ -232,11 +243,13 @@ try:
     network.set_proxy(proxy)
 except network.ProxyConfigError as e:
     raise typer.BadParameter(str(e), param_hint="'--proxy'")
-if proxy is None and network.proxy_url():
+configured = network.configured_proxy()
+if proxy is None and configured and ctx.invoked_subcommand != "config":
     try:
-        network.validate_proxy(network.proxy_url())
+        network.validate_proxy(configured[0])
     except network.ProxyConfigError as e:
-        raise typer.BadParameter(str(e), param_hint=network.PROXY_VAR)
+        raise typer.BadParameter(str(e), param_hint=configured[1])
+network.pin_proxy()
 @
 
 Let's verify that a valid proxy reaches the network module, and that
@@ -267,6 +280,38 @@ class TestProxyOption:
         result = runner.invoke(app, ["providers", "check", "--offline"])
         assert result.exit_code == 2
         assert "Provider Health" not in result.output
+
+    def test_invalid_stored_proxy_can_be_removed(self):
+        import json
+        from scholar.config import config_path
+
+        path = config_path()
+        path.parent.mkdir()
+        path.write_text('{"proxy": "socks9://proxy:1"}')
+        result = runner.invoke(app, ["providers", "check", "--offline"])
+        assert result.exit_code == 2
+        unboxed = "".join(result.output.replace("\u2502", " ").split())
+        assert f"proxyin{path}" in unboxed
+        assert "Provider Health" not in result.output
+        result = runner.invoke(app, ["config", "proxy", "-s", ""])
+        assert result.exit_code == 0, result.output
+        assert json.loads(path.read_text()) == {}
+
+    def test_a_command_keeps_its_route(self):
+        """The callback pins the proxy: what the file says after the
+        command started does not change the route of that command.  The
+        test reads the pin the invocation left in the module, which the
+        fixture clears afterwards."""
+        from scholar import network
+        from scholar.config import store
+
+        store("proxy", "http://first:3128")
+        result = runner.invoke(app, ["providers", "check", "--offline"])
+        assert result.exit_code == 0, result.output
+        store("proxy", "http://second:3128")
+        assert network.proxy_url() == "http://first:3128"
+        runner.invoke(app, ["providers", "check", "--offline"])
+        assert network.proxy_url() == "http://second:3128"
 @
 
 \subsection{Logging Configuration}
@@ -5087,8 +5132,8 @@ elif unpaywall.is_configured():
     <<say why open-access statuses are still unknown>>
 else:
     console.print(
-        "[dim]Unpaywall lookup skipped: set SCHOLAR_EMAIL to enable "
-        "open-access checks.[/dim]"
+        "[dim]Unpaywall lookup skipped: set SCHOLAR_EMAIL (or scholar "
+        "config email -s ADDRESS) to enable open-access checks.[/dim]"
     )
 @
 
@@ -9066,6 +9111,515 @@ class TestCacheCommandOldFiles:
 @
 
 
+\section{The Configuration Command}
+\label{sec:config-command}
+
+[[scholar config]] shows and changes scholar's configuration file
+(\cref{ch:config}).
+Its form is typerconf's [[config]] command, which the maintainer's
+other tools add with [[typerconf.add_config_cmd]]: a dotted name as the
+argument, [[-s VALUE]] to store a value, an empty value to remove it,
+and without [[-s]] the stored entries as [[name = value]] lines.
+\begin{verbatim}
+scholar config email -s me@example.org
+scholar config tui.keys.keep -s s,K
+scholar config                  # every stored setting
+scholar config email -s ""      # remove it
+scholar config --settings       # what applies, and from where
+\end{verbatim}
+
+We write the command ourselves on the configuration module rather than
+add typerconf's, for four things its command does that scholar cannot
+have (read in typerconf 2.13's [[add_config_typer]],
+[[complete_path_callback]] and [[Config.write_config]]):
+\begin{description}
+\item[It reads the file when it is added] [[add_config_typer]] reads the
+  file into a [[Config]] when the command is added to the application,
+  that is when [[scholar.cli]] is imported, and keeps it in memory.
+  The file is then fixed for the life of the process, which a test
+  cannot move, and a test's settings would stay in that copy for the
+  next test.
+\item[Its completion reads another file] The completion of the name
+  calls [[typerconf.get]], which reads the default file of the program's
+  name, not the file given to [[add_config_typer]]: completion would
+  ignore [[SCHOLAR_CONFIG_DIR]].
+\item[It writes in place] [[write_config]] opens the file with
+  [[open(path, "w")]]: unlocked, not atomic, and with the mode the umask
+  gives, where scholar's file is private
+  (\cref{sec:config-writing}).
+\item[It stores any name] A misspelt setting is kept and never read
+  (\cref{sec:config-names}).
+\end{description}
+The command keeps typerconf's form, so that a user of the other tools
+knows it, and typerconf's format, which [[Config]] gives the module.
+
+Two things are scholar's own.
+A value is checked before it is stored, by the code that will read it
+([[check_setting_value]] below), so that a proxy with a typo is refused
+when it is written, not at the next search.
+And [[--settings]] lists every setting scholar reads, with the value
+that applies and where it comes from, which is the question a
+configuration in two places raises: is it the variable or the file?
+A proxy is shown without its credentials ([[redact_proxy]],
+\cref{ch:network}) wherever the command shows it.
+
+<<config command>>=
+@app.command(name="config")
+def config_command(
+    name: Annotated[
+        str,
+        typer.Argument(
+            metavar="NAME",
+            help="A setting, such as email or tui.keys.keep; without "
+            "one, every stored setting.",
+            autocompletion=complete_setting_name,
+        ),
+    ] = "",
+    value: Annotated[
+        Optional[list[str]],
+        typer.Option(
+            "-s",
+            "--set",
+            metavar="VALUE",
+            help="Store VALUE for the setting; an empty VALUE (-s \"\") "
+            "removes it.",
+        ),
+    ] = None,
+    settings: Annotated[
+        bool,
+        typer.Option(
+            "--settings",
+            help="List the settings scholar reads, with the value that "
+            "applies and where it comes from (no NAME, no --set).",
+        ),
+    ] = False,
+) -> None:
+    """
+    Show or change scholar's configuration file.
+
+    A setting's environment variable wins over the file: SCHOLAR_EMAIL
+    over email, SCHOLAR_PROXY over proxy, SCHOLAR_USER_AGENT over
+    user_agent, SCHOLAR_MAX_READ over max_read, SCOPUS_VIEW over
+    scopus.view.  tui.keys.<binding id> sets the keys of the review
+    TUI.  API keys stay in the environment.  The file is config.json
+    in the platform's configuration directory, or in the directory
+    SCHOLAR_CONFIG_DIR names.
+    """
+    from scholar import config as configuration
+
+    if settings and (name or value is not None):
+        raise typer.BadParameter(
+            "--settings lists every setting; give it without NAME and "
+            "--set",
+            param_hint="'--settings'",
+        )
+    if settings:
+        <<list the settings and where their values come from>>
+    elif value is not None:
+        <<store the setting given with [[--set]]>>
+    else:
+        <<show the stored settings>>
+@
+
+\subsection{Storing a setting}
+
+One value per setting: several [[-s]] would make a list in typerconf,
+and no setting of scholar's is a list (the TUI's keys for one action
+are one value, separated by commas).
+The empty value removes the setting, as in typerconf; a value of spaces
+only is refused rather than taken for the empty one, since it is more
+likely a quoting mistake than a wish to remove.
+The name is checked first, so that a misspelt name is reported as
+such and not as a bad value.
+A refused name or value is a usage error (status 2), naming the
+argument; a file that cannot be written is an error of the command
+(status 1).
+When the setting's variable is set, the stored value will not apply
+in this shell, and the command says so, since that is exactly the
+confusion a user has who stores a value and sees no change.
+
+<<store the setting given with [[--set]]>>=
+if len(value) > 1:
+    raise typer.BadParameter(
+        "give one value; several keys of the TUI go in one, "
+        "separated by commas",
+        param_hint="'--set'",
+    )
+text = value[0].strip()
+if value[0] and not text:
+    raise typer.BadParameter(
+        'a value of spaces only; -s "" removes the setting',
+        param_hint="'--set'",
+    )
+try:
+    configuration.check_name(name)
+except configuration.ConfigError as error:
+    raise typer.BadParameter(str(error), param_hint="'NAME'")
+if text:
+    try:
+        check_setting_value(name, text)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="'--set'")
+try:
+    path = configuration.store(name, text or None)
+except configuration.ConfigError as error:
+    typer.echo(f"Error: {error}", err=True)
+    raise typer.Exit(1)
+if text:
+    typer.echo(f"Stored {name} in {path}.")
+else:
+    typer.echo(f"Removed {name} from {path}.")
+known = configuration.SETTINGS.get(name)
+if known and os.environ.get(known.variable, "").strip():
+    typer.echo(
+        f"{known.variable} is set in this environment and wins over "
+        "the file.",
+        err=True,
+    )
+@
+
+The checks are the readers' own.
+The proxy goes through [[validate_proxy]], as the callback checks a
+proxy from any source, and one with a user name or a password is
+refused: it would put a password in a file that is meant to be shown
+and copied, the reason API keys stay out (\cref{sec:config-keys}), so
+such a proxy stays in [[SCHOLAR_PROXY]]; the budget through [[parse_max_read]]
+(\cref{sec:llmtools-limits}); the Scopus view against the modes
+[[scopus_view_mode]] knows (\cref{sec:scopus-view}).
+They are imported when a value is checked, since the language-model
+tools import [[llm]] and its plugins, which a [[scholar config email]]
+does not need.
+The address and the User-Agent are taken as given, and so are the
+TUI's keys: which key names Textual knows is Textual's, and a key it
+does not know is simply never pressed.
+
+<<config command>>=
+def check_setting_value(name: str, value: str) -> None:
+    """Raise `ValueError` if `value` cannot be the setting `name`'s."""
+    if name == "proxy":
+        from urllib.parse import urlsplit
+        from scholar.network import validate_proxy
+
+        validate_proxy(value)
+        parts = urlsplit(value)
+        if parts.username or parts.password:
+            raise ValueError(
+                "a proxy with a user name or password stays in the "
+                "environment: set SCHOLAR_PROXY instead, since the file is "
+                "meant to be shown and copied")
+    elif name == "max_read":
+        from scholar.llmtools import parse_max_read
+
+        parse_max_read(value, name)
+    elif name == "scopus.view":
+        from scholar.providers import SCOPUS_VIEW_MODES
+
+        if value.lower() not in SCOPUS_VIEW_MODES:
+            raise ValueError(
+                f"scopus.view must be one of {', '.join(SCOPUS_VIEW_MODES)}"
+                f", not {value!r}")
+@
+
+\subsection{Showing the stored settings}
+
+Without [[-s]], the command prints what the file holds under the name,
+or everything, one [[name = value]] line per entry, as typerconf's
+command does.
+[[scholar config]] never stores a key, but a file can be edited by
+hand, so an entry whose name looks like a credential (the words of
+[[CREDENTIAL_WORDS]], \cref{sec:config-keys}) is shown without its
+value, with a note on where keys belong; the TUI's keys are not
+credentials.
+A name with nothing stored is reported on standard error with status 1,
+as [[git config]] does for a missing key, so that a script can test
+for it.
+A file that cannot be read is an error too: here, unlike in a search,
+the user asked for the file, and the error is the answer.
+
+<<show the stored settings>>=
+path = configuration.config_path()
+try:
+    stored = configuration.load_config(path).get(name)
+except configuration.ConfigError as error:
+    typer.echo(f"Error: {error}", err=True)
+    raise typer.Exit(1)
+except KeyError:
+    typer.echo(f"{name} is not set in {path}.", err=True)
+    raise typer.Exit(1)
+lines = setting_lines(stored, name)
+if not lines:
+    typer.echo(f"{path} holds no settings.", err=True)
+for line in lines:
+    typer.echo(line)
+<<config command>>=
+def default_max_read() -> str:
+    """The reading budget's default, as text."""
+    from scholar.llmtools import MAX_READ
+
+    return str(MAX_READ)
+
+
+def default_user_agent_text() -> str:
+    """The default User-Agent."""
+    from scholar.network import default_user_agent
+
+    return default_user_agent()
+
+
+SETTING_DEFAULTS = {
+    "max_read": default_max_read,
+    "user_agent": default_user_agent_text,
+    "scopus.view": lambda: "auto",
+}
+
+
+def setting_lines(stored, prefix: str = "") -> list[str]:
+    """Return `name = value` lines for the entries under `prefix`; a
+    proxy is shown without its credentials, and a credential written
+    into the file by hand not at all."""
+    from scholar.config import CREDENTIAL_WORDS, is_key_name
+    from scholar.network import redact_proxy
+
+    if isinstance(stored, dict):
+        return [
+            line
+            for key, inner in stored.items()
+            for line in setting_lines(
+                inner, f"{prefix}.{key}" if prefix else key)
+        ]
+    if not is_key_name(prefix) and CREDENTIAL_WORDS.search(prefix):
+        return [f"{prefix} = {HIDDEN_CREDENTIAL}"]
+    if prefix == "proxy" and isinstance(stored, str):
+        stored = redact_proxy(stored)
+    shown = stored if isinstance(stored, str) else json.dumps(stored)
+    return [f"{prefix} = {shown}"]
+<<constants>>=
+HIDDEN_CREDENTIAL = "(hidden: keys belong in the environment)"
+@
+
+\subsection{What applies, and from where}
+
+[[--settings]] starts with the file, then gives each setting one line
+with its value and source, and a line on what it does.
+A setting that is set nowhere shows the default that applies
+([[SETTING_DEFAULTS]], taken from the readers: the reading budget's
+[[MAX_READ]], the default User-Agent, the [[auto]] view), since
+\enquote{not set} would hide what scholar does; only the address and
+the proxy have no default, and say where they could be set.
+The budget's default is the language-model tools' constant, imported
+here only: those tools load [[llm]] and its plugins, which takes the
+listing under a second, and no other path of the command needs them.
+The proxy is the network module's answer ([[configured_proxy]]), since
+[[--proxy]] wins over both other places; the TUI's keys follow, as the
+TUI will read them.
+
+<<list the settings and where their values come from>>=
+from scholar.network import configured_proxy, redact_proxy
+
+path = configuration.config_path()
+typer.echo(f"Configuration file: {path}")
+for known in configuration.SETTINGS.values():
+    if known.name == "proxy":
+        found = configured_proxy()
+        if found:
+            found = (redact_proxy(found[0]), found[1])
+    else:
+        found = configuration.setting_source(known.name)
+    if found:
+        typer.echo(f"{known.name} = {found[0]} (from {found[1]})")
+    elif known.name in SETTING_DEFAULTS:
+        default = SETTING_DEFAULTS[known.name]()
+        typer.echo(f"{known.name} = {default} (default)")
+    else:
+        typer.echo(f"{known.name} is not set ({known.variable}, or "
+                   f"{known.name} in the file)")
+    typer.echo(f"    {known.summary}")
+for binding_id, keys in configuration.tui_keymap(path).items():
+    typer.echo(f"{configuration.TUI_KEYS}.{binding_id} = {keys} "
+               "(from the file)")
+@
+
+\subsection{Completing a name}
+
+The name completes from the settings, each with its line, from the
+TUI's keys already stored, and from [[tui.keys.]] itself, the start of
+a new one.
+The file is read at each completion, through the module, so completion
+follows [[SCHOLAR_CONFIG_DIR]] as the command does; a file that cannot
+be read leaves the stored keys out and the rest in.
+
+<<completion functions>>=
+def complete_setting_name(incomplete: str) -> list[tuple[str, str]]:
+    """Complete the name of a setting, with what it does."""
+    from scholar import config as configuration
+
+    names = {
+        known.name: known.summary
+        for known in configuration.SETTINGS.values()
+    }
+    names[f"{configuration.TUI_KEYS}."] = "a key of the review TUI"
+    try:
+        stored = configuration.load_config().paths()
+    except configuration.ConfigError:
+        stored = []
+    for stored_name in stored:
+        if configuration.is_key_name(stored_name):
+            names.setdefault(stored_name, "a key of the review TUI")
+    return [
+        (candidate, summary)
+        for candidate, summary in names.items()
+        if candidate.startswith(incomplete)
+    ]
+@
+
+\subsection{Testing the command}
+
+The tests run the command as a user would, on the test's own
+configuration directory (the fixture's [[SCHOLAR_CONFIG_DIR]]), and read
+the file back as JSON.
+The completion is asked for as the shell asks, through
+[[_SCHOLAR_COMPLETE]], as for the labels (\cref{sec:label-completion}).
+
+<<test functions>>=
+class TestConfigCommand:
+  """`scholar config` shows and changes the configuration file (#638)."""
+
+  <<config command test methods>>
+<<config command test methods>>=
+def _file(self):
+  import json
+  from scholar.config import config_path
+
+  return json.loads(config_path().read_text())
+
+def test_store_show_and_remove(self, monkeypatch):
+  monkeypatch.delenv("SCHOLAR_EMAIL", raising=False)
+  result = runner.invoke(app, ["config", "email", "-s", "me@example.org"])
+  assert result.exit_code == 0, result.output
+  assert "Stored email in " in result.output
+  runner.invoke(app, ["config", "tui.keys.keep", "-s", "s,K"])
+  assert self._file() == {"email": "me@example.org",
+                          "tui": {"keys": {"keep": "s,K"}}}
+  result = runner.invoke(app, ["config"])
+  assert result.output.splitlines() == [
+    "email = me@example.org", "tui.keys.keep = s,K"]
+  assert runner.invoke(app, ["config", "tui"]).output == (
+    "tui.keys.keep = s,K\n")
+  result = runner.invoke(app, ["config", "email", "-s", ""])
+  assert result.exit_code == 0, result.output
+  assert "Removed email from " in result.output
+  result = runner.invoke(app, ["config", "email"])
+  assert result.exit_code == 1
+  assert "email is not set in " in result.output
+
+def test_the_variable_that_wins_is_named(self, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_EMAIL", "shell@example.org")
+  result = runner.invoke(app, ["config", "email", "-s", "me@example.org"])
+  assert result.exit_code == 0, result.output
+  assert "SCHOLAR_EMAIL is set in this environment and wins over the " \
+    "file." in result.output
+
+def test_refused_names_and_values(self):
+  from scholar.config import config_path
+
+  for args, words in (
+      (["emial", "-s", "me@example.org"], "reads no setting 'emial'"),
+      (["scopus.api_key", "-s", "abc"], "keeps API keys and tokens out"),
+      (["proxy", "-s", "ftp://proxy:21"], "unsupported proxy scheme"),
+      (["proxy", "-s", "http://me:secret@proxy:3128"],
+       "a proxy with a user name or password stays in the environment"),
+      (["email", "-s", "  "], "a value of spaces only"),
+      (["email", "--settings"], "give it without NAME and --set"),
+      (["max_read", "-s", "300,000"], "must be a whole number"),
+      (["scopus.view", "-s", "campus"], "must be one of auto"),
+      (["email", "-s", "a@example.org", "-s", "b@example.org"],
+       "give one value")):
+    result = runner.invoke(app, ["config", *args])
+    assert result.exit_code == 2, args
+    unboxed = " ".join(result.output.replace("\u2502", " ").split())
+    assert words in unboxed, (args, result.output)
+  assert not config_path().exists()
+
+def test_a_proxy_is_shown_without_credentials(self, monkeypatch):
+  """`scholar config` refuses such a proxy, so the file is written by
+  hand, as a user might."""
+  from scholar.config import config_path
+
+  monkeypatch.delenv("SCHOLAR_PROXY", raising=False)
+  path = config_path()
+  path.parent.mkdir()
+  path.write_text('{"proxy": "http://me:secret@proxy:3128"}')
+  for args in (["config"], ["config", "proxy"], ["config", "--settings"]):
+    result = runner.invoke(app, args)
+    assert "proxy = http://proxy:3128" in result.output, args
+    assert "secret" not in result.output, args
+
+def test_a_credential_written_by_hand_is_hidden(self):
+  from scholar.config import config_path
+
+  path = config_path()
+  path.parent.mkdir()
+  path.write_text('{"scopus": {"api_key": "DUMMYSECRET", "view": "auto"},'
+                  ' "tui": {"keys": {"keep": "s"}}}')
+  for args in (["config"], ["config", "scopus"],
+               ["config", "scopus.api_key"]):
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, (args, result.output)
+    assert "DUMMYSECRET" not in result.output, args
+    assert ("scopus.api_key = (hidden: keys belong in the environment)"
+            in result.output.splitlines()), args
+  assert "tui.keys.keep = s" in runner.invoke(app, ["config"]).output
+
+def test_settings_say_where_values_come_from(self, monkeypatch):
+  from scholar.config import config_path
+
+  monkeypatch.setenv("SCOPUS_VIEW", "standard")
+  runner.invoke(app, ["config", "max_read", "-s", "300000"])
+  runner.invoke(app, ["config", "tui.keys.keep", "-s", "s"])
+  result = runner.invoke(app, ["config", "--settings"])
+  assert result.exit_code == 0, result.output
+  lines = result.output.splitlines()
+  path = config_path()
+  assert lines[0] == f"Configuration file: {path}"
+  assert f"max_read = 300000 (from max_read in {path})" in lines
+  assert "scopus.view = standard (from SCOPUS_VIEW)" in lines
+  assert "email is not set (SCHOLAR_EMAIL, or email in the file)" in lines
+  assert "tui.keys.keep = s (from the file)" in lines
+  monkeypatch.delenv("SCOPUS_VIEW")
+  runner.invoke(app, ["config", "max_read", "-s", ""])
+  lines = runner.invoke(app, ["config", "--settings"]).output.splitlines()
+  assert "max_read = 200000 (default)" in lines
+  assert "scopus.view = auto (default)" in lines
+  assert any(line.startswith("user_agent = scholar/")
+             and line.endswith(" (default)") for line in lines)
+
+def test_a_file_that_cannot_be_read(self):
+  from scholar.config import config_path
+
+  path = config_path()
+  path.parent.mkdir()
+  path.write_text("{")
+  result = runner.invoke(app, ["config"])
+  assert result.exit_code == 1
+  assert "is not valid JSON" in result.output
+  result = runner.invoke(app, ["config", "email", "-s", "me@example.org"])
+  assert result.exit_code == 1
+  assert path.read_text() == "{"
+
+def test_names_complete_from_the_settings_and_the_file(self):
+  runner.invoke(app, ["config", "tui.keys.keep", "-s", "s"])
+  env = {"_SCHOLAR_COMPLETE": "complete_bash",
+         "COMP_WORDS": "scholar config ", "COMP_CWORD": "2"}
+  result = runner.invoke(app, [], env=env, prog_name="scholar")
+  assert result.output.split() == [
+    "email", "proxy", "user_agent", "max_read", "scopus.view",
+    "tui.keys.", "tui.keys.keep"]
+  env["COMP_WORDS"] = "scholar config tui.keys.k"
+  result = runner.invoke(app, [], env=env, prog_name="scholar")
+  assert result.output.split() == ["tui.keys.keep"]
+@
+
+
 \section{PDF Management}
 \label{ch:pdf-cli}
 
@@ -12920,6 +13474,20 @@ def test_one_file_named_twice_is_loaded_once(self, tmp_path, monkeypatch):
   report = runner.invoke(app, ["llm", "sample", "x", "x.json", "--report"])
   assert report.output.count("not yet reviewed: x  doi:10.1/x") == 1
 
+def test_a_proposal_is_left_out_of_the_draw(self, tmp_path, monkeypatch):
+  """An unreviewed proposal (#635) is counted, not drawn."""
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  from scholar.review import save_session
+  from test_review import classified_and_proposed
+  save_session(classified_and_proposed(confirm=False))
+  result = runner.invoke(app, ["llm", "sample", "both", "--kept",
+                               "--census"])
+  assert result.exit_code == 0, result.output
+  assert "took 1 of 1 eligible" in result.output
+  assert ("1 unreviewed classification(s) the model proposed in a "
+          "conversation with the reviewer left out") \
+    in " ".join(result.output.split())
+
 def test_lists_name_the_file_when_the_label_is_ambiguous(
   self, tmp_path, monkeypatch
 ):
@@ -15671,7 +16239,9 @@ class TestSessionsShowRetired:
 The closing table of confirmed and changed machine decisions has the
 rows of the report's summary ([[machine_review_rows]],
 \cref{sec:report-provenance}), one group for the LLM and one for the
-agent, so what the terminal says and what the document says agree.
+agent, so what the terminal says and what the document says agree; the
+classifications the model proposed in a conversation with the reviewer
+have rows of their own there, and so here.
 
 [[sessions show]] ends with the copies of one work that the session
 could not reconcile (\cref{sec:session-copies} in the review module).
@@ -46292,10 +46862,20 @@ if pair is not None:
 Over every record, the records are the decisions with screenings, each
 read once ([[screener_verdicts]]); the pairs are those the records
 hold, or the one asked for.  The text is built whole and printed once.
+The verdicts made in a conversation in which the model proposed a
+classification, which only a pair of humans compares
+(\cref{sec:agreement-screeners} in the agreement module), are counted
+after the pairs, as those of unknown origin are, and in the JSON beside
+them; a pair of humans says in its block how many of its records hold
+one.  A sample needs no such line:
+no sample draws a proposal (\cref{sec:llm-sample} in the LLM review
+module), and a paper drawn can become one only after a reset, which
+the sample counts apart.
 
 <<report the agreement over every record>>=
 from scholar.agreement import (
-    screener_pairs, screener_profiles, unknown_origin_count,
+    proposal_count, proposals_line, screener_pairs, screener_profiles,
+    unknown_origin_count,
 )
 
 decisions = [d for s in sessions for d in s.decisions if d.screenings]
@@ -46304,9 +46884,11 @@ profiles = screener_profiles(records)
 pairs = [wanted] if wanted else screener_pairs(records)
 blocks = [agreement_pair(records, profiles, a, b) for a, b in pairs]
 unknown = unknown_origin_count(decisions)
+proposals = proposal_count(records)
 if output_format == "json":
     print(json.dumps({"sample": None, "pairs": [b[1] for b in blocks],
-                      "unknown_origin": unknown}, indent=2))
+                      "unknown_origin": unknown, "proposals": proposals},
+                     indent=2))
     return
 lines = []
 for text, _ in blocks:
@@ -46315,6 +46897,8 @@ if not blocks:
     lines.append("No two screeners have screened the same record.")
 if unknown:
     lines.append(f"{unknown} verdict(s) of unknown origin not compared.")
+if proposals:
+    lines.append(proposals_line(proposals) + ".")
 print("\n".join(lines).rstrip("\n"))
 @
 
@@ -46528,6 +47112,49 @@ def test_a_name_with_a_comma(self, tmp_path, monkeypatch):
   assert result.exit_code == 0, result.output
   assert "Pair --pair 'human:Doe, Jane,llm:m-1'" in result.output
   assert "A = human (Doe, Jane); B = llm (m-1)" in result.output
+@
+
+A decision the model proposed in a conversation and the reviewer
+confirmed is left out of the agent's pair and counted after it, in the
+text and the JSON, while [[sessions conflicts]] still lists its
+conflict with the agent; the session is the agreement module's, saved.
+In a pair of humans the reviewer's verdicts made in the conversation
+are compared, and the pair's block and JSON say how many.
+
+<<sessions agreement test methods>>=
+def test_a_proposal_is_counted_not_compared(self, tmp_path, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  from scholar.review import save_session
+  from test_agreement import _proposal_screened
+  save_session(_proposal_screened())
+  result = runner.invoke(app, ["sessions", "agreement", "both"])
+  assert result.exit_code == 0, result.output
+  assert "  2 records screened by A, 2 by B, 1 by both" in result.output
+  assert result.output.rstrip().endswith(
+    "1 verdict(s) made in a conversation in which the model proposed a "
+    "classification, left out of every pair with a model or an agent.")
+  data = json.loads(runner.invoke(
+    app, ["sessions", "agreement", "both", "-f", "json"]).output)
+  assert data["proposals"] == 1
+  listed = runner.invoke(app, ["sessions", "conflicts", "both"]).output
+  assert "Proposed" in listed and "Classified" not in listed
+
+def test_a_pair_of_humans_compares_them(self, tmp_path, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  from scholar.review import save_session
+  from test_agreement import _humans_and_an_agent
+  save_session(_humans_and_an_agent())
+  pair = ["--pair", "human:alice,human:bob"]
+  result = runner.invoke(app, ["sessions", "agreement", "both", *pair])
+  assert result.exit_code == 0, result.output
+  assert "  3 records screened by A, 3 by B, 3 by both" in result.output
+  assert ("  2 of the 3 records with a verdict made in a conversation in "
+          "which the model proposed a classification") in result.output
+  data = json.loads(runner.invoke(
+    app, ["sessions", "agreement", "both", *pair, "-f", "json"]).output)
+  [pair_data] = data["pairs"]
+  assert pair_data["both"] == 3
+  assert [q["proposals"] for q in pair_data["questions"]][0] == 2
 @
 
 \subsection{Listing the screening conflicts}
@@ -47260,7 +47887,9 @@ holding the lock and a short timeout set through the review module's
 constants: [[sessions decide]] ends with the one line through the entry
 point and exit code~1, the session file unchanged; [[sessions list]]
 names the kept file; [[sessions recover]] merges it once the lock is
-free; and a session file given to it is refused.
+free; and a session file given to it is refused, as is a kept file
+that is missing, which the recovery and [[--discard]] say is missing
+(exit codes 1 and 2), not that its lock cannot be taken.
 
 <<test functions>>=
 class TestRefusedSaveCommands:
@@ -47354,6 +47983,15 @@ class TestRefusedSaveCommands:
     assert result.exit_code == 1
     assert "not a session kept by a refused save" in result.output
     assert path.read_bytes() == before
+
+  def test_a_missing_kept_file_is_said_missing(self, tmp_path, monkeypatch):
+    path = self._session(tmp_path, monkeypatch)
+    gone = str(path.parent / "nowhere" / f"{path.name}.unsaved-20261211T0-x")
+    recover = runner.invoke(app, ["sessions", "recover", gone])
+    discard = runner.invoke(app, ["sessions", "recover", gone, "--discard"])
+    assert (recover.exit_code, discard.exit_code) == (1, 2)
+    for result in (recover, discard):
+      assert "No such file" in " ".join(result.output.split())
 
   def test_a_pickled_kept_file_is_refused_in_one_line(
     self, tmp_path, monkeypatch
@@ -57833,7 +58471,12 @@ if problems:
 
 The drawn papers are printed with the session argument that opens
 their session, so that each can be passed to [[sessions decide]]; a
-stratified draw first says what it drew from each band.
+stratified draw first says what it drew from each band.  The
+unreviewed classifications the model proposed in a conversation with
+the reviewer, which no sample draws (\cref{sec:llm-sample} in the LLM
+review module), are counted on a line of their own when there are any,
+so that a user who expected them in the population learns why they
+are not.
 
 <<draw and record the sample>>=
 from scholar.llm_review import draw_llm_sample
@@ -57857,6 +58500,12 @@ console.print(
     f"{'took' if census else 'drew'} {len(draw.drawn)} of "
     f"{draw.population} eligible decisions[/green]"
 )
+if draw.proposals:
+    console.print(
+        f"  {draw.proposals} unreviewed classification(s) the model "
+        "proposed in a conversation with the reviewer left out: a sample "
+        "measures the classifier's calls"
+    )
 for band in draw.bands:
     console.print(
         f"  band {band['band']}: "

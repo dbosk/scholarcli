@@ -109,6 +109,44 @@ providers that have one (IEEE's requests a day, Scopus's weekly quota,
 OpenAlex's daily budget) are tracked across runs
 (`scholar providers limits`).
 
+### Settings
+
+The settings above can also be kept in Scholar's configuration file,
+so that they need not be exported in every shell:
+
+```bash
+scholar config email -s you@example.org
+scholar config proxy -s socks5h://127.0.0.1:1081
+scholar config                  # what the file holds
+scholar config email -s ""      # remove a setting
+scholar config --settings       # what applies, and where it comes from
+```
+
+| Setting | Variable | What it does |
+|---------|----------|--------------|
+| `email` | `SCHOLAR_EMAIL` | contact address for OpenAlex, Crossref and Unpaywall |
+| `proxy` | `SCHOLAR_PROXY` | proxy for every request (`--proxy` wins over both) |
+| `user_agent` | `SCHOLAR_USER_AGENT` | User-Agent of every request |
+| `max_read` | `SCHOLAR_MAX_READ` | characters of a paper a model may read in a turn |
+| `scopus.view` | `SCOPUS_VIEW` | Scopus view: `auto`, `complete` or `standard` |
+| `tui.keys.<binding id>` | none | keys of the review TUI (see below) |
+
+The environment variable wins over the file, so scripts that set a
+variable keep working. The file is `config.json` in the platform's
+configuration directory (`~/.config/scholar` on Linux), or in the
+directory `SCHOLAR_CONFIG_DIR` names; Scholar creates it readable by
+you only.
+`scholar config` refuses names Scholar does not read. API keys stay in
+the environment (the provider table above names the variables): the
+file is meant to be shown and copied, and keys should not travel with
+it. For the same reason a proxy with a user name or password stays in
+`SCHOLAR_PROXY`. A command keeps the proxy it started with, even if the
+file changes while it runs. `tui.keys.<binding id>` gives a binding of the review TUI other
+keys, several separated by commas (`scholar config tui.keys.keep -s
+s,K`); the TUI's bindings get their ids with the key changes of
+[#618](https://github.com/dbosk/scholarcli/issues/618),
+so until then such a setting is stored but changes no key.
+
 ## Sessions
 
 ```bash

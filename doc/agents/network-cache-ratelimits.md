@@ -9,7 +9,11 @@ identity of every outgoing request:
 
 - **Route**: global CLI option `--proxy URL` (stored by
   `network.set_proxy`, called by the app callback on every invocation)
-  wins over `SCHOLAR_PROXY`; with neither, requests' own
+  wins over `SCHOLAR_PROXY`, which wins over `proxy` in the
+  configuration file (`configuration.md`; source `"proxy in <file>"`);
+  the CLI callback pins the answer for the command (`pin_proxy`, reset
+  by `set_proxy`), so a file edited mid-run cannot switch the route;
+  with none of them, requests' own
   `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` handling applies. The proxy is
   passed per request (`proxies=`), because requests lets the environment
   override a session's `proxies` attribute. The callback validates the
@@ -18,7 +22,8 @@ identity of every outgoing request:
   otherwise make every provider silently return nothing. Recommend
   `socks5h://` (DNS at the proxy).
 - **Identity**: `scholar/<version> (+https://github.com/dbosk/scholarcli)`,
-  overridable by `SCHOLAR_USER_AGENT`. No email in it on purpose: the
+  overridable by `SCHOLAR_USER_AGENT` (else `user_agent` in the
+  configuration file). No email in it on purpose: the
   UA goes to every host (publishers included); OpenAlex/Crossref/
   Unpaywall get `SCHOLAR_EMAIL` via their own parameters. A
   caller's own User-Agent header is kept (arXiv's `arxiv.py/...`;
