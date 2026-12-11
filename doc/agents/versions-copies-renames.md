@@ -124,6 +124,11 @@ prefix/venue) plus preprints collapses onto the published entry, filling
 content gaps via `merge_version_of` (never version-specific fields like
 `pdf_url`) and recording `Paper.preprint_versions`
 (`{"doi", "pdf_url"}`) for tier 0. Ambiguous groups are left untouched.
+The full-text lookup reads these links too (#663): a record with no
+PDF or XML of its own reads the cached text of a linked version
+(`published_versions`, `newer_versions`, then `preprint_versions`),
+and every reader is told whose text it is (text-search.md "Known
+versions").
 
 **DOI-less copies and namesakes** (#170, `scholar.nw`
 `sec:same-work-guard`/`sec:doi-less-copies`, `review.nw`

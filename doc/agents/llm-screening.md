@@ -1174,7 +1174,20 @@ without_abstract=text usable)`; the conversation stands in for the
 model (duck-typed `prompt`/`model_id`); `llm_evidence` = `record()`
 (`kind: tools`, limits, calls with turn, merged read spans, merged
 `searched` stretches of the search passages (`GrepPassage.shown`),
-sha256, questions; "text read" counts read and searched); the prompt
+sha256, `version` beside it when the text is another version's (#663,
+`FullText.version`, e.g. a preprint read for a published record),
+questions; "text read" counts read and searched). **Another
+version's text** (#663, llmtools.nw "A text of another version"): the
+first result of a full-text tool (`FULL_TEXT_TOOLS`: outline,
+search_text, read_passage, read_section) in a conversation begins,
+outside the frame, with `version_line` ("Note: this full text is of
+the preprint DOI, not of the version the record names; the two may
+differ."), via `guarded` -> `told_version` (once: `version_told`);
+the ask prompt's `full_text_line` adds ", of the preprint DOI, which
+may differ from the version the record names". The classifier's
+prompt and the tools version (docstrings) are unchanged, so no pin
+moved; `llm classify --grep` (llm_review `grep_evidence`) does NOT
+yet say a version's text in its prompt (follow-up). The prompt
 version hashes `tools` (ToolLimits.as_dict: tool schemas, guideline,
 limits) only when given; with tools the closing guideline is
 `TOOLS_EVIDENCE_LINE` (the text is behind the tools) instead of the

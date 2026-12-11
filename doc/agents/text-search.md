@@ -106,9 +106,37 @@ unchanged.
   non-word characters removed (`squashed`), and its symbols in the text;
   only then is the field tokenised. Exact (a necessary condition).
 - **Usable full text** (`cached_full_text` → `judge_full_text` →
-  `FullText`): PDF by `cached_pdf_for(doi, pdf_url)` (DOI import,
-  cached Unpaywall link, pdf_url; NOT PDFs found via S2 or a landing
-  page: those are cached under an unrecorded URL → `no-pdf`).
+  `FullText`): PDF by `cached_pdf_for(doi, pdf_url, url)` (DOI import,
+  cached Unpaywall link, the recorded download for the DOI, whatever
+  route delivered it, pdf_url, url; a PDF under a link nothing records
+  → `no-pdf`). The old note "NOT PDFs found via S2" was stale since
+  downloads by DOI are recorded (`record_doi_download`).
+  **Known versions** (#663, textsearch.nw "The texts of a record's
+  versions"): only when the record has NO PDF and NO XML of its own,
+  `known_versions(paper)` is tried, each through `cached_text_of(doi,
+  pdf_url, None, title, ...)` (the same steps as the own text: PDF,
+  then that DOI's Europe PMC XML); the first version with a cached
+  PDF/XML decides (even if unusable, like the own rule). Order:
+  `published_versions`, `newer_versions`, `preprint_versions`; within a
+  field list order; DOIs compared casefolded, the record's own and
+  repeats skipped; a link without DOI by its pdf_url; junk ignored.
+  An own text that exists but is unusable (not extracted, another
+  work) is NOT replaced by a version's (its reason is actionable).
+  Judged against the RECORD's title (a renamed preprint ->
+  title-not-found). `FullText.version` = `{"kind": published|newer|
+  preprint, "doi", "pdf_url"}`, or `{"kind": "other", "doi": None,
+  "pdf_url": None, "via"}` for the record's own DOI download whose
+  record says `other_version` (pdf description then has
+  `other_version: true`); None for the own text. `version_words(v)`:
+  "the preprint 10.48550/...", "the published version ...", "a newer
+  version ...", "another version of the work (via ...)". A version's
+  text may say absent like the own (as the adopted preprint already
+  did), but `grep_record` adds the note `{"kind": "other-version",
+  "version": ...}` first whenever the full text was searched and
+  usable. Tests: `TestCachedFullText` (dedup record with the PDF only
+  under arXiv's link; own first; `_adopt`ed preprint reading the
+  imported published PDF; recorded other-version download),
+  `test_known_versions_published_first_then_preprints`.
   Text must be current (`text_is_current`), else `not-extracted` /
   `stale-text` unless `--extract`. Then: not empty (`empty`); ≥
   `MIN_CHARACTERS_PER_PAGE` = 500 non-space characters per page on
@@ -296,7 +324,12 @@ unchanged.
   and the query is read by `read_grep_options`, both shared with `llm
   classify --grep` (cli.nw `sec:grep-shared-options`; a query error is
   now reported before the --status/listing checks). Default: matched records with passages, then a summary
-  line (stdout). `-l`, `-L`, `--unknown`: the bare id, one per line, as
+  line (stdout). A record searched in another version's text (#663)
+  gets the first note line "note: the full text searched is the
+  preprint DOI, which may differ from the record's own", and the
+  summary line (stdout or stderr) ends "; N of them in another
+  version's full text, which may differ from the record's own"
+  only when N > 0 (output of other sessions unchanged). `-l`, `-L`, `--unknown`: the bare id, one per line, as
   `grep -l` (#471; the `id<TAB>title` lines of #460 are gone from the
   default), each id once (copies under one id; copies with different
   verdicts may put one id in two listings); `--with-title`: `id<TAB>title`, `--unknown`:
@@ -319,19 +352,23 @@ unchanged.
   scholar_version; `near` only with --near), `record` per record (all,
   or the listed verdict):
   id, doi, title, status, verdict, groups (number, outcome, count,
-  fields), unknown, notes (`not-in-fulltext`; `not-near` with --near),
+  fields), unknown, notes (`other-version` first, #663; `not-in-fulltext`; `not-near`
+  with --near),
   passages (field, place, page, text, groups), `near` (windows, only
   with --near),
   passages_total, fulltext (usable, reason, message, sha256,
-  characters, pages (null without pages), xml ({source europepmc-xml,
+  characters, pages (null without pages), version (null, or the
+  version whose text it is, #663), xml ({source europepmc-xml,
   path, pmcid, sha256} or null, #526), pdf: {source doi-import (an import record
   marks it, DOI key) | url-import (an import record, a link's key) |
-  unpaywall-link | doi-download (+ via: the candidate that delivered) |
+  unpaywall-link | doi-download (+ via: the candidate that delivered;
+  + other_version: true when its record says so, #663) |
   doi-key (a file at the DOI key that nothing records) | pdf-url, path, sha256} or null without a PDF; `pdf_description`
   hashes the PDF only when asked (`cached_full_text(pdf_sha256=...)`,
   set for --json alone; other views' descriptions have no `sha256`, #521)
   and labels the first of `cached_pdf_for`'s candidates that is the PDF); `summary` (records, matched, absent, unknown,
-  unknown_reasons; with --selectivity also `groups`: number, kind, text
+  unknown_reasons; `other_version` (#663) only when > 0: records whose
+  searched full text was another version's; with --selectivity also `groups`: number, kind, text
   (as in begin, with the parentheses -e added), alone and without, each
   {matched, absent, unknown}; begin and record objects unchanged).
   `--selectivity` without --json: one line per group, `group N (text):
