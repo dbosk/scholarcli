@@ -252,10 +252,17 @@ Part of the documents of a double screen (screenings-agreement.md,
   search of the group found (`paper_groups`: union of `found_by` links
   via `link_group`; an old key-None link that several current records
   fit counts when they are all of one group; all copies of an id
-  count). Draw = `smallest_keys(sorted pool, Random(seed), N)`, i.e.
-  the pooled draw of the pool alone (tested); coordinated keys were
-  rejected (about 5.1 vs 0.4 shared of 120 on the issue's numbers, and
-  each draw would depend on the others). Overlap rule as read here: a
+  count). Draw = `smallest_keys(sorted pool, draw_stream(seed, group),
+  N)`: a stream per group, `Random(f"{seed}/{group}")` (str seed ->
+  SHA-512, independent of PYTHONHASHSEED); NOT the pooled draw of the
+  pool alone. One stream `Random(seed)` for all pools coupled the draws
+  (keys go by sorted position: pools ids[:700]/ids[:4970], 60 each,
+  shared 8.46 vs 0.72 independent; `doc/eval/group-streams/measure.py`);
+  a key hashed from (seed, id) would couple them fully. Coordinated
+  keys were rejected too (about 5.1 vs 0.4 shared of 120 on the
+  issue's numbers, and each draw would depend on the others). An
+  older Scholar saving the session drops the group keys of a draw,
+  which then reads as a pooled sample of `rest` papers. Overlap rule as read here: a
   paper in both pools is drawn per draw; drawn for both -> listed once
   on the sheet (union in draw order), screened once, counted in BOTH
   draws' rates (counts go by the paper's decision); drawn for one ->
@@ -266,22 +273,26 @@ Part of the documents of a double screen (screenings-agreement.md,
   ids of the group's current searches when drawn). Empty pool ->
   ValueError "...no pending paper [years] found by searches of the
   group G to sample" (export exit 1, nothing saved). `draw_rest_sample`
-  returns (tier, list of draws, union decisions); `BASE-tier.json`:
-  `rest_sample` for one draw (as before), `rest_samples` list for
-  several (`rest_sample_data`). Lines: `rest_draw_line` adds "outside
-  the tier found by searches of the group G" (`tier_group_words`);
-  `rest_draws_lines` adds "N papers drawn for K groups; M of them drawn
+  returns (tier, list of draws, union decisions), all draws of one
+  call dated with one `now`; `BASE-tier.json`: `rest_sample` for the
+  pooled draw (as before), `rest_samples` list whenever groups were
+  asked for, also one (`rest_sample_data`). Lines: `rest_draw_line` adds "outside
+  the tier found by searches of the group G" ("found by the search of
+  the group G" when it held one search, `sample_group_words`);
+  `rest_draws_lines` adds "N paper(s) drawn for K groups; M of them drawn
   for more than one group and listed once."; failure message
   `recorded_draws_text` ("The draw ID is recorded" / "The draws ID, ID
   are recorded"). `tier_sample_line` (show) and the `tier-sample`
   listing (`listed_group_words`) name the group; JSON adds `shared`
   [{sample_id, group, shared}] per group draw (`group_shares`); after
-  the draws one line per pair of draws of DIFFERENT groups
-  (`group_draw_overlaps`, also 0: "share no drawn record"),
+  the draws one line per pair of draws of DIFFERENT groups made by ONE
+  export (`group_draw_overlaps`, `same_export`: same drawn_at, seed,
+  rule, years; also 0: "share no drawn record"; 1: "the verdict on
+  it"),
   `group_overlap_sentence(ids=True)`; LaTeX report the same sentence
   without ids after the draw sentences. Sentence
   (`tier_sample_population_text` + `tier_group_clause`): "Of the 13
-  records ..., 6 were found by searches of the group counter (1 current
+  records ..., 6 were found by the search of the group counter (1 current
   search when drawn; 1 of the 13 was found by no search of a group);
   ..." (with years: "..., 7 were published in 2026 (...), and 3 of them
   were found ..."); census/interval clauses say "the 6 records found

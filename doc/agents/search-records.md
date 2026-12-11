@@ -271,9 +271,14 @@ Details: `session-integrity.md` (merge, format) and
   sets every key of this run to `group` if given, else the previous
   record's group, whichever record `preferred_record` kept (a
   narrower re-run with `--group` regroups the kept wider record); a
-  replaced legacy record hands its group on. Concurrent merge:
+  replaced legacy record hands its group on; a legacy record kept over
+  a FAILED run of this run's search takes this run's `--group`
+  (`this_run` grows by `replaced_links`). Concurrent merge:
   `SessionBaseline.groups` (key -> group; in `BASELINE_FIELD_TYPES`,
-  and in `BASELINE_FIELDS_ADDED_LATER` so older kept files load),
+  and in `BASELINE_FIELDS_ADDED_LATER` so older kept files load;
+  `baseline_from_data` gives every `record_keys` key without an entry
+  None, else recovering a file kept before groups took a search out of
+  the group another process gave it),
   `merged_group` three-way, applied WHATEVER the runs (unlike the
   retirement mark's `same_run` condition). `search_groups(records)`:
   sorted groups of current records (retired ones do not count). Set by
