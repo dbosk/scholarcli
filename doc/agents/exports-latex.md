@@ -500,9 +500,17 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   unreviewed "supports" keep and stays out of `--bearing-only`; an
   unreviewed theme keep "ml (0.80)" beats even a human
   `duplicate-record-of-cited-source` discard at equal order 6, whose
-  note then shows as another copy's. Year (#664): the winning copy's,
-  in the `rank < best_rank` branch; a winner without a year keeps the
-  first copy's that had one, `<<merge the copy's year into the row>>`),
+  note then shows as another copy's, and a human `no-abstract` discard,
+  on purpose: the row reads "kept | ml (0.80) | order 6", the criterion
+  leaves no trace in the row (criterion discards lend nothing) and the
+  caption's "excluded for lack of an abstract" count drops by one,
+  since a record criterion says nothing about the work (pinned by
+  `test_an_unreviewed_keep_beats_a_human_record_criterion`). Year
+  (#664): the year of the best-ranked copy that has one, i.e. the
+  winner's, else the next in rank (`year_rank`, strict `<`, so the first
+  of equal rank; `<<merge the copy's year into the row>>`; tested over
+  all six orders of a pending 2022 / unreviewed keep 2024 / human keep
+  without year)),
   but the notes of every copy
   are united, #196: `collect_audit_rows` passes the other copies'
   `audit_note_tags` (what each copy's own row shows as notes: note
@@ -516,8 +524,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   kopior:" when 2+ copies lend a note the row does not show already;
   #664: a record-level note such as a review's `dataset-record` on a
   discarded Zenodo copy read as the cited paper's own; Scholar cannot
-  tell record notes from work notes like `cited-in-report`, so every
-  lent note is marked, none dropped); themes are not united; a
+  tell the review's own record tags from work tags like
+  `cited-in-report`, so every lent note is marked; its one known record
+  note, `AUDIT_RECORD_NOTES` = `no-abstract-title-only`, is never lent,
+  though a winner still shows its own; `dataset-record` open in #678);
+  themes are not united; a
   lent version note makes the row a version row for the caption). The
   per-decision CSV is unaffected. The *last* category tag
   is the decision (`decide -t` appends while the status stays the
