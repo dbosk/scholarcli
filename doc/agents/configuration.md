@@ -16,7 +16,10 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   with `typerconf.Config` (`get`/`set`/`paths`); typerconf 2.13 is a
   dependency. The file is read with `json` by `load_config` (not
   typerconf's `read_config`) so that every unusable file is one
-  `ConfigError` naming the file (missing or blank = empty).
+  `ConfigError` naming the file (missing or blank = empty; JSON that
+  raises `ValueError` beyond `JSONDecodeError`, e.g. an int of over 4300
+  digits, or `RecursionError`, e.g. 100000 nested lists, is "not valid
+  JSON" too, #684).
 - Written only by `config.store(name, value)` (`None` removes): under
   `utils.file_lock(path, required=True)` (lock `.config.json.lock`
   beside it; a refusal says "is locked by another scholar process" or
