@@ -174,8 +174,9 @@ reset` clears it and keeps it in `resets[-1]["trace"]`; since #665
 that cleared verdict stays its screener's verdict in agreement
 (`review.record_verdicts`, screenings-agreement.md), whoever
 `sessions reset --by` names (stripped; empty refused, exit 2), and a
-screener who gave any verdict on a paper, cleared ones included, may
-not `sessions screen` it (`verdict_by`). A human's change of a machine
+screener who decided a paper, in a cleared decision too, may not
+`sessions screen` it (`verdict_by`; their own screening may be
+recorded again). A human's change of a machine
 call through `mark_as_reviewed` (TUI, decide, file row) overwrites the
 machine's status and tags without a reset, so agreement keeps the
 machine's verdict only if a screening snapshotted it before; the

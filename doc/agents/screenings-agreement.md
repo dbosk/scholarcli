@@ -122,16 +122,20 @@ screening, ~690 per snapshot, plus reasons.
 ID] [--all-copies] [--dry-run] [--strict-quotes] [--strict]`** (cli.nw
 `sec:sessions-screen`): `--as` defaults to human at a terminal, else
 exit 2; `--by` required for every kind (exit 2 before loading; the
-model for llm); a screener who already gave any verdict on a selected
-paper (`verdict_by`: the decision, a cleared decision of theirs, or a
-screening of theirs, also before a reset; name only, kind ignored;
-since #665, before only the decision's `verdict_screener`) is refused
-(exit 2, unsaved, line "PAPER: NAME already gave a verdict on this
-record": a change of mind is a `decide`; self-agreement is not computed
-and a second record under one name would hide the first). So one
-screener can no longer screen a paper twice (e.g. in two samples);
-`export -f screen-sheet --undecided-by NAME` asks the same
-`verdict_by`, and a test checks the sheet and the refusal agree.
+model for llm); a screener who decided a selected paper
+(`verdict_by(..., screenings=False)`: the decision or snapshot, or a
+cleared decision of theirs; name only, kind ignored; since #665,
+before only the decision's `verdict_screener`) is refused (exit 2,
+unsaved, line "PAPER: NAME already gave a verdict on this record": a
+change of mind is a `decide`; self-agreement is not computed and a
+second record under one name would hide the first). A screener may
+still record their own screening again (replaces it as latest): the
+`--not-blind` correction that `sessions screen` itself advises after
+an unnamed `llm ask` needs it (`TestLLMToolsCommands
+.test_an_unnamed_question_is_warned_of`), so the review's "refuse any
+verdict" was narrowed. `export -f screen-sheet --undecided-by NAME`
+asks `verdict_by` with screenings (leaves out every record NAME gave
+any verdict on); a test checks both per screener.
 `sessions reset --by` is stripped, empty -> exit 2 ("--by: empty name"),
 and its help says a cleared verdict stays its screener's verdict in
 agreement; `-c`
@@ -343,10 +347,12 @@ name): header line "same model: m" plus both sides' prompt versions
 record per screener by `at` else `recorded_at` (ties: later in list);
 reads `counted_verdicts(decision)` = `record_verdicts` minus
 `informed_decision`s: a verdict of a decision (origin decision:
-cleared, snapshot or live) whose own `at` is strictly after another
-screener's screening's `recorded_at` (an adjudication, a redo or a
-human's change made when the screens could be seen; no `at` -> kept).
-The screener's earlier verdicts still count. Latest per screener =
+cleared, snapshot or live) whose own `at` is strictly after any
+screening's `recorded_at`, the screener's own included (an
+adjudication, a redo, the TUI blind review's confirmation after the
+human's blind verdict; same second -> kept unless the screening is the decider's own; no `at` -> kept). The screener's earlier
+verdicts still count, so a settled conflict stays a conflict, counted
+as resolved (`TestBlindReview.test_a_blind_verdict_is_a_conflict_until_confirmed`). Latest per screener =
 last in that list. `pair_verdicts(verdicts, a, b)` = the two latest
 verdicts, with the #635 proposal rule; `pair_compares` =
 `pair_verdicts(...) is not None`; `conflicts` takes the two verdicts
@@ -615,7 +621,7 @@ screeners)} over records screened twice, `screen_sample` (the one
   `TestEveryVerdictItsScreeners` (reviewer's case: three screeners, C's
   latest; an override before the screen is a third screener + show
   line; an adjudication after the screen is left out, also as a later
-  snapshot; a screener's own later decision is a change of mind; a
+  snapshot; a screener's own decision after their screening is left out; a
   decision in the second of a screen is not after it; a record reset to
   pending after its screen is screened twice; a human's TUI change keeps
   no machine verdict; a redo after
