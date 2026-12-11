@@ -358,6 +358,40 @@ kept/discarded agreement, kappa with "(prevalence index …, bias index
 only"; unknown-origin count) in one print, and JSON
 `double_screening` (`pairs`, `conflicts`, `unknown_origin`); neither
 without screenings (`TestSessionsConflicts.test_show_unchanged_without_screenings`).
+**Verdicts made in a conversation (#635; agreement.nw
+`sec:agreement-screeners` "A verdict proposed in a conversation").**
+`screener_verdicts` returns a snapshot of a proposal
+(`proposal_snapshot`: origin decision, the decision
+`proposed_in_conversation`, and kind llm with the decision's model and
+time, or `confirmed_from == "llm"`: confirmed or changed with `e`) as a
+copy marked `PROPOSAL_MARK` (`is_proposal`); stored records unchanged.
+Rule (maintainer's decision 2026-12-10, replacing "out of every
+figure"): `pair_compares(verdicts, a, b)` leaves a marked verdict out
+only of pairs with a machine screener (`MACHINE_KINDS` llm, agent; an
+unreviewed proposal is kind llm, so it is in no figure) and keeps it in
+pairs of humans (the reviewer's verdict, made with a tool; leaving the
+papers taken to the conversation out could bias a human pair's
+agreement upward). Used by `screening_agreement`, `screener_pairs`,
+`records_in_common`, `pair_conflicts`. `AgreementTable.proposals`
+counts a table's cell records holding one; said by
+`pair_proposals_note` ("K of the N records with a verdict made in a
+conversation in which the model proposed a classification") in the
+`show`/synthesis pair line, the `sessions agreement` block, the
+report's pair sentence, JSON `proposals` per table, caption
+`screening_pair_proposals[_one]` (en/sv, `{proposals}` in
+`screening_agreement`). `ScreenerProfile.proposals` (counted in
+`records`, not in snapshots/bases/confirmed; label and caption use
+`unproposed` = records - proposals). Conflicts still list them
+(`conflicts`, `conflict_counts`, the TUI filter, `sessions conflicts`).
+Totals: `ScreeningOverview.proposals` (`proposal_count`), line
+`proposals_line` ("N verdict(s) made in a conversation in which the
+model proposed a classification, left out of every pair with a model or
+an agent") in `sessions show` and `sessions agreement` (+ JSON
+`proposals`, also 0), report `PROPOSAL_PHRASE` (a participle, in the
+screener's list), caption `screening_proposals[_one]` (en/sv) last.
+Tests: `TestVerdictsMadeInAConversation` (`_proposal_screened`: agent
+pair; `_humans_and_an_agent`: a confirmed and a changed proposal,
+agent a-2 and human bob).
 TUI filter `x` (`conflicts`): decisions with an unresolved conflict;
 a TUI confirm resolves (tested with a pilot). A blind TUI screening
 that differs from the machine's is a status conflict, unresolved until
