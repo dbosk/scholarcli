@@ -290,7 +290,11 @@ Part of the documents of a double screen (screenings-agreement.md,
   rule, years; also 0: "share no drawn record"; 1: "the verdict on
   it"),
   `group_overlap_sentence(ids=True)`; LaTeX report the same sentence
-  without ids after the draw sentences. Sentence
+  without ids after the draw sentences, with "drawn on DATE" (`when=`;
+  "drawn at" the moment if two exports share a day) when the session
+  holds group draws of more than one export. A population of one
+  record says "it was screened" / "it bore (did not bear) on the
+  question", never "every one of them" / "1 of the 1". Sentence
   (`tier_sample_population_text` + `tier_group_clause`): "Of the 13
   records ..., 6 were found by the search of the group counter (1 current
   search when drawn; 1 of the 13 was found by no search of a group);

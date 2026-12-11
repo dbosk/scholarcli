@@ -1,7 +1,9 @@
 """How many papers the samples of two groups share, by stream (#651).
 
-Two pools of one session's sorted paper ids, the first 700 and the
-first 4,970 of 5,268, and 60 drawn from each, for 2,000 seeds: once
+Two pools of made-up paper ids (5,268 of them, the size of the
+session of the issue, sorted), the first 700 and the first 4,970, so
+that the smaller pool lies inside the larger one at the same places,
+and 60 drawn from each, for 2,000 seeds: once
 with both draws taking their keys from the one stream
 `random.Random(seed)`, and once with a stream per group
 (`scholar.llm_review.draw_stream`). Independent draws are expected to
