@@ -1663,10 +1663,17 @@ closing line), M1, headless `run_for_real`).
 `llm_evidence["proposed"]`) marks a proposal recorded by `r`/`e`; every
 reader that counts or describes the model's classifications uses it:
 the report's `llm_screening_sentence` adds "; N of them was/were
-proposed by the model in a conversation with the reviewer [and
-confirmed by the reviewer | , C of these confirmed by the reviewer],
-not screened by the model alone" (confirmed = `decision_trace().confirmed`;
-proposals stay in the model/version/date counts); `decision_source_rows`
+proposed by the model in a conversation with the reviewer, not screened
+by the model alone (the reviewer confirmed C and changed K; U
+await(s) review)", zero counts left out (confirmed =
+`decision_trace().confirmed`, waiting = `source.is_unreviewed`, changed
+= the rest; proposals stay in the model/version/date counts); the
+report's summary rows and `sessions export`'s table
+(`machine_review_rows`) count them in rows of their own ("LLM proposed
+in a conversation confirmed/changed"); the report's quote check
+(`reason_quotes_sentence`, `REASON_QUOTE_GROUPS`) counts their
+`llm_reason`s apart from the classifier's ("reasons the model gave for
+a classification it proposed in a conversation"); `decision_source_rows`
 (sessions show, report rows and abstract, synthesis summaries) adds
 "N proposed by the model in a conversation with the reviewer" to the
 source row's note (`PROPOSAL_NOTE`, `proposal_counts`; with the record
@@ -1684,7 +1691,10 @@ screenings-agreement.md. Not changed: the TUI's list label ("LLM"),
 `spans_read`'s "The classifier read ..." wording, `label_examples`'
 confirmed pool (a confirmed proposal is a human-confirmed example).
 Tests build both kinds with `test_review.classified_and_proposed`
-(`apply_llm_decisions` + `mark_as_reviewed` + `record_human_decision`).
+(`apply_llm_decisions` + `mark_as_reviewed` + `record_human_decision`)
+and add more with `test_review.add_proposal(session, title, status,
+review="confirm"|"change"|"none")` ("change": the TUI's `e` with the
+other status).
 
 **A question noted (#590; cli.nw `sec:llm-tools-commands` after
 `llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**
