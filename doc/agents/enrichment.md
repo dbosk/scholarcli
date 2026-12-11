@@ -312,6 +312,103 @@ account of it.
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
 
+## Readers fetch a missing PDF just in time (#672)
+
+pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.
+Readers: `sessions grep`, `llm classify --grep` (`grep_evidence`), the
+model's tools (`llm ask`, `llm classify` with tools). NOT the TUI, the
+quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
+- `KnownLinkFetch` (one per run): `download(url)` -> `(path, None)` or
+  `(None, reason)` via `download_pdf` (refusal `PDFRefusedError.reason`,
+  login page = "URL did not return a PDF. Content-Type: text/html",
+  timeout "Request timed out after 30 seconds", `OSError` strerror);
+  failures remembered per link for the run (`failures`), `fetched`
+  links, `link_of(path)` (which link a cache file came from this run).
+- Known links only, no API request: `known_pdf_links(doi, pdf_url)` =
+  pdf_url, then `unpaywall.cached_pdf_link(doi)` (cache read only).
+  DOI resolution (Unpaywall/S2/landing) stays with `pdf fetch`.
+- `textsearch.cached_full_text(..., fetch=None)`: own cached text ->
+  versions' cached texts -> (with fetch) `fetched_full_text`: links of
+  `links_to_fetch(paper)` (own links first, then each `known_versions`
+  entry's), first that downloads is extracted at once (`cached_text_of`
+  with extract=True) and gets `FullText.fetched = link`; all fail ->
+  unknown `fetch-failed` (UNKNOWN_REASONS: "no cached full text, and
+  its PDF could not be downloaded"; detail `"<link>: <reason>; ..."`);
+  no link -> `no-pdf` as before. A cached VERSION's text is read before
+  downloading the record's own link (argued in textsearch.nw: grep's
+  warning and `pdf fetch --missing` count the same records).
+  `fetched_in_the_run` marks a text found cached but downloaded earlier
+  in the run. `as_dict` has `fetched` only when set.
+- `has_cached_text(paper)`: paths only (`pdf.cached_pdf_candidates`,
+  split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
+  nothing opened.
+- Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
+  classify`, `llm ask`) or setting `pdf.fetch` = off. It also keeps
+  `llm classify --full-text` (and `rq --full-text`, setting only) to
+  the cache: `classify_papers_with_llm(fulltext_fetch=False)` ->
+  `_gather_supporting_quotes(offline=True)` ->
+  `find_quote_candidates(offline=True)` -> `pdf.cached_pdf_of` (no
+  `get_pdf`, no DOI resolution; test
+  `test_full_text_reads_only_the_cache_without_fetching`). With
+  fetching on, `--full-text` still uses `get_pdf` (moving it onto the
+  known-link fetch is #676). Setting: `SCHOLAR_PDF_FETCH`;
+  `pdf.reader_fetch(no_fetch)` -> fetch or None;
+  a bad value warns once and counts as on.
+- Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
+  and the recorded Cloudflare 403; timeout injected at `network.get`.
+  `TestKnownLinkFetch`, `TestJustInTime` (textsearch),
+  `TestSessionsGrep.test_records_are_fetched_as_they_are_reached` /
+  `test_no_fetch_stays_offline`, llmtools `test_the_text_is_fetched_*`,
+  `test_an_answer_from_the_abstract_fetches_nothing`,
+  `test_a_refused_download_is_a_reason`,
+  `test_a_paper_without_an_abstract_is_fetched_before_its_turn`,
+  `test_a_conversation_fetches_the_text_of_an_unread_paper`,
+  llm_review `test_a_missing_text_is_fetched_when_the_paper_is_reached`.
+
+### `pdf fetch --session S --missing` (#672, commit 2)
+
+pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
+- Records: `missing_records(session)` = distinct papers with
+  `has_cached_text` false (paths only), session order. `--missing`
+  needs `--session`, takes no sources/`--ids` (exit 2 before any
+  request), and goes with `fetch` only (`pdf open --missing`: exit 2);
+  none missing -> "Every record of S has a cached text;
+  nothing to fetch.", exit 0.
+- Plan line on stderr before the first request (`missing_plan` ->
+  `missing_plan_words`): records, known links, then per route in
+  order: ceil(dois/500) S2 batch requests "more if a batch fails"
+  (NOT a bound: a failed batch is halved and resent, then one GET per
+  DOI; test `test_a_failing_batch_costs_more_than_the_plan_says`), at
+  most one page per DOI, at most one Unpaywall request per DOI (0
+  without SCHOLAR_EMAIL; that route is then skipped with one progress
+  line, no per-record reason); the downloads of the links the routes
+  find are "on top" (not counted).
+- `fetch_missing(papers, order, text=)`: step 1 every `links_to_fetch`
+  link (own first, then versions; via "a known link" / "a known link of
+  its <kind>", `other_version` for a version); then per route of
+  `order`, only records still without a PDF that have a DOI: all links
+  looked up, then downloaded; a DOI route's PDF is recorded with
+  `record_doi_download(doi, path, route name, url)`. A link is
+  downloaded at most once per run (`tried`). Outcomes are `PDFFetch`
+  (rows/JSON unchanged; `via` = route); failure reasons joined with
+  "; "; `not_found` when no route named a link (failure
+  `no-open-copy`), `refused` when a 403 was met, else `error`. No
+  OpenAlex other-copies step and no Europe PMC text (unlike a run with
+  sources). Not parallel (commit 3 of the issue not done).
+- Summary line after the rows: "PDFs by route: N a known link, M
+  Semantic Scholar, ...; K records without a PDF." (`missing_summary`).
+- Setting `pdf.order` (`SCHOLAR_PDF_ORDER`): comma list of `s2`,
+  `publisher`, `unpaywall`, each at most once, left out = not asked
+  (`parse_pdf_order`; `check_setting_value` refuses others; a bad value
+  warns once and takes the default). Default by
+  `network.configured_proxy()`: with a proxy `publisher,s2,unpaywall`,
+  without `s2,unpaywall,publisher` (argued in pdf.nw). Only the
+  `--missing` run follows it: `doi_pdf_candidates` (single-source
+  `pdf fetch`, `get_pdf`) keeps Unpaywall, S2, publisher.
+- Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
+  + pages), `test_the_order_follows_the_proxy_unless_set`, cli
+  `test_fetch_missing_takes_the_records_without_a_text`.
+
 ## Open-Access Lookup (Unpaywall)
 
 `unpaywall.py` mirrors `crossref.py`: a cached per-DOI lookup, **not** a

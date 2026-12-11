@@ -1,8 +1,20 @@
 # Local text search: `scholar sessions grep` (#446, part A)
 
 `textsearch.nw` (`scholar.textsearch`, no network) is the engine;
-cli.nw `sec:sessions-grep` the command. Read-only: no request, the
-session file is byte-identical afterwards (tested). Only `--extract`
+cli.nw `sec:sessions-grep` the command. The session file is
+byte-identical afterwards (tested). Since #672 a record with no cached
+text (own or a version's) has its PDF downloaded when reached, from a
+known link only (`fetch=` of `cached_full_text`; enrichment.md "Readers
+fetch a missing PDF just in time"); `--no-fetch` / `pdf.fetch = off`
+keeps the old no-request behaviour. Start: stderr warning
+(`fetch_warning`: "N records have no cached full text but a known PDF
+link; ... scholar pdf fetch --session S --missing --text"), counted by
+paper id over `--status`'s records with `has_cached_text` +
+`links_to_fetch`, only when N > 0. End: stderr `fetched_summary`
+("Fetched N PDFs in this run; K links failed (--unknown --json ...)");
+`--json` summary `fetched`/`fetch_failed` and record
+`fulltext.fetched` only when something was tried/fetched. A fetched
+text is extracted whatever `--extract`. Otherwise only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
 the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
 `write_jats_text` (#526).
