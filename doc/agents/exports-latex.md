@@ -660,7 +660,15 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   "Double screening" paragraph, the `llm synthesize` summary gets a row
   per screener pair, and the audit caption a few sentences (en/sv) before
   "Databases searched", all only when the session has screenings; see
-  "Double screen in the documents".
+  "Double screen in the documents". Since #662 the caption gives one
+  pooled first-vs-second figure from 2 pairs on and the pair sentences
+  only up to `CAPTION_PAIRS` (3): a longtable caption is set on one line
+  first, and ~7 KB of pair sentences (the real session, 36 pairs)
+  stopped pdfLaTeX with "Dimension too large" (longtable's own and the
+  caption package's check); ~15 KB (the tests' invented 27x3 session,
+  81 pairs) built, but left page 1 empty and filled page 2, stopping at
+  a sentence boundary among the pair sentences, so the dates were never
+  printed.
 - Snowball rounds (#377, review.nw `sec:report-snowballing`): the
   report's table and both `llm synthesize` summary tables name the
   direction with `snowball_direction_label` ("Both" for a
