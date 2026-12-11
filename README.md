@@ -246,6 +246,19 @@ records the draw in the session. Once the sample is screened,
 that bear on the question, with a 95% interval, and a sentence for a
 method section; before that, it gives no rate. Lesson `tiered-search`.
 
+```bash
+scholar search -n my-review --group counter "q against the claim"
+scholar sessions group-search my-review support --query "q for the claim"
+scholar sessions export my-review -f screen-sheet --pending --top 50 --rest-sample 60 --seed 7 --sample-group counter --sample-group support -o rest
+```
+
+When the searches look in two directions, put each in a group, when
+it is run (`--group`) or afterwards (`sessions group-search`).
+`--sample-group` then draws a sample of the rest per group, from the
+papers that group's searches found, all in one export; a paper drawn
+for both groups is listed and screened once and counts in both rates,
+and `sessions tier-sample` says how many drawn papers the groups share.
+
 ## The classifier and second screens
 
 ```bash
