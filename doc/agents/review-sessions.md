@@ -790,7 +790,10 @@ name asked once in a `LineModal` if no `--by` (empty = none); the
 glossary with meanings and counts; "Press Enter to begin."; `c` shows
 it again); per paper the session is reloaded (`load`), a paper gone
 meanwhile is skipped (`GONE_WORDS`), copies decided apart without
-`--all-copies` are skipped with that advice, else the `DecideScreen`:
+`--all-copies` are skipped with that advice unless a record under the
+id is hidden (`hidden_copies`; the advice would name the hidden
+verdict, #636: the paper is asked, the blind verdict recorded, and
+decide's refusal shown after it), else the `DecideScreen`:
 headings (title, record line, Abstract, PDF/text state, Passages,
 Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
 alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
@@ -813,7 +816,23 @@ hidden paper: confirm the blind verdict (`y` record, `e` edit, still
 blind), `record_blind` (`record_human_screening(..., via="decide-i",
 blind=id(d) not in unblinded, evidence=consulted(d) when not blind)` on
 every hidden copy under the id), then the machine's verdict is revealed
-(`machine_words`). Carried tags in a `ChecklistModal`
+(`machine_words`). A paper is hidden when any record under its id is
+(`hidden_copies`, #636), not only the one on the screen (the first): a
+pending record beside an agent's hidden discard from another provider
+is answered as the discard's blind verdict. Every question after the
+verdict is asked of all records under the id (`records_of`, PR #650
+review): carried tags are the union (`carried_over`; hidden-only tags
+marked unseen and dropped by default), the summary shows each record's
+tags when they differ and "You agree with/change the agent's decision
+(provider)." per machine record when there are several, and
+`confirm_change` asks when the answer changes a human's decision on any
+record. `record_proposal_answer` gets the screen's record (the chat's
+key); a missing chat is said ("Not recorded: the conversation ...").
+`carried_over` returns (carried, dropped with words, unseen with each
+tag's own record's machine; a tag a shown record carries is never
+unseen). `records`/`copies` are read after `ask_answer` (a save during
+the questions may merge in a hidden copy). The closing line of a
+decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
@@ -834,9 +853,13 @@ Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
 "The blind rule, and how it relates to blind mode"): `is_hidden` /
 `machine_shown` call `machine_hidden_from` / `machine_shown_to`
 (cli.nw; also used by `llm ask --by`) with `show_machine`, `revealed`,
-`noted_seen=noted_ids`; `copy_of_hidden` hides a chosen paper's hidden
-decision and hidden decisions on copies of its work
-(`same_work_as_any`, broad, #589) from label examples;
+`noted_seen=noted_ids`; `copy_of_hidden` hides the hidden decisions
+on copies of a chosen paper's work (`same_work_as_any`, broad, #589;
+since #636 of every chosen paper's work, not only of a hidden one's, so
+a pending paper's hidden preprint is covered) from label examples;
+`paper_hidden` (overridden, #636) is true when such a hidden decision
+is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
+refuse and `?` asks first on a pending paper whose copy is hidden;
 `label_hider` = the same rule for `labels_only_hidden` /
 `label_uses_shown` (glossary, checklists, a classification's excluded
 tags); `told_shown` = `machine_shown_to` (what a question is told,
@@ -851,7 +874,7 @@ before the verdict asks first (`BLIND_ASK_WARNING`, default No, nothing
 sent); once a turn made a model call the paper is `unblinded` and the
 verdict is recorded not blind with the conversation as evidence; an
 empty question, a turn failed at its first call or one stopped before
-it was sent keep it blind. `m` on a hidden paper or a decided one is
+it was sent keep it blind. `m` on a hidden paper (one with a hidden copy, #636) or a decided one is
 refused before anything is sent; on a pending paper the classification
 is stored unreviewed, revealed (`classified` hook) and saved, and the
 answer reviews it (`mark_as_reviewed`), no screening. `ctrl+t` in the pane
