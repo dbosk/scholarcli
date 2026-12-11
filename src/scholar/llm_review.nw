@@ -3193,7 +3193,7 @@ if not without_abstract:
     if reading is not None:
         from scholar.llmtools import readable_with_tools
 
-        readable |= readable_with_tools(session, head)
+        readable |= readable_with_tools(session, head, reading.fetch)
     if enrich_missing:
         <<look up as many further records as were set apart>>
     to_classify, passed_over = fill_batch_past_unread(
@@ -7882,6 +7882,14 @@ them.  The labels are the groups as a reader writes them, without the
 parentheses that [[-e]] puts around a group; the command passes them
 ([[grep_group_label]]), since it is the one that put the parentheses
 there.
+The run's download of missing PDFs ([[fetch]], a [[KnownLinkFetch]] of
+\cref{sec:pdf-reader-fetch} in the PDF module, or [[None]] to read the
+cache alone) travels with them, since the options reach every place
+where a paper's evidence is made, the run and its second screen, and
+the run is what the fetch belongs to.  It is left out of [[as_dict]],
+and so of the record and the prompt version: whether a text was
+downloaded changes neither the procedure nor the prompt, and each
+paper's record says so itself ([[fetched]], below).
 
 <<llm review constants>>=
 GREP_PER_GROUP = 3
@@ -7902,6 +7910,7 @@ class GrepEvidenceOptions:
     max_chars: int = GREP_MAX_CHARS
     unknown_text: str = "leave"
     labels: tuple[str, ...] | None = None
+    fetch: Any = field(default=None, compare=False, repr=False)
 
     def label(self, number: int) -> str:
         """The text of group `number` as the reader wrote it."""
@@ -8325,16 +8334,22 @@ class TestGrepPassageTurns:
     assert [c["shown"] for c in selection.counts] == [1, 1]
 @
 
-\paragraph{A paper's evidence.}  The full text is the cached one: the
-search never downloads ([[cached_full_text]]), so a paper without a
-cached PDF and a current text (from [[scholar pdf fetch --text]]) has
-no evidence, and neither has a text the search does not trust (too
-short, another work's, \cref{sec:textsearch-fulltext}).  Such a text
+\paragraph{A paper's evidence.}  The full text is the cached one
+([[cached_full_text]]), or, with the run's [[fetch]], one downloaded
+from a link the record knows when the paper is reached
+(\cref{sec:textsearch-jit} in the text search chapter): a paper is
+fetched when its evidence is made, just before its prompt, not every
+paper of the run first.  A paper without such a text has no evidence,
+and neither has a text the search does not trust (too short, another
+work's, \cref{sec:textsearch-fulltext}), nor one whose download
+failed (the reason [[fetch-failed]]; the record keeps the links and
+their reasons in [[fetch_error]]).  Such a text
 is \emph{unknown}, and an unknown text says nothing about the paper:
 \enquote{none found} would be false.  What becomes of such a paper is
 the run's choice ([[unknown_text]], below).  The evidence remembers
 the text's SHA-256, so that a verdict can be tied to the text it was
-made on, and the counts of what was shown and left out.
+made on, and the counts of what was shown and left out, and the link
+of a text downloaded for it ([[fetched]]).
 
 <<llm review llm interaction>>=
 @dataclass
@@ -8348,6 +8363,8 @@ class GrepEvidence:
     sha256: str | None = None
     selection: GrepSelection | None = None
     version: dict | None = None
+    fetched: str | None = None
+    fetch_error: str | None = None
 
     <<grep evidence methods>>
 
@@ -8361,10 +8378,16 @@ def grep_evidence(
     paper = decision.paper
     full_text = None
     if "fulltext" in options.fields:
-        full_text = cached_full_text(paper, pdf_sha256=False)
+        full_text = cached_full_text(
+            paper, pdf_sha256=False, fetch=options.fetch
+        )
         if not full_text.usable:
-            return GrepEvidence(options, False, full_text.reason,
-                                full_text.message)
+            return GrepEvidence(
+                options, False, full_text.reason, full_text.message,
+                fetched=full_text.fetched,
+                fetch_error=(full_text.detail
+                             if full_text.reason == "fetch-failed" else None),
+            )
     record = grep_record(
         options.query, paper.title, paper.abstract, full_text,
         fields=options.fields, context=options.context, cut_long=True,
@@ -8373,6 +8396,7 @@ def grep_evidence(
         options, True,
         sha256=full_text.sha256 if full_text is not None else None,
         version=full_text.version if full_text is not None else None,
+        fetched=full_text.fetched if full_text is not None else None,
         selection=select_grep_passages(
             record.passages, options.query.groups, options.per_group,
             options.max_chars,
@@ -8481,8 +8505,12 @@ def texts(self) -> list[str]:
 def record(self) -> dict:
     """The record of this evidence that the decision keeps."""
     kept = self.options.as_dict()
+    if self.fetched is not None:
+        kept["fetched"] = self.fetched
     if not self.usable:
         kept["unknown"] = self.reason
+        if self.fetch_error is not None:
+            kept["fetch_error"] = self.fetch_error
         return kept
     if self.sha256 is not None:
         kept["sha256"] = self.sha256
@@ -8974,6 +9002,9 @@ group's passages, the guideline line is there, the quote check gets the
 passages without marks, and every decision keeps the record.
 
 <<test functions>>=
+from test_pdf import recorded_hosts  # the fixture, for the fetch test
+
+
 class TestClassifyWithGrep:
   """`llm classify --grep`: the passages a text search finds (#544)."""
 
@@ -9126,6 +9157,44 @@ def test_a_versions_passages_are_recorded_as_such(self, tmp_path, monkeypatch):
     "pdf_url": arxiv}
   own = grep_evidence(session.decisions[0], self._options())
   assert own.usable and "version" not in own.record()
+
+def test_a_missing_text_is_fetched_when_the_paper_is_reached(
+    self, tmp_path, monkeypatch, recorded_hosts):
+  # #672: the run's fetch downloads a known link when the evidence is made
+  from test_pdf import (
+    RECORDED_CLOUDFLARE_403, RECORDED_CLOUDFLARE_HEADERS, pages_pdf,
+  )
+  from scholar.pdf import KnownLinkFetch
+  served = "https://open.example/classified.pdf"
+  refused = "https://refusing.example/classified.pdf"
+  title = "Opus 4.8 writes the programs of a course"
+  pages = [[title] + [
+    f"In the {part} part, case {n}, Opus 4.8 wrote programs for students."
+    for n in range(25)] for part in ("first", "second", "third")]
+  recorded_hosts.serve_pdf(
+    served, pages_pdf(tmp_path / "served.pdf", pages).read_bytes())
+  recorded_hosts.answer(refused, 403, RECORDED_CLOUDFLARE_HEADERS,
+                        RECORDED_CLOUDFLARE_403)
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path / "data"))
+  options = self._options(fetch=KnownLinkFetch())
+  fetched = grep_evidence(ReviewDecision(
+    paper=Paper(title=title, authors=["A. Author"], pdf_url=served),
+    provider="openalex"), options)
+  assert fetched.usable and fetched.selection.passages
+  assert fetched.record()["fetched"] == served
+  failed = grep_evidence(ReviewDecision(
+    paper=Paper(title=title, authors=["A. Author"], pdf_url=refused),
+    provider="openalex"), options)
+  assert not failed.usable and failed.reason == "fetch-failed"
+  assert failed.record()["fetch_error"].startswith(
+    f"{refused}: refused by the publisher (HTTP 403")
+  assert options.as_dict() == self._options().as_dict()
+  offline = grep_evidence(ReviewDecision(
+    paper=Paper(title=title, authors=["A. Author"],
+                pdf_url="https://open.example/never.pdf"),
+    provider="openalex"), self._options())
+  assert offline.reason == "no-pdf" and "fetched" not in offline.record()
+  assert len(recorded_hosts.seen) == 2
 
 def test_a_long_passage_is_cut(self, tmp_path, monkeypatch):
   session = self._session(tmp_path, monkeypatch,

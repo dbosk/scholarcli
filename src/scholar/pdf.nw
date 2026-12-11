@@ -6065,6 +6065,244 @@ class TestFetchTextFromEuropePMC:
     assert (outcome.text_source, outcome.pdf_error) == ("pdf", None)
 @
 
+\section{Fetching a known link for a reader}
+\label{sec:pdf-reader-fetch}
+
+The readers of full texts, [[sessions grep]], the passages of
+[[llm classify --grep]] and the model that reads a paper with tools
+([[llm ask]], [[llm classify]]), read what the cache holds
+(\cref{sec:textsearch-fulltext} in the text search chapter).  A paper
+whose PDF is not cached was read from its abstract or was unknown, and
+the user had to fetch first ([[pdf fetch]], \cref{sec:pdf-fetch}).
+The maintainer decided that a reader fetches a missing PDF
+\emph{just in time}, when it is about to read it
+(\url{https://github.com/dbosk/scholarcli/issues/672}): a paper is
+fetched only when it is reached, not every paper of a session before
+the first is read, and a model that decides from the abstract never
+causes a download.
+
+\paragraph{A known link only.}  A reader downloads a link the record
+already knows, and asks no service for one:
+\begin{description}
+\item[The record's [[pdf_url]].]  What a provider or [[enrich]] stored.
+\item[The link of a cached Unpaywall answer for its DOI.]  An answer
+  that [[enrich]] or an earlier fetch asked for
+  ([[cached_pdf_link]] in the Unpaywall module, which reads the
+  answer's cache and sends nothing).
+\item[The same two of each version the record links to.]  The text
+  search chooses the order (\cref{sec:textsearch-fulltext}).
+\end{description}
+A download of such a link goes to the host of the PDF through
+[[network.get]] (the proxy route, \cref{network-module}) and spends no
+quota of an API.  Resolving a DOI, by contrast, asks Unpaywall once per
+DOI, Semantic Scholar and the publisher's page
+(\cref{sec:pdf-download-doi}); one paper at a time, a reader would lose
+what [[pdf fetch]] gains by asking Semantic Scholar about up to 500
+DOIs in one request ([[S2PdfLookups]], \cref{sec:s2-pdf-batch}), and a
+session of a thousand papers without links would cost a thousand
+Unpaywall requests while the user only meant to search.  That stays
+with [[pdf fetch]], which a reader names when it has nothing to fetch
+by.
+
+\paragraph{A failure is a reason, never a stop.}  [[download_pdf]]
+raises [[PDFDownloadError]] for every way a download fails: a refusal
+([[PDFRefusedError]], \cref{sec:pdf-refused}), a page that is not a
+PDF (a login page is HTML, which the content type tells), a body that
+PDFium cannot read, a timeout after 30 seconds and a broken connection;
+a disk that cannot take the file raises [[OSError]].  The reader gets
+the reason in words, as [[pdf fetch]] gives it in its row, and goes on
+with the abstract or an unknown: one paper's host must not end a search
+of a thousand, nor a model's turn.  A link that failed is remembered
+for the run ([[failures]]), so the copies of a record, or two records
+of one work, do not ask its host again.
+
+\paragraph{One object per run.}  [[KnownLinkFetch]] holds what a run
+fetched and what failed, so that [[sessions grep]] can say at the end
+how many PDFs it fetched, and which file came from which link, so that
+a text read later in the run (by another copy of the record, or by a
+model after the run's selection downloaded it) is still known to have
+been fetched in this run.  A reader that is given none
+([[None]], the default everywhere) never downloads, as before: the
+review's interface and the quote check of a reason read the cache
+alone.
+
+<<pdf fetch functions>>=
+def known_pdf_links(doi: str | None, pdf_url: str | None) -> list[str]:
+    """The PDF links known for a work without a request: `pdf_url`,
+    then the link of a cached Unpaywall answer for `doi`."""
+    from scholar.unpaywall import cached_pdf_link
+
+    links = [pdf_url] if pdf_url else []
+    link = cached_pdf_link(doi) if doi else None
+    if link and link not in links:
+        links.append(link)
+    return links
+
+
+class KnownLinkFetch:
+    """The downloads of known links that the readers of one run make.
+
+    `download(url)` returns the cached PDF and None, or None and the
+    reason it could not be had; a link that failed is not asked again.
+    `fetched` lists the links downloaded, `failures` the reasons of
+    those that failed, by link; `link_of(path)` names the link a PDF
+    of the cache was downloaded from in this run, if it was.
+    """
+
+    def __init__(self):
+        self.fetched: list[str] = []
+        self.failures: dict[str, str] = {}
+        self.downloaded: dict[Path, str] = {}
+
+    def link_of(self, path: Path) -> str | None:
+        """The link `path` was downloaded from in this run, or None."""
+        return self.downloaded.get(Path(path))
+
+    def download(self, url: str) -> tuple[Path | None, str | None]:
+        """Download `url` into the cache: `(path, None)` or `(None, reason)`."""
+        if url in self.failures:
+            return None, self.failures[url]
+        try:
+            path = download_pdf(url)
+        except PDFRefusedError as error:
+            reason = error.reason
+        except PDFDownloadError as error:
+            reason = str(error).splitlines()[0]
+        except OSError as error:
+            reason = error.strerror or str(error)
+        else:
+            self.fetched.append(url)
+            self.downloaded[path] = url
+            return path, None
+        logger.info("Could not fetch %s for a reader: %s", url, reason)
+        self.failures[url] = reason
+        return None, reason
+@
+
+\paragraph{Staying offline.}  A reader that must not touch the network
+(offline work, a test of the cache alone) says so with the option
+[[--no-fetch]] of each command, or once for all with the setting
+[[pdf.fetch]] ([[SCHOLAR_PDF_FETCH]], \cref{ch:config}): [[on]] (the
+default) or [[off]].  A setting rather than a variable alone, since it
+belongs with the proxy: a user who works without a network sets both
+in the configuration file.  A value that is neither is a warning and
+counts as unset, as the configuration chapter treats every setting it
+cannot use, because a search should not stop for it.
+[[reader_fetch]] is what a command calls: [[None]] when the reader is
+to stay offline.
+
+<<pdf constants>>=
+FETCH_SETTING = "pdf.fetch"
+FETCH_SETTING_VALUES = ("on", "off")
+<<pdf fetch functions>>=
+def reader_fetch(no_fetch: bool = False) -> KnownLinkFetch | None:
+    """A run's `KnownLinkFetch`, or None when the reader stays offline:
+    with `no_fetch` (the option `--no-fetch`), or when the setting
+    `pdf.fetch` is `off`."""
+    from scholar.config import setting_source, warn_once
+
+    if no_fetch:
+        return None
+    found = setting_source(FETCH_SETTING)
+    value = found[0].strip().lower() if found else "on"
+    if value not in FETCH_SETTING_VALUES:
+        warn_once(
+            f"{FETCH_SETTING} ({found[1]}) must be on or off, not "
+            f"{found[0]!r}; fetching as if it were on"
+        )
+        value = "on"
+    return KnownLinkFetch() if value == "on" else None
+@
+
+Let's check each way a download ends, against a loopback that stands in
+for the hosts ([[recorded_hosts]], \cref{sec:pdf-refused}): a PDF is
+cached, a recorded Cloudflare refusal and a login page (HTML answered
+with 200) are reasons, and each is asked once.  A timeout cannot be
+answered by the loopback without the test waiting 30 seconds, so it is
+injected where [[download_pdf]] sends the request, [[network.get]]
+(the one failure that is not a recorded answer).
+
+<<test functions>>=
+class TestKnownLinkFetch:
+  """A reader's download of a known link: a path or a reason (#672)."""
+
+  PDF = "https://open.example/paper.pdf"
+  LOGIN = "https://publisher.example/login.pdf"
+
+  def test_a_pdf_is_cached_and_a_failure_is_a_reason(self, recorded_hosts):
+    recorded_hosts.serve_pdf(self.PDF, pdf_document(text="Fetched."))
+    recorded_hosts.answer(BIORXIV_PDF, 403, RECORDED_CLOUDFLARE_HEADERS,
+                          RECORDED_CLOUDFLARE_403)
+    recorded_hosts.answer(self.LOGIN, 200, {"Content-Type": "text/html"},
+                          b"<html><title>Sign in</title></html>")
+    fetch = KnownLinkFetch()
+    path, reason = fetch.download(self.PDF)
+    assert reason is None and path == get_cached_pdf_path(self.PDF)
+    assert path.exists()
+    path, refused = fetch.download(BIORXIV_PDF)
+    assert path is None
+    assert refused.startswith(
+      "refused by the publisher (HTTP 403, a Cloudflare challenge)")
+    path, login = fetch.download(self.LOGIN)
+    assert path is None
+    assert login == "URL did not return a PDF. Content-Type: text/html"
+    asked = len(recorded_hosts.seen)
+    assert fetch.download(BIORXIV_PDF) == (None, refused)
+    assert len(recorded_hosts.seen) == asked
+    assert fetch.fetched == [self.PDF]
+    assert fetch.link_of(get_cached_pdf_path(self.PDF)) == self.PDF
+    assert fetch.link_of(get_cached_pdf_path(BIORXIV_PDF)) is None
+    assert set(fetch.failures) == {BIORXIV_PDF, self.LOGIN}
+
+  def test_a_timeout_is_a_reason(self, tmp_path, monkeypatch):
+    import requests
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
+
+    def time_out(*args, **kwargs):
+      raise requests.exceptions.Timeout("read timed out")
+
+    monkeypatch.setattr(scholar.pdf.network, "get", time_out)
+    path, reason = KnownLinkFetch().download(self.PDF)
+    assert path is None
+    assert reason == "Request timed out after 30 seconds"
+@
+
+The known links of a work: its own link first, then the link of a
+cached Unpaywall answer, once even when the two are the same, and none
+for a work with neither.
+
+<<test functions>>=
+def test_known_pdf_links(tmp_path, monkeypatch):
+  from scholar import unpaywall
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
+  monkeypatch.setitem(unpaywall._client._cache, ("oa", "10.5555/oa"),
+                      {"pdf_url": "https://oa.example/oa.pdf"})
+  assert known_pdf_links("10.5555/oa", "https://own.example/p.pdf") == [
+    "https://own.example/p.pdf", "https://oa.example/oa.pdf"]
+  assert known_pdf_links("10.5555/oa", "https://oa.example/oa.pdf") == [
+    "https://oa.example/oa.pdf"]
+  assert known_pdf_links("10.5555/none", None) == []
+  assert known_pdf_links(None, None) == []
+@
+
+The switch: on by default, off by the option or the setting, and a
+value it cannot read is a warning that leaves it on.  The setting is
+given by its variable here; the configuration file is read the same way
+([[setting_source]]).
+
+<<test functions>>=
+def test_reader_fetch_is_on_unless_switched_off(monkeypatch, caplog):
+  monkeypatch.delenv("SCHOLAR_PDF_FETCH", raising=False)
+  assert isinstance(reader_fetch(), KnownLinkFetch)
+  assert reader_fetch(no_fetch=True) is None
+  monkeypatch.setenv("SCHOLAR_PDF_FETCH", "OFF")
+  assert reader_fetch() is None
+  monkeypatch.setenv("SCHOLAR_PDF_FETCH", "sometimes")
+  with caplog.at_level("WARNING"):
+    assert isinstance(reader_fetch(), KnownLinkFetch)
+  assert "pdf.fetch (SCHOLAR_PDF_FETCH) must be on or off" in caplog.text
+@
+
 \section{Opening PDFs}
 
 We provide a cross-platform function to open PDFs with the system default
@@ -6475,6 +6713,12 @@ version the record links to, a preprint's DOI and PDF link among them
 \cref{sec:textsearch-fulltext} in the text search chapter), and says
 whose text it read.  The other callers, which want the PDF of the
 record itself, are left as they were.
+The candidates themselves are a function of their own
+([[cached_pdf_candidates]]), for a caller that asks only whether a
+work has anything cached: [[sessions grep]] counts, before it starts,
+the records it will have to fetch (\cref{sec:pdf-reader-fetch}), and
+testing a thousand records' paths for existence costs nothing, while
+[[best_cached_pdf]] opens every file it finds with PDFium.
 
 <<quote extraction functions>>=
 def cached_pdf_for(doi: str | None = None,
@@ -6487,6 +6731,17 @@ def cached_pdf_for(doi: str | None = None,
     DOI recorded, one downloaded from `url` and one from `page_url`,
     the record's own `url`. A readable one with an import record wins,
     else the first readable one, else the first that exists, else None.
+    """
+    return best_cached_pdf(cached_pdf_candidates(doi, url, page_url))
+
+
+def cached_pdf_candidates(doi: str | None = None,
+                          url: str | None = None,
+                          page_url: str | None = None) -> list[Path]:
+    """The cache paths where `cached_pdf_for` looks, in its order.
+
+    Nothing is opened: a caller that only asks whether anything is
+    cached tests the paths for existence.
     """
     from scholar.unpaywall import cached_pdf_link
 
@@ -6502,7 +6757,7 @@ def cached_pdf_for(doi: str | None = None,
     for link in (url, page_url):
         if link:
             candidates.append(get_cached_pdf_path(link))
-    return best_cached_pdf(candidates)
+    return candidates
 @
 
 Let's check each source and the preference for a readable file, on
