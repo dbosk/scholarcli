@@ -1372,9 +1372,10 @@ paper, the pre-classify copy, the lookups note dropped after a save). Existing C
 
 **In the review TUI (#565; tui.nw `sec:tui-model`).** Paper screen:
 `?` (`question_mark`; `a` is +Refs there) opens `ConversationScreen`
-(the pane: lines kept so far, `Input` focused; Enter asks, `ctrl+g`
-goes on, `ctrl+s` stops, Escape back; Input binds neither ctrl key,
-Textual's Linux driver clears IXON), `m` classifies (decide -i's key).
+(the pane: lines kept so far, `Input` focused; Enter asks, `ctrl+o`
+goes on (was `ctrl+g` until #618), `ctrl+g` aborts (stops a running
+turn, else back), `ctrl+s` stops, Escape back; Input binds none of the
+ctrl keys, Textual's Linux driver clears IXON), `m` classifies (decide -i's key).
 One `PaperChat` per decision object (`app.chats`, keyed by `id(d)`,
 not the paper id, which enrichment may change) for the app's life:
 `PaperConversation` + kept `(text, style)` lines + `busy`; not stored.
@@ -1487,8 +1488,8 @@ no ground, `evidence = consulted(d)` (record + model). Classification:
 normal save on exit, not `save_llm_decisions`), `excluded_tags =
 app.hidden_labels()`, `enrich_missing=False` (decide -i fills
 abstracts; here the lookups would change the session from the turn's
-thread, and `e` enriches; no abstract nor readable text →
-`NoPaperToSend` → "press e to enrich it"), `note_seen(d, "classified")`
+thread, and `G` enriches; no abstract nor readable text →
+`NoPaperToSend` → "press G to enrich it"), `note_seen(d, "classified")`
 (into `noted_seen` too since PR #574's review: a sampled copy stays
 hidden until the verdict), detail screen recomposed for C or a change;
 refused (decided, held back, hidden) before any request with decide

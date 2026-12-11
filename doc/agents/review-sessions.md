@@ -349,16 +349,17 @@ stored, re-deciding must leave one, confirming refused.
 **Changed category (D3):** `mark_as_reviewed(user_agrees=not
 changes_the_verdict(...))` in decide and TUI; a decision without a
 category keeps the stored one (confirmation if same status); removing
-it (`--untag`, unticking it in a TUI dialog) is a change; the TUI's K
-leaves a kept record's tags (`quick_keep_tags`; pending/discarded get
-none), so K on an unreviewed machine keep is a confirmation with the
-same stored fields as C (pinned; before, K cleared the tags and every
-agreeing K counted as changed); other tags or the human's own reason with status and category
+it (`--untag`, unticking it in a TUI dialog) is a change; the TUI's
+quick keep (`s`; `K` before #618) leaves a kept record's tags
+(`quick_keep_tags`; pending/discarded get none), so it is on an
+unreviewed machine keep a confirmation with the same stored fields as C
+(pinned; before, it cleared the tags and every agreeing quick keep
+counted as changed); other tags or the human's own reason with status and category
 as stored stay a confirmation (the author was asked about the category
 only). A change: `is_example` True, so `decision_trace(...).confirmed`
 False, the machine's reason no longer stands for it (counts as tags
 only without the human's words in `decision_reasons`), the report's
-confirmed/changed counts follow. **TUI:** the eight handlers (K, T, d,
+confirmed/changed counts follow. **TUI:** the eight handlers (s, T, d,
 C on list and detail screen) call `PaperReviewApp.decide_as_human(d,
 status, tags)` (None = refused: notification, timeout
 `RULE_NOTICE_TIMEOUT` 15 s, nothing stored, detail screen stays; else
@@ -375,7 +376,7 @@ then Enter picks), an input (Enter; empty or Escape leaves the reason).
 Pending → "Decide first ..."; human/reviewed → `set_human_reason(d,
 words)` (review.nw: only `human_reason` changes; who, when, via, batch,
 source, tags, `is_example` as stored), refused with "Decided by <name>:
-to give your own reason, decide it again (K, T or d)" when the TUI has
+to give your own reason, decide it again (s, T or d)" when the TUI has
 a reviewer and `human_by` is another name (`decided_by_another`);
 unreviewed machine → `confirm_as_human(reason=)`, the modal saying
 first "Giving a reason confirms the <machine>'s decision (<status>) as
@@ -784,7 +785,14 @@ go with -i"). Options count as given unless None/False/empty
 (`option_given`: `-c 0`, `-C 0` count). Unknown session or paper: exit 1
 before the app opens.
 
-The run (`run_papers`, a `@work` worker using `push_screen_wait`): the
+The run (`run_papers`, a `@work` worker using `push_screen_wait`; the
+papers walked by `walk_papers`, which follows `PaperMove(index, step)`
+answers of `J`/`K`/Tab, a paper left without asking (gone, copies)
+passed in the direction of travel, back to the paper moved from before
+the first; a paper shown again has its earlier outcome set aside in
+`earlier` and restored if the visit records nothing, the closing
+counts summed from per-paper `tallies`, so a revisited decided paper
+counts once): the
 name asked once in a `LineModal` if no `--by` (empty = none); the
 `ContextScreen` (research context, the text search's groups, the
 glossary with meanings and counts; "Press Enter to begin."; `c` shows
@@ -795,10 +803,14 @@ id is hidden (`hidden_copies`; the advice would name the hidden
 verdict, #636: the paper is asked, the blind verdict recorded, and
 decide's refusal shown after it), else the `DecideScreen`:
 headings (title, record line, Abstract, PDF/text state, Passages,
-Decision), keys `K` keep, `d` discard, `s` skip, `q` quit, `p` PDF (`o`
-alias), `c` context, `v` all passages, `?` ask, `m` classify, `ctrl+s`
-stop a model turn, `j`/`k` scroll (never `k` for keep); the footer
-shows them; PgUp/PgDn page, unshown (`PagedScreen`, tui.nw
+Decision), keys (mutt's since #618, see "The TUI's keys" below) `s`
+keep, `d` discard, `J` next paper without answering (the skip; `s`
+before #618), `K` previous paper, Tab/Shift+Tab next/previous paper
+not yet answered in this run (round the selection; "Every other paper
+of the run has its answer recorded." when none), `q` quit, `p` PDF
+(`o` alias), `c` context, `v` all passages, `?` ask, `m` classify,
+`ctrl+s` stop a model turn, `j`/`k`/Enter/Backspace scroll a line,
+Space/`-` a page, F1 the keys' panel; the footer shows them; PgUp/PgDn page, unshown (`PagedScreen`, tui.nw
 `sec:tui-paging`, #619: bound on the screen, so they work after a
 classification redraws it and the scrolled column loses the focus; the
 paper screen `AbstractScreen` and the model pane are `PagedScreen`s
@@ -887,7 +899,7 @@ model's decision and records the proposal's verdict and tags through
 (`saves_together`; decide's refusal shown after it, `record_now` +
 `show_refusal`), `e` asks category, tags and reason with the
 proposal's filled in, then the summary, and records the proposal and
-the answer the same way (confirmed or changed, as `m` then `K`/`d`); an
+the answer the same way (confirmed or changed, as `m` then `s`/`d`); an
 edit left lets it wait again; `q`/`ctrl+c` ask while one waits, and the
 paper's closing line names one left. Deviation from
 the dialogue: a classification here does not look up a missing
@@ -971,3 +983,54 @@ cuts nothing. Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
 (`_compositor.render_strips`), with 14 labels and meanings written for
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
+
+## The TUI's keys (#618)
+
+tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
+`sec:tui-list-keys`, `sec:tui-keymap`. Mutt's keys from the installed
+NeoMutt manual (version 2026-01-05, tables 9.3/9.4 index and pager
+bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
+
+- List (`PaperReviewApp.BINDINGS`): `q` quit, `j`/down `k`/up, `s`
+  keep (was `K`), `T`, `d`, `C`, `r`, `o` sort (was `s`), `f` filter,
+  `F` "Paper filters" (label was "Search"), `e` notes (was `n`),
+  `a`/`A`, `b`, `c`, F1 the keys' panel (`toggle_help`: Textual's
+  `HelpPanel`, also the palette's "Keys"). On the list widget itself
+  (`PaperList(ListView)`, so they act only with the list focused and
+  Screen's Tab focus binding loses to the widget's): `/` search
+  (`LineModal`, last query prefilled), `n`/`N` next/previous match,
+  Tab/Shift+Tab next/previous paper still to be screened
+  (`to_screen`: blind mode on a sample paper → `blind_state ==
+  "hidden"`, else pending or `source.is_unreviewed`). Search
+  (`paper_matches`): case- and spacing-insensitive substring of title,
+  authors, venue, year, abstract only (never status/tags/reasons/notes);
+  search and jumps wrap ("Search wrapped to the top./bottom.").
+- Paper screen (`AbstractScreen`): `s` keep, `T`, `d`, `p`, `e` notes,
+  `G` enrich (was `e`; "press G to enrich it"), `C`, `r`, `a`/`A`, `?`,
+  `m`, `c`, `J`/`K` next/previous paper of the filtered list
+  (`show_beside`: dismiss, then push the neighbour with
+  `_on_abstract_closed`; no wrap, "This is the last/first paper of the
+  list."), `j`/Enter `k`/Backspace a line, Space/`-` a page (chunk
+  `<<pager keys of a paper screen>>`, shared with `DecideScreen`),
+  Escape/`q` back.
+- Model pane: `ctrl+o` go on (was `ctrl+g`), `ctrl+g` abort (stop the
+  turn if `chat.busy`, else back), `ctrl+s` stop, `ctrl+t`, Escape;
+  all shown in the footer (maintainer's wish).
+- Every dialog: `ctrl+g` = Escape (`<<cancel on ctrl+g>>`, id `abort`,
+  unshown; `ChoiceModal` in `on_key`). Tag dialog checklist and decide
+  -i's `ChecklistModal` take `j`/`k` (`VimSelectionList`).
+- Not done (not among the decisions): `p` in the list (the issue's bug
+  1; the notes-mode status line no longer claims it), Space/Home/End/
+  `z`/`Z` list moves, `B` browser, `i` back, `l` alias, sort dialog
+  `d`/`f`/`s` aliases. The filter dialog keeps `K` for Kept.
+- Ids: every binding has one (`test_every_binding_has_an_id`; within a
+  class one id = one action). An id is a meaning across screens
+  (`keep`, `down`, `cancel`, `abort`, `back`, ...). A keymap entry
+  replaces all keys of the id. Textual 8.2.8's `apply_keymap` deletes
+  a binding whose key a setting takes and reports it to
+  `handle_bindings_clash` only if it has no id, so with ids every clash
+  is silent; `usable_keymap` therefore checks every class of the module
+  (`binding_holders`, `_merge_bindings`) plus the app's class and leaves
+  out, with a notification at start (`tell_keymap_warnings`, 30 s), a
+  setting that takes a key from an unmoved binding or puts two meanings
+  on a key (iterated: half a swap) or names an unknown id.

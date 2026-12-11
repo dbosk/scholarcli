@@ -113,12 +113,21 @@ variables), the per-service email overrides, and every API key/token.
 
 Textual 8.2.8: `Binding(id=...)` + `App.set_keymap({id: "k1,k2"})`
 replaces that binding's keys on every screen (`Screen._binding_chain`
-applies the app keymap per node). Bindings without an id are untouched,
-and **no scholar binding has an id yet**: the ids and the clash
-reporting (`App.handle_bindings_clash`, a no-op by default) belong to
-#618's key changes. Actions keep their guards, so a rebinding cannot
-weaken blind review. `test_keys_from_the_configuration` proves the
-plumbing with a test subclass that has an id'd binding.
+applies the app keymap per node); the keys given replace all the id's
+keys. Every scholar binding has an id since #618 (ids name meanings
+across screens: `keep`, `discard`, `notes`, `down`, `cancel`, `abort`,
+...; review-sessions.md "The TUI's keys"). Textual's clash handling is
+silent for id'd bindings (`apply_keymap` reports a deleted binding to
+`handle_bindings_clash` only when it has no id), so
+`PaperReviewApp.__init__` passes the keymap through `usable_keymap`
+first: a setting that takes a key from a binding the keymap does not
+move, puts two meanings on one key, or names no id is left out, with a
+notification when the TUI starts. Actions keep their guards, so a
+rebinding cannot weaken blind review. `scholar config` does not check
+ids or clashes (config does not import the TUI); the TUI says it.
+`test_keys_from_the_configuration` proves the plumbing with a test
+subclass that has an id'd binding;
+`test_a_clashing_setting_is_said_and_the_keys_stay` the check.
 
 ## Tests
 

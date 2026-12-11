@@ -168,7 +168,7 @@ surname + first initial, DOIs and years not asked), never on a
 namesake that hiding merely groups with the paper (#589; see
 versions-copies-renames.md). A revealed paper
 without the reviewer's screening shows `seen_line` (how, via) in the
-"Blind review" block, and K/T/d decide it as outside blind mode (no
+"Blind review" block, and s/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
 ("B"), no status/machine mark/confidence; detail screen omits tags +
 Themes/Motivations heading; `f` refused in blind mode
@@ -182,7 +182,7 @@ bar counts via `status_counts()` leave hidden papers out and add
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
 before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
 the blind dialog preselects nothing. `blind_verdict(d, status,
-ask_tags, done)` runs first in K/T/d of both screens: hidden →
+ask_tags, done)` runs first in s/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
 blind=blind_unbroken and not asked, blind_basis="tui" if blind else
 None, via="tui", sample_id=sample_holding(session, d),
@@ -199,13 +199,13 @@ category, fit, the bears-on-claim mark; no completeness, as a human's
 rule (`RULE_NOTICE_TIMEOUT`), nothing recorded, paper stays hidden,
 returns False so `done()` is not called; True when stored. `blind_refuses_confirm`: C on a hidden paper refused, and so is the
 reason key `r` (#349 part B: it would show the machine's reason). A
-revealed paper's K/T/d/C go through `decide_as_human` /
+revealed paper's s/T/d/C go through `decide_as_human` /
 `confirm_as_human` like any (category rule, changed category; the
 reason prompt opens after a change); a blind verdict
 (`record_blind_verdict`) is a screening, not a decision, but is held to
 the fit as a human's `sessions screen` is (above; before #403's fix
 round it was not checked at all).
-After the reveal K/T/d/C are the normal paths (`mark_as_reviewed` +
+After the reveal s/T/d/C are the normal paths (`mark_as_reviewed` +
 `record_human_decision(..., by=reviewer)`): the adjudication. Leaving
 between keeps the screening; the decision stays unreviewed and listed,
 revealed. The start notice (`BLIND_MODE_NOTICE`) adds, after a
