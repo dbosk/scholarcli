@@ -125,7 +125,9 @@ none; a later human decision overwrites it (time included). Counted by
 `decision_source_rows(decisions, always_note=False)` → `(label, count,
 note)`, note "(k with a record of the review)" on those sources' rows
 with a count, when `always_note` or any such decision lacks a record
-(`source_row_text(count, note)`). `sessions show` "Decided by:" always
+(`records_missing`; `source_row_text(count, note)`); since #635 the
+note also counts a source's proposals ("N proposed by the model in a
+conversation with the reviewer", always, joined with "; "). `sessions show` "Decided by:" always
 notes (`human: 1200 (0 with a record of the review)`), JSON adds the
 three fields per decision (`null` when unset) and `review_records`
 (counts by stored value); the report's "Decided:" rows, its abstract

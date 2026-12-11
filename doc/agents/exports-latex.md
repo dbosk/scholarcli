@@ -516,7 +516,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   sources → `agent`, LLM and unknown sources → `llm`; `audit_reason`
   drops it), kept as `AuditRow.confidence_by`; `audit_confidence_sentence`
   picks `confidence_llm`/`confidence_agent`/`confidence_both` or none
-  from the *listed* rows (both caption forms, `{confidence}`). Numbers
+  from the *listed* rows (both caption forms, `{confidence}`), then
+  `audit_proposal_clause`: how many machine-classified rows the model
+  proposed in a conversation (#635, `AuditRow.proposed`, "and confirmed
+  by the reviewer" when all are). Numbers
   (#262): `audit_number(value, strings, decimals=None)` with
   `AUDIT_STRINGS[lang]["decimal_mark"]`/`["group_separator"]` (en `.`
   `,`; sv `,` `\,`), grouping from 1000, for every confidence and every

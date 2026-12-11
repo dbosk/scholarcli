@@ -154,7 +154,11 @@ LaTeX report (summary "Decided: <source>" rows, abstract sentence,
 `llm synthesize` (both formats' summary), `sessions show` ("Decided
 by:", marks after titles; JSON `source` per decision and
 `decision_sources`), `llm status` (Agent rows) and the export's
-confirmed/changed table (`machine_review_rows`, LLM and agent apart).
+confirmed/changed table (`machine_review_rows`, LLM and agent apart;
+since #635 the classifications the model proposed in a conversation get
+rows of their own, "LLM proposed in a conversation confirmed/changed",
+and the LLM rows count the classifier's calls alone,
+`review_outcome_rows`).
 Labels come from `review.DECISION_SOURCE_LABELS` /
 `decision_source_items` (decided papers only).
 
