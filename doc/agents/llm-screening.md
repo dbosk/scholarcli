@@ -1445,7 +1445,14 @@ unlinked arXiv preprint and would record the next verdict as blind;
 the PR #599 review counted 1696 hidden pairs in 5 real sessions, 8
 namesake-like), as decide -i's `note_seen` (which returns the ids,
 added to `unblinded`): a namesake by another initial asks first but
-leaves the sampled record blind) and
+leaves the sampled record blind; decide -i overrides `paper_hidden`
+the same way since #636: a pending paper whose same-id copy or
+preprint carries a verdict hidden from the `--by` reviewer refuses
+`m`/`ctrl+t` (`HIDDEN_VERDICT_WORDS`: "a machine decision on it or on
+a copy of its work is hidden"); before, the model's decision was
+stored, and for a same-id copy decide's copies refusal (same-id pairs
+only) then printed the hidden verdict, while for a preprint the
+classification stood beside a verdict the reviewer had not given) and
 `tool_turn_ends_blindness` (one rule); before such a
 question `ConfirmModal(BLIND_ASK_WARNING)` (decide -i's words; `y` yes,
 `n`/Escape no, nothing sent); a yes puts the paper's copies in
@@ -1614,8 +1621,10 @@ tested with a 1,100-character reason); during a turn Escape leaves at
 once and the dialog comes on the next leave. A quit (`q`/`ctrl+q`,
 `action_quit`; decide -i's `q` and `ctrl+c`) with proposals waiting
 asks `ConfirmModal` "N proposal(s) of the model not recorded (titles).
-Quit anyway?" (`quit_unless_kept`; a second quit key while it asks
-quits); decide -i's closing line of such a paper adds "The model's
+Quit anyway?" (`quit_unless_kept`; the question is its own screen class,
+`QuitQuestionModal`, which the guard tests for, not any `ConfirmModal`
+(#637: the blind-ask warning on top let a quit pass); while it asks
+`y` quits, as does a second `ctrl+q` (review TUI; `ctrl+c` does nothing there) or `ctrl+c` (decide -i; `ctrl+q` is unbound there); `n`/Escape stay and `q` does nothing); decide -i's closing line of such a paper adds "The model's
 proposal (...) was not recorded." `r`
 (review TUI): `store_proposal` (re-checks `paper_hidden` and
 `classify_refusal`, `apply_llm_decisions`, the `classified` hook) then
@@ -1659,6 +1668,45 @@ proposed meaning, told once, quit asks, long reason at 80x24, headless
 `App.run`), `TestDecideInTheTUI` (r/e/l through decide, a change, an
 untagged tag, leaving the edit, a proposal left waiting (notice, `q`,
 closing line), M1, headless `run_for_real`).
+
+**Proposals told apart from classifier runs (#635; review.nw
+`sec:llm-audit-fields` "A classification proposed in a conversation").**
+`review.proposed_in_conversation(decision)` (the one reader of
+`llm_evidence["proposed"]`) marks a proposal recorded by `r`/`e`; every
+reader that counts or describes the model's classifications uses it:
+the report's `llm_screening_sentence` adds "; N of them was/were
+proposed by the model in a conversation with the reviewer, not screened
+by the model alone (the reviewer confirmed C and changed K; U
+await(s) review)", zero counts left out (confirmed =
+`decision_trace().confirmed`, waiting = `source.is_unreviewed`, changed
+= the rest; proposals stay in the model/version/date counts); the
+report's summary rows and `sessions export`'s table
+(`machine_review_rows`) count them in rows of their own ("LLM proposed
+in a conversation confirmed/changed"); the report's quote check
+(`reason_quotes_sentence`, `REASON_QUOTE_GROUPS`) counts their
+`llm_reason`s apart from the classifier's ("reasons the model gave for
+a classification it proposed in a conversation"); `decision_source_rows`
+(sessions show, report rows and abstract, synthesis summaries) adds
+"N proposed by the model in a conversation with the reviewer" to the
+source row's note (`PROPOSAL_NOTE`, `proposal_counts`; with the record
+note as "(k with a record of the review; N proposed ...)");
+`review_record_sentence` now asks `records_missing` instead of reading
+the notes; the audit caption appends `audit_proposal_clause`
+(`AuditRow.proposed` "confirmed"/"unreviewed", en/sv strings
+`proposed[_confirmed][_one]`); `sample_population` never draws one
+(`SampleDraw.proposals` counts those left out, `llm sample` prints a
+line); llmtools `machine_name(part, decision)` names the call
+`PROPOSAL_MACHINE_NAME` ("a model asked in a conversation with the
+reviewer (a proposed classification, not scholar llm classify)") in
+`stored_classification` and `example_decider`; agreement: see
+screenings-agreement.md. Not changed: the TUI's list label ("LLM"),
+`spans_read`'s "The classifier read ..." wording, `label_examples`'
+confirmed pool (a confirmed proposal is a human-confirmed example).
+Tests build both kinds with `test_review.classified_and_proposed`
+(`apply_llm_decisions` + `mark_as_reviewed` + `record_human_decision`)
+and add more with `test_review.add_proposal(session, title, status,
+review="confirm"|"change"|"none")` ("change": the TUI's `e` with the
+other status).
 
 **A question noted (#590; cli.nw `sec:llm-tools-commands` after
 `llm_ask`, review.nw `sec:seen-by` "A question asked with llm ask").**
