@@ -917,11 +917,17 @@ added) gives the box the height of the longest meaning
 (`wrapped_lines`, Textual's `visualize(...).get_height`, at the box's
 width; the 1-column scroll bar shows only for a meaning that overflows) so the dialog does not move with
 the cursor, but no more than leaves the list `LABELS_KEPT` (5) labels
-(all when fewer) and at least one line; the list gets the rest of the
+(all when fewer) and at least one line, except on a small screen
+(#632): there the list gives up labels down to `LABELS_FLOOR` (3), when
+the screen has the room (60x16 keeps 2 labels, 60x14 one), so that the
+box has up to `BOX_ROWS_WANTED` (3) lines (60x20: 4 labels and 3
+lines instead of 5 and 2; 60x18: 3 labels, 2 lines); a box of one line (60x14) shows no scroll
+note, so that the line holds the label and the start of the meaning
+(Shift+Down/Up still scrolls); the list gets the rest of the
 screen less a line above and below (`SCREEN_MARGIN`; at least
 `CHECKLIST_MIN_HEIGHT` 3); margins are counted as Textual stacks them
 (`stacked_margins`: the larger of two that meet). A meaning longer than
-the box gets a dim "(Shift+Down/Up scrolls) " before it and scrolls
+a box of two or more lines gets a dim "(Shift+Down/Up scrolls) " before it and scrolls
 with Shift+Down/Shift+Up (modal bindings; the list and field bind
 neither). Then the list scrolls to its highlight (Textual 8.2.8's
 `OptionList._on_resize` only clears caches, so a list shrunk by a
