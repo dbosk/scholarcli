@@ -1084,6 +1084,24 @@ title; with `max-height: 100%` alone it lost its bottom border at
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
 
+Screens too small for the tag dialog (#655; tui.nw "Screens too small
+for the dialog"): `fit_checklist` first calls `shed_chrome`, which
+sheds `SHED_ORDER` (field-margin, keys -> `SHORT_KEYS` "Enter: done;
+Escape: cancel", box, title) while `chrome_rows` (the dialog with the
+list at one label and the box at one line, title and keys measured by
+`wrapped_lines` at the dialog's width, the field `FIELD_ROWS` 3) is
+taller than the screen; if even all shed does not fit, the dialog is
+hidden and `#tag-too-small` says "The screen is too small for this
+dialog: it needs N lines and has M. Escape cancels; a larger window
+shows the dialog." Each fit starts from the whole dialog, so a larger
+screen restores it (`focus_first` when the focus was lost);
+`SCREEN_MARGIN` is not counted (60x14 sheds nothing, as before).
+Measured: 50x12 sheds margin+keys, 40x10 also the box, 30x8 shows the
+notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
+`test_a_screen_too_small_sheds_the_chrome`,
+`test_a_screen_far_too_small_says_so`,
+`test_a_larger_screen_gets_the_chrome_back`.
+
 ## The TUI's keys (#618)
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
