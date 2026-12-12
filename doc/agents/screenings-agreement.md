@@ -381,8 +381,11 @@ name): header line "same model: m" plus both sides' prompt versions
 ("none recorded"), show line "(same model)". `screener_verdicts(decision)`: latest counted
 record per screener by `at` else `recorded_at` (ties: later in list);
 reads `counted_verdicts(decision)` = `record_verdicts` minus
-`informed_decision`s (never for `made_blind`: kind llm, no
-`confirmed_from`, a classifier's unreviewed call, which cannot see the
+`informed_decision`s (never for `made_blind`: kind llm,
+`prompt_version` set, not `proposal_snapshot`: a classification run's own call
+(only llm_review's apply step writes a new `llm_prompt_version`; a
+`decide --source llm` by hand stores none, a ctrl+t proposal is a
+proposal snapshot; both stay informed, last re-review), which cannot see the
 paper's screenings: `label_examples` hides the paper's own work, read in
 llmtools; re-review S2 of 981594b): a verdict of a decision (origin decision:
 cleared, snapshot or live) whose own `at` is strictly after any
@@ -539,7 +542,7 @@ This gate and the left-out adjudication (`informed_decision`) are
 departures from "compare every verdict" that the maintainer accepted
 (2026-12-11); the audit caption ends with them as its limits
 (`screening_limits`, en/sv, always when there is an overview; it also
-says that a classifier's unreviewed call is compared even after a
+says that a classification run's own call is compared even after a
 screening, and the asymmetry: a machine call a human changed in the TUI
 without a reset leaves no machine verdict, reset-then-decide keeps
 one), then
@@ -636,7 +639,7 @@ screeners)} over records screened twice, `screen_sample` (the one
   överensstämmelse om behållen/utesluten mellan granskarna av varje
   post, över n par av utlåtanden, på sammanlagt m poster...: P (kappa
   för den sammanräknade tabellen K, ...; varje par räknat som en egen
-  jämförelse, även där flera par gäller samma post, fast paren på en
+  jämförelse, även där flera par gäller samma post, trots att paren på en
   post inte är oberoende av varandra)." Always the pairs form
   (`screening_pooled_over` removed). Not "Cohen's kappa" since the
   re-review of 981594b: Hallgren 2012 (TQMP 8(1):23-34, p. 27, entry
