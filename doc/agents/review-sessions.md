@@ -885,7 +885,14 @@ key); a missing chat is said ("Not recorded: the conversation ...").
 tag's own record's machine; a tag a shown record carries is never
 unseen). `records`/`copies` are read after `ask_answer` (a save during
 the questions may merge in a hidden copy). The closing line of a
-decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
+decided paper lists each record's verdict by provider when they differ. The paper
+screen's Decision shows every record under the id (#653,
+`decision_widgets` over `records_of`, each by `record_lines`, the rule
+of one record as before), each led by "PROVIDER: " when two or more
+show something; so after a blind verdict, `e` from the summary shows
+the revealed copy's verdict, tags and reason (before, only the first,
+pending record: nothing). A hidden record shows nothing before the
+verdict, so the screen does not tell it exists. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
