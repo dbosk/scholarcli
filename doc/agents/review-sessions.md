@@ -1204,7 +1204,9 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   all shown in the footer (maintainer's wish).
 - Every dialog: `ctrl+g` = Escape (`<<cancel on ctrl+g>>`, id `abort`,
   unshown; `ChoiceModal` in `on_key`). Tag dialog checklist and decide
-  -i's `ChecklistModal` take `j`/`k` (`VimSelectionList`).
+  -i's `ChecklistModal` take `j`/`k` (`VimSelectionList`), and so does
+  the category dialog (`VimOptionList`, ids `down`/`up`, #686; the
+  reason dialog's `OptionList` is left to the blind-review branch).
 - decide -i's summary line: "N paper(s) was/were left without an
   answer." when papers end `skipped` (J/K passed them, or gone).
 - Not done (not among the decisions; a follow-up issue): Space/Home/End/
@@ -1225,7 +1227,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   focusable widget (`dialog_chains`: TagList or TagInput >
   TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
   LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
-  OptionList > ReasonModal/CategoryModal, Button or SelectionList >
+  OptionList > ReasonModal, VimOptionList > CategoryModal, Button or
+  SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
   another does not today and are kept for future bindings), every

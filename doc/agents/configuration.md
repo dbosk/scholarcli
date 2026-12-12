@@ -104,7 +104,8 @@ variables), the per-service email overrides, and every API key/token.
 - `scholar config NAME -s VALUE` checks the value with the reader's own
   rule before storing (`check_setting_value` in cli.nw:
   `network.validate_proxy`, `llmtools.parse_max_read`,
-  `SCOPUS_VIEW_MODES`); a proxy with a user name or password is refused
+  `SCOPUS_VIEW_MODES`, the TUI's keymap check for `tui.keys.<id>`, see
+  "The TUI's keys"); a proxy with a user name or password is refused
   (it stays in `SCHOLAR_PROXY`); refused name/value/several `-s`/a value
   of spaces only/`--settings` with NAME or `-s` = exit 2; file errors =
   exit 1. `-s ""` removes. Says when the variable is set and wins.
@@ -158,8 +159,22 @@ kitty keyboard protocol (`ctrl+i` alone), or names no id is left out,
 with a
 notification when the TUI starts. Values are read and handed on as
 Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
-rebinding cannot weaken blind review. `scholar config` does not check
-ids or clashes (config does not import the TUI); the TUI says it.
+rebinding cannot weaken blind review. Each key is stripped of spaces
+(`config.key_list`: by `tui_keymap` and by `config -s`, so `"s, K"` is
+stored and shown as `s,K`; Textual's `_normalize_key_list` strips too,
+so the TUI always read it right, #686). `scholar config tui.keys.<id>
+-s` asks the TUI's own check before it stores (`check_tui_keys` in
+cli.nw -> tui's `keymap_refusals(keymap)` -> `(usable, refused with
+why)`, which `usable_keymap` words as warnings; importing `scholar.tui`
+starts no app): with the stored keys and the new value in place, it
+refuses (exit 2, file unchanged) an unknown id (`NO_SUCH_ID`, with
+`difflib` close matches: "kep is the id of no key of the TUI; did you
+mean keep?"), a value the check leaves out ("... cannot be used: j is
+Down in the list of papers"), and a value that would leave out a stored
+setting the check used ("... would leave out tui.keys.down = x,j,down:
+x is Next match ..."); a stored setting already left out does not
+refuse it. A swap takes three stores (either half alone is refused).
+The TUI still checks at start (the file may be edited by hand).
 `test_keys_from_the_configuration` proves the plumbing with a test
 subclass that has an id'd binding;
 `test_a_clashing_setting_is_said_and_the_keys_stay` the check.
