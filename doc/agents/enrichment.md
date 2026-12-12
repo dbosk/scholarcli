@@ -326,9 +326,22 @@ Readers: `sessions grep`, `llm classify --grep` (`grep_evidence`), the
 model's tools (`llm ask`, `llm classify` with tools), since #676
 `llm classify --full-text`/`rq --full-text` (`record_pdf`, below) and
 `sessions decide -i` (passages in the background, model pane; tui.nw
-`sec:tui-decide-fetch`). NOT the quote check (cache only, below), nor
-the review list's TUI (`sessions resume`, `search --review`: the app's
-`fetch` stays None, its model pane reads the cache).
+`sec:tui-decide-fetch`), since #708 the review list's model pane
+(`sessions resume`, `search --review`: `PaperReviewApp(fetch=)`, the
+`reader_fetch(no_fetch)` told every session paper with `may_read`;
+`run_review(fetch=)` tells the session it makes; tui.nw
+`sec:tui-model`). NOT the quote check (cache only, below).
+- The screen says a download is running (#708): `TurnWatcher.fetching()`
+  is told by `PaperTools.reach_full_text` before the download when
+  `fetchable()`; `pane_watcher` shows `FETCHING_TEXT` (kind
+  `fetching`, under the tool call) in decide -i's pane and the list's;
+  `line_watcher` (llm ask/classify) does not take it. Tests: llmtools
+  `test_the_watcher_is_told_before_the_download`, tui
+  `TestModelInTheTUI.test_the_lists_model_fetches_the_text_and_says_so`
+  (download held on an Event, pane read while held),
+  `test_run_review_hands_the_fetch_to_the_app`, cli
+  `test_resume_hands_the_model_to_the_tui`,
+  `test_search_review_hands_the_opt_out_to_the_tui`.
 - `KnownLinkFetch(by_doi=False)` (one per run): `download(url,
   route="a known link")` -> `(path, None)` or
   `(None, reason)` via `download_pdf` (refusal `PDFRefusedError.reason`,
@@ -349,11 +362,26 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   wraps it: `(link, None)`, `(None, None)` = no link / 404 / batch
   `null`, `(None, reason)` = cooldown "rate limited (HTTP 429); retry
   HH:MM (in 1m)", request error, other status "HTTP 500", no provider).
-  The `S2PdfLookups` is made at the FIRST need: `[doi at hand,
-  *dois_to_ask()]`; `dois_to_ask` = DOIs of `may_read` papers with
-  `paper_doi` and no `has_cached_text`, those without `links_to_fetch`
-  first, then those WITH (deviation from the issue, argued in pdf.nw:
-  never costs a request, saves one per failed known link). A DOI not
+  The `S2PdfLookups` is made at the FIRST need, `[doi at hand]`, and
+  each lookup whose DOI is unasked fills its batch lazily (PR #716
+  review: the first version tested every `may_read` paper before the
+  first request, 11.8 s at 30,000 papers in the turn's thread under
+  `fetch.lock`): `room = lookups.room_after(doi)` (S2_BATCH_MAX less
+  the unasked DOIs from `doi` on; 0 once asked), then
+  `dois_to_ask(doi, room)` walks `KnownLinkFetch.order` (the
+  `may_read` papers in order; `place` = normalized DOI -> first index)
+  from the paper after `doi`'s, wrapping to the run's start, until
+  `room` DOIs are found; each index tested once a run (`tested`), a
+  DOI the lookups hold (`position`) skipped before `has_text`. Found =
+  `paper_doi`, not held, no `has_text`; those without `links_to_fetch`
+  first, then those WITH, within ONE walk (deviation from the issue,
+  argued in pdf.nw: never costs a request, saves one per failed known
+  link). Tests `test_a_lookup_tests_only_the_papers_its_batch_takes`
+  (4000 papers: < 500 `has_text` calls, a paper outside batch 1 gets
+  its own POST of 500 starting at it, disjoint) and
+  `test_a_paper_is_tested_once_and_a_held_one_not` (S2_BATCH_MAX
+  patched to 3); the 501-paper test now leaves out the paper just
+  before the one at hand (wrap). A DOI not
   in it: `S2PdfLookups.include(doi)` (new) appends it. DOIs keyed by
   `normalized_pdf_doi` (run list and DOI at hand), so spellings of one
   DOI are asked once. Answers (link / no link, `S2_NO_LINK` =
@@ -400,7 +428,11 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
   nothing opened.
 - Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
-  classify`, `llm ask`, since #676 `rq` and `sessions decide -i`) or
+  classify`, `llm ask`, since #676 `rq` and `sessions decide -i`, since
+  #708 `sessions resume` and `search` (only with `--review`: without
+  it exit 2, "--no-fetch goes with --review", chunk "refuse a fetch
+  option without the review", test
+  `test_search_refuses_no_fetch_without_the_review`; PR #716 NIT)) or
   setting `pdf.fetch` = off. `--full-text` offline:
   `classify_papers_with_llm(fulltext_fetch=None)` ->
   `_gather_supporting_quotes(fetch=None)` ->
@@ -459,6 +491,8 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   checks quotes against the text the decision read; fetching at check
   time would check against a text no one read (#670's false
   pass/fail, made worse) and make a check download. Callers unchanged.
+  Since #670 it finds that text by the evidence's `sha256`
+  (`textsearch.cached_text_with_sha256`, decision-checks.md).
 - Setting: `SCHOLAR_PDF_FETCH`;
   `pdf.reader_fetch(no_fetch)` -> fetch or None (None = no S2 lookup
   either); a bad value warns once and counts as on.
