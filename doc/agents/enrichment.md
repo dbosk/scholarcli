@@ -343,8 +343,15 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   `paper_doi` and no `has_cached_text`, those without `links_to_fetch`
   first, then those WITH (deviation from the issue, argued in pdf.nw:
   never costs a request, saves one per failed known link). A DOI not
-  in it: `S2PdfLookups.include(doi)` (new) appends it. Answers kept per
-  DOI for the run (`answers`, failures too). Only the paper at hand's
+  in it: `S2PdfLookups.include(doi)` (new) appends it. DOIs keyed by
+  `normalized_pdf_doi` (run list and DOI at hand), so spellings of one
+  DOI are asked once. Answers (link / no link, `S2_NO_LINK` =
+  "no PDF link") kept per DOI for the run in `answers`; a FAILED
+  lookup is stored too (for grep's `s2_failed`) but asked again at the
+  next need: free under a cooldown (limiter refuses before sending),
+  real after it (test `test_a_failed_lookup_is_asked_again_after_the_cooldown`;
+  memory of answers: `test_an_unknown_doi_is_no_link_and_asked_once`,
+  a single lookup's 404 = no link). Only the paper at hand's
   link is downloaded (route "Semantic Scholar"), recorded with
   `record_doi_download(doi, path, "Semantic Scholar", link)` unless an
   import. `may_read` callers: `classify_papers_with_llm` registers
@@ -361,10 +368,16 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   preprint", "Semantic Scholar"); then the S2 step
   (`<<the text of the link Semantic Scholar names, if any>>`); all fail
   -> unknown `fetch-failed` (UNKNOWN_REASONS: "no cached full text, and
-  its PDF could not be downloaded"; detail `"<link>: <reason>; ...;
-  Semantic Scholar: no PDF link"` or `"<link> (Semantic Scholar):
-  <reason>"`); S2 naming no link is `fetch-failed` (so tools do not
-  retry), nothing to try (no link, no DOI or no `by_doi`) -> `no-pdf`
+  no PDF could be fetched", reworded in the #692 fix round since a
+  DOI-only record may have had no download; detail `"<link>: <reason>;
+  ...; Semantic Scholar names no PDF link"`, `"Semantic Scholar could
+  not be asked: <cooldown reason>"` or `"<link> (Semantic Scholar):
+  <reason>"`); the S2 step looks the text up by the DOI AND the link
+  (`cached_text_of(doi, link, ...)`: a PDF imported under that link
+  is found by the download but never recorded under the DOI; it used
+  to come out `no-pdf` without a reason); S2 naming no link is
+  `fetch-failed` (the tools do not try again; a retry would only read
+  `answers`), nothing to try (no link, no DOI or no `by_doi`) -> `no-pdf`
   as before. A cached VERSION's text is read before
   downloading the record's own link (argued in textsearch.nw: grep's
   warning and `pdf fetch --missing` count the same records).
