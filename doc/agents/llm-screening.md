@@ -1625,7 +1625,8 @@ versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`
 **A classification proposed in the conversation (#624; llmtools.nw
 `sec:llmtools-proposal`, tui.nw `sec:tui-proposal`).** The tool
 `propose_classification(decision, tags, reasoning, confidence)`
-(`PROPOSAL_TOOL`) exists only when `ToolLimits.proposals` is True:
+(`PROPOSAL_TOOL`, defined in review.nw since #659, imported by
+llmtools) exists only when `ToolLimits.proposals` is True:
 `PaperConversation.grant_proposals()` sets it for the rest of the
 conversation; `tool_specs(names)`, `PaperTools.tools()` and
 `as_dict()` (adds `procedure["proposal"]`) see it, so without the grant

@@ -525,6 +525,21 @@ screener's list), caption `screening_proposals[_one]` (en/sv) last.
 Tests: `TestVerdictsMadeInAConversation` (`_proposal_screened`: agent
 pair; `_humans_and_an_agent`: a confirmed and a changed proposal,
 agent a-2 and human bob).
+**A second screener's verdict on a proposal (#659).** `marked_proposal`
+also marks a screening (origin screen) whose `evidence` shows a
+proposal: `screened_on_proposal` → review.nw `proposal_in_evidence`
+(kind `tools` and `proposed` set, or any call in `calls` with `tool ==
+PROPOSAL_TOOL`, refused calls included, since the arguments shown in
+the pane are the classification). `PROPOSAL_TOOL` now lives in
+review.nw; llmtools imports it. Unreachable through today's UI (the
+grant is refused on decided/hidden papers, and screenings are recorded
+on hidden ones), so it is future-proofing. Tests:
+`TestAScreeningOnAProposal` (evidence from a real `PaperConversation`
+with the tools' `ScriptedModel`, as `consulted` keeps it; agent a-1,
+human bob after the conversation, human carol blind: pairs
+(agent,bob) n=1, (agent,carol) n=2, (bob,carol) n=2 with 1 proposal;
+questions only → no mark; a refused proposal on a decided paper
+counts).
 TUI filter `x` (`conflicts`): decisions with an unresolved conflict;
 a TUI confirm resolves (tested with a pilot). A blind TUI screening
 that differs from the machine's is a status conflict, unresolved until
