@@ -695,6 +695,21 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   81 pairs) built, but left page 1 empty and filled page 2, stopping at
   a sentence boundary among the pair sentences, so the dates were never
   printed.
+- Audit caption length and counts of one (#667, #671): a longtable
+  caption is a box of `\LTcapwidth` that cannot break across pages
+  (about 3.5 KB fits, 4.5 KB was cut off, article class at 10 pt) and
+  is first set on one line, which stops pdfLaTeX with "Dimension too
+  large" from about 6 KB. `split_audit_caption` keeps
+  `AUDIT_CAPTION_LIMIT` (1500) characters in the caption (cut after the
+  last sentence end, else a comma in the second half, else a space,
+  never inside braces or parentheses) and `build_audit_table_latex`
+  sets the rest as a paragraph under the table, led by "Table N
+  (cont.)"; `\caption[short]{...}` then gives the list of tables the
+  text up to the first " (". A caption within the limit is unchanged,
+  so a reader of the lines looks for `\caption`, not `\caption{`. Every
+  count phrase has a plural form and, where they differ, a `_one` form
+  chosen by `audit_counted` (en "1 false hit", sv "1 utesluten enligt
+  kriteriet"); 0 and 2 take the plural.
 - Snowball rounds (#377, review.nw `sec:report-snowballing`): the
   report's table and both `llm synthesize` summary tables name the
   direction with `snowball_direction_label` ("Both" for a
