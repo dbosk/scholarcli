@@ -1200,7 +1200,10 @@ moved. `llm classify --grep` (llm_review `grep_evidence`) keeps
 the version in the decision's evidence (`GrepEvidence.version`;
 `record()["version"]` only when not None; test
 `TestClassifyWithGrep.test_a_versions_passages_are_recorded_as_such`)
-but does NOT say it in its prompt (pinned; #669). `--full-text`
+and, since #669, says it in the paper's block (`grep_version_line`,
+the tools' `version_line` reworded for a search; the `--grep` prompt
+version moved, pinned in `TestGrepPromptVersion`; the plain pin did
+not move). `--full-text`
 (`use_fulltext`) fetches with `get_pdf`, not `cached_full_text`, so
 versions do not reach it. The prompt
 version hashes `tools` (ToolLimits.as_dict: tool schemas, guideline,

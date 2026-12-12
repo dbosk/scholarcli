@@ -166,8 +166,15 @@ unchanged.
   (`sessions grep --unknown --with-title`, the decide TUI's "text:
   none (...)" line). `llm classify --grep` keeps the version in the
   decision's evidence (`GrepEvidence.version`, `record()["version"]`
-  only when not None) but its PROMPT does not say it (pinned prompt;
-  #669, which also covers the TUI's `p`/`o` ignoring versions). Tests:
+  only when not None) and, since #669, its prompt says it: the paper's
+  block has `grep_version_line(version)` ("The full text searched is of
+  the preprint DOI, not of the version the record names; the two may
+  differ.") under "Text search:" (llm_review.nw "A text of another
+  version"; the probe's first paper is a preprint's, so every `--grep`
+  run's prompt version moved; pinned in
+  `TestGrepPromptVersion.test_the_version_of_a_text_search_is_pinned`,
+  was 2c17b1818d490039). The decide TUI's `p`/`o` open the version's
+  PDF too since #669 (review-sessions.md, decide -i's PDF). Tests:
   `TestCachedFullText` (dedup record with the PDF only under arXiv's
   link; own first; `_adopt`ed preprint reading the imported published
   PDF; recorded other-version download; the first version with a
