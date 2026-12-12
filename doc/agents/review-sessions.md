@@ -932,7 +932,18 @@ model's decision and records the proposal's verdict and tags through
 proposal's filled in, then the summary, and records the proposal and
 the answer the same way (confirmed or changed, as `m` then `s`/`d`); an
 edit left lets it wait again; `q`/`ctrl+c` ask while one waits, and the
-paper's closing line names one left. Deviation from
+paper's closing line names one left. When decide refuses the answer
+after the proposal was stored (copies decided apart, which the stored
+proposal itself may cause; `--strict-quotes`), the model's decision
+stays stored, unreviewed, and the refusal's advice says so in place of
+"No changes saved." (#658, `proposal_stored_words`: "The model's
+proposal (VERDICT) is stored as its unreviewed decision on PROVIDER;
+your answer is not recorded.", then "The paper is asked again."); the
+paper's closing line repeats it if the paper is left undecided
+(`proposals_stored`, read by `leave`). Chosen over refusing before
+storing: a pre-check would have to run decide on the session as it
+would be, and the proposal is the model's paid call, which `m` stores
+unasked. Deviation from
 the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once
