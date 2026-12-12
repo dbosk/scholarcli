@@ -362,11 +362,26 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   wraps it: `(link, None)`, `(None, None)` = no link / 404 / batch
   `null`, `(None, reason)` = cooldown "rate limited (HTTP 429); retry
   HH:MM (in 1m)", request error, other status "HTTP 500", no provider).
-  The `S2PdfLookups` is made at the FIRST need: `[doi at hand,
-  *dois_to_ask()]`; `dois_to_ask` = DOIs of `may_read` papers with
-  `paper_doi` and no `has_cached_text`, those without `links_to_fetch`
-  first, then those WITH (deviation from the issue, argued in pdf.nw:
-  never costs a request, saves one per failed known link). A DOI not
+  The `S2PdfLookups` is made at the FIRST need, `[doi at hand]`, and
+  each lookup whose DOI is unasked fills its batch lazily (PR #716
+  review: the first version tested every `may_read` paper before the
+  first request, 11.8 s at 30,000 papers in the turn's thread under
+  `fetch.lock`): `room = lookups.room_after(doi)` (S2_BATCH_MAX less
+  the unasked DOIs from `doi` on; 0 once asked), then
+  `dois_to_ask(doi, room)` walks `KnownLinkFetch.order` (the
+  `may_read` papers in order; `place` = normalized DOI -> first index)
+  from the paper after `doi`'s, wrapping to the run's start, until
+  `room` DOIs are found; each index tested once a run (`tested`), a
+  DOI the lookups hold (`position`) skipped before `has_text`. Found =
+  `paper_doi`, not held, no `has_text`; those without `links_to_fetch`
+  first, then those WITH, within ONE walk (deviation from the issue,
+  argued in pdf.nw: never costs a request, saves one per failed known
+  link). Tests `test_a_lookup_tests_only_the_papers_its_batch_takes`
+  (4000 papers: < 500 `has_text` calls, a paper outside batch 1 gets
+  its own POST of 500 starting at it, disjoint) and
+  `test_a_paper_is_tested_once_and_a_held_one_not` (S2_BATCH_MAX
+  patched to 3); the 501-paper test now leaves out the paper just
+  before the one at hand (wrap). A DOI not
   in it: `S2PdfLookups.include(doi)` (new) appends it. DOIs keyed by
   `normalized_pdf_doi` (run list and DOI at hand), so spellings of one
   DOI are asked once. Answers (link / no link, `S2_NO_LINK` =
