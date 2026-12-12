@@ -534,7 +534,11 @@ before `paper_id`, #544): empty when unset,
   model call): `--include-llm-examples` with it, `--sample/--over/
   --rescreen` without it, `--sample` with `--over`, bad `--over`;
   unknown sample exit 2 (screen's chunk). Nothing left → exit 1. A
-  decision the same model made (unreviewed `llm`, `llm_model` = model)
+  decision the same model gave a verdict of (since #683 `verdict_by(d,
+  model, screenings=False, kind="llm")`: the unreviewed call, a
+  snapshot of it, or a call a reset cleared, so an overridden call
+  counts; a human's confirmation does not; test
+  `TestSecondScreen.test_an_overridden_call_is_still_the_same_models`)
   is screened, never refused, and announced ("Same model as the first
   screen for N paper(s)"; `SecondScreen.same_model`). Withheld answers
   store nothing (no snapshot) and are listed under "No screening
@@ -1682,7 +1686,8 @@ versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`
 **A classification proposed in the conversation (#624; llmtools.nw
 `sec:llmtools-proposal`, tui.nw `sec:tui-proposal`).** The tool
 `propose_classification(decision, tags, reasoning, confidence)`
-(`PROPOSAL_TOOL`) exists only when `ToolLimits.proposals` is True:
+(`PROPOSAL_TOOL`, defined in review.nw since #659, imported by
+llmtools) exists only when `ToolLimits.proposals` is True:
 `PaperConversation.grant_proposals()` sets it for the rest of the
 conversation; `tool_specs(names)`, `PaperTools.tools()` and
 `as_dict()` (adds `procedure["proposal"]`) see it, so without the grant
@@ -1842,7 +1847,9 @@ session loses a lone note silently. Line: "Noted in the session: NAME
 asked a model about this paper, which ends NAME's blind screening of
 it." / "... a model was asked about this paper without --by. A blind
 screening of it is warned of this." Effects, all through `seen_by`
-(merge: union by `add_seen`; fold, append, reset as for #564):
+(merge: union by `add_seen`; fold, append as for #564; since #682's
+review only a declared redo ends a sight, not a plain reset, and not
+the record of a replaced verdict):
 `seen_by_names` (names only, so an unnamed entry counts for nobody)
 makes decide -i, the TUI blind mode (`seen_line`, `SEEN_VIA["llm-ask"]`
 "with scholar llm ask") and `llm ask --by NAME` itself treat the
