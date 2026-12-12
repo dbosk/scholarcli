@@ -399,7 +399,14 @@ context (#107). `review.save_session` now:
   verdict `decided_by_hand` (see llm-screening.md, #483). `scholar enrich` stops
   at a refused chunk save ("Stopped: saved K of N ...", exit 1 or 130;
   earlier chunks saved, the chunk in the kept file); the TUI's exit
-  save raises through `run_review`/`sessions resume` to `main`; a
+  save raises through `run_review`/`sessions resume` (`tui.end_review`)
+  to `main`; after a review TUI that ended on an error (`return_code`
+  not 0/None, #700) `end_review` does not save: `refused_save(session,
+  path, RunStoppedOnError(reason))` keeps it (cause `fault`, "was not
+  saved after an error ended the run (TYPE: words)", "to keep the run's
+  changes, a change the error cut short included, merge it in with:
+  scholar sessions recover X"), file unchanged, exit 1, no report
+  prompt (before: saved what the crash left, exit 0); a
   refused `search -n` / `llm synthesize` prints nothing of its work
   (both save first; results in the kept file and the caches).
   `sessions list` warns about kept files (`unsaved_session_files`;

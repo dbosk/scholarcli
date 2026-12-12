@@ -769,7 +769,15 @@ unhandled error without `__rich__` (callbacks and workers alike), so
 DEBUG (`scholar -vv`), `Traceback.from_exception(..., show_locals=False)`,
 one `Group` since Textual prints only the first exit renderable. The
 rest of `_handle_exception` (return code 1, `_exception`) is Textual's.
-`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it. Three traps met in a real terminal and not
+`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it.
+`PaperReviewApp.failure()` unwraps `_exception` (`DecisionApp`'s puts
+`refused_save` first). The review TUI's commands (`sessions resume`,
+`search --review` via `run_review`) end in `tui.end_review(app,
+session)`: status 0/None saves; any other keeps the session beside the
+file and raises `SessionNotSaved` (cause `fault`, exit 1, #700;
+session-integrity.md), tested through `main` for both commands
+(`test_a_fault_in_the_review_keeps_the_session_beside_it`). Stand-in
+apps of these commands need `return_code`. Three traps met in a real terminal and not
 under Pilot's `run_test`, which settles after each key: the paper
 screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
 children); a full `recompose()` right after the push replaced the
