@@ -142,8 +142,15 @@ account of it.
   open/quote` pass none). Lazy: the first DOI that reaches the S2 step
   sends itself and the next not-yet-asked DOIs, up to `S2_BATCH_MAX`
   (500), via `fetch_paper_batches(["DOI:<doi>", ...], S2_PDF_FIELDS)`;
-  so an imported/Unpaywall-served DOI costs no S2 request and the
-  batches never exceed the old single count. Entry dict → link via
+  so an imported DOI, or one an earlier route delivers, costs no S2
+  request and the batches never exceed the old single count. Since
+  #696 `S2PdfLookups` keys every DOI by `normalized_pdf_doi` (in
+  `__init__`, `include`, `look_up`): batch ids are lower case, no
+  resolver prefix, no trailing full stop, and two spellings are one id
+  (test `test_two_spellings_of_a_doi_are_one_id`); the single GET that
+  takes over still sends the caller's spelling (`TestDoiInRequestPaths`
+  pins it). Whether S2 answers `DOI:https://doi.org/...` was never
+  recorded; the question is moot now. Entry dict → link via
   `s2_open_access_url` (shared with the single); `null` → no link (as
   the single's 404); anything else → that DOI's single GET. A failed
   batch is halved by the provider (providers.md "Halving": 500, 250,
@@ -444,7 +451,12 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   most one page per DOI, at most one Unpaywall request per DOI (0
   without SCHOLAR_EMAIL; that route is then skipped with one progress
   line, no per-record reason); the downloads of the links the routes
-  find are "on top" (not counted).
+  find are "on top" (not counted). Since #696/#675: `dois` = distinct
+  `normalized_pdf_doi` values (the routes' unit), `with_doi` = records
+  with a DOI (the line adds "(N DOIs)" when they differ), and
+  `missing_plan(papers, order, text=)` has `after` = {`openalex`:
+  with_doi} (+ `europepmc`: with_doi with `--text`: searches, at most
+  as many XML downloads), worded by `MISSING_AFTER_WORDS` (cli.nw).
 - `fetch_missing(papers, order, text=)`: step 1 every `links_to_fetch`
   link (own first, then versions; via "a known link" / "a known link of
   its <kind>", `other_version` for a version); then per route of
@@ -454,9 +466,23 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   downloaded at most once per run (`tried`). Outcomes are `PDFFetch`
   (rows/JSON unchanged; `via` = route); failure reasons joined with
   "; "; `not_found` when no route named a link (failure
-  `no-open-copy`), `refused` when a 403 was met, else `error`. No
-  OpenAlex other-copies step and no Europe PMC text (unlike a run with
-  sources). Not parallel (commit 3 of the issue not done).
+  `no-open-copy`), `refused` when a 403 was met, else `error`. Each
+  route asks each DOI once, in `normalized_pdf_doi` spelling (#696),
+  and maps the answer back to every record of it (`take_for_doi`
+  downloads via `take`'s once-per-run `tried` and records under the
+  DOI). After the routes (#675): a record with refusals, a DOI and no
+  PDF gets `other_open_copies(doi, recorded_preprint_urls(paper),
+  refusals)` (links that already failed in the run are skipped; the
+  copy is recorded with `other_version`); with `text=True` a record
+  still without a PDF that has a DOI gets `text_from_europepmc`
+  (outcome takes text/text_check/text_source/pdf_error, or the error +
+  "; Europe PMC: ..."). `missing_records` dedups by `Paper.id`, so two
+  spellings of a DOI reach `fetch_missing` from the CLI only via a
+  trailing full stop. Tests:
+  `TestFetchMissing.test_each_route_asks_a_work_once`,
+  `TestFetchMissingAfterTheRoutes` (recorded_hosts + serve_s2_batch +
+  s2_clock + europepmc_server). Not parallel (commit 3 of #672 not
+  done).
 - Summary line after the rows: "PDFs by route: N a known link, M
   Semantic Scholar, ...; K records without a PDF." (`missing_summary`).
 - Setting `pdf.order` (`SCHOLAR_PDF_ORDER`): comma list of `s2`,
@@ -464,9 +490,15 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   (`parse_pdf_order`; `check_setting_value` refuses others; a bad value
   warns once and takes the default). Default by
   `network.configured_proxy()`: with a proxy `publisher,s2,unpaywall`,
-  without `s2,unpaywall,publisher` (argued in pdf.nw). Only the
-  `--missing` run follows its order: `doi_pdf_candidates` (single-source
-  `pdf fetch`, `get_pdf`) keeps Unpaywall, S2, publisher. The readers
+  without `s2,unpaywall,publisher` (argued in pdf.nw). Since #675
+  `doi_pdf_candidates` (`get_pdf`: `pdf open/quote`, `pdf fetch` with
+  sources, the TUI, `resolve_doi_to_pdf`) follows it too (pdf.nw
+  `sec:doi-candidates`), so the default without a proxy now asks S2
+  before Unpaywall; it yields the link of a cached Unpaywall answer
+  (`cached_pdf_link`, no request) first, named "Unpaywall", whatever
+  the order (else an enriched session would pay an S2 lookup first).
+  Tests: `TestCandidatesFollowTheOrder`; `test_candidates_are_lazy_and_distinct`
+  pins `unpaywall,s2,publisher`. The readers
   (#692) read only whether it names `s2` (`reader_fetch`'s `by_doi`).
 - Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
   + pages), `test_the_order_follows_the_proxy_unless_set`, cli
