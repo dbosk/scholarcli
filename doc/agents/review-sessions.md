@@ -732,14 +732,20 @@ lock, session-integrity.md). `after_refusal` is the last rewrite's
 outcome, `"kept"` or `"lost"` (no kept file, or the rewrite failed:
 gone, a recovery holds its lock, disk full); each writes the whole
 session, so a later success covers earlier failures. `later_changes`
-counts changes (one per turn's batch), `kept_changes` the count at the
-last success; `later_line()` says "A model turn / N model turns that
-ended after the save was refused changed the session" + "; the changes
-are in the kept file too." / ", and the changes could not be kept:
-they are in neither the session file nor a kept file." / "; the changes
-of the first turn / K turns went into the kept file, and those of the
-last turn / M turns could
-not be kept: ...". `baseline_data_now()` caches `baseline_data` per
+counts changes (one per save asked for: a turn's batch, an answer, a
+blind verdict), `kept_changes` the count at the last success;
+`later_line()` speaks of changes, not model turns (PR #715 review: a
+blind verdict and a decision were "2 model turns"): "A change was / N
+changes were made to the session after the save was refused" + "; it
+is / they are in the kept file too." / ", and it/they could not be
+kept: ... in neither the session file nor a kept file." / "; the first
+(K) went into the kept file, and the last (M) could not be kept: ...".
+A paper whose answer or blind verdict was recorded after the refusal
+(`recorded_after_refusal`, `note_if_after_refusal` in `record_now` /
+`record_blind`) gets `after_refusal_words()` on its line ("... is not
+in the session file; it is in the kept file PATH; scholar sessions
+recover merges it in.", else "the last line says what could be
+kept"), and its blind verdict "is recorded", not "stays recorded". `baseline_data_now()` caches `baseline_data` per
 baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
 decisions; the rewrite's read and check another 0.5 s; abandoned turns
 share one `EXIT_TURN_WAIT` of 2 s).
@@ -747,7 +753,8 @@ Inside `saves_together` the batch check comes first, so one comparison
 per batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
-in `record_blind` succeeded, so "stays recorded as a screening" is true. A verdict
+in `record_blind` succeeded (or went into the kept file after an
+earlier refusal), so "stays recorded as a screening" is true. A verdict
 given after asking the model on the hidden paper (unblinded) stays as a
 screening "not blind" (`screened_only`, its own count in the closing
 sentence; tested since #633).
@@ -801,6 +808,19 @@ dialog, not joined). Tests: `TestDecideDialogsInBursts` and
 `type_in_bursts` (#611's `burst`, which posted keys to the screen past
 the app's routing, is gone; run the terminal's way the summary's `Jy`
 never reaches a gone dialog, so the guard is tested per dialog).
+The review TUI's `ReasonModal` and `ReviewerNameModal` have the same
+(#711, tui.nw `sec:tui-reason-burst`): `LineInput` field,
+`TakesOneAnswer`; `LineInput`, `ItemChecklist` and `TakesOneAnswer`
+are tangled into `<<tui tag widgets>>` (written in the decide section)
+so the earlier dialogs can use them. `SearchFiltersModal` is a
+`TakesOneAnswer` and its priority ctrl+s `action_apply` posts
+`SearchFiltersModal.ApplyFilters` to the focused widget, so the dialog
+reads the fields after the keys queued before (`2020` + ctrl+s in one
+write gave None); the binding stays priority, so the keymap checks are
+unchanged; `dialog_chains` lists `LineInput` for ReasonModal and
+ReviewerNameModal, `Input` for SearchFiltersModal's fields). Tests `test_the_reason_dialog_takes_keys_in_a_burst`,
+`test_the_reviewers_name_takes_keys_in_a_burst`,
+`test_the_search_filters_take_a_year_in_a_burst`.
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
 auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
@@ -828,7 +848,22 @@ dropped the model's proposal of the label). A refused answer stores
 nothing; its meanings wait in `DecisionApp.meanings_typed`, and
 `ask_meaning(label, typed)` fills the question in on the retry. Only
 `storable_meanings` (labels the glossary has no meaning for, #652) are
-applied, in `record_now` and `record_proposal_answer` alike.
+applied, in `record_now`, `record_proposal_answer` and `record_blind`
+alike; `record_blind` saves through `persist` too (#713: it used
+`store_label_meanings`, a direct `save_session`, so after an earlier
+refusal a blind verdict bypassed the kept file; tests
+`test_a_refused_blind_verdict_is_in_the_kept_file`,
+`test_a_blind_verdict_after_a_refusal_goes_into_the_kept_file` and
+`test_a_blind_verdict_alone_after_a_refusal_is_said_kept`, the last two
+red without the fix, on an app built with a refused save
+already kept; the first pins unchanged behaviour. No event order is
+known that brings a blind verdict after a refusal: a key posted before
+`stop_on_refusal` loses to ExitApp, since a dialog's non-priority
+binding acts only after the key bubbles back to the App, Textual 8.2.8
+app.py `on_event`/`_on_key`, tried in the PR #715 review. The fix is a
+defensive one-save-path guarantee, whatever the order of changes). `record_blind` is never inside
+`saves_together` (it awaits the confirmation; no `saves_together`
+block awaits).
 Chosen over saying what was saved (#658's way): one save keeps a label
 from being in use without its meaning, which was the early save's
 reason, and a meaning, unlike a proposal, is nothing paid for. Parity test
@@ -991,7 +1026,13 @@ so it may over-withhold after another holder's reveal, until the last
 hidden holder is revealed. Where it would be shown, the reviewer's own
 meaning from this run is (`shown_meaning`, `reviewer_meaning`): tag
 dialog, context screen (`withhold_meanings` over `label_listing` in
-both apps' `context_lines`), carried-tags checklist, proposal dialog; `told_shown` = `machine_shown_to` (what a question is told,
+both apps' `context_lines`), carried-tags checklist, proposal dialog
+(both tested with the hidden holder on another paper, run of three
+papers: a decision of a paper outside the run is not hidden in decide
+-i, `copy_of_hidden`), and the model's tools (#712: `start_turn` sets
+`tools.withheld_meanings = meanings_for_tools()` before each turn;
+label_examples/define_label answer such a label as unknown, with the
+own meaning if any; llm-screening.md "Meanings not told"); `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
@@ -1224,7 +1265,7 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
   TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
-  LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  LineModal/ReasonModal/ReviewerNameModal, Input > SearchFiltersModal,
   OptionList > ReasonModal/CategoryModal, Button or SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
