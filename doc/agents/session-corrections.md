@@ -82,7 +82,11 @@ reset; `ValueError` otherwise. History in `ReviewDecision.resets`
 "trace", "note", "by"}]`; `trace` = the non-None fields of
 `MACHINE_AUDIT_FIELDS` read at call time, so newly registered audit
 fields are kept, omitted when empty; `add_reset` once each, sorted by
-`at`), persisted exactly like `relabelled` (saved when non-empty, old
+`at`; the record is built by `reset_record`, which a machine
+`sessions decide` over another screener's unreviewed decision also
+uses to keep the replaced verdict without a reset, #682, note
+`REPLACED_NOTE`, see screenings-agreement.md), persisted exactly like
+`relabelled` (saved when non-empty, old
 files `[]`, append copy, merge union after `mine`, in
 `decision_state`); checked: bc8ec8c loads such a file (as pending) and
 drops the list on save. A reset paper is not `is_unscreened`, so

@@ -82,8 +82,17 @@ made/confirmed/changed it; nothing here writes a decision. Limits
 (stated in review.nw and agreement.nw): a human's TUI change of a
 machine call (`mark_as_reviewed`, no reset) overwrites the machine's
 status/tags, so the machine's verdict survives only in a snapshot taken
-before; a machine `decide` replacing another machine's decision without
-a reset loses the earlier verdict; a human confirmation adds no machine
+before; a machine `decide` replacing another screener's unreviewed
+decision without a reset keeps the earlier verdict as a reset since
+#682 (review.nw "A machine decision over another's": `reset_record`,
+`replaced_verdict` before the change, `keep_replaced_verdict` after it
+when kind+name differ; note `REPLACED_NOTE`, `by` the new decider; a
+screener's own re-decide and a `--force` over a human keep nothing;
+kept rather than refused: refusing loses the verdict under `--force`
+and breaks scripts; `sessions decide` prints "N decision(s) keep the
+verdict of the other screener they replace ..." on stderr; test
+`TestSessionsScreen.test_an_override_without_a_reset_keeps_the_call`);
+a human confirmation adds no machine
 verdict. Existing sessions are read, not rewritten (resets are in the
 file). help-answers-terminal before marking (read-only copy, 2026-12-11): of 129
 screened records, 105 hold a "claims-bd-redo (appendix E)" reset of
