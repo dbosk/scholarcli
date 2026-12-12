@@ -135,12 +135,30 @@ variables), the per-service email overrides, and every API key/token.
 
 Textual 8.2.8: `Binding(id=...)` + `App.set_keymap({id: "k1,k2"})`
 replaces that binding's keys on every screen (`Screen._binding_chain`
-applies the app keymap per node). Bindings without an id are untouched,
-and **no scholar binding has an id yet**: the ids and the clash
-reporting (`App.handle_bindings_clash`, a no-op by default) belong to
-#618's key changes. Actions keep their guards, so a rebinding cannot
-weaken blind review. `test_keys_from_the_configuration` proves the
-plumbing with a test subclass that has an id'd binding.
+applies the app keymap per node); the keys given replace all the id's
+keys. Every scholar binding has an id since #618 (ids name meanings
+across screens: `keep`, `discard`, `notes`, `down`, `cancel`, `abort`,
+...; review-sessions.md "The TUI's keys"). Textual's clash handling is
+silent for id'd bindings (`apply_keymap` reports a deleted binding to
+`handle_bindings_clash` only when it has no id), so
+`PaperReviewApp.__init__` passes the keymap through `usable_keymap`
+first, which checks the chains of nodes Textual resolves a key along
+(focused widget, screen, app, with the app's priority bindings in front
+of every chain, dialogs included, and a focused field's typed keys;
+review-sessions.md "The TUI's keys"): a setting that takes a key from a
+binding the keymap does not move, lands on a key an earlier node of its
+chain holds, puts two meanings on one key, gives a priority binding a
+key without Ctrl or Alt, names a key no terminal sends under that name
+(`esc`, `ctrl+G`), keeps no key for terminals with (or without) the
+kitty keyboard protocol (`ctrl+i` alone), or names no id is left out,
+with a
+notification when the TUI starts. Values are read and handed on as
+Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
+rebinding cannot weaken blind review. `scholar config` does not check
+ids or clashes (config does not import the TUI); the TUI says it.
+`test_keys_from_the_configuration` proves the plumbing with a test
+subclass that has an id'd binding;
+`test_a_clashing_setting_is_said_and_the_keys_stay` the check.
 
 ## Tests
 

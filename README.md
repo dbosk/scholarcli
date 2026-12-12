@@ -143,9 +143,11 @@ it. For the same reason a proxy with a user name or password stays in
 `SCHOLAR_PROXY`. A command keeps the proxy it started with, even if the
 file changes while it runs. `tui.keys.<binding id>` gives a binding of the review TUI other
 keys, several separated by commas (`scholar config tui.keys.keep -s
-s,K`); the TUI's bindings get their ids with the key changes of
-[#618](https://github.com/dbosk/scholarcli/issues/618),
-so until then such a setting is stored but changes no key.
+s,x`); the keys given replace all of the binding's keys. The ids are
+listed in the TUI's chapter of the documentation (the bindings of
+`tui.nw`; `keep`, `discard`, `notes`, `down`, `cancel`, ...). A
+setting that would take a key from another binding, or that names no
+binding, is left out, and the TUI says so when it starts.
 
 ## Sessions
 
@@ -165,7 +167,13 @@ repeats it, then the papers by status with their ids. `sessions decide`
 records decisions without the interactive screen; `--source` says who
 decided (`human`, `agent` or `llm`), and a discard needs a tag.
 `sessions resume` opens the review screen (lesson
-`reviewing-in-the-tui`).
+`reviewing-in-the-tui`). Its keys follow the mail reader mutt's: `s`
+keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
+`n`/`N` find the next or previous match, `J`/`K` move to the next or
+previous paper, `p` opens a paper's PDF, Tab goes to the next paper
+still to be screened; on a paper's screen `J` and `K` show the next
+and the previous paper, `G` enriches it, and Enter, Backspace, Space
+and `-` scroll; `ctrl+g` cancels a dialog; F1 lists every key.
 
 To decide a few papers yourself in the terminal, for instance when an
 agent asks you about them, add `-i`:
@@ -180,13 +188,17 @@ passages a text search finds in the cached full text) and every label
 to choose from with what it means, and asks the verdict, category,
 tags and reason; each answer is saved as `sessions decide --source
 human` would save it. `--pdf` opens each paper's PDF in your viewer as
-it is shown (the key `o` opens it on demand). An agent's earlier
+it is shown (the key `p` or `o` opens it on demand). The keys are
+the review TUI's: `s` keeps, `d` discards, `J` goes to the next paper
+without answering, `K` back to the previous one, Tab to the next one
+not yet answered, `q` quits. An agent's earlier
 verdict is shown only after yours, which is kept as a blind
 screening, and so is the machine's record kept on a decision a human
 already made (`--show-machine` shows both first). The keys `?` and
 `m` ask a language model that reads the paper's cached full text with
-tools: `?` opens a conversation about the paper (Enter asks, `ctrl+g`
-asks for more of the last answer), `m` a classification, which is
+tools: `?` opens a conversation about the paper (Enter asks, `ctrl+o`
+asks for more of the last answer, `ctrl+g` stops the model or goes
+back), `m` a classification, which is
 stored unreviewed for you to confirm or change; every tool call is
 shown with the tokens. In the conversation, `ctrl+t` gives the model a
 tool to propose its classification, so that you can classify the paper
