@@ -66,7 +66,8 @@ fallback state depends on it); and OpenAlex's email and User-Agent
 command (the TUI) keeps the values it started with. `pdf.order`: once
 per run of many fetches (`fetch_pdfs`, `pdf fetch --missing`), passed
 down as `order=`; at each fetch for a single fetch (`get_pdf` without
-`order`: `pdf open`, a paper's PDF in the TUI, `--full-text`).
+`order`: `pdf open`, a paper's PDF in the TUI). `--full-text` no longer
+uses it since #676 (known links + S2 batch: `reader_fetch`'s `by_doi`).
 
 | Setting | Variable | Reader |
 |---------|----------|--------|
@@ -75,8 +76,8 @@ down as `order=`; at each fetch for a single fetch (`get_pdf` without
 | `user_agent` | `SCHOLAR_USER_AGENT` | `network.user_agent` |
 | `max_read` | `SCHOLAR_MAX_READ` | `llmtools.max_read_setting` -> `parse_max_read(value, source)`; the `SettingError` names the source |
 | `scopus.view` | `SCOPUS_VIEW` | `providers.scopus_view_mode` (an explicit `value` argument still wins; the warning names the source) |
-| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others) |
-| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of every fetch by DOI since #675: `doi_pdf_candidates` (`get_pdf`, `pdf open/quote`, `pdf fetch` with sources, the TUI, and `llm classify --full-text`/`rq --full-text` via `find_quote_candidates`: without a proxy an unbatched S2 GET per paper first, left-out routes not asked; batching them is #676) and `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; a cached Unpaywall link comes first whatever the order; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default; the just-in-time readers (#692) ask Semantic Scholar unless it leaves `s2` out: `reader_fetch` -> `KnownLinkFetch(by_doi=...)`) |
+| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others). Readers: `sessions grep`, `llm classify` (tools, `--grep`, `--full-text`), `llm ask`, `rq --full-text`, `sessions decide -i` (passages, model pane), each with `--no-fetch` since #676 |
+| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of every fetch by DOI since #675: `doi_pdf_candidates` (`get_pdf`, `pdf open/quote`, `pdf fetch` with sources, the TUI's `p`/`o`) and `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; a cached Unpaywall link comes first whatever the order; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default; the just-in-time readers (#692) ask Semantic Scholar unless it leaves `s2` out: `reader_fetch` -> `KnownLinkFetch(by_doi=...)`; since #676 so do `--full-text` (`record_pdf`) and `decide -i`) |
 | `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
 
 The variable names live in `SETTINGS` (config.nw) only: network.nw's

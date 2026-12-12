@@ -689,7 +689,9 @@ before, it was ignored), so its prompt is the first run's. Tests:
 `test_a_real_second_screen_of_listed_ids` (run: screening with
 evidence, "not screened" count, `--exclude-tag`).
 **Passages** only through textsearch: `cached_full_text(paper,
-pdf_sha256=False, fetch=options.fetch)` (#672: `GrepEvidenceOptions.fetch`,
+pdf_sha256=False, fetch=options.fetch)`, or the caller's
+`grep_evidence(..., full_text=)` (#676: the decide TUI fetches in the
+background and passes what it found) (#672: `GrepEvidenceOptions.fetch`,
 compare=False, not in `as_dict`/prompt version; the CLI sets
 `reader_fetch(no_fetch)`; a known link is downloaded when the paper's
 evidence is made, then (#692) Semantic Scholar's link for its DOI;
@@ -1318,6 +1320,13 @@ before the turn only for a paper with no abstract and no completed
 lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds
 `fetched` (link), `fetched_via` (route) and, for `fetch-failed`, `fetch_error`. Tool
 docstrings unchanged (tools version pin unmoved);
+since #676 the decide TUI's pane passes the app's `fetch`
+(`PaperReviewApp.fetch`, None by default; `DecisionApp(fetch=)` from
+`decide -i`, `reader_fetch(no_fetch)`, `may_read` of the chosen
+papers): its turns download in their own thread
+(`TestDecideInTheTUI.test_the_model_fetches_the_text_it_reads`);
+`--full-text`'s passages: enrichment.md "`--full-text` on the
+known-link fetch";
 **S2 lookup (#692)**: part of the download (enrichment.md "Then
 Semantic Scholar, lazily batched"), so a model answering from the
 abstract causes no S2 request (pinned:
