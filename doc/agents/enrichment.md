@@ -467,14 +467,26 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   (rows/JSON unchanged; `via` = route); failure reasons joined with
   "; "; `not_found` when no route named a link (failure
   `no-open-copy`), `refused` when a 403 was met, else `error`. Each
-  route asks each DOI once, in `normalized_pdf_doi` spelling (#696),
+  route asks each DOI once, in `normalized_pdf_doi` spelling (#696;
+  except Unpaywall: `unpaywall_spelling` asks with the first stored
+  spelling, equal up to case/blanks, whose answer is cached
+  (`unpaywall.has_cached_answer`), since `fetch_oa` keys its cache by
+  the spelling asked and `enrich` asks with `paper.doi` as stored: else
+  an enrich-cached closed answer or 404 for `10.5555/UPPER-1` cost a
+  request, PR #698 review; test
+  `test_unpaywall_answers_cached_by_enrich_cost_nothing`),
   and maps the answer back to every record of it (`take_for_doi`
   downloads via `take`'s once-per-run `tried` and records under the
   DOI). After the routes (#675): a record with refusals, a DOI and no
   PDF gets `other_open_copies(doi, recorded_preprint_urls(paper),
-  refusals)` (links that already failed in the run are skipped; the
-  copy is recorded with `other_version`); with `text=True` a record
-  still without a PDF that has a DOI gets `text_from_europepmc`
+  refusals)` (a link whose `tried[url]` is an Exception is skipped,
+  so a recorded preprint that failed among the known links is neither
+  retried nor listed twice; one that delivered for another record is
+  taken; the copy is recorded with `other_version`); with `text=True`
+  a record still without a PDF that has a DOI gets
+  `text_from_europepmc(source, paper, ...)` (given the paper, as
+  `fetch_pdf` does, so the query keeps the stored case,
+  `searched_doi`; `test_europe_pmc_is_searched_alike_by_both_fetches`)
   (outcome takes text/text_check/text_source/pdf_error, or the error +
   "; Europe PMC: ..."). `missing_records` dedups by `Paper.id`, so two
   spellings of a DOI reach `fetch_missing` from the CLI only via a
@@ -484,7 +496,10 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   s2_clock + europepmc_server). Not parallel (commit 3 of #672 not
   done).
 - Summary line after the rows: "PDFs by route: N a known link, M
-  Semantic Scholar, ...; K records without a PDF." (`missing_summary`).
+  Semantic Scholar, ...; K records without a PDF." (`missing_summary`);
+  with records whose text came from Europe PMC (`fetch_status` TEXT):
+  "...; T records with Europe PMC's text instead of a PDF; K records
+  with neither."
 - Setting `pdf.order` (`SCHOLAR_PDF_ORDER`): comma list of `s2`,
   `publisher`, `unpaywall`, each at most once, left out = not asked
   (`parse_pdf_order`; `check_setting_value` refuses others; a bad value
@@ -498,8 +513,19 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   (`cached_pdf_link`, no request) first, named "Unpaywall", whatever
   the order (else an enriched session would pay an S2 lookup first).
   Tests: `TestCandidatesFollowTheOrder`; `test_candidates_are_lazy_and_distinct`
-  pins `unpaywall,s2,publisher`. The readers
-  (#692) read only whether it names `s2` (`reader_fetch`'s `by_doi`).
+  pins `unpaywall,s2,publisher`. `order=` (a tuple) is threaded
+  `fetch_pdf` -> `get_pdf` -> `download_doi_pdf` -> `doi_pdf_candidates`
+  (default: read the setting); `fetch_pdfs` reads the setting once per
+  run, `fetch_missing` takes it from the CLI; single fetches (`pdf
+  open`, the TUI) read it at each fetch. Also through `get_pdf`:
+  `llm classify --full-text` and `rq --full-text`
+  (`_gather_supporting_quotes` -> `find_quote_candidates` -> `get_pdf`
+  unless offline), so without a proxy they ask S2 first, one unbatched
+  GET per paper, and routes the order leaves out are not asked for
+  them; moving them onto the known-link fetch is #676. The
+  just-in-time readers (#692: `sessions grep`, `llm classify --grep`,
+  the tool-reading model) download known links only and read only
+  whether the order names `s2` (`reader_fetch`'s `by_doi`).
 - Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
   + pages), `test_the_order_follows_the_proxy_unless_set`, cli
   `test_fetch_missing_takes_the_records_without_a_text`.
