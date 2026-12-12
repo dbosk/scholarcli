@@ -688,7 +688,17 @@ nothing on the terminal): "Decided N of M paper(s) in session 'S'."
 plus counts of blind screenings / not-blind screenings without a
 decision and of papers left after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
-Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` / `not reached`.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` /
+`shown, left unanswered when the run stopped` / `not reached`. The
+paper whose screen is up when the run ends (Ctrl-C, a fault) gets the
+fifth (#694): `decide_paper` keeps it in `on_screen` from the push to
+the pop, and `settle_at_exit` (called by `PaperReviewApp.on_unmount`
+after `abandon_turns`, a hook since Textual calls every class's
+`on_unmount` in the MRO, subclass first) passes it to `leave`, so blind
+screenings and unnamed questions are said and counted; an earlier
+`decided` visit stays decided. `current` is not the test (set before
+the paper's checks). Not counted in "N papers were left without an
+answer", which counts `J`/`K` skips.
 A refused save (#614) ends the run through `stop_on_refusal(error,
 turn_paper=None)`: from the worker's `except` in `run_papers` (the paper
 being asked, `DecisionApp.current`), from `finish_turn`'s override for
@@ -748,8 +758,18 @@ reached"): `DecisionApp.failure()` is the error (a refused save, which
 `_exception` unwrapped from `WorkerFailed`); a `SessionNotSaved` goes
 through `print_session_not_saved` and exits 1 (130 if interrupted),
 anything else prints "The decision screen stopped on an error: TYPE:
-words. N paper(s) decided in this run are saved." on stderr and exits
-1, after the closing lines. Three traps met in a real terminal and not
+words. N paper(s) decided in this run are saved. scholar -vv shows
+where (the traceback, without values)." on stderr and exits 1, after
+the closing lines. No traceback with locals (#623): Textual 8.2.8's
+`App._fatal_error` builds `Traceback(show_locals=True, ...)` for every
+unhandled error without `__rich__` (callbacks and workers alike), so
+`PaperReviewApp._fatal_error` replaces it: a line
+(`fault_words`, "The review screen stopped on an error: ..."; empty in
+`DecisionApp`, whose command says it) and, when the root logger is at
+DEBUG (`scholar -vv`), `Traceback.from_exception(..., show_locals=False)`,
+one `Group` since Textual prints only the first exit renderable. The
+rest of `_handle_exception` (return code 1, `_exception`) is Textual's.
+`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it. Three traps met in a real terminal and not
 under Pilot's `run_test`, which settles after each key: the paper
 screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
 children); a full `recompose()` right after the push replaced the
@@ -912,11 +932,40 @@ model's decision and records the proposal's verdict and tags through
 proposal's filled in, then the summary, and records the proposal and
 the answer the same way (confirmed or changed, as `m` then `s`/`d`); an
 edit left lets it wait again; `q`/`ctrl+c` ask while one waits, and the
-paper's closing line names one left. Deviation from
+paper's closing line names one left. When decide refuses the answer
+after the proposal was stored (copies decided apart, which the stored
+proposal itself may cause; `--strict-quotes`), the model's decision
+stays stored, unreviewed, and the refusal's advice says so in place of
+"No changes saved." (#658, `proposal_stored_words`: "The model's
+proposal (VERDICT) is stored as its unreviewed decision on PROVIDER;
+your answer is not recorded.", then "The paper is asked again."); the
+paper's closing line repeats it if the paper is left undecided
+(`proposals_stored`, read by `leave`). Only the sentence "No changes
+saved." of decide's advice is replaced (`NOTHING_SAVED`); the rest,
+e.g. `category_refusal`'s "A stored category stays unless --untag
+removes it.", is kept. Chosen over refusing before
+storing: a pre-check would have to run decide on the session as it
+would be, and the proposal is the model's paid call, which `m` stores
+unasked. Deviation from
 the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once
 (`keep_writes` → `persist`), recorded `via: "sessions decide -i"`.
+At unmount every abandoned turn's writes are applied, its thread ended
+in the `EXIT_TURN_WAIT` or not (#647: before, a turn still alive after
+the wait kept nothing, silently): after `abandon` `before_call` cancels
+every tool call, so nothing more is written, and waiting longer would
+only get the answer, which an abandoned turn drops anyway
+(`from_turn`). `end_abandoned` records a `CutOffTurn(paper_id, kind,
+proposed, noted)` in `cut_off`, and the paper's closing line adds
+`cut_off_words`: "The model was still at work on this paper (a
+question) when the run ended: its answer is lost. What it wrote
+before, 1 label proposal, is saved in the session." (or "is not in the
+session file, since a save was refused"), by that turn's own save
+(`CutOffTurn.saved`, set by `DecisionApp.end_abandoned` after its
+`saves_together` block; PR #699 review: of two cut-off turns the first
+saved and the second refused). In `sessions resume` a cut-off turn's
+writes are applied and saved too, but not yet said (#702).
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
