@@ -747,7 +747,8 @@ Inside `saves_together` the batch check comes first, so one comparison
 per batch. The batch saves in a `finally`, so a fault in a turn's end still saves the sight. For a paper already
 left the words end "Ask the model again in a new run." What stands comes
 from `leave`: a blind verdict is in `blind_screened` only after the save
-in `record_blind` succeeded, so "stays recorded as a screening" is true. A verdict
+in `record_blind` succeeded (or went into the kept file after an
+earlier refusal), so "stays recorded as a screening" is true. A verdict
 given after asking the model on the hidden paper (unblinded) stays as a
 screening "not blind" (`screened_only`, its own count in the closing
 sentence; tested since #633).
@@ -828,7 +829,17 @@ dropped the model's proposal of the label). A refused answer stores
 nothing; its meanings wait in `DecisionApp.meanings_typed`, and
 `ask_meaning(label, typed)` fills the question in on the retry. Only
 `storable_meanings` (labels the glossary has no meaning for, #652) are
-applied, in `record_now` and `record_proposal_answer` alike.
+applied, in `record_now`, `record_proposal_answer` and `record_blind`
+alike; `record_blind` saves through `persist` too (#713: it used
+`store_label_meanings`, a direct `save_session`, so after an earlier
+refusal a blind verdict bypassed the kept file; tests
+`test_a_refused_blind_verdict_is_in_the_kept_file`,
+`test_a_blind_verdict_after_a_refusal_goes_into_the_kept_file`, the
+latter on an app built with a refused save already kept, since the
+run exits at a refusal and only a key queued before the exit could
+reach `record_blind` after one). `record_blind` is never inside
+`saves_together` (it awaits the confirmation; no `saves_together`
+block awaits).
 Chosen over saying what was saved (#658's way): one save keeps a label
 from being in use without its meaning, which was the early save's
 reason, and a meaning, unlike a proposal, is nothing paid for. Parity test
