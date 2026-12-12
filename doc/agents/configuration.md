@@ -148,8 +148,10 @@ of every chain, dialogs included, and a focused field's typed keys;
 review-sessions.md "The TUI's keys"): a setting that takes a key from a
 binding the keymap does not move, lands on a key an earlier node of its
 chain holds, puts two meanings on one key, gives a priority binding a
-key without Ctrl or Alt, or names no id is left out, with a
-notification when the TUI starts. Actions keep their guards, so a
+key without Ctrl or Alt, names a key no terminal sends under that name
+(`esc`, `ctrl+i`, `ctrl+G`), or names no id is left out, with a
+notification when the TUI starts. Values are read and handed on as
+Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
 rebinding cannot weaken blind review. `scholar config` does not check
 ids or clashes (config does not import the TUI); the TUI says it.
 `test_keys_from_the_configuration` proves the plumbing with a test

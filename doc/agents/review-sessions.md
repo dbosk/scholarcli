@@ -1055,17 +1055,31 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   focusable widget (`dialog_chains`: TagList or TagInput >
   TagSelectionModal, VimSelectionList > ChecklistModal, Input >
   LineModal/ReasonModal/ReviewerNameModal/SearchFiltersModal,
-  OptionList > ReasonModal/CategoryModal, Button > SearchFiltersModal,
-  VerticalScroll > ChoiceModal), every other class alone).
+  OptionList > ReasonModal/CategoryModal, Button or SelectionList >
+  SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
+  both apps, deliberately conservative; some dialog chains find nothing
+  another does not today and are kept for future bindings), every
+  other class alone).
   `chain_maps` lays the bindings out in Textual's order: the app's
   priority bindings first in every chain, dialogs included
   (`App._check_bindings(priority=True)` walks the whole
   `_binding_chain`), then the focused widget up; a dialog (`cut`) drops
   the app's other bindings; a focused Input's `check_consume_key` makes
-  every printable key a later node binds typed text (`TYPED`) and takes
-  it from later priority bindings. The first part binding a key acts
-  (`acting_bindings`). Left out, with a notification at start
-  (`tell_keymap_warnings`, 30 s): an app priority binding given a key
+  every printable key a later node binds typed text (`TYPED`); the
+  later priority bindings' typed keys come after it (Textual drops them;
+  kept so `apply = space` is seen to lose its only key). The first part
+  binding a key acts (`acting_bindings`). Values are first normalised
+  with `App._normalize_keymap` (what `set_keymap` does: strip, one
+  character to its name, `/` is `slash`) and handed on normalised; each
+  key must be one a terminal sends under that name (`key_problem`: a
+  printable character's name, a modifier-free `Keys` name but `return`,
+  with modifiers alt/ctrl/hyper/meta/shift/super in that order, a Ctrl
+  or Alt letter in lower case, no `shift+` alone on a character;
+  `SENT_AS`: ctrl+h/i/m/left_square_bracket/space arrive as
+  backspace/tab/enter/escape/ctrl+@). Left out, with a notification at
+  start (`tell_keymap_warnings`, 30 s): a value with such a key
+  (`back = esc`, `stop-run = ctrl+i`, `abort = ctrl+G`); an app priority
+  binding given a key
   without Ctrl/Alt or a function key (`tui.keys.stop-run = y` would
   pre-empt `ChoiceModal.on_key`'s `y`); a setting that takes a key from
   an unmoved binding, or lands on (or leaves) a key whose other bindings
@@ -1079,4 +1093,5 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   key; an unknown id. Iterated (half a swap). Textual's scroll actions
   raise `SkipAction` when there is nothing to scroll; the check takes
   their keys as held. Before the #618 fix rounds each class was checked
-  alone, then without focused widgets and priority bindings.
+  alone, then without focused widgets and priority bindings, then on
+  the values as written (`keep = /` passed).
