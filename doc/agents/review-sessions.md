@@ -758,8 +758,18 @@ reached"): `DecisionApp.failure()` is the error (a refused save, which
 `_exception` unwrapped from `WorkerFailed`); a `SessionNotSaved` goes
 through `print_session_not_saved` and exits 1 (130 if interrupted),
 anything else prints "The decision screen stopped on an error: TYPE:
-words. N paper(s) decided in this run are saved." on stderr and exits
-1, after the closing lines. Three traps met in a real terminal and not
+words. N paper(s) decided in this run are saved. scholar -vv shows
+where (the traceback, without values)." on stderr and exits 1, after
+the closing lines. No traceback with locals (#623): Textual 8.2.8's
+`App._fatal_error` builds `Traceback(show_locals=True, ...)` for every
+unhandled error without `__rich__` (callbacks and workers alike), so
+`PaperReviewApp._fatal_error` replaces it: a line
+(`fault_words`, "The review screen stopped on an error: ..."; empty in
+`DecisionApp`, whose command says it) and, when the root logger is at
+DEBUG (`scholar -vv`), `Traceback.from_exception(..., show_locals=False)`,
+one `Group` since Textual prints only the first exit renderable. The
+rest of `_handle_exception` (return code 1, `_exception`) is Textual's.
+`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it. Three traps met in a real terminal and not
 under Pilot's `run_test`, which settles after each key: the paper
 screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
 children); a full `recompose()` right after the push replaced the
