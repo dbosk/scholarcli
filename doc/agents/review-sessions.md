@@ -937,6 +937,17 @@ the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once
 (`keep_writes` → `persist`), recorded `via: "sessions decide -i"`.
+At unmount every abandoned turn's writes are applied, its thread ended
+in the `EXIT_TURN_WAIT` or not (#647: before, a turn still alive after
+the wait kept nothing, silently): after `abandon` `before_call` cancels
+every tool call, so nothing more is written, and waiting longer would
+only get the answer, which an abandoned turn drops anyway
+(`from_turn`). `end_abandoned` records a `CutOffTurn(paper_id, kind,
+proposed, noted)` in `cut_off`, and the paper's closing line adds
+`cut_off_words`: "The model was still at work on this paper (a
+question) when the run ended: its answer is lost. What it wrote
+before, 1 label proposal, is saved in the session." (or "is not in the
+session file, since a save was refused").
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
