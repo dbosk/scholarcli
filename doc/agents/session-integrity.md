@@ -412,7 +412,14 @@ context (#107). `review.save_session` now:
   saved after an error ended the run (TYPE: words)", "to keep the run's
   changes, a change the error cut short included, merge it in with:
   scholar sessions recover X"), file unchanged, exit 1, no report
-  prompt (before: saved what the crash left, exit 0); a
+  prompt (before: saved what the crash left, exit 0). A run that
+  changed nothing keeps no file (`review.session_unchanged_since_read`:
+  digest of `session_file_text(session_file_data(s))`, the save's own
+  text function, equals `_file_digest`; no digest or another writer's
+  format counts as changed): `SessionNotSaved(path, None, reason,
+  cause="fault")`, "Nothing was changed; ...", still exit 1. The
+  `sessions list` warning says kept files hold "a session that was not
+  written to its session file" (no save was tried for `fault`); a
   refused `search -n` / `llm synthesize` prints nothing of its work
   (both save first; results in the kept file and the caches).
   `sessions list` warns about kept files (`unsaved_session_files`;
