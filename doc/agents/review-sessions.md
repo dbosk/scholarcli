@@ -715,7 +715,9 @@ the answer is: in the kept `<name>.json.unsaved-*` file when
 it), else "Answer it again in a new run"; they speak of what was done
 since the paper's last save, since earlier saves stand. A meaning stored
 by an earlier save is said to be in the session file (`meanings_saved`,
-added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
+added after the save in `record_now` (after the `saves_together` block
+for a proposal) and `record_blind`; since #701 only a blind verdict's
+save can precede a refused one on the same paper). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
 memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
 `persist` saves nothing to the session file (an unmount save could
@@ -807,8 +809,16 @@ notified and printed under the paper's closing line. The app saves with `save_se
 (`persist`; no stdout capture, no merge-back). `human_decided_via` is
 `decide-i` (a parameter of `record_verdicts`, not an option; the
 `HUMAN_CHANNEL` context variable is gone). Meanings of new labels are
-stored (`store_label_meanings`) BEFORE decide is called, so a refused
-answer then Ctrl-C leaves no label without its meaning. Parity test
+given (`cli.apply_label_meanings`, in memory; `store_label_meanings` =
+apply + save) only AFTER decide recorded the answer, and saved in the
+answer's one save (#701: before, a save of their own came first, and a
+refused answer said "No changes saved." of a changed glossary and
+dropped the model's proposal of the label). A refused answer stores
+nothing; its meanings wait in `DecisionApp.meanings_typed`, and
+`ask_meaning(label, typed)` fills the question in on the retry.
+Chosen over saying what was saved (#658's way): one save keeps a label
+from being in use without its meaning, which was the early save's
+reason, and a meaning, unlike a proposal, is nothing paid for. Parity test
 (`TestDecideInTheTUI.parity`) compares the stored JSON of the mode and
 of `sessions decide` but for `human_decided_via` and the screenings.
 
