@@ -1229,6 +1229,21 @@ class S2PdfLookups:
             self.position[doi] = len(self.dois)
             self.dois.append(doi)
 
+    def room_after(self, doi: str) -> int:
+        """How many more DOIs the batch that `doi` would start could take:
+        none once `doi` is asked, else the batch limit less the DOIs not
+        yet asked from `doi` on (`doi` included)."""
+        from scholar.providers import S2_BATCH_MAX
+
+        doi = normalized_pdf_doi(doi)
+        if doi in self.asked or doi not in self.position:
+            return 0
+        unasked = sum(
+            1 for later in self.dois[self.position[doi]:]
+            if later not in self.asked
+        )
+        return max(0, S2_BATCH_MAX - unasked)
+
     def look_up(self, doi: str, provider: Any) -> tuple[bool, str | None]:
         """`(True, link or None)` if a batch answered `doi`, else `(False, None)`.
 
@@ -6773,10 +6788,30 @@ whose text the run has fetched by then is left out: the DOIs of the
 papers with a DOI and no cached text, of their own or of a version
 ([[has_cached_text]] of the text search, which tests paths only).
 
+\paragraph{As many papers as the batch takes.}  The papers are tested
+lazily too, only as many as the batch needs ([[dois_to_ask]]).  The
+walk starts at the paper after the one at hand, in the order the
+command gave the papers, goes on to the end of the run and then from
+its start, and stops when the batch is full ([[room_after]]) or every
+paper has been tested.  Each paper is tested once a run
+([[tested]]), so a later batch goes on where the earlier walks
+stopped, and a paper a batch holds is not tested at all.  A review of
+the whole session ([[sessions resume]], [[search --review]]) tells
+the fetch of every paper it holds, and the first version tested them
+all before its first request: the review of
+\url{https://github.com/dbosk/scholarcli/pull/716} measured 1.5~s for
+4,000 papers and 11.8~s for 30,000 (20.9~s on a loaded machine), in
+the turn's thread and under the fetch's lock, while a batch uses 500
+DOIs.  Now a lookup tests about as many papers as the batch takes;
+more only when many papers have a text, each tested once.  Starting at
+the paper at hand rather than at the run's first paper puts its
+neighbours in the batch: a reader who goes down the list, as the
+classifier and a reviewer do, reaches them next.
+
 \paragraph{Also the papers with a known link.}  The issue asked for the
-DOIs of the papers that have no known link.  The batch takes those
-first and then, after all of them, the DOIs of the papers whose known
-links have not been tried yet, a deviation argued thus:
+DOIs of the papers that have no known link.  Of the papers one walk
+finds, the batch takes those first and then the DOIs of the papers
+whose known links have not been tried yet, a deviation argued thus:
 \begin{description}
 \item[A known link often fails.]  The step is for a paper whose known
   links failed as much as for one without, and a [[pdf_url]] is often
@@ -6786,12 +6821,17 @@ links have not been tried yet, a deviation argued thus:
   it, costs a request of its own.
 \item[It never costs a request.]  A batch is sent only when the DOI at
   hand was not asked, and it holds the DOIs that follow it in the
-  run's list.  The papers with a known link come after every paper
-  without one, so they take only the room left in the batch that holds
-  the last of those, or batches of their own, which are sent only when
-  one of their papers needs a link.  What they cost is the bytes of an
-  answer, one field per paper.
+  run's list.  The papers with a known link come after the papers
+  without one that the same walk found, so they take only the room
+  those leave.  What they cost is the bytes of an answer, one field
+  per paper.
 \end{description}
+Before the walk was lazy, the papers with a known link came after
+every paper of the run without one, so that they filled only the last
+batch of those.  That order needs every paper tested before the first
+batch, which is what the walk avoids; it now holds within a walk.
+
+
 The DOI at hand goes first, so that it is in the batch whatever the
 length of the list.  A DOI that is not in the list, because the
 paper was not among those the command named or had a cached text when
@@ -6850,6 +6890,9 @@ S2_NO_LINK = "no PDF link"
 <<initialise the run's lookups by DOI>>=
 self.by_doi = by_doi
 self.run: dict[str, Any] = {}
+self.order: list = []
+self.place: dict[str, int] = {}
+self.tested: set[int] = set()
 self.lookups: S2PdfLookups | None = None
 self.answers: dict[str, tuple[str | None, str | None]] = {}
 self.has_text: Callable | None = None
@@ -6864,23 +6907,43 @@ def may_read(
     if has_text is not None:
         self.has_text = has_text
     for paper in papers:
-        self.run.setdefault(paper.id, paper)
+        if paper.id in self.run:
+            continue
+        self.run[paper.id] = paper
+        doi = paper_doi(paper)
+        if doi is not None:
+            self.place.setdefault(normalized_pdf_doi(doi), len(self.order))
+        self.order.append(paper)
 
 
-def dois_to_ask(self) -> list[str]:
-    """The DOIs of the papers the run may read that have no text the
-    run's reader reads (`has_text`): those without a known link first,
-    then the others."""
+def dois_to_ask(self, doi: str, room: int) -> list[str]:
+    """At most `room` DOIs to send with `doi`: those of the papers the
+    run may read that have no text the run's reader reads (`has_text`)
+    and that the lookups do not hold, those without a known link first.
+    The papers are walked from the one after `doi`'s, then from the
+    run's start; each is tested once a run."""
     from scholar.textsearch import has_cached_text, links_to_fetch
 
     has_text = self.has_text or has_cached_text
-    unlinked, linked = [], []
-    for paper in self.run.values():
-        doi = paper_doi(paper)
-        if doi is not None and not has_text(paper):
-            (linked if links_to_fetch(paper) else unlinked).append(
-                normalized_pdf_doi(doi)
-            )
+    held = self.lookups.position if self.lookups is not None else {}
+    start, count = self.place.get(doi, -1) + 1, len(self.order)
+    unlinked, linked, found = [], [], set()
+    for step in range(count):
+        if len(found) >= room:
+            break
+        index = (start + step) % count
+        if index in self.tested:
+            continue
+        self.tested.add(index)
+        paper = self.order[index]
+        later = paper_doi(paper)
+        if later is None:
+            continue
+        later = normalized_pdf_doi(later)
+        if later in held or later in found or has_text(paper):
+            continue
+        found.add(later)
+        (linked if links_to_fetch(paper) else unlinked).append(later)
     return unlinked + linked
 
 
@@ -6892,8 +6955,11 @@ def s2_link(self, doi: str) -> tuple[str | None, str | None]:
     with self.lock:
         if doi not in self.answers or self.answers[doi][1] is not None:
             if self.lookups is None:
-                self.lookups = S2PdfLookups([doi, *self.dois_to_ask()])
+                self.lookups = S2PdfLookups([doi])
             self.lookups.include(doi)
+            room = self.lookups.room_after(doi)
+            for later in self.dois_to_ask(doi, room):
+                self.lookups.include(later)
             self.answers[doi] = s2_pdf_link(doi, self.lookups)
         return self.answers[doi]
 
@@ -7039,8 +7105,9 @@ once however often its record is read; so it is when the run's batch
 was sent before, rather than in a single lookup of its own (the
 single lookup, a GET that the loopback answers with a 404, would leave
 no batch).  A run of 501 papers without
-links sends 500 in the first batch, the DOI at hand first, and the last
-when its paper is reached.  [[S2_BATCH_MAX]] is the provider's limit of
+links sends 500 in the first batch, the DOI at hand first, then those
+after it and then those from the run's start, and the one left out,
+the paper just before the one at hand, when its paper is reached.  [[S2_BATCH_MAX]] is the provider's limit of
 500, which the providers module takes from Semantic Scholar's
 documentation (\cref{sec:s2-doi-batch}).
 
@@ -7067,12 +7134,82 @@ def test_more_than_a_batch_takes_another_when_reached(self, served):
   fetch.may_read(papers)
   fetch.download_by_doi(papers[7].doi)
   assert len(batches) == 1 and len(batches[0]) == S2_BATCH_MAX
-  assert batches[0][0] == f"DOI:{papers[7].doi}"
-  assert f"DOI:{papers[-1].doi}" not in batches[0]
+  assert batches[0][:2] == [f"DOI:{papers[7].doi}", f"DOI:{papers[8].doi}"]
+  assert f"DOI:{papers[6].doi}" not in batches[0]
   fetch.download_by_doi(papers[3].doi)
-  assert len(batches) == 1
   fetch.download_by_doi(papers[-1].doi)
-  assert batches[1] == [f"DOI:{papers[-1].doi}"]
+  assert len(batches) == 1
+  fetch.download_by_doi(papers[6].doi)
+  assert batches[1] == [f"DOI:{papers[6].doi}"]
+@
+
+A lookup tests no more papers than its batch takes
+(\url{https://github.com/dbosk/scholarcli/pull/716}): in a run of
+4,000 papers without a text, the first lookup tests fewer than 500 of
+them, counted at the reader's [[has_text]], which [[may_read]] takes.
+A paper the first walk did not reach starts a batch of its own, of
+the papers after it, none of which the first batch held, and no paper
+is tested twice.  A paper already answered costs neither a test nor a
+request.
+
+<<tests of a reader's lookup by DOI>>=
+def test_a_lookup_tests_only_the_papers_its_batch_takes(self, served):
+  from scholar.providers import S2_BATCH_MAX
+  from scholar.scholar import Paper
+  hosts, batches = served
+  papers = [Paper(title=f"Paper {n}", authors=["E. Author"],
+                  doi=f"10.5555/large-{n}") for n in range(4000)]
+  tested = []
+
+  def has_text(paper):
+    tested.append(paper.id)
+    return False
+
+  fetch = KnownLinkFetch(by_doi=True)
+  fetch.may_read(papers, has_text=has_text)
+  fetch.download_by_doi(papers[10].doi)
+  assert len(batches) == 1 and len(batches[0]) == S2_BATCH_MAX
+  assert batches[0][:2] == [f"DOI:{papers[10].doi}", f"DOI:{papers[11].doi}"]
+  assert len(tested) < S2_BATCH_MAX
+  fetch.download_by_doi(papers[3000].doi)
+  assert len(batches) == 2 and len(batches[1]) == S2_BATCH_MAX
+  assert batches[1][:2] == [f"DOI:{papers[3000].doi}",
+                            f"DOI:{papers[3001].doi}"]
+  assert not set(batches[0]) & set(batches[1])
+  assert len(tested) < 2 * S2_BATCH_MAX
+  assert len(set(tested)) == len(tested)
+  fetch.download_by_doi(papers[11].doi)
+  assert len(batches) == 2 and len(tested) < 2 * S2_BATCH_MAX
+@
+
+The walk tests a paper once, also one that has a text and so is in no
+batch, and does not test a paper a batch holds.  With a batch limit of
+three, a run of six papers whose second has a text: the first paper's
+walk tests the second, third and fourth, and the last paper's walk,
+which goes on from the run's start, tests only the fifth.
+
+<<tests of a reader's lookup by DOI>>=
+def test_a_paper_is_tested_once_and_a_held_one_not(
+    self, served, monkeypatch):
+  from scholar import providers
+  from scholar.scholar import Paper
+  hosts, batches = served
+  monkeypatch.setattr(providers, "S2_BATCH_MAX", 3)
+  papers = [Paper(title=f"Paper {n}", authors=["E. Author"],
+                  doi=f"10.5555/walk-{n}") for n in range(6)]
+  tested = []
+
+  def has_text(paper):
+    tested.append(papers.index(paper))
+    return paper is papers[1]
+
+  fetch = KnownLinkFetch(by_doi=True)
+  fetch.may_read(papers, has_text=has_text)
+  fetch.download_by_doi(papers[0].doi)
+  fetch.download_by_doi(papers[5].doi)
+  assert batches == [[f"DOI:{papers[n].doi}" for n in (0, 2, 3)],
+                     [f"DOI:{papers[n].doi}" for n in (5, 4)]]
+  assert tested == [1, 2, 3, 4]
 @
 
 A cooldown of Semantic Scholar, left by a 429 of this run or of another

@@ -1223,7 +1223,10 @@ moved. `llm classify --grep` (llm_review `grep_evidence`) keeps
 the version in the decision's evidence (`GrepEvidence.version`;
 `record()["version"]` only when not None; test
 `TestClassifyWithGrep.test_a_versions_passages_are_recorded_as_such`)
-but does NOT say it in its prompt (pinned; #669). `--full-text`
+and, since #669, says it in the paper's block (`grep_version_line`,
+the tools' `version_line` reworded for a search; the `--grep` prompt
+version moved, pinned in `TestGrepPromptVersion`; the plain pin did
+not move). `--full-text`
 (`use_fulltext`) fetches with `get_pdf`, not `cached_full_text`, so
 versions do not reach it. The prompt
 version hashes `tools` (ToolLimits.as_dict: tool schemas, guideline,
@@ -1234,8 +1237,13 @@ by hand is classified: `classify` raises `CannotClassify`
 (`classify_refusal`, a module function the review TUI uses too, in its decide -i mode as in its list) before
 any request. **Quote check**: the run
 checks the reason against record + full text (`batch.passages`);
-`reason_quote_checks` (sessions show, report) adds the cached full
-text for `kind: tools` evidence, read once per paper per run (the
+`reason_quote_checks` (sessions show, report) adds, for `kind: tools`
+evidence, the full text the model read: since #670 the cached text
+whose hash is the evidence's `sha256` (`cached_text_with_sha256`, own
+or a version's, PDF or XML), none for `unknown`, the text cached now
+for an evidence with neither (legacy); no text with that hash ->
+the quotes not in the record go to `ReasonQuoteCheck.text_changed`
+(decision-checks.md), read once per paper and hash per run (the
 callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
 X|--doi D "Q"` (one-shot, new conversation each run, answer not
 stored, quotes checked, told the stored decision unless
@@ -1456,8 +1464,9 @@ not the paper id, which enrichment may change) for the app's life:
 Lines reach the pane only while `pane.is_attached` (Textual leaves
 `is_mounted` True on a removed widget) and it registered itself
 (`on_mount`/`on_unmount`). Model: `sessions resume --model` (only
-option of the model's, beside `--without-decision`, #582; `search
---review` uses llm's default), looked up at the first
+option of the model's, beside `--without-decision`, #582, and
+`--no-fetch`, #708: the pane's model fetches a missing text just in
+time, enrichment.md; `search --review` uses llm's default), looked up at the first
 key (`tools_model`); without tools / unknown / any failure: a
 notification (`model_failure`: ValueError's words, else class only).
 A turn runs in a plain daemon thread (not a Textual thread worker: it
@@ -1519,7 +1528,13 @@ used by `test_a_recorded_answer_is_rendered_as_markdown`; the written
 `MARKDOWN_ANSWER` covers heading, code and numbered list. Answer lines
 (`answer_lines`): the text (kind `answer`), stopped/cut-short notes,
 every `checked_quotes` quote marked "found in the paper" / "not found
-in the paper" (`unmatched`) / joined note, then `cost_line`. A turn
+in the paper" (`unmatched`) / joined note, each distinct quote once at
+its first place, compared as shown (white space collapsed; #631, test
+`test_a_quote_used_twice_is_one_line`), then `cost_line`. Since #631
+`PaperConversation.answer_of` also keeps `PaperAnswer.unmatched` and
+`.joined` distinct (`llmtools.distinct_quotes`, same key), so `llm
+ask`'s "Quotes found in neither ..." list no longer repeats a quote the
+answer uses twice (test `test_a_quote_used_twice_is_listed_once`). A turn
 line of its own ("This turn: ...") was tried and dropped in the PR #626
 review: the cut-short note says when the budget is spent. A failed
 turn and a classification end with the same cost line; a failed turn

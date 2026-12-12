@@ -727,6 +727,7 @@ review: Annotated[
     ),
 ] = False,
 without_decision: WithoutDecisionOption = False,
+no_fetch: NoFetchOption = False,
 name: Annotated[
     Optional[str],
     typer.Option(
@@ -1362,6 +1363,7 @@ if any([
     )
 <<refuse filters for a semantic search>>
 <<refuse a group the search cannot record>>
+<<refuse a fetch option without the review>>
 if name or review:
     <<refuse an append the save would refuse>>
 
@@ -1383,6 +1385,7 @@ logger.debug(f"Retrieved {len(results)} result sets")
 
 # If review mode, launch TUI instead of displaying results
 if review:
+    from scholar.pdf import reader_fetch
     from scholar.tui import run_review
     from scholar.review import SessionFileError
     session_name = name if name else query
@@ -1394,6 +1397,7 @@ if review:
             prompt_report=report,
             search_filters=filters,
             with_decision=not without_decision,
+            fetch=reader_fetch(no_fetch),
         )
     except SessionFileError as error:
         exit_on_unreadable_session(error)
@@ -14416,10 +14420,25 @@ without one is as it was.  The check runs once per decision, through
 the JSON all read, so a session of 30\,000 reasons is checked once per
 command.  It compares with the record as the session holds it now: a
 quote from a full-text passage, or from an abstract replaced since,
-is listed as not found.
+is listed as not found.  The one exception is a classifier's reason
+whose model read the full text with tools: its quotes are checked
+against the text the model read, which the evidence names by its hash
+(\cref{sec:reason-quotes} in the review module).  When that text is no
+longer cached, a quote not in the title or abstract can be neither
+found nor missed, so it is neither: the summary line counts the
+reasons holding one, only when there is one, the paper gets a mark of
+its own, and the JSON gives the decision its [[text_changed_quotes]]
+and the kind its count [[text_changed]] in [[reason_quotes]], both
+absent otherwise.  Only a text identical to the one the model read is
+found again: the same PDF, extracted by the same extractor.  Fetching
+the text again need not give it, since the download may be another
+PDF, or the record's own where the model read a preprint's; the quotes
+then stay unchecked.
 
 <<sessions command>>=
 QUOTE_MARK = "quote not in title or abstract"
+TEXT_CHANGED_MARK = ("quote not checked: the full text the model read has "
+                     "changed since the decision")
 
 
 def reason_quotes_line(tally: dict) -> str:
@@ -14430,12 +14449,16 @@ def reason_quotes_line(tally: dict) -> str:
     checked = sum(counts["checked"] for counts in tally.values())
     unmatched = sum(counts["unmatched"] for counts in tally.values())
     joined = sum(counts.get("joined", 0) for counts in tally.values())
+    changed = sum(counts.get("text_changed", 0) for counts in tally.values())
     return (
         f"Reasons: {reasons} recorded, {checked} with quotes checked, "
         f"{unmatched} with a quote not found in the record's title or "
         "abstract"
         + (f", {joined} with a quote found joined to a word of the record"
            if joined else "")
+        + (f", {changed} with a quote not checked, since the full text "
+           "the model read has changed since the decision"
+           if changed else "")
     )
 @
 
@@ -14514,6 +14537,45 @@ class TestShowTheQuoteCheck:
     data = json.loads(result.output)
     assert "reason_quotes" not in data
     assert all("unmatched_quotes" not in d for d in data["decisions"])
+
+  def test_a_quote_of_a_changed_text_is_neither(self, tmp_path,
+                                                monkeypatch):
+    # #670: the classifier read a full text whose hash no cached text has
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    from scholar.review import (
+      DecisionStatus, ReviewDecision, ReviewSession, ReviewSource,
+      save_session,
+    )
+
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 12),
+      name="changed", decisions=[ReviewDecision(
+        paper=Paper(title="Read", authors=["A"], doi="10.1/changed",
+                    abstract="Most students treated recursion as a loop."),
+        provider="openalex", status=DecisionStatus.KEPT,
+        source=ReviewSource.LLM_UNREVIEWED,
+        llm_reason='"traced the winding phase correctly"',
+        llm_evidence={"kind": "tools", "sha256": "0" * 64},
+      )],
+    ))
+    result = runner.invoke(app, ["sessions", "show", "changed"])
+    assert result.exit_code == 0, result.output
+    flat = " ".join(result.output.split())
+    assert ("Reasons: 1 recorded, 1 with quotes checked, 0 with a quote "
+            "not found in the record's title or abstract, 1 with a quote "
+            "not checked, since the full text the model read has changed "
+            "since the decision") in flat
+    assert f"({TEXT_CHANGED_MARK})" in flat
+    assert f"({QUOTE_MARK})" not in flat
+
+    result = runner.invoke(app, ["sessions", "show", "changed", "-f", "json"])
+    data = json.loads(result.output)
+    [decision] = data["decisions"]
+    assert decision["text_changed_quotes"] == [
+      "traced the winding phase correctly"]
+    assert "unmatched_quotes" not in decision
+    assert data["reason_quotes"]["llm"]["text_changed"] == 1
+    assert "text_changed" not in data["reason_quotes"]["agent"]
 @
 
 A quote found with its first or last word joined to a word of the
@@ -14904,7 +14966,7 @@ def relabel_mark(decision) -> str:
 
 
 def session_paper_line(decision, unmatched_quotes=(), doubt=None,
-                       joined_quotes=()) -> Text:
+                       joined_quotes=(), text_changed=()) -> Text:
     """Return the text `sessions show` prints for one paper.
 
     Two lines: the title with provider, tags and marks, then the paper
@@ -14915,7 +14977,9 @@ def session_paper_line(decision, unmatched_quotes=(), doubt=None,
     its reasons that the record does not, and when `doubt` gives why
     its abstract looks like something other than an abstract, and a
     dimmed one when `joined_quotes` holds a quote found only with a
-    word of the record joined to its first or last word. Stored
+    word of the record joined to its first or last word, and one when
+    `text_changed` holds a quote not checked since the full text the
+    model read is not cached now. Stored
     text is appended as plain text, never read as markup, so it prints
     as stored.
     """
@@ -14923,7 +14987,7 @@ def session_paper_line(decision, unmatched_quotes=(), doubt=None,
     line = Text("  • ")
     line.append(paper.title or "")
     for note, style in paper_line_notes(decision, unmatched_quotes, doubt,
-                                        joined_quotes):
+                                        joined_quotes, text_changed):
         line.append(" ")
         line.append(note, style)
     line.append("\n    ")
@@ -14937,7 +15001,7 @@ def session_paper_line(decision, unmatched_quotes=(), doubt=None,
 
 
 def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
-                     joined_quotes=()) -> list:
+                     joined_quotes=(), text_changed=()) -> list:
     """The `(text, style)` notes after a paper's title in `sessions show`.
 
     The provider and the tags (dimmed), then the marks: who decided if
@@ -14946,7 +15010,8 @@ def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
     (dimmed), a quote of its
     reasons the record does not hold and a doubtful abstract (yellow),
     and a quote found joined to a word of the record, with the word
-    (dimmed).
+    (dimmed), and a quote not checked since the full text the model
+    read changed (yellow).
     """
     from scholar.review import unreviewed_mark
 
@@ -14974,6 +15039,8 @@ def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
         notes.append((f"({QUOTE_MARK})", "yellow"))
     if joined_quotes:
         notes.append((f"({joined_quotes_mark(joined_quotes)})", "dim"))
+    if text_changed:
+        notes.append((f"({TEXT_CHANGED_MARK})", "yellow"))
     if doubt:
         notes.append((f"({doubtful_mark(decision, doubt)})", "yellow"))
     return notes
@@ -15143,22 +15210,24 @@ PAPER_LINES_PER_PRINT = 200
 
 def print_paper_lines(
     con: Console, decisions, unmatched: dict, doubts: dict | None = None,
-    joined: dict | None = None,
+    joined: dict | None = None, changed: dict | None = None,
 ) -> None:
     """Print the `session_paper_line` of each decision, a few hundred
     papers per call.
 
     `unmatched` maps `id(decision)` to the quotes of its reasons that
     its record does not hold, `doubts` to why its abstract is doubtful,
-    `joined` to its quotes found joined to a word of the record.
+    `joined` to its quotes found joined to a word of the record,
+    `changed` to its quotes not checked since the full text read changed.
     """
     doubts = doubts or {}
     joined = joined or {}
+    changed = changed or {}
     for start in range(0, len(decisions), PAPER_LINES_PER_PRINT):
         chunk = decisions[start:start + PAPER_LINES_PER_PRINT]
         con.print(Text("\n").join(
             session_paper_line(d, unmatched[id(d)], doubts.get(id(d)),
-                               joined.get(id(d), ()))
+                               joined.get(id(d), ()), changed.get(id(d), ()))
             for d in chunk
         ))
 @
@@ -15898,7 +15967,7 @@ def sessions_show(
     <<imports for the notes left under old ids>>
     from scholar.review import (
         joined_quotes_of, quote_check_tally, reason_quote_checks,
-        unmatched_quotes_of,
+        text_changed_quotes_of, unmatched_quotes_of,
     )
     from scholar.review import decision_reasons_data, decision_reasons_line
     from scholar.review import excluded_although_bearing_data
@@ -15934,6 +16003,10 @@ def sessions_show(
     }
     joined = {
         key: joined_quotes_of(checks) for key, checks in quote_checks.items()
+    }
+    changed = {
+        key: text_changed_quotes_of(checks)
+        for key, checks in quote_checks.items()
     }
 
     linked = linked_paper_counts(session)
@@ -16040,6 +16113,10 @@ def sessions_show(
                     **(
                         {"joined_quotes": joined_quotes_data(joined[id(d)])}
                         if joined[id(d)] else {}
+                    ),
+                    **(
+                        {"text_changed_quotes": changed[id(d)]}
+                        if changed[id(d)] else {}
                     ),
                     **abstract_data_of(d, doubts[id(d)]),
                 }
@@ -16199,21 +16276,24 @@ def sessions_show(
             kept = session.kept_papers()
             if kept:
                 line((f"Kept ({len(kept)}):", "green bold"))
-                print_paper_lines(con, kept, unmatched, doubts, joined)
+                print_paper_lines(con, kept, unmatched, doubts, joined,
+                                  changed)
                 con.print()
 
             # Show discarded papers
             discarded = session.discarded_papers()
             if discarded:
                 line((f"Discarded ({len(discarded)}):", "red bold"))
-                print_paper_lines(con, discarded, unmatched, doubts, joined)
+                print_paper_lines(con, discarded, unmatched, doubts, joined,
+                                  changed)
                 con.print()
 
             # Show pending papers
             pending = session.pending_papers()
             if pending:
                 line((f"Pending ({len(pending)}):", "yellow bold"))
-                print_paper_lines(con, pending, unmatched, doubts, joined)
+                print_paper_lines(con, pending, unmatched, doubts, joined,
+                                  changed)
                 con.print()
 
             <<show the conflicting copies>>
@@ -21911,6 +21991,7 @@ def sessions_resume(
         ),
     ] = None,
     without_decision: WithoutDecisionOption = False,
+    no_fetch: NoFetchOption = False,
 ) -> None:
     """
     Resume reviewing a saved session in the TUI.
@@ -21933,13 +22014,17 @@ def sessions_resume(
     only is all discards; a draw by confidence tells the range).
 
     On a paper's screen, ? opens a conversation with a model that reads
-    the paper's cached full text with tools, and m has it classify a
+    the paper's full text with tools, and m has it classify a
     pending paper (stored unreviewed, for you to confirm or change).
+    A text not cached is downloaded when the model first reads it, from
+    a link the record knows or one Semantic Scholar names; --no-fetch
+    keeps to the cache.
     Asking about a paper whose machine verdict blind mode hides ends its
     blind screening, and the TUI asks first. A question is told the
     paper's stored decision as you may see it (nothing of a verdict
     blind mode hides); --without-decision leaves it out.
     """
+    from scholar.pdf import reader_fetch
     from scholar.tui import PaperReviewApp, end_review, prompt_for_report
 
     console = Console()
@@ -21952,9 +22037,12 @@ def sessions_resume(
 
     console.print(f"[dim]Resuming session: {escape(session.query)}[/dim]")
 
+    fetch = reader_fetch(no_fetch)
+    if fetch is not None:
+        fetch.may_read(d.paper for d in session.decisions)
     app = PaperReviewApp(session, reviewer=by, blind=blind,
                          model_id=ask_model,
-                         with_decision=not without_decision)
+                         with_decision=not without_decision, fetch=fetch)
     app.run()
     end_review(app, session)
 
@@ -21987,9 +22075,29 @@ of [[sessions decide -i]] names it for its keys
 option of the model's here), and [[--without-decision]] keeps the
 paper's stored decision out of what that model is told, as in every
 command that asks a model about one paper (\cref{sec:llm-tools-commands});
-[[search --review]] takes it too.  The tests below run the commands with a
+[[search --review]] takes it too.  So does [[--no-fetch]]: by default
+that model downloads a paper's text that is not cached when it first
+reads it, as every reader does (\cref{sec:pdf-reader-fetch} in the PDF
+module), through the run's fetch ([[reader_fetch]]), which is told the
+session's papers, so that their lookups in Semantic Scholar share a
+batch; [[--no-fetch]] keeps the model to the cache
+(\url{https://github.com/dbosk/scholarcli/issues/708}).  The tests below run the commands with a
 stand-in for the application, since what they check is what the command
 hands it.
+
+Without [[--review]] a search reads no full text, so [[--no-fetch]]
+would be ignored there without a word; it is refused instead (status~2,
+before anything is searched), as [[sessions decide]] refuses it without
+[[-i]] and [[search]] refuses [[--group]] with [[--review]]: a user who
+gave it expected it to change something
+(\url{https://github.com/dbosk/scholarcli/pull/716}).
+
+<<refuse a fetch option without the review>>=
+if no_fetch and not review:
+    Console(stderr=True).print(
+        "[red]--no-fetch goes with --review: only the review's model "
+        "reads full texts.[/red]", soft_wrap=True)
+    raise typer.Exit(2)
 
 <<test functions>>=
 def test_resume_hands_the_model_to_the_tui(tmp_path, monkeypatch):
@@ -22017,12 +22125,15 @@ def test_resume_hands_the_model_to_the_tui(tmp_path, monkeypatch):
   result = runner.invoke(app, ["sessions", "resume", "with-model",
                                "--model", "m-x", "--by", "Ada"])
   assert result.exit_code == 0, result.output
+  fetch = handed.pop("fetch")
   assert handed == {"reviewer": "Ada", "blind": False, "model_id": "m-x",
                     "with_decision": True}
+  assert list(fetch.run) == ["doi:10.1/with-model"]
   result = runner.invoke(app, ["sessions", "resume", "with-model",
-                               "--without-decision"])
+                               "--without-decision", "--no-fetch"])
   assert result.exit_code == 0, result.output
   assert handed["with_decision"] is False
+  assert handed["fetch"] is None
 
 
 def test_search_review_hands_the_opt_out_to_the_tui(tmp_path, monkeypatch):
@@ -22032,11 +22143,25 @@ def test_search_review_hands_the_opt_out_to_the_tui(tmp_path, monkeypatch):
   handed = []
   monkeypatch.setattr(
     "scholar.tui.run_review",
-    lambda *args, **options: handed.append(options["with_decision"]))
+    lambda *args, **options: handed.append(
+      (options["with_decision"], options["fetch"])))
   for options, told in (([], True), (["--without-decision"], False)):
     result = runner.invoke(app, ["search", "q", "--review", *options])
     assert result.exit_code == 0, result.output
-    assert handed[-1] is told
+    assert handed[-1][0] is told
+  from scholar.pdf import KnownLinkFetch
+  assert isinstance(handed[-1][1], KnownLinkFetch)
+  result = runner.invoke(app, ["search", "q", "--review", "--no-fetch"])
+  assert result.exit_code == 0, result.output
+  assert handed[-1][1] is None
+
+
+def test_search_refuses_no_fetch_without_the_review(monkeypatch):
+  listed = TestSearchGroupOption()._provider(monkeypatch)
+  result = runner.invoke(app, ["search", "q", "--no-fetch"])
+  assert result.exit_code == 2, result.output
+  assert "--no-fetch goes with --review" in " ".join(result.output.split())
+  assert listed.searches == 0
 @
 
 <<check the reviewer's name>>=
@@ -53819,6 +53944,26 @@ def test_ask_shows_the_calls_the_answer_and_its_cost(
   listed = output.split("nor its full text:")[1].split("Turns:")[0]
   assert "no such words in the paper" in listed and QUOTED not in listed
   assert "Turns: 1; model calls: 2; tool calls: 1;" in output
+
+def test_ask_notes_a_joined_quote_once(self, tmp_path, monkeypatch):
+  """A quote found joined to a word of the record, used twice and once
+  broken over a line, has one note (#631)."""
+  from scholar.review import load_session, save_session
+  model, decision = self._setup(tmp_path, monkeypatch, [
+    'It says "read recursion as a loop", and again "read recursion\n'
+    'as a loop".'])
+  session = load_session("tools")
+  session.decisions[0].paper.abstract = (
+    "Novice programmersread recursion as a loop.")
+  save_session(session)
+  result = runner.invoke(app, ["llm", "ask", "tools", "--doi",
+                               decision.paper.doi, "How do they read it?"])
+  assert result.exit_code == 0, result.output
+  output = " ".join(result.output.split())
+  note = ('found, its first word joined to "programmers" in the '
+          'abstract: "programmersread"')
+  assert output.count(note) == 1
+  assert "nor its full text:" not in output
 
 def test_ask_tells_a_cut_short_answer(self, tmp_path, monkeypatch):
   from test_llmtools import call
