@@ -692,8 +692,9 @@ evidence, "not screened" count, `--exclude-tag`).
 pdf_sha256=False, fetch=options.fetch)` (#672: `GrepEvidenceOptions.fetch`,
 compare=False, not in `as_dict`/prompt version; the CLI sets
 `reader_fetch(no_fetch)`; a known link is downloaded when the paper's
-evidence is made; `GrepEvidence.fetched`/`fetch_error` ->
-`record()["fetched"]`, `["fetch_error"]`), `grep_record(..., cut_long=True)`
+evidence is made, then (#692) Semantic Scholar's link for its DOI;
+`GrepEvidence.fetched`/`fetched_via`/`fetch_error` ->
+`record()["fetched"]`, `["fetched_via"]`, `["fetch_error"]`), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
 long middle is cut by `passage_cuts`, not only near windows, keeping
 a match of every group the passage holds (#548); passed to
@@ -1305,14 +1306,26 @@ second screen's leftover count passes no fetch);
 / `ReadingWithTools.fetch`; `reach_full_text()` (called by
 `usable_text` and `search_text` with fulltext) downloads while the
 text is `no-pdf` (its outcome replaces it, so no second try; no flag); `fetchable()` (no
-request) makes `llm ask`'s prompt say "Full text: not downloaded yet;
+request; since #692 also true for a DOI when `looks_up_doi()`: the
+fetch's `by_doi` and `pdf.paper_doi`) makes `llm ask`'s prompt say "Full text: not downloaded yet;
 reading or searching it with the tools downloads it first, from a
-link known for the paper or a version of it." (`full_text_line(full_text, fetchable)`);
+link known for the paper or a version of it." or, with `looks_up_doi`,
+"... a version of it, or else from one Semantic Scholar names for its
+DOI." (`full_text_line(full_text, fetchable, by_doi)`; ask prompt not
+versioned);
 `classification_turn` -> `text_for_the_unread()` downloads
 before the turn only for a paper with no abstract and no completed
 lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds
-`fetched` (link) and, for `fetch-failed`, `fetch_error`. Tool
+`fetched` (link), `fetched_via` (route) and, for `fetch-failed`, `fetch_error`. Tool
 docstrings unchanged (tools version pin unmoved);
+**S2 lookup (#692)**: part of the download (enrichment.md "Then
+Semantic Scholar, lazily batched"), so a model answering from the
+abstract causes no S2 request (pinned:
+`test_semantic_scholar_is_asked_only_when_the_model_reads`);
+`classify_papers_with_llm` tells `reading.fetch`/`grep.fetch` the
+whole selection before the first paper (`<<tell the run's fetch which
+papers it may read>>`, `may_read`), so the first read sends one batch
+with the run's DOIs and downloads only that paper's link;
 the walk past the head still needs abstract or completed lookup. Dry
 run: each paper's prompt under "--- Paper i of n, in a conversation of
 its own ---" (`dry_run_prompts`), after "System prompt (dry run):" and

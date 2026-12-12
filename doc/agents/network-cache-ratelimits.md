@@ -375,7 +375,9 @@ appears while such a search runs.
   citing, references, citation report, `_get_uid_for_doi`) goes through
   `WebOfScienceProvider._get`; Scopus has no extended methods and all its
   requests already go through `ScopusProvider._get`. IEEE, HAL and WoS
-  probes are counted too. `pdf.resolve_doi_s2` sends through the
+  probes are counted too. `pdf.resolve_doi_s2` (since #692 a wrapper of
+`pdf.s2_pdf_link`, which returns `(link, reason)` so that the readers
+can say why: a `RateLimited` becomes its reason and retry time) sends through the
   registered `s2` provider's `request_paper(paper_id, fields)` (#454),
   a public wrapper of `_request` that caches nothing and leaves
   `last_lookup_error` alone (the TUI's enrichment thread reads it), so
@@ -384,7 +386,7 @@ appears while such a search runs.
   request at the keyed rate). Its `except` catches only `RateLimited`
   and `requests.RequestException`, so a stand-in without
   `request_paper` fails loudly. Given a run's `S2PdfLookups` (#500,
-  `pdf fetch`) it first reads that run's batch answer
+  `pdf fetch`; #692, a reader's `KnownLinkFetch`) it first reads that run's batch answer
   (`fetch_paper_batch`; kept in the object for the run, never cached).
 - S2 has no urllib3 `Retry` (#148): `SemanticScholarProvider._send`
   (used by `_request`, so search, DOI lookup, the paper batch
