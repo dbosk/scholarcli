@@ -149,7 +149,9 @@ review-sessions.md "The TUI's keys"): a setting that takes a key from a
 binding the keymap does not move, lands on a key an earlier node of its
 chain holds, puts two meanings on one key, gives a priority binding a
 key without Ctrl or Alt, names a key no terminal sends under that name
-(`esc`, `ctrl+i`, `ctrl+G`), or names no id is left out, with a
+(`esc`, `ctrl+G`), keeps no key for terminals with (or without) the
+kitty keyboard protocol (`ctrl+i` alone), or names no id is left out,
+with a
 notification when the TUI starts. Values are read and handed on as
 Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
 rebinding cannot weaken blind review. `scholar config` does not check

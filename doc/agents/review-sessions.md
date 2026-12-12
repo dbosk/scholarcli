@@ -1072,13 +1072,22 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   with `App._normalize_keymap` (what `set_keymap` does: strip, one
   character to its name, `/` is `slash`) and handed on normalised; each
   key must be one a terminal sends under that name (`key_problem`: a
-  printable character's name, a modifier-free `Keys` name but `return`,
+  printable character's name, a modifier-free `Keys` name but `return`
+  or a `_keyboard_protocol.FUNCTIONAL_KEYS` name (pause, menu, f25),
   with modifiers alt/ctrl/hyper/meta/shift/super in that order, a Ctrl
-  or Alt letter in lower case, no `shift+` alone on a character;
-  `SENT_AS`: ctrl+h/i/m/left_square_bracket/space arrive as
-  backspace/tab/enter/escape/ctrl+@). Left out, with a notification at
-  start (`tell_keymap_warnings`, 30 s): a value with such a key
-  (`back = esc`, `stop-run = ctrl+i`, `abort = ctrl+G`); an app priority
+  or Alt letter in lower case, no `shift+` alone on a character). Textual
+  turns on the kitty keyboard protocol (report all keys) at start, so
+  `key_reach` says whether a key comes without it (`LEGACY_KEYS` from
+  `ANSI_SEQUENCES_KEYS`, characters, alt+letter/digit) and with it
+  (protocol names, characters by name, never `ctrl+@`); verified by
+  feeding `XTermParser`: legacy `\t` is tab, `CSI 105;5u` ctrl+i,
+  `\x00` ctrl+@, `CSI 32;5u` ctrl+space, `ESC ^X` ctrl+x, `ESC /`
+  slash, `CSI 64;5u` ctrl+at. A value must keep a key for each kind
+  (`reach_problem`): `ctrl+i` alone is left out ("... add tab"),
+  `ctrl+i,ctrl+b`, `ctrl+space,ctrl+@` and `s,pause` pass. Left out,
+  with a notification at start (`tell_keymap_warnings`, 30 s): a value
+  with a key no terminal sends (`back = esc`, `abort = ctrl+G`) or
+  without a key for one kind (`stop-run = ctrl+i`); an app priority
   binding given a key
   without Ctrl/Alt or a function key (`tui.keys.stop-run = y` would
   pre-empt `ChoiceModal.on_key`'s `y`); a setting that takes a key from
