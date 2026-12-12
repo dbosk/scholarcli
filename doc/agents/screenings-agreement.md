@@ -96,7 +96,12 @@ screener's own re-decide and a `--force` over a human keep nothing;
 kept rather than refused: refusing loses the verdict under `--force`
 and breaks scripts; `sessions decide` prints "N decision(s) keep the
 verdict of the other screener they replace ..." on stderr; test
-`TestSessionsScreen.test_an_override_without_a_reset_keeps_the_call`);
+`TestSessionsScreen.test_an_override_without_a_reset_keeps_the_call`;
+the record ends no sight and no reviewer screening (only a redo does,
+above); it takes the paper out of a sample drawn before it
+(`reset_since_draw`), as a reset does; `mark-redo` leaves it alone
+unless `--include-replaced` (`is_replaced`); `sessions show` marks it
+"(replaced a discarded decision by llm)");
 a human confirmation adds no machine
 verdict. Existing sessions are read, not rewritten (resets are in the
 file). help-answers-terminal before marking (read-only copy, 2026-12-11): of 129
@@ -273,9 +278,15 @@ draw); "own" if `made_by_reviewer` (`verdict_by(d, reviewer,
 screenings=False)`: a verdict of the decision under the reviewer's
 name, as it stands, snapshotted or cleared by a reset, kind ignored as
 in `sessions screen`, #683; before, `verdict_screener` kind human only;
-test `TestBlindReviewHelpers.test_an_overridden_verdict_is_still_the_reviewers`); "revealed" if `reviewer_screening` (a
-counted `origin: screen` human screening of that name, also one from
-`sessions screen`), or if `seen_by_reviewer` (the name in
+test `TestBlindReviewHelpers.test_an_overridden_verdict_is_still_the_reviewers`); "revealed" if `reviewer_screening` (an
+`origin: screen` human screening of that name since the last declared
+redo, `screenings_since_redo`, one a reset set aside included, also one
+from `sessions screen`; before #682's review `counted_screenings`, so a
+reset or an override hid the call again and allowed a second blind
+screening; test `TestBlindReview.test_an_override_hides_no_call_seen_again`,
+`TestBlindReviewHelpers.test_only_a_redo_sets_the_reviewers_screening_aside`;
+decide -i's `machine_hidden_from` reads the same, test
+`test_decide_i_hides_again_only_after_a_redo`), or if `seen_by_reviewer` (the name in
 `seen_by_names`: a model question or classification seen in decide -i
 or the TUI, #565/#570) and `id(d)` not in `app.noted_seen` (noted this
 run, a question or, since the review of PR #574, a classification of a
@@ -364,16 +375,23 @@ told the decision (`told_decision` kept for the record), as decide -i
 ends blindness on any question about a hidden paper. `sessions screen`
 (`<<find the screenings made after a sight>>`): `seen_evidence(d, by)`
 = `{"kind": "seen", "seen_by": seen_entries(d, by)}` (entries of that
-name since the last reset, `counted_seen`; any via: llm-ask, decide-i,
-tui) or None. With it the screening is `blind: False, blind_basis:
+name since the last declared redo, `counted_seen` via
+`since_last_redo`; a plain reset or a replaced-verdict record
+(`REPLACED_NOTE`) no longer ends a sight, since #665 compares the
+cleared verdict seen; any via: llm-ask, decide-i, tui) or None. Test
+`TestSessionsScreen.test_a_sight_outlives_an_override_and_a_reset`
+(override and reset: `(False, None, "seen")`; redo: `(True,
+"declared", None)`). The "awaits" readers (sheet, pending) keep
+`counted_screenings` (since the last reset). With it the screening is `blind: False, blind_basis:
 None, evidence: <that>` whatever `--blind/--not-blind`/nothing said
 (declared ground only without a sight); yellow line "N of these
 screening(s) are (would be, dry run) recorded as not blind: BY asked a
 model about the paper (scholar llm ask) or saw its machine verdict in
-the review screens since its last reset." With `--blind` and no own
-sight but an unnamed entry (`seen_entries(d, None)`): yellow "N of the
-papers screened was/were asked about with scholar llm ask without --by
-since its/their last reset: if that was BY, record the screening(s)
+the review screens, with no redo declared since." With `--blind` and
+no own sight but an unnamed entry (`seen_entries(d, None)`): yellow "N
+of the papers screened was/were asked about with scholar llm ask
+without --by, with no redo declared since: if that was BY, record the
+screening(s)
 again with --not-blind." and the screening stays declared blind (an
 unnamed author's old question must not end every screener's
 blindness). Names compared as given, no kind (an agent and a human of
@@ -406,7 +424,14 @@ name): header line "same model: m" plus both sides' prompt versions
 record per screener by `at` else `recorded_at` (ties: later in list);
 reads `counted_verdicts(decision)` = `record_verdicts` minus
 `informed_decision`s (never for `made_blind`: kind llm,
-`prompt_version` set, not `proposal_snapshot`: a classification run's own call
+`prompt_version` set, not `proposal_snapshot`, not
+`asked_in_conversation` (#719: the call, live or cleared, whose
+`llm_evidence` has `questions`, review.nw `questions_in_evidence`; the
+TUI's `m` after a question; questions carry no times, so "asked after
+a screening" cannot be told, and made_blind matters only for a call
+after a screening; test
+`TestModelInTheTUI.test_a_classification_after_a_question_is_not_blind`):
+a classification run's own call
 (only llm_review's apply step writes a new `llm_prompt_version`; a
 `decide --source llm` by hand stores none, a ctrl+t proposal is a
 proposal snapshot; both stay informed, last re-review), which cannot see the
@@ -427,9 +452,15 @@ the snapshot it met, `PAIRED_SNAPSHOT`/`compared_verdicts`; removed.)
 records with `confirmed_from`, `changed` when `confirmed is False`
 (None = pre-#654 snapshot not the decision's: read as confirmed; none
 in the maintainer's 7 sessions with screenings, checked 2026-12-12),
-counted over every record, proposals included (before #654 only over
-`unproposed`, so a pair of humans comparing a changed proposal was
-labelled "the human-confirmed decision"). All confirmed → "the
+counted, for a pair's text (show line, JSON `a`/`b`, report pair
+sentence and outcome line, caption), over the records the pair
+compares (`ScreeningOverview.pair_profiles`, `pair_verdicts`' rule;
+#682's review: global counts labelled an agent pair that compared one
+confirmed call with a human's 3 records); the screener sentence keeps
+`overview.profiles` (every record, proposals included; before #654
+only `unproposed`). `_caption_screener` needs `reviewed > 0` for the
+all-confirmed/all-changed wording. Test
+`test_the_caption_names_a_pair_by_what_it_compares`. All confirmed → "the
 human-confirmed decision (by NAME; proposed by llm MODEL)" (parts only
 when known/unique); all changed → "the human's decision (by NAME;
 changed from llm MODEL's)" ("a machine's" when several); partly or
@@ -542,7 +573,8 @@ Tests: `TestVerdictsMadeInAConversation` (`_proposal_screened`: agent
 pair; `_humans_and_an_agent`: a confirmed and a changed proposal,
 agent a-2 and human bob).
 **A second screener's verdict on a proposal (#659).** `marked_proposal`
-also marks a screening (origin screen) whose `evidence` shows a
+also marks a human's screening (origin screen, kind human, since an
+agent's `--evidence` may name any tool) whose `evidence` shows a
 proposal: `screened_on_proposal` → review.nw `proposal_in_evidence`
 (kind `tools` and `proposed` set, or any call in `calls` with `tool ==
 PROPOSAL_TOOL`, refused calls included, since the arguments shown in

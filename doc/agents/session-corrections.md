@@ -67,8 +67,17 @@ reset(s) ... as redos (K already marked):" and per (by, at) counts;
 no match at all exit 1; `--dry-run` writes nothing; else
 `keep_copy_before_run(session, "pre-mark-redo")` (tested: the `.bak.gz`
 equals the file before) and `save_session`.
-`review.mark_redo(decision, by, at)` changes only the marker, skips
-marked ones, returns the count; clears nothing (a separate command, not
+`review.mark_redo(decision, by, at, include_replaced=False)` changes
+only the marker, skips marked ones and the records of a replaced
+verdict (`is_replaced`: note `REPLACED_NOTE`, written by a machine
+`sessions decide` over another screener's call under the deciding
+coordinator's `by`, #682; marking it would leave the first screener's
+verdict out by `before_redo`); the CLI's `--include-replaced` marks
+them too, the run lists them as "(replaced verdicts)" and otherwise
+prints "Left alone: N record(s) of a verdict that another screener's
+sessions decide replaced ..." (dry run too; test
+`TestSessionsReset.test_mark_redo_leaves_a_replaced_verdict_alone`);
+returns the count; clears nothing (a separate command, not
 a reset option, because reset selects decisions and clears them).
 `review.reset_decision(decision, at, note, by, redo=False)`: status →
 pending, tags → [], `llm_confidence` → None, `clear_machine_audit`,
@@ -104,7 +113,8 @@ Copies decided apart (`same_id_pairs`) need `--all-copies`. Prints
 `status by source: N`; `--dry-run` writes nothing (refusals still
 apply); else `keep_copy_before_run(session, "pre-reset")`, one
 `_utcnow()` time, `save_session`. Shown by `sessions show`
-("(reset from discarded by llm)", `cli.reset_mark`; the relabel mark
+("(reset from discarded by llm)", `cli.reset_mark`; for a replaced
+verdict's record "(replaced a discarded decision by llm)"; the relabel mark
 is hidden on a still-pending reset paper and when the last relabel is
 older than the last reset, `relabel_after_reset`; JSON `resets`) and
 the CSV column `reset_from` (`status by source time [by NAME]; ...`,

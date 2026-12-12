@@ -1799,7 +1799,9 @@ session loses a lone note silently. Line: "Noted in the session: NAME
 asked a model about this paper, which ends NAME's blind screening of
 it." / "... a model was asked about this paper without --by. A blind
 screening of it is warned of this." Effects, all through `seen_by`
-(merge: union by `add_seen`; fold, append, reset as for #564):
+(merge: union by `add_seen`; fold, append as for #564; since #682's
+review only a declared redo ends a sight, not a plain reset, and not
+the record of a replaced verdict):
 `seen_by_names` (names only, so an unnamed entry counts for nobody)
 makes decide -i, the TUI blind mode (`seen_line`, `SEEN_VIA["llm-ask"]`
 "with scholar llm ask") and `llm ask --by NAME` itself treat the
