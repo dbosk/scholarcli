@@ -732,14 +732,20 @@ lock, session-integrity.md). `after_refusal` is the last rewrite's
 outcome, `"kept"` or `"lost"` (no kept file, or the rewrite failed:
 gone, a recovery holds its lock, disk full); each writes the whole
 session, so a later success covers earlier failures. `later_changes`
-counts changes (one per turn's batch), `kept_changes` the count at the
-last success; `later_line()` says "A model turn / N model turns that
-ended after the save was refused changed the session" + "; the changes
-are in the kept file too." / ", and the changes could not be kept:
-they are in neither the session file nor a kept file." / "; the changes
-of the first turn / K turns went into the kept file, and those of the
-last turn / M turns could
-not be kept: ...". `baseline_data_now()` caches `baseline_data` per
+counts changes (one per save asked for: a turn's batch, an answer, a
+blind verdict), `kept_changes` the count at the last success;
+`later_line()` speaks of changes, not model turns (PR #715 review: a
+blind verdict and a decision were "2 model turns"): "A change was / N
+changes were made to the session after the save was refused" + "; it
+is / they are in the kept file too." / ", and it/they could not be
+kept: ... in neither the session file nor a kept file." / "; the first
+(K) went into the kept file, and the last (M) could not be kept: ...".
+A paper whose answer or blind verdict was recorded after the refusal
+(`recorded_after_refusal`, `note_if_after_refusal` in `record_now` /
+`record_blind`) gets `after_refusal_words()` on its line ("... is not
+in the session file; it is in the kept file PATH; scholar sessions
+recover merges it in.", else "the last line says what could be
+kept"), and its blind verdict "is recorded", not "stays recorded". `baseline_data_now()` caches `baseline_data` per
 baseline object (text 0.42-0.47 s -> 0.20 s at 5,000 invented
 decisions; the rewrite's read and check another 0.5 s; abandoned turns
 share one `EXIT_TURN_WAIT` of 2 s).
@@ -847,10 +853,15 @@ alike; `record_blind` saves through `persist` too (#713: it used
 `store_label_meanings`, a direct `save_session`, so after an earlier
 refusal a blind verdict bypassed the kept file; tests
 `test_a_refused_blind_verdict_is_in_the_kept_file`,
-`test_a_blind_verdict_after_a_refusal_goes_into_the_kept_file`, the
-latter on an app built with a refused save already kept, since the
-run exits at a refusal and only a key queued before the exit could
-reach `record_blind` after one). `record_blind` is never inside
+`test_a_blind_verdict_after_a_refusal_goes_into_the_kept_file` and
+`test_a_blind_verdict_alone_after_a_refusal_is_said_kept`, the last two
+red without the fix, on an app built with a refused save
+already kept; the first pins unchanged behaviour. No event order is
+known that brings a blind verdict after a refusal: a key posted before
+`stop_on_refusal` loses to ExitApp, since a dialog's non-priority
+binding acts only after the key bubbles back to the App, Textual 8.2.8
+app.py `on_event`/`_on_key`, tried in the PR #715 review. The fix is a
+defensive one-save-path guarantee, whatever the order of changes). `record_blind` is never inside
 `saves_together` (it awaits the confirmation; no `saves_together`
 block awaits).
 Chosen over saying what was saved (#658's way): one save keeps a label
