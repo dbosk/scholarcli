@@ -979,11 +979,24 @@ serialises `redraw`. The model pane shares the fetch
 `test_the_screen_says_the_text_is_being_fetched` (download held on an
 Event), cli `test_the_passages_fetch_unless_no_fetch`; `--no-fetch`
 without -i is refused (`test_verdict_options_are_refused`). PDF (`open_paper_pdf`):
-cached first (`cached_pdf_of`: DOI/pdf_url/url, then `oa_url`), else
+cached first (`cached_pdf_of` = `cached_pdf_and_version(paper)[0]`:
+DOI/pdf_url/url, then `oa_url`; since #669, when there is no own PDF,
+the PDF of the version whose text `cached_full_text` reads (its
+`version` and `pdf["path"]`), notified "This PDF is of the preprint
+DOI, not of the version the record names."; the record line says
+"PDF: cached, of the preprint DOI" (`pdf_words`); a version with XML
+only has no PDF, so the own one is fetched; test
+`test_a_versions_pdf_is_the_one_opened`), else
 `fetch_pdf`; the lookup, fetch and viewer run in a daemon thread, every
 line a notification via `from_turn` ("Fetching PDF...", "Opening ...",
 "No PDF: ..."), so the screen never waits (no `viewer_wait`); `--pdf`
 opens each paper's PDF when it is first shown, not again after an edit.
+The review list's `p` and its paper screen's `p` (`AbstractScreen.
+action_open_pdf`) use the same `open_paper_pdf` (PR #716 review: the
+paper screen called `get_pdf` on the UI thread, own record only, so it
+opened the published PDF after the model had read a preprint; the old
+`TestOpenPDFAction` went with it; test
+`TestTheListsKeys.test_the_paper_screens_p_opens_a_versions_pdf`).
 
 Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
 "The blind rule, and how it relates to blind mode"): `is_hidden` /
