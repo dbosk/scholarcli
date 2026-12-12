@@ -323,8 +323,12 @@ account of it.
 
 pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.
 Readers: `sessions grep`, `llm classify --grep` (`grep_evidence`), the
-model's tools (`llm ask`, `llm classify` with tools). NOT the TUI, the
-quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
+model's tools (`llm ask`, `llm classify` with tools), since #676
+`llm classify --full-text`/`rq --full-text` (`record_pdf`, below) and
+`sessions decide -i` (passages in the background, model pane; tui.nw
+`sec:tui-decide-fetch`). NOT the quote check (cache only, below), nor
+the review list's TUI (`sessions resume`, `search --review`: the app's
+`fetch` stays None, its model pane reads the cache).
 - `KnownLinkFetch(by_doi=False)` (one per run): `download(url,
   route="a known link")` -> `(path, None)` or
   `(None, reason)` via `download_pdf` (refusal `PDFRefusedError.reason`,
@@ -396,15 +400,41 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
   nothing opened.
 - Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
-  classify`, `llm ask`) or setting `pdf.fetch` = off. It also keeps
-  `llm classify --full-text` (and `rq --full-text`, setting only) to
-  the cache: `classify_papers_with_llm(fulltext_fetch=False)` ->
-  `_gather_supporting_quotes(offline=True)` ->
-  `find_quote_candidates(offline=True)` -> `pdf.cached_pdf_of` (no
-  `get_pdf`, no DOI resolution; test
-  `test_full_text_reads_only_the_cache_without_fetching`). With
-  fetching on, `--full-text` still uses `get_pdf` (moving it onto the
-  known-link fetch is #676). Setting: `SCHOLAR_PDF_FETCH`;
+  classify`, `llm ask`, since #676 `rq` and `sessions decide -i`) or
+  setting `pdf.fetch` = off. `--full-text` offline:
+  `classify_papers_with_llm(fulltext_fetch=None)` ->
+  `_gather_supporting_quotes(fetch=None)` ->
+  `find_quote_candidates(offline=True)` -> `pdf.cached_pdf_of` (test
+  `test_full_text_reads_only_the_cache_without_fetching`).
+- **`--full-text` on the known-link fetch (#676)**, pdf.nw
+  `sec:pdf-reader-record`: `fulltext_fetch` is now the run's
+  `KnownLinkFetch` or None (was a bool; default None = cache only,
+  also for `second_screen_with_llm`); the classifier registers its
+  selection on it (`may_read`, chunk "tell the run's fetch which papers
+  it may read", only with `use_fulltext`). `find_quote_candidates(fetch=)`
+  -> `KnownLinkFetch.record_pdf(paper)`: usable cached PDF of the
+  record (`best_cached_pdf(cached_pdf_candidates(doi, pdf_url),
+  usable_only=True)`), its known links, then `download_by_doi` (with
+  `by_doi`); `(None, reasons joined "; ")` or
+  `RECORD_PDF_NOTHING_TO_TRY`. The record's own PDF only, no version
+  (passages carry pages, shown as the paper's). Requests (read in
+  `doi_pdf_candidates`/`download_doi_pdf`): before, per paper whose link
+  failed or was missing, one single S2 GET (no batch), one Unpaywall
+  GET (with email), doi.org + the landing page, and OpenAlex after a
+  403; now ceil(n/500) S2 batch POSTs for the run, nothing else. Tests:
+  `TestRecordPdf` (pdf), cli
+  `test_full_text_fetches_known_links_and_semantic_scholars_only`
+  (order and email set so the old path would ask Unpaywall/doi.org),
+  `test_rq_full_text_takes_no_fetch`.
+- **Thread safety (#676)**: `KnownLinkFetch.lock` (RLock) around
+  `download` and `s2_link`, since the decide TUI's background text
+  fetch and a model turn share one fetch
+  (`test_two_readers_share_one_lookup`: one batch, one download).
+- **The quote check stays cache-only (#676, argued from #670)**: it
+  checks quotes against the text the decision read; fetching at check
+  time would check against a text no one read (#670's false
+  pass/fail, made worse) and make a check download. Callers unchanged.
+- Setting: `SCHOLAR_PDF_FETCH`;
   `pdf.reader_fetch(no_fetch)` -> fetch or None (None = no S2 lookup
   either); a bad value warns once and counts as on.
 - Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
@@ -517,15 +547,14 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `fetch_pdf` -> `get_pdf` -> `download_doi_pdf` -> `doi_pdf_candidates`
   (default: read the setting); `fetch_pdfs` reads the setting once per
   run, `fetch_missing` takes it from the CLI; single fetches (`pdf
-  open`, the TUI) read it at each fetch. Also through `get_pdf`:
-  `llm classify --full-text` and `rq --full-text`
-  (`_gather_supporting_quotes` -> `find_quote_candidates` -> `get_pdf`
-  unless offline), so without a proxy they ask S2 first, one unbatched
-  GET per paper, and routes the order leaves out are not asked for
-  them; moving them onto the known-link fetch is #676. The
+  open`, the TUI's `p`/`o`) read it at each fetch. `--full-text` no
+  longer goes through `get_pdf` since #676 (`record_pdf`). The
   just-in-time readers (#692: `sessions grep`, `llm classify --grep`,
-  the tool-reading model) download known links only and read only
-  whether the order names `s2` (`reader_fetch`'s `by_doi`).
+  the tool-reading model; #676: `--full-text`, `decide -i`) download
+  known links only and read only whether the order names `s2`
+  (`reader_fetch`'s `by_doi`). #706:
+  `test_a_run_of_sources_reads_the_setting_once` has a `Paper` source
+  without a link, pinning `order=` in `get_pdf`'s Paper branch.
 - Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
   + pages), `test_the_order_follows_the_proxy_unless_set`, cli
   `test_fetch_missing_takes_the_records_without_a_text`.

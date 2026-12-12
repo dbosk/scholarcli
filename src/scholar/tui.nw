@@ -8932,6 +8932,7 @@ self.model_id = model_id
 self.with_decision = with_decision
 self.model = None
 self.writes = None
+self.fetch = None
 self.chats: dict[int, PaperChat] = {}
 self.unblinded: dict[int, PaperChat] = {}
 self.noted_seen: set[int] = set()
@@ -8965,7 +8966,15 @@ TUI goes on without the model; any other failure is named by its class
 only ([[retry_failure_reason]]), so that no key or path is quoted.  The
 conversation is made on the application's thread: it reads the paper's
 cached full text, which reads a file and extracts nothing
-([[cached_full_text]]).
+([[cached_full_text]]).  With the run's fetch ([[fetch]], which
+[[decide -i]] gives, \cref{sec:tui-decide-fetch}) a tool that reads a
+full text not cached downloads it first, from a link the record knows
+or Semantic Scholar names, as the tools of [[llm ask]] do
+(\cref{sec:pdf-reader-fetch} in the PDF module): that happens in the
+turn's thread, so the screen does not wait for it, and a failure is a
+reason the model is told, never the end of the turn.  The review's
+list ([[sessions resume]], [[search --review]]) gives no fetch, and its
+model reads the cache alone.
 
 <<app methods for the model>>=
 def model_for_tools(self):
@@ -9006,6 +9015,7 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
                 lambda text, kind: self.from_turn(chat.add, text, kind)),
             with_decision=self.with_decision, writes=self.writes,
             machine_hidden=lambda d: id(d) in chat.hidden,
+            fetch=self.fetch,
         )
     except Exception as error:
         self.notify(f"The model cannot read this paper: "
@@ -13351,9 +13361,11 @@ class DecisionApp(PaperReviewApp, inherit_bindings=False):
     def __init__(self, session, name: str, paper_ids: list[str], *,
                  by=None, show_machine=False, evidence=None,
                  all_copies=False, strict_quotes=False, open_pdfs=False,
-                 model_id=None, with_decision=True) -> None:
+                 model_id=None, with_decision=True, fetch=None) -> None:
         super().__init__(session, reviewer=by, model_id=model_id,
                          with_decision=with_decision)
+        self.fetch = fetch
+        self.text_fetches: dict = {}
         self.session_name = name
         self.paper_ids = list(paper_ids)
         self.selected = set(paper_ids)
@@ -14097,6 +14109,7 @@ async def ask_paper(self, screen: "DecideScreen", paper_id: str) -> str:
             return self.leave(paper_id, "skipped", GONE_WORDS)
         screen.decision = decision
         await screen.redraw()
+        self.fetch_text_in_background(screen, decision)
         verdict = await screen.next_verdict()
         if verdict == "quit" and self.waiting_proposals() and not \
                 await self.push_screen_wait(QuitQuestionModal(
@@ -15096,12 +15109,15 @@ class DecideScreen(PagedScreen):
 
     def __init__(self, decision: ReviewDecision, number: int,
                  total: int) -> None:
+        import asyncio
+
         super().__init__()
         self.decision = decision
         self.number = number
         self.total = total
         self.all_passages = False
         self.waiting = None
+        self.drawing = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -15154,11 +15170,12 @@ class DecideScreen(PagedScreen):
 
     async def redraw(self) -> None:
         """Draw the paper again, from `decision`, leaving the header and
-        the footer as they are."""
-        body = self.query_one("#decide-body", VerticalScroll)
-        await body.remove_children()
-        await body.mount_all(self.app.paper_widgets(
-            self.decision, self.number, self.total, self.all_passages))
+        the footer as they are; one drawing at a time."""
+        async with self.drawing:
+            body = self.query_one("#decide-body", VerticalScroll)
+            await body.remove_children()
+            await body.mount_all(self.app.paper_widgets(
+                self.decision, self.number, self.total, self.all_passages))
 
     def action_ask_model(self) -> None:
         self.app.open_conversation(self.decision)
@@ -15182,8 +15199,6 @@ class DecideScreen(PagedScreen):
 def paper_widgets(self, decision, number: int, total: int,
                   all_passages: bool = False) -> list:
     """The widgets of the paper screen, top to bottom."""
-    from scholar.textsearch import cached_full_text
-
     paper = decision.paper
     widgets = [Static(Text(f"Paper {number} of {total}", style="dim")),
                Static(Text(paper.title or "(no title)"),
@@ -15199,10 +15214,11 @@ def paper_widgets(self, decision, number: int, total: int,
                     for paragraph in paper.abstract.split("\n")]
     else:
         widgets.append(Static(Text("No abstract recorded.", style="dim")))
-    text = cached_full_text(paper, pdf_sha256=False)
+    text = self.screen_text(paper)
+    fetching = "; fetching it" if self.text_fetching(paper) else ""
     widgets.append(Static(Text(
         f"PDF: {'cached' if cached_pdf_of(paper) else 'not cached'}; "
-        f"text: {text_words(text)}",
+        f"text: {text_words(text)}{fetching}",
         style="dim")))
     if self.evidence is not None:
         widgets += self.passage_widgets(decision, all_passages)
@@ -15295,7 +15311,12 @@ def passage_widgets(self, decision, all_passages: bool) -> list:
     if all_passages:
         options = dataclasses.replace(options, per_group=10 ** 6,
                                       max_chars=10 ** 9)
-    lines, more = passage_lines(grep_evidence(decision, options),
+    if self.text_fetching(decision.paper):
+        return [Static("Passages", classes="heading"), Static(Text(
+            "Fetching the full text; the passages follow.", style="dim"))]
+    evidence = grep_evidence(decision, options,
+                             full_text=self.screen_text(decision.paper))
+    lines, more = passage_lines(evidence,
                                 None if all_passages else PASSAGES_SHOWN)
     widgets = [Static("Passages", classes="heading")]
     widgets += [Static(line) for line in lines]
@@ -15350,6 +15371,215 @@ def passage_lines(evidence, per_group: int | None) -> tuple[list, int]:
             lines.append(Text(f"  {count['left_out']} more not shown",
                               style="dim"))
     return lines, more
+@
+
+\paragraph{A text fetched just in time.}
+\label{sec:tui-decide-fetch}
+The passages read the paper's full text, and the maintainer's rule for
+readers is that a missing PDF is fetched when the reader reaches the
+paper (\url{https://github.com/dbosk/scholarcli/issues/672}, which
+left this screen reading the cache;
+\url{https://github.com/dbosk/scholarcli/issues/676} made it a reader
+like the others).  So [[decide -i]] gives the application the run's
+fetch ([[fetch]], a [[KnownLinkFetch]] of \cref{sec:pdf-reader-fetch}
+in the PDF module, or [[None]] with [[--no-fetch]] or the setting
+[[pdf.fetch]] off), and a paper whose passages are wanted, whose text
+is not cached, has it downloaded from a link its record knows, or that
+Semantic Scholar names, when its screen is first drawn.  The same fetch
+serves the model's tools ([[chat_for]], above), so that a link that
+failed for one is not asked again by the other.  Without [[--grep]]
+the screen shows no passages, and nothing is fetched for it: a reviewer
+who decides from the abstract costs no download, nor does a model that
+decides from it.
+
+The download runs in a daemon thread, as the PDF's opening below does,
+not in the screen's drawing: a download takes a second or two, and up
+to the 30 seconds of a timeout, which the keys would wait for.  Until
+it ends the record line says that the text is being fetched and the
+passages say they follow; its end, posted to the application's thread
+with [[from_turn]], draws the paper again if it is still on the
+screen.  A paper with nothing to try, no link and no DOI that the run
+may look up, is not fetched, as the model's tools leave it
+([[fetchable]] in the tools' chapter): its screen says at once that it
+has no text.  What the fetch found is kept by paper ([[text_fetches]],
+[[None]] while it runs), and the screen shows it when the cache does
+not have it: a failure's reasons, the links and why each failed, which
+the cache alone would only call \enquote{no cached PDF}.  A paper is
+fetched once a run: its failure is not tried again when the reviewer
+comes back to it, and its success is in the cache.  A failure never
+stops the run; the paper is decided from its abstract, as one without
+a link is.  Drawings are taken one at a time ([[drawing]], a lock of
+the screen's), since the end of a fetch may come while the worker draws
+the paper for the next question.
+
+<<decision app methods>>=
+def fetch_text_in_background(self, screen, decision) -> None:
+    """Fetch the full text of `decision`'s paper in a daemon thread when
+    its passages are shown, none is cached and the run may fetch; draw
+    `screen` again when it ends."""
+    import threading
+
+    from scholar.pdf import paper_doi
+    from scholar.textsearch import cached_full_text, links_to_fetch
+
+    paper = decision.paper
+    if (self.fetch is None or self.evidence is None
+            or "fulltext" not in self.evidence.fields
+            or paper.id in self.text_fetches
+            or cached_full_text(paper, pdf_sha256=False).reason != "no-pdf"
+            or not (links_to_fetch(paper) or (
+                self.fetch.by_doi and paper_doi(paper) is not None))):
+        return
+    self.text_fetches[paper.id] = None
+
+    def fetch_text() -> None:
+        try:
+            found = cached_full_text(paper, pdf_sha256=False,
+                                     fetch=self.fetch)
+        except Exception as error:
+            from scholar.textsearch import FullText
+
+            found = FullText.unknown("fetch-failed", type(error).__name__)
+        self.from_turn(self.text_fetched, screen, paper.id, found)
+
+    threading.Thread(target=fetch_text, daemon=True,
+                     name="scholar-text").start()
+
+def text_fetched(self, screen, paper_id: str, found) -> None:
+    """Keep what the fetch of `paper_id`'s text found, and draw its
+    screen again if the paper is still on it."""
+    self.text_fetches[paper_id] = found
+    if self.on_screen == paper_id and screen.is_attached:
+        screen.run_worker(screen.redraw())
+
+def text_fetching(self, paper) -> bool:
+    """Whether `paper`'s text is being fetched now."""
+    return paper.id in self.text_fetches \
+        and self.text_fetches[paper.id] is None
+
+def screen_text(self, paper):
+    """`paper`'s full text as its screen shows it: the cached one, else
+    what this run's fetch found, else the cache's word."""
+    from scholar.textsearch import cached_full_text
+
+    text = cached_full_text(paper, pdf_sha256=False)
+    found = self.text_fetches.get(paper.id)
+    if text.reason == "no-pdf" and found is not None:
+        return found
+    return text
+@
+
+The tests serve the papers' links on the loopback of recorded answers
+of the PDF tests ([[recorded_hosts]]): the first paper's link a PDF of
+three pages whose first line is its title, so that the text search
+trusts it, the second's the recorded refusal of a Cloudflare
+challenge.  A step waits until no fetch runs and the screen is drawn
+again ([[until_fetched]]).  The first paper's passages are those of
+the downloaded text, the second's say why there are none, with the
+link and its refusal; the run asked each link once.  Without a fetch,
+the mode's default and what [[--no-fetch]] gives, nothing is asked.
+
+<<test functions>>=
+from test_pdf import recorded_hosts  # loopback hosts of recorded answers
+<<decide mode test methods>>=
+LINKS = {"one": "https://open.example/one.pdf",
+         "two": "https://biorxiv.example/two.pdf"}
+
+def linked_session(self, tmp_path, monkeypatch, recorded_hosts):
+  """The mode's session, the first two papers with a link each."""
+  from test_pdf import (
+    RECORDED_CLOUDFLARE_403, RECORDED_CLOUDFLARE_HEADERS, pages_pdf)
+  from scholar.review import load_session, save_session
+
+  self.session(tmp_path, monkeypatch)
+  session = load_session("inter")
+  for decision in session.decisions:
+    key = decision.paper.doi.rsplit("-", 1)[1]
+    if key in self.LINKS:
+      decision.paper.pdf_url = self.LINKS[key]
+  save_session(session)
+  recorded_hosts.serve_pdf(self.LINKS["one"], pages_pdf(
+    tmp_path / "one.pdf", [["First pending"] + [
+      f"In the {part} part, line {n}, novices traced recursion."
+      for n in range(25)] for part in ("first", "second", "third")],
+  ).read_bytes())
+  recorded_hosts.answer(self.LINKS["two"], 403, RECORDED_CLOUDFLARE_HEADERS,
+                        RECORDED_CLOUDFLARE_403)
+
+@staticmethod
+def evidence(text='"traced recursion"'):
+  from scholar.llm_review import GrepEvidenceOptions
+  from scholar.textsearch import grep_query
+
+  return GrepEvidenceOptions(grep_query(text), ("fulltext",), context=1)
+
+@staticmethod
+async def until_fetched(app, pilot):
+  """Wait until no fetch of a text runs and the screen is drawn again."""
+  import asyncio
+  for _ in range(500):
+    await pilot.pause()
+    if None not in app.text_fetches.values() \
+        and "Fetching the full text" not in TestDecideInTheTUI.shown(app):
+      return
+    await asyncio.sleep(0.01)
+  raise AssertionError("the fetch of the text did not end")
+
+def test_the_passages_text_is_fetched_in_the_background(
+  self, tmp_path, monkeypatch, recorded_hosts
+):
+  from scholar.pdf import KnownLinkFetch
+
+  self.linked_session(tmp_path, monkeypatch, recorded_hosts)
+  first, second = [], []
+  self.run(["enter", self.until_fetched, self.look(first), "J",
+            self.until_fetched, self.look(second), "J"],
+           keys=("one", "two"), evidence=self.evidence(),
+           fetch=KnownLinkFetch())
+  assert "PDF: cached; text: cached" in first[0]
+  assert "novices **traced recursion**" not in first[0]
+  assert "traced recursion" in first[0].split("Passages", 1)[1]
+  assert "PDF: not cached; text: none (fetch-failed)" in second[0]
+  assert ("Not searched: the full text is unknown (no cached full text, "
+          "and no PDF could be fetched: " f"{self.LINKS['two']}: refused "
+          "by the publisher (HTTP 403") in second[0]
+  assert sorted(recorded_hosts.seen) == sorted(
+    recorded_hosts.key(link) for link in self.LINKS.values())
+
+def test_without_a_fetch_the_passages_read_the_cache(
+  self, tmp_path, monkeypatch, recorded_hosts
+):
+  self.linked_session(tmp_path, monkeypatch, recorded_hosts)
+  first = []
+  app = self.run(["enter", self.look(first), "J"],
+                 evidence=self.evidence())
+  assert "Not searched: the full text is unknown" in first[0]
+  assert recorded_hosts.seen == [] and app.text_fetches == {}
+@
+
+The model's tools get the same fetch: a paper whose text is not cached
+is downloaded when the model first reads it, in the turn, and not
+before.  Without a text search nothing is fetched for the screen, so
+the one request is the model's.
+
+<<decide mode test methods>>=
+def test_the_model_fetches_the_text_it_reads(
+  self, tmp_path, monkeypatch, recorded_hosts
+):
+  from test_llmtools import call
+  from scholar.pdf import KnownLinkFetch
+
+  self.linked_session(tmp_path, monkeypatch, recorded_hosts)
+  before = []
+  TestModelInTheTUI.model(monkeypatch, [[call("outline")], "It traces."])
+  app = self.run(["enter", lambda app, pilot: before.append(
+    list(recorded_hosts.seen)), "?", self.ask("What?"), self.turn_ends,
+    "escape", "J"], fetch=KnownLinkFetch())
+  assert before == [[]]
+  assert recorded_hosts.seen == [recorded_hosts.key(self.LINKS["one"])]
+  assert "It traces." in self.chat_text(app)
+  [chat] = app.chats.values()
+  assert chat.conversation.record()["fetched"] == self.LINKS["one"]
 @
 
 \paragraph{The PDF.}  The abstract may not settle a paper, and the
