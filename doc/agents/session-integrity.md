@@ -381,7 +381,13 @@ context (#107). `review.save_session` now:
   the command then exits 130); an interrupt that still stops it gives
   "... could not be kept ..., so its changes are lost". SIGTERM is no
   interrupt: `decide`/TUI end at once without a kept file (143), only
-  `enrich` turns it into one. `reconcile_session` and
+  `enrich` turns it into one. Tests that SIGINT a child process
+  (`TestInterruptedWait.SAVER`, reused by
+  `TestSecondInterruptDuringTheKeep`) first restore
+  `signal.default_int_handler` in it: a suite run as a background job
+  of a non-interactive shell (`... &`) starts with SIGINT ignored,
+  Python keeps it ignored, the child inherits it, and the wait ran out
+  its 120 s with exit 1 (#705, not a load flake). `reconcile_session` and
   `keep_copy_before_run` take `session_lock` too (hint
   `NOTHING_CHANGED_HINT`; refused: `lock_refusal`, `SessionNotSaved`
   with no kept file, "run the command again"). `llm classify`'s
