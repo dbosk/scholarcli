@@ -1169,17 +1169,36 @@ notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
 `sec:tui-list-keys`, `sec:tui-keymap`. Mutt's keys from the installed
-NeoMutt manual (version 2026-01-05, tables 9.3/9.4 index and pager
+NeoMutt manual (version 2026-01-05, table 9.2 generic menu (#688), tables 9.3/9.4 index and pager
 bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
 
 - List (`PaperReviewApp.BINDINGS`): `q` quit, `j`/down `k`/up, `s`
-  keep (was `K`), `T`, `d`, `C`, `r`, `o` sort (was `s`), `f` filter,
+  keep (was `K`), `T`, `d`, `C`, `r`, `o` sort (was `s`), `O` reverse
+  sort (`sort(True)`, id `sort-reverse`: `SortModal(reversed_)` flips
+  the choice in `dismiss`), `f`/`l` filter (`l` = mutt's limit, same
+  binding, so blind mode refuses it as `f`),
   `F` "Paper filters" (label was "Search"), `e` notes (was `n`),
   `a`/`A`, `b`, `c`, F1 the keys' panel (`toggle_help`: Textual's
   `HelpPanel`, also the palette's "Keys"). On the list widget itself
   also `J`/`K` (cursor down/up, ids `next-paper`/`previous-paper`) and
   `p` (`app.open_pdf` → `open_paper_pdf`, the threaded opener of decide
-  -i, now an app method; the issue's bug 1).
+  -i, now an app method; the issue's bug 1). Since #688 the list widget
+  also has Enter/Space open (id `open-paper`, replaces ListView's Enter
+  binding), Home/`=` first and End/`*` last paper (`to_end`, ids
+  `first-paper`/`last-paper`; before, Home/End/PgUp/PgDn scrolled the
+  container without the cursor), `z`/PgDn and `Z`/PgUp a page of papers
+  (`page_cursor`: view height // row height; at an end "This is the
+  last/first paper of the list."; ids `page-down`/`page-up`, shared
+  with the paper screens' text paging, so `tui.keys.page-down =
+  pagedown,space` is now refused: Space opens on the list), and `B`
+  (`app.open_page`, id `open-page`; also on `AbstractScreen` and
+  `DecideScreen`): `paper_page_url` = `pdf.doi_resolver_url(doi)` else
+  `paper.url`, else "No page: ..."; opened with `webbrowser.get()`, in
+  `App.suspend()` when `runs_in_the_terminal` (GenericBrowser not
+  Background, or UnixBrowser not `background`: lynx/w3m/elinks without
+  a display), else directly. Not refused in blind mode (page shows no
+  decision). Tests stand in a `BackgroundBrowser` subclass for
+  `webbrowser.get`.
   (`PaperList(ListView)`, so they act only with the list focused and
   Screen's Tab focus binding loses to the widget's): `/` search
   (`LineModal`, last query prefilled), `n`/`N` next/previous match,
@@ -1196,7 +1215,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `m`, `c`, `J`/`K` next/previous paper of the filtered list
   (`show_beside`: dismiss, then push the neighbour with
   `_on_abstract_closed`; no wrap, "This is the last/first paper of the
-  list."), `j`/Enter `k`/Backspace a line, Space/`-` a page (chunk
+  list."), `B` browser, Escape/`q`/`i` back (`i`: mutt's pager exit,
+  #688; `x` left out), `j`/Enter `k`/Backspace a line, Space/`-` a page (chunk
   `<<pager keys of a paper screen>>`, shared with `DecideScreen`),
   Escape/`q` back.
 - Model pane: `ctrl+o` go on (was `ctrl+g`), `ctrl+g` abort (stop the
@@ -1209,9 +1229,11 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   reason dialog's `OptionList` is left to the blind-review branch).
 - decide -i's summary line: "N paper(s) was/were left without an
   answer." when papers end `skipped` (J/K passed them, or gone).
-- Not done (not among the decisions; a follow-up issue): Space/Home/End/
-  `z`/`Z` list moves, `B` browser, `i` back, `l` alias, sort dialog
-  `d`/`f`/`s` aliases. The filter dialog keeps `K` for Kept.
+- Sort dialog (#688): mutt's prompt letters (from the `neomutt`
+  binary, "Sort (d)ate,(f)rm,...,(s)ubj"; the manual does not print it)
+  as second keys: `s` title, `d` year, `f` author (ascending, same
+  bindings/ids as `t`/`y`/`a`); no capitals for them, `O` reverses. The
+  filter dialog keeps `K` for Kept.
 - Ids: every binding has one (`test_every_binding_has_an_id`; within a
   class one id = one action). An id is a meaning across screens
   (`keep`, `down`, `cancel`, `abort`, `back`, ...). A keymap entry

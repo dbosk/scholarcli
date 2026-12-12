@@ -171,9 +171,12 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
 `n`/`N` find the next or previous match, `J`/`K` move to the next or
 previous paper, `p` opens a paper's PDF, Tab goes to the next paper
-still to be screened; on a paper's screen `J` and `K` show the next
-and the previous paper, `G` enriches it, and Enter, Backspace, Space
-and `-` scroll; `ctrl+g` cancels a dialog; F1 lists every key.
+still to be screened, Enter or Space opens a paper, Home/End or `=`/`*`
+go to the first/last paper, `z`/`Z` a page down/up, `l` filters as `f`
+does, `O` sorts in reverse, and `B` opens a paper's page in a browser;
+on a paper's screen `J` and `K` show the next and the previous paper,
+`G` enriches it, Enter, Backspace, Space and `-` scroll, and `q`,
+Escape or `i` go back; `ctrl+g` cancels a dialog; F1 lists every key.
 
 To decide a few papers yourself in the terminal, for instance when an
 agent asks you about them, add `-i`:
