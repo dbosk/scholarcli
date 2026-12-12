@@ -780,6 +780,17 @@ attribute `inherit_bindings = False` is ignored, and the review list's
 keys (C, T, r, n, a/A fetches, F) were live. The four modals take
 their first answer only (`TakesOneAnswer`): pasted keys reached a
 `ChoiceModal` twice and the second dismiss popped the paper screen.
+Keys in a burst (#622, tui.nw "Keys in a burst" in "The context and
+the modals"): `ChecklistModal`'s list is `ItemChecklist(TagList)` (no
+priority Enter: Space+Enter in one write keeps the toggle) and
+`LineModal`'s field `LineInput(TagInput)` (Enter taken in its own key
+handler: `reason\ry` answers `reason`; the `y` is lost with the
+dialog, not joined). Tests: `TestDecideDialogsInBursts` and
+`TestDecideInTheTUI.test_keys_in_a_burst_answer_once` /
+`test_a_reason_and_the_next_key_in_a_burst`, all with
+`type_in_bursts` (#611's `burst`, which posted keys to the screen past
+the app's routing, is gone; run the terminal's way the summary's `Jy`
+never reaches a gone dialog, so the guard is tested per dialog).
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
 auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
@@ -1102,8 +1113,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   are `home` (the app's bindings are theirs); VerticalScroll >
   AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
-  TagSelectionModal, VimSelectionList > ChecklistModal, Input >
-  LineModal/ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
+  LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
   OptionList > ReasonModal/CategoryModal, Button or SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
