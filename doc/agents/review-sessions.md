@@ -688,7 +688,17 @@ nothing on the terminal): "Decided N of M paper(s) in session 'S'."
 plus counts of blind screenings / not-blind screenings without a
 decision and of papers left after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
-Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` / `not reached`.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` /
+`shown, left unanswered when the run stopped` / `not reached`. The
+paper whose screen is up when the run ends (Ctrl-C, a fault) gets the
+fifth (#694): `decide_paper` keeps it in `on_screen` from the push to
+the pop, and `settle_at_exit` (called by `PaperReviewApp.on_unmount`
+after `abandon_turns`, a hook since Textual calls every class's
+`on_unmount` in the MRO, subclass first) passes it to `leave`, so blind
+screenings and unnamed questions are said and counted; an earlier
+`decided` visit stays decided. `current` is not the test (set before
+the paper's checks). Not counted in "N papers were left without an
+answer", which counts `J`/`K` skips.
 A refused save (#614) ends the run through `stop_on_refusal(error,
 turn_paper=None)`: from the worker's `except` in `run_papers` (the paper
 being asked, `DecisionApp.current`), from `finish_turn`'s override for
