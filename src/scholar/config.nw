@@ -103,6 +103,28 @@ from scholar.config import *
 <<test functions>>
 @
 
+The tests of this module keep to their own directory whatever else
+runs around them.
+[[tests/conftest.py]] sets [[SCHOLAR_CONFIG_DIR]] too, but the tests
+here call the real writer ([[store]]) and write files by hand beside
+[[config_path()]], so a run without that conftest (a fresh worktree
+where only this module was tangled, one file copied elsewhere) would
+write the maintainer's own configuration: it did, once (#693).
+The module therefore carries its own autouse fixture, which sets the
+variable to a directory of the test's own.
+This is the guard where the danger is: it needs nothing outside this
+file, and it holds for each test, whichever way the module is run.
+(The conftest's fixture sets the same variable; the later setting
+wins and the two agree.)
+
+<<test functions>>=
+@pytest.fixture(autouse=True)
+def configuration_of_its_own(monkeypatch, tmp_path):
+  """Point the configuration at the test's own directory, so that no
+  test of this module can reach a developer's real file."""
+  monkeypatch.setenv("SCHOLAR_CONFIG_DIR", str(tmp_path / "scholar_config"))
+@
+
 
 \section{The file}
 
@@ -621,6 +643,7 @@ def store(name: str, value: str | None, path: Path | None = None) -> Path:
     """
     check_name(name)
     path = path or config_path()
+    refuse_the_real_file_under_pytest(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with file_lock(path, required=True):
@@ -648,6 +671,18 @@ def store(name: str, value: str | None, path: Path | None = None) -> Path:
     return path
 
 
+def refuse_the_real_file_under_pytest(path: Path) -> None:
+    """Raise `RuntimeError` when a test is about to write the platform's
+    own configuration file, the developer's real one."""
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        return
+    real = Path(platformdirs.user_config_dir("scholar")) / CONFIG_FILE_NAME
+    if path.absolute() == real.absolute():
+        raise RuntimeError(
+            f"a test would write the real configuration {path}: "
+            "set SCHOLAR_CONFIG_DIR to a directory of the test's own")
+
+
 def create_private(path: Path) -> None:
     """Create `path` empty and readable by its owner only, unless it
     exists."""
@@ -660,6 +695,19 @@ def create_private(path: Path) -> None:
 <<imports>>=
 from scholar.utils import LockNotTaken, atomic_write_text, file_lock
 @
+
+A test that reaches [[store]] without a directory of its own would
+write the developer's configuration, as happened in #693.
+The tests of this module have a fixture against that, but [[store]] is
+also called by tests elsewhere, so it guards itself: pytest sets
+[[PYTEST_CURRENT_TEST]] while a test runs, and then [[store]] refuses
+to write the platform's own file.
+A [[RuntimeError]] and not a [[ConfigError]], which callers catch and
+show as a message (and a test may expect): this one is a mistake in
+the test setup and must fail the test.
+The guard compares paths, so a directory that merely sits elsewhere
+(the temporary directories of the tests) is never in its way, and a
+real run, where pytest is absent, is untouched.
 
 The tests check the file as typerconf reads it, with its own
 [[Config]] and [[read_config]], so that the maintainer's other tools
@@ -730,6 +778,72 @@ def test_a_name_that_runs_into_a_value(tmp_path):
   with pytest.raises(ConfigError, match="holds a value"):
     store("scopus.view", "complete", path)
   assert json.loads(path.read_text()) == {"scopus": "standard"}
+@
+
+A test of the guard.
+Without the fixture's variable the default path is the platform's
+(moved to a fake home here, so even a failed guard would hurt nothing),
+and [[store]] must refuse it before it creates anything.
+
+<<test functions>>=
+def test_store_refuses_the_platforms_file_under_pytest(
+    monkeypatch, tmp_path):
+  monkeypatch.delenv("SCHOLAR_CONFIG_DIR")
+  monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "fake-home"))
+  with pytest.raises(RuntimeError, match="real configuration"):
+    store("email", "me@example.org")
+  assert not (tmp_path / "fake-home").exists()
+  path = store("email", "me@example.org", tmp_path / "mine" / "config.json")
+  assert path.exists()
+@
+
+The guard and the fixture are checked together the way the issue
+found the fault: the tests of this module run in a child process
+with a fake home, with none of the conftest's variables, and without
+the conftest itself.
+The child runs a copy of the generated test module in a directory of
+its own (a [[rootdir]] with no [[conftest.py]] above it), with an
+environment of only what Python needs, so that no key of the
+developer's is there to be used; the module's tests make no requests.
+Afterwards the fake configuration directory is the same, byte for byte
+and by modification time, and holds no lock file.
+The copy is of the module the project tangled; the test is skipped when
+the module is not where the tangle puts it.
+
+<<test functions>>=
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="platformdirs reads XDG_CONFIG_HOME only on Linux")
+def test_the_tests_of_this_module_leave_the_real_file_alone(tmp_path):
+  import subprocess
+
+  here = Path(__file__).resolve()
+  home = tmp_path / "home"
+  real = home / ".config" / "scholar"
+  real.mkdir(parents=True)
+  real_file = real / "config.json"
+  real_file.write_text('{"email": "developer@example.org"}')
+  os.utime(real_file, ns=(10**18, 10**18))
+  elsewhere = tmp_path / "elsewhere"
+  elsewhere.mkdir()
+  (elsewhere / "test_config_copy.py").write_text(here.read_text())
+
+  def snapshot():
+    return {p.relative_to(home): (p.read_bytes(), p.stat().st_mtime_ns)
+            if p.is_file() else None for p in home.rglob("*")}
+
+  before = snapshot()
+  env = {"PATH": os.environ["PATH"], "HOME": str(home),
+         "XDG_CONFIG_HOME": str(home / ".config"),
+         "TMPDIR": str(tmp_path),
+         "PYTHONPATH": os.pathsep.join(sys.path)}
+  run = subprocess.run(
+    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+     "-k", "not leave_the_real_file_alone",
+     str(elsewhere / "test_config_copy.py")],
+    cwd=elsewhere, env=env, capture_output=True, text=True, timeout=600)
+  assert run.returncode == 0, run.stdout[-2000:]
+  assert " passed" in run.stdout
+  assert snapshot() == before
 @
 
 Two writers at once are the reason for the lock.

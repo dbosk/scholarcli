@@ -176,3 +176,16 @@ in a test. Its first check needs the conftest's import-time setting;
 its second holds under either setting. The fixture's per-test directory
 is what keeps tests apart (the mutant without it failed 23 of the
 116 configuration-related tests run against it).
+
+The tests of `config.nw` do not depend on the conftest for their
+isolation (#693: a run without it wrote the maintainer's real file).
+Their own autouse fixture `configuration_of_its_own` sets
+`SCHOLAR_CONFIG_DIR` to a directory of the test, and `store()` calls
+`refuse_the_real_file_under_pytest`: while `PYTEST_CURRENT_TEST` is set
+it raises `RuntimeError` (not `ConfigError`, which callers catch) for the
+platform's own file, so a test elsewhere that reaches `store` without a
+directory fails loudly. `test_the_tests_of_this_module_leave_the_real_file_alone`
+runs a copy of `test_config.py` in a directory with no conftest, in a
+child with a fake `HOME`/`XDG_CONFIG_HOME` and a minimal environment,
+and checks that the fake directory is unchanged. Removing the fixture
+or the guard turns it red (mutation-checked, 2026-12-12).
