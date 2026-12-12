@@ -120,6 +120,7 @@ scholar config proxy -s socks5h://127.0.0.1:1081
 scholar config                  # what the file holds
 scholar config email -s ""      # remove a setting
 scholar config --settings       # what applies, and where it comes from
+scholar config --keys           # the review TUI's keys and their ids
 ```
 
 | Setting | Variable | What it does |
@@ -143,11 +144,15 @@ it. For the same reason a proxy with a user name or password stays in
 `SCHOLAR_PROXY`. A command keeps the proxy it started with, even if the
 file changes while it runs. `tui.keys.<binding id>` gives a binding of the review TUI other
 keys, several separated by commas (`scholar config tui.keys.keep -s
-s,x`); the keys given replace all of the binding's keys. The ids are
-listed in the TUI's chapter of the documentation (the bindings of
-`tui.nw`; `keep`, `discard`, `notes`, `down`, `cancel`, ...). A
+s,x`); the keys given replace all of the binding's keys.
+`scholar config --keys` lists the ids (`keep`, `discard`, `notes`,
+`down`, `cancel`, ...), one line each, with the keys that apply now,
+what they do and where, a stored key marked `(from the file)`. A
 setting that would take a key from another binding, or that names no
-binding, is left out, and the TUI says so when it starts.
+binding, is refused by `scholar config` (exit 2), with the id of the
+binding that holds the key; one written into the file by hand is left
+out, and the TUI says so when it starts. `-s ""` removes a key and is
+never refused; it warns when that leaves another stored key out.
 
 ## Sessions
 
@@ -171,9 +176,12 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
 `n`/`N` find the next or previous match, `J`/`K` move to the next or
 previous paper, `p` opens a paper's PDF, Tab goes to the next paper
-still to be screened; on a paper's screen `J` and `K` show the next
-and the previous paper, `G` enriches it, and Enter, Backspace, Space
-and `-` scroll; `ctrl+g` cancels a dialog; F1 lists every key.
+still to be screened, Enter or Space opens a paper, Home/End or `=`/`*`
+go to the first/last paper, `z`/`Z` a page down/up, `l` filters as `f`
+does, `O` sorts in reverse, and `B` opens a paper's page in a browser;
+on a paper's screen `J` and `K` show the next and the previous paper,
+`G` enriches it, Enter, Backspace, Space and `-` scroll, and `q`,
+Escape or `i` go back; `ctrl+g` cancels a dialog; F1 lists every key.
 
 To decide a few papers yourself in the terminal, for instance when an
 agent asks you about them, add `-i`:
