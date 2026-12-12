@@ -960,7 +960,18 @@ and the paper's closing lines say "The meaning you gave X is not
 stored: the glossary defines it already: STORED" (`unstored_notes`, in
 `warnings`, not notified, so nothing tells before the run ends; chosen
 over storing it, which would reword another screener's label, and over
-saying the label exists, which is the hint withheld); `told_shown` = `machine_shown_to` (what a question is told,
+saying the label exists, which is the hint withheld). A name typed
+while withheld stays withheld for the run (`typed_withheld`, filled by
+`note_typed_withheld` from `TagSelectionModal.note_if_withheld` and
+`check_tags`) while any decision under `label_hider()` holds a label
+taking it, even after the reviewer's own decision (shown) holds the
+label: before PR #710's review the meaning showed on the next paper.
+It is computed over the hidden decisions' tags, not `hidden_labels()`,
+so it may over-withhold after another holder's reveal, until the last
+hidden holder is revealed. Where it would be shown, the reviewer's own
+meaning from this run is (`shown_meaning`, `reviewer_meaning`): tag
+dialog, context screen (`withhold_meanings` over `label_listing` in
+both apps' `context_lines`), carried-tags checklist, proposal dialog; `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
@@ -1113,7 +1124,9 @@ list at one label and the box at one line, title and keys measured by
 taller than the screen; if even all shed does not fit, the dialog is
 hidden and `#tag-too-small` says "The screen is too small for this
 dialog: it needs N lines and has M. Escape cancels; a larger window
-shows the dialog." Each fit starts from the whole dialog, so a larger
+shows the dialog." While it shows, the focus is None (Textual drops
+it from hidden widgets), so only the dialog's bindings (cancel, abort)
+act. Each fit starts from the whole dialog, so a larger
 screen restores it (`focus_first` when the focus was lost);
 `SCREEN_MARGIN` is not counted (60x14 sheds nothing, as before).
 Measured: 50x12 sheds margin+keys, 40x10 also the box, 30x8 shows the
