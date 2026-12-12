@@ -916,7 +916,24 @@ is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
 refuse and `?` asks first on a pending paper whose copy is hidden;
 `label_hider` = the same rule for `labels_only_hidden` /
 `label_uses_shown` (glossary, checklists, a classification's excluded
-tags); `told_shown` = `machine_shown_to` (what a question is told,
+tags); a meaning is withheld by it too (#652,
+`PaperReviewApp.withheld_meaning_keys`/`meaning_withheld`: glossary
+names, by `meaning_key`, that only hidden decisions' labels take, never
+a built-in): the tag dialog shows such a label typed as new as "no
+meaning recorded" (`TagSelectionModal.withheld_keys`, read once per
+dialog; blind mode of the review TUI too), and decide -i's
+`check_tags` treats it as new (meaning asked, no "X is y in another
+case" naming the glossary's spelling); the given meaning is never
+stored over one (`storable_meanings`: only labels without any meaning;
+also guards a define by another process meanwhile), the summary after
+the reveal says "X is defined already: STORED Your meaning (GIVEN) is
+not stored." (`new_label_line`; while still withheld, a label of
+another chosen paper's hidden verdict, it shows "New label X: GIVEN"),
+and the paper's closing lines say "The meaning you gave X is not
+stored: the glossary defines it already: STORED" (`unstored_notes`, in
+`warnings`, not notified, so nothing tells before the run ends; chosen
+over storing it, which would reword another screener's label, and over
+saying the label exists, which is the hint withheld); `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
