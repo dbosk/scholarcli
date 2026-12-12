@@ -956,6 +956,12 @@ only has no PDF, so the own one is fetched; test
 line a notification via `from_turn` ("Fetching PDF...", "Opening ...",
 "No PDF: ..."), so the screen never waits (no `viewer_wait`); `--pdf`
 opens each paper's PDF when it is first shown, not again after an edit.
+The review list's `p` and its paper screen's `p` (`AbstractScreen.
+action_open_pdf`) use the same `open_paper_pdf` (PR #716 review: the
+paper screen called `get_pdf` on the UI thread, own record only, so it
+opened the published PDF after the model had read a preprint; the old
+`TestOpenPDFAction` went with it; test
+`TestTheListsKeys.test_the_paper_screens_p_opens_a_versions_pdf`).
 
 Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
 "The blind rule, and how it relates to blind mode"): `is_hidden` /
