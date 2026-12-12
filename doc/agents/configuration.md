@@ -63,7 +63,11 @@ route; `scopus.view` (`ScopusProvider.__init__` -> `view_mode`, at the
 import of `scholar.providers`, like `SCOPUS_VIEW` before; the provider's
 fallback state depends on it); and OpenAlex's email and User-Agent
 (`OpenAlexProvider.__init__` -> `pyalex.config`). A long-running
-command (the TUI) keeps the values it started with.
+command (the TUI) keeps the values it started with. `pdf.order`: once
+per run of many fetches (`fetch_pdfs`, `pdf fetch --missing`), passed
+down as `order=`; at each fetch for a single fetch (`get_pdf` without
+`order`: `pdf open`, a paper's PDF in the TUI). `--full-text` no longer
+uses it since #676 (known links + S2 batch: `reader_fetch`'s `by_doi`).
 
 | Setting | Variable | Reader |
 |---------|----------|--------|
@@ -72,8 +76,8 @@ command (the TUI) keeps the values it started with.
 | `user_agent` | `SCHOLAR_USER_AGENT` | `network.user_agent` |
 | `max_read` | `SCHOLAR_MAX_READ` | `llmtools.max_read_setting` -> `parse_max_read(value, source)`; the `SettingError` names the source |
 | `scopus.view` | `SCOPUS_VIEW` | `providers.scopus_view_mode` (an explicit `value` argument still wins; the warning names the source) |
-| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others) |
-| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default; the readers (#692) ask Semantic Scholar unless it leaves `s2` out: `reader_fetch` -> `KnownLinkFetch(by_doi=...)`) |
+| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others). Readers: `sessions grep`, `llm classify` (tools, `--grep`, `--full-text`), `llm ask`, `rq --full-text`, `sessions decide -i` (passages, model pane), each with `--no-fetch` since #676 |
+| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of every fetch by DOI since #675: `doi_pdf_candidates` (`get_pdf`, `pdf open/quote`, `pdf fetch` with sources, the TUI's `p`/`o`) and `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; a cached Unpaywall link comes first whatever the order; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default; the just-in-time readers (#692) ask Semantic Scholar unless it leaves `s2` out: `reader_fetch` -> `KnownLinkFetch(by_doi=...)`; since #676 so do `--full-text` (`record_pdf`) and `decide -i`) |
 | `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
 
 The variable names live in `SETTINGS` (config.nw) only: network.nw's
@@ -176,3 +180,16 @@ in a test. Its first check needs the conftest's import-time setting;
 its second holds under either setting. The fixture's per-test directory
 is what keeps tests apart (the mutant without it failed 23 of the
 116 configuration-related tests run against it).
+
+The tests of `config.nw` do not depend on the conftest for their
+isolation (#693: a run without it wrote the maintainer's real file).
+Their own autouse fixture `configuration_of_its_own` sets
+`SCHOLAR_CONFIG_DIR` to a directory of the test, and `store()` calls
+`refuse_the_real_file_under_pytest`: while `PYTEST_CURRENT_TEST` is set
+it raises `RuntimeError` (not `ConfigError`, which callers catch) for the
+platform's own file, so a test elsewhere that reaches `store` without a
+directory fails loudly. `test_the_tests_of_this_module_leave_the_real_file_alone`
+runs a copy of `test_config.py` in a directory with no conftest, in a
+child with a fake `HOME`/`XDG_CONFIG_HOME` and a minimal environment,
+and checks that the fake directory is unchanged. Removing the fixture
+or the guard turns it red (mutation-checked, 2026-12-12).

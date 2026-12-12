@@ -688,7 +688,17 @@ nothing on the terminal): "Decided N of M paper(s) in session 'S'."
 plus counts of blind screenings / not-blind screenings without a
 decision and of papers left after consulting the model without a
 name, then one line a paper `"  1. ID (title): decided: kept: tags.
-Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` / `not reached`.
+Reason: ..."` / `skipped[: why]` / `left by the quit` / `not recorded: <words>` /
+`shown, left unanswered when the run stopped` / `not reached`. The
+paper whose screen is up when the run ends (Ctrl-C, a fault) gets the
+fifth (#694): `decide_paper` keeps it in `on_screen` from the push to
+the pop, and `settle_at_exit` (called by `PaperReviewApp.on_unmount`
+after `abandon_turns`, a hook since Textual calls every class's
+`on_unmount` in the MRO, subclass first) passes it to `leave`, so blind
+screenings and unnamed questions are said and counted; an earlier
+`decided` visit stays decided. `current` is not the test (set before
+the paper's checks). Not counted in "N papers were left without an
+answer", which counts `J`/`K` skips.
 A refused save (#614) ends the run through `stop_on_refusal(error,
 turn_paper=None)`: from the worker's `except` in `run_papers` (the paper
 being asked, `DecisionApp.current`), from `finish_turn`'s override for
@@ -705,7 +715,9 @@ the answer is: in the kept `<name>.json.unsaved-*` file when
 it), else "Answer it again in a new run"; they speak of what was done
 since the paper's last save, since earlier saves stand. A meaning stored
 by an earlier save is said to be in the session file (`meanings_saved`,
-added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
+added after the save in `record_now` (after the `saves_together` block
+for a proposal) and `record_blind`; since #701 only a blind verdict's
+save can precede a refused one on the same paper). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
 memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
 `persist` saves nothing to the session file (an unmount save could
@@ -748,8 +760,26 @@ reached"): `DecisionApp.failure()` is the error (a refused save, which
 `_exception` unwrapped from `WorkerFailed`); a `SessionNotSaved` goes
 through `print_session_not_saved` and exits 1 (130 if interrupted),
 anything else prints "The decision screen stopped on an error: TYPE:
-words. N paper(s) decided in this run are saved." on stderr and exits
-1, after the closing lines. Three traps met in a real terminal and not
+words. N paper(s) decided in this run are saved. scholar -vv shows
+where (the traceback, without values)." on stderr and exits 1, after
+the closing lines. No traceback with locals (#623): Textual 8.2.8's
+`App._fatal_error` builds `Traceback(show_locals=True, ...)` for every
+unhandled error without `__rich__` (callbacks and workers alike), so
+`PaperReviewApp._fatal_error` replaces it: a line
+(`fault_words`, "The review screen stopped on an error: ..."; empty in
+`DecisionApp`, whose command says it) and, when the root logger is at
+DEBUG (`scholar -vv`), `Traceback.from_exception(..., show_locals=False)`,
+one `Group` since Textual prints only the first exit renderable. The
+rest of `_handle_exception` (return code 1, `_exception`) is Textual's.
+`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it.
+`PaperReviewApp.failure()` unwraps `_exception` (`DecisionApp`'s puts
+`refused_save` first). The review TUI's commands (`sessions resume`,
+`search --review` via `run_review`) end in `tui.end_review(app,
+session)`: status 0/None saves; any other keeps the session beside the
+file and raises `SessionNotSaved` (cause `fault`, exit 1, #700;
+session-integrity.md), tested through `main` for both commands
+(`test_a_fault_in_the_review_keeps_the_session_beside_it`). Stand-in
+apps of these commands need `return_code`. Three traps met in a real terminal and not
 under Pilot's `run_test`, which settles after each key: the paper
 screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
 children); a full `recompose()` right after the push replaced the
@@ -760,6 +790,17 @@ attribute `inherit_bindings = False` is ignored, and the review list's
 keys (C, T, r, n, a/A fetches, F) were live. The four modals take
 their first answer only (`TakesOneAnswer`): pasted keys reached a
 `ChoiceModal` twice and the second dismiss popped the paper screen.
+Keys in a burst (#622, tui.nw "Keys in a burst" in "The context and
+the modals"): `ChecklistModal`'s list is `ItemChecklist(TagList)` (no
+priority Enter: Space+Enter in one write keeps the toggle) and
+`LineModal`'s field `LineInput(TagInput)` (Enter taken in its own key
+handler: `reason\ry` answers `reason`; the `y` is lost with the
+dialog, not joined). Tests: `TestDecideDialogsInBursts` and
+`TestDecideInTheTUI.test_keys_in_a_burst_answer_once` /
+`test_a_reason_and_the_next_key_in_a_burst`, all with
+`type_in_bursts` (#611's `burst`, which posted keys to the screen past
+the app's routing, is gone; run the terminal's way the summary's `Jy`
+never reaches a gone dialog, so the guard is tested per dialog).
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
 auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
@@ -779,8 +820,18 @@ notified and printed under the paper's closing line. The app saves with `save_se
 (`persist`; no stdout capture, no merge-back). `human_decided_via` is
 `decide-i` (a parameter of `record_verdicts`, not an option; the
 `HUMAN_CHANNEL` context variable is gone). Meanings of new labels are
-stored (`store_label_meanings`) BEFORE decide is called, so a refused
-answer then Ctrl-C leaves no label without its meaning. Parity test
+given (`cli.apply_label_meanings`, in memory; `store_label_meanings` =
+apply + save) only AFTER decide recorded the answer, and saved in the
+answer's one save (#701: before, a save of their own came first, and a
+refused answer said "No changes saved." of a changed glossary and
+dropped the model's proposal of the label). A refused answer stores
+nothing; its meanings wait in `DecisionApp.meanings_typed`, and
+`ask_meaning(label, typed)` fills the question in on the retry. Only
+`storable_meanings` (labels the glossary has no meaning for, #652) are
+applied, in `record_now` and `record_proposal_answer` alike.
+Chosen over saying what was saved (#658's way): one save keeps a label
+from being in use without its meaning, which was the early save's
+reason, and a meaning, unlike a proposal, is nothing paid for. Parity test
 (`TestDecideInTheTUI.parity`) compares the stored JSON of the mode and
 of `sessions decide` but for `human_decided_via` and the screenings.
 
@@ -854,7 +905,14 @@ key); a missing chat is said ("Not recorded: the conversation ...").
 tag's own record's machine; a tag a shown record carries is never
 unseen). `records`/`copies` are read after `ask_answer` (a save during
 the questions may merge in a hidden copy). The closing line of a
-decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
+decided paper lists each record's verdict by provider when they differ. The paper
+screen's Decision shows every record under the id (#653,
+`decision_widgets` over `records_of`, each by `record_lines`, the rule
+of one record as before), each led by "PROVIDER: " when two or more
+show something; so after a blind verdict, `e` from the summary shows
+the revealed copy's verdict, tags and reason (before, only the first,
+pending record: nothing). A hidden record shows nothing before the
+verdict, so the screen does not tell it exists. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
@@ -865,7 +923,27 @@ Passages: `grep_evidence` as `llm classify --grep`, shown by
 `passage_lines` with hits highlighted (`marked_text`: the `**` marks
 become bold reverse spans), `PASSAGES_SHOWN` (3) a group, "N more
 passage(s) here: press v to show all."; a paper without a text: "Not
-searched: the full text is unknown (...)". PDF (`open_paper_pdf`):
+searched: the full text is unknown (...)". Just in time (#676, tui.nw
+`sec:tui-decide-fetch`): `decide -i` gives the app `fetch=
+reader_fetch(no_fetch)` (new `--no-fetch`, -i only), told of the chosen
+papers (`may_read`); with `--grep` on the full text, a paper whose text
+is `no-pdf` and that has a known link (or a DOI and `by_doi`) is
+fetched once a run in a daemon thread started before its first draw
+(`fetch_text_in_background` before `redraw` in `ask_paper`, PR #707
+review: after it, the screen said "unknown" until the end; `text_fetches[id]`: None while running,
+then the `FullText`), the record line says "; fetching it" and the
+passages "Fetching the full text; the passages follow."; the end
+(`from_turn` -> `text_fetched`) redraws if the paper is still on the
+screen (`on_screen`); `screen_text` shows a failure's reasons
+(`grep_evidence(full_text=)`); `DecideScreen.drawing` (asyncio.Lock)
+serialises `redraw`. The model pane shares the fetch
+(`chat_for` -> `PaperConversation(fetch=self.fetch)`). Tests:
+`TestDecideInTheTUI.test_the_passages_text_is_fetched_in_the_background`,
+`test_without_a_fetch_the_passages_read_the_cache`,
+`test_the_model_fetches_the_text_it_reads`,
+`test_the_screen_says_the_text_is_being_fetched` (download held on an
+Event), cli `test_the_passages_fetch_unless_no_fetch`; `--no-fetch`
+without -i is refused (`test_verdict_options_are_refused`). PDF (`open_paper_pdf`):
 cached first (`cached_pdf_of`: DOI/pdf_url/url, then `oa_url`), else
 `fetch_pdf`; the lookup, fetch and viewer run in a daemon thread, every
 line a notification via `from_turn` ("Fetching PDF...", "Opening ...",
@@ -885,7 +963,35 @@ is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
 refuse and `?` asks first on a pending paper whose copy is hidden;
 `label_hider` = the same rule for `labels_only_hidden` /
 `label_uses_shown` (glossary, checklists, a classification's excluded
-tags); `told_shown` = `machine_shown_to` (what a question is told,
+tags); a meaning is withheld by it too (#652,
+`PaperReviewApp.withheld_meaning_keys`/`meaning_withheld`: glossary
+names, by `meaning_key`, that only hidden decisions' labels take, never
+a built-in): the tag dialog shows such a label typed as new as "no
+meaning recorded" (`TagSelectionModal.withheld_keys`, read once per
+dialog; blind mode of the review TUI too), and decide -i's
+`check_tags` treats it as new (meaning asked, no "X is y in another
+case" naming the glossary's spelling); the given meaning is never
+stored over one (`storable_meanings`: only labels without any meaning;
+also guards a define by another process meanwhile), the summary after
+the reveal says "X is defined already: STORED Your meaning (GIVEN) is
+not stored." (`new_label_line`; while still withheld, a label of
+another chosen paper's hidden verdict, it shows "New label X: GIVEN"),
+and the paper's closing lines say "The meaning you gave X is not
+stored: the glossary defines it already: STORED" (`unstored_notes`, in
+`warnings`, not notified, so nothing tells before the run ends; chosen
+over storing it, which would reword another screener's label, and over
+saying the label exists, which is the hint withheld). A name typed
+while withheld stays withheld for the run (`typed_withheld`, filled by
+`note_typed_withheld` from `TagSelectionModal.note_if_withheld` and
+`check_tags`) while any decision under `label_hider()` holds a label
+taking it, even after the reviewer's own decision (shown) holds the
+label: before PR #710's review the meaning showed on the next paper.
+It is computed over the hidden decisions' tags, not `hidden_labels()`,
+so it may over-withhold after another holder's reveal, until the last
+hidden holder is revealed. Where it would be shown, the reviewer's own
+meaning from this run is (`shown_meaning`, `reviewer_meaning`): tag
+dialog, context screen (`withhold_meanings` over `label_listing` in
+both apps' `context_lines`), carried-tags checklist, proposal dialog; `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
@@ -912,11 +1018,50 @@ model's decision and records the proposal's verdict and tags through
 proposal's filled in, then the summary, and records the proposal and
 the answer the same way (confirmed or changed, as `m` then `s`/`d`); an
 edit left lets it wait again; `q`/`ctrl+c` ask while one waits, and the
-paper's closing line names one left. Deviation from
+paper's closing line names one left. When decide refuses the answer
+after the proposal was stored (copies decided apart, which the stored
+proposal itself may cause; `--strict-quotes`), the model's decision
+stays stored, unreviewed, and the refusal's advice says so in place of
+"No changes saved." (#658, `proposal_stored_words`: "The model's
+proposal (VERDICT) is stored as its unreviewed decision on PROVIDER;
+your answer is not recorded.", then "The paper is asked again."); the
+paper's closing line repeats it if the paper is left undecided
+(`proposals_stored`, read by `leave`). Only the sentence "No changes
+saved." of decide's advice is replaced (`NOTHING_SAVED`); the rest,
+e.g. `category_refusal`'s "A stored category stays unless --untag
+removes it.", is kept. Chosen over refusing before
+storing: a pre-check would have to run decide on the session as it
+would be, and the proposal is the model's paid call, which `m` stores
+unasked. Deviation from
 the dialogue: a classification here does not look up a missing
 abstract (as in the TUI); the hint says to run `scholar enrich`. The
 model's writes (#583) are kept per turn and saved at once
 (`keep_writes` → `persist`), recorded `via: "sessions decide -i"`.
+At unmount every abandoned turn's writes are applied, its thread ended
+in the `EXIT_TURN_WAIT` or not (#647: before, a turn still alive after
+the wait kept nothing, silently): after `abandon` `before_call` cancels
+every tool call, so nothing more is written, and waiting longer would
+only get the answer, which an abandoned turn drops anyway
+(`from_turn`). `end_abandoned` records a `CutOffTurn(paper_id, kind,
+proposed, noted)` in `cut_off`, and the paper's closing line adds
+`cut_off_words`: "The model was still at work on this paper (a
+question) when the run ended: its answer is lost. What it wrote
+before, 1 label proposal, is saved in the session." (or "is not in the
+session file, since a save was refused"), by that turn's own save
+(`CutOffTurn.saved`, set by `DecisionApp.end_abandoned` after its
+`saves_together` block; PR #699 review: of two cut-off turns the first
+saved and the second refused). In `sessions resume` and `search --review`
+a cut-off turn's writes are applied and go with the one save at the
+end; `tui.end_review` then prints a line per turn on stdout
+(`say_cut_off_turns`, #702): "PAPER_ID (title): " + the same words
+(`turn_cut_off_words(turn, where)`, which `DecisionApp.cut_off_words`
+also uses), where = "is saved in the session" / "is not in the session
+file: it is in the kept file X with the rest of the run" (refused save
+or a run that ended on an error, printed before the refusal's line) /
+"... could not be kept with the rest of the run". One outcome for all
+turns (one save); `CutOffTurn.saved` is decide -i's only. Tested through
+`sessions resume` with a blocking scripted model, saved and refused
+(`test_resume_says_a_turn_cut_off_at_the_end`).
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
@@ -988,12 +1133,37 @@ labels the field for a new label and the key line were off the dialog.
 CSS cannot do it: a `1fr` list in an `auto` dialog makes the dialog its
 maximum height. `decide -i`'s `ChecklistModal` (carried tags with their note)
 has the same line under its list (`#checklist-whole`, `show_whole`,
-`fit_whole`); `CategoryModal` is an `OptionList`, which wraps, so it
-cuts nothing. Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
+`fit_whole`), which for carried tags (`wholes`, `carried_wholes`, #630)
+is the tag's line and its meaning (`meaning_words`, the tag dialog's
+words: ": MEANING" or ": no meaning recorded"); `CategoryModal` is an
+`OptionList`, which wraps, so it cuts nothing; its list's maximum is
+set in Python (`fit_list`, #630: the dialog's 90% less gutter and the
+title; with `max-height: 100%` alone it lost its bottom border at
+80x24). Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
 60x14, and across `pilot.resize_terminal`, reads the screen as drawn
 (`_compositor.render_strips`), with 14 labels and meanings written for
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
+
+Screens too small for the tag dialog (#655; tui.nw "Screens too small
+for the dialog"): `fit_checklist` first calls `shed_chrome`, which
+sheds `SHED_ORDER` (field-margin, keys -> `SHORT_KEYS` "Enter: done;
+Escape: cancel", box, title) while `chrome_rows` (the dialog with the
+list at one label and the box at one line, title and keys measured by
+`wrapped_lines` at the dialog's width, the field `FIELD_ROWS` 3) is
+taller than the screen; if even all shed does not fit, the dialog is
+hidden and `#tag-too-small` says "The screen is too small for this
+dialog: it needs N lines and has M. Escape cancels; a larger window
+shows the dialog." While it shows, the focus is None (Textual drops
+it from hidden widgets), so only the dialog's bindings (cancel, abort)
+act. Each fit starts from the whole dialog, so a larger
+screen restores it (`focus_first` when the focus was lost);
+`SCREEN_MARGIN` is not counted (60x14 sheds nothing, as before).
+Measured: 50x12 sheds margin+keys, 40x10 also the box, 30x8 shows the
+notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
+`test_a_screen_too_small_sheds_the_chrome`,
+`test_a_screen_far_too_small_says_so`,
+`test_a_larger_screen_gets_the_chrome_back`.
 
 ## The TUI's keys (#618)
 
@@ -1053,8 +1223,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   are `home` (the app's bindings are theirs); VerticalScroll >
   AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
-  TagSelectionModal, VimSelectionList > ChecklistModal, Input >
-  LineModal/ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
+  LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
   OptionList > ReasonModal/CategoryModal, Button or SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
