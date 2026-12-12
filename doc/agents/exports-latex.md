@@ -700,11 +700,17 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (about 3.5 KB fits, 4.5 KB was cut off, article class at 10 pt) and
   is first set on one line, which stops pdfLaTeX with "Dimension too
   large" from about 6 KB. `split_audit_caption` keeps
-  `AUDIT_CAPTION_LIMIT` (1500) characters in the caption (cut after the
-  last sentence end, else a comma in the second half, else a space,
-  never inside braces or parentheses) and `build_audit_table_latex`
-  sets the rest as a paragraph under the table, led by "Table N
-  (cont.)"; `\caption[short]{...}` then gives the list of tables the
+  `AUDIT_CAPTION_LIMIT` (1500) characters in the caption and
+  `build_audit_table_latex` sets the rest as a paragraph under the
+  table, led by "Table N, caption continued:" (sv "Tabell N, rubriken
+  fortsätter:"; not "(cont.)", which is longtable's own header on its
+  later pages). The cut is the first of these in the second half of the
+  limit: a sentence end outside parentheses, a comma or semicolon
+  outside parentheses, inside one level, inside any, a space; else the
+  latest cut; never inside braces. The counts parenthesis is the first
+  sentence and with many criteria longer than the limit, so the head
+  may end with a "(" still open (harmless in LaTeX); before this a
+  caption collapsed to its title; `\caption[short]{...}` then gives the list of tables the
   text up to the first " (". A caption within the limit is unchanged,
   so a reader of the lines looks for `\caption`, not `\caption{`. Every
   count phrase has a plural form and, where they differ, a `_one` form
