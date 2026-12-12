@@ -318,27 +318,60 @@ pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.
 Readers: `sessions grep`, `llm classify --grep` (`grep_evidence`), the
 model's tools (`llm ask`, `llm classify` with tools). NOT the TUI, the
 quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
-- `KnownLinkFetch` (one per run): `download(url)` -> `(path, None)` or
+- `KnownLinkFetch(by_doi=False)` (one per run): `download(url,
+  route="a known link")` -> `(path, None)` or
   `(None, reason)` via `download_pdf` (refusal `PDFRefusedError.reason`,
   login page = "URL did not return a PDF. Content-Type: text/html",
   timeout "Request timed out after 30 seconds", `OSError` strerror);
   failures remembered per link for the run (`failures`), `fetched`
-  links, `link_of(path)` (which link a cache file came from this run).
-- Known links only, no API request: `known_pdf_links(doi, pdf_url)` =
+  links, `link_of(path)` (which link a cache file came from this run),
+  `route_of(link)` (`routes`: the words of `pdf fetch --missing`'s via).
+- Known links first, no API request: `known_pdf_links(doi, pdf_url)` =
   pdf_url, then `unpaywall.cached_pdf_link(doi)` (cache read only).
-  DOI resolution (Unpaywall/S2/landing) stays with `pdf fetch`.
+- **Then Semantic Scholar, lazily batched (#692)**, pdf.nw
+  `sec:pdf-reader-s2`: with `by_doi` (what `reader_fetch` gives unless
+  `pdf.order` leaves `s2` out; its place in the order does not matter;
+  `KnownLinkFetch()` built directly has it OFF, so #672's tests are
+  unchanged), a record with a DOI whose known links (own + versions')
+  all failed or that has none: `download_by_doi(doi)` -> `s2_link(doi)`
+  -> `s2_pdf_link(doi, lookups)` (split out of `resolve_doi_s2`, which
+  wraps it: `(link, None)`, `(None, None)` = no link / 404 / batch
+  `null`, `(None, reason)` = cooldown "rate limited (HTTP 429); retry
+  HH:MM (in 1m)", request error, other status "HTTP 500", no provider).
+  The `S2PdfLookups` is made at the FIRST need: `[doi at hand,
+  *dois_to_ask()]`; `dois_to_ask` = DOIs of `may_read` papers with
+  `paper_doi` and no `has_cached_text`, those without `links_to_fetch`
+  first, then those WITH (deviation from the issue, argued in pdf.nw:
+  never costs a request, saves one per failed known link). A DOI not
+  in it: `S2PdfLookups.include(doi)` (new) appends it. Answers kept per
+  DOI for the run (`answers`, failures too). Only the paper at hand's
+  link is downloaded (route "Semantic Scholar"), recorded with
+  `record_doi_download(doi, path, "Semantic Scholar", link)` unless an
+  import. `may_read` callers: `classify_papers_with_llm` registers
+  `selected` on `reading.fetch` / `grep.fetch` (first and second screen;
+  a paper's own conversation registers nothing); `sessions grep` its
+  `--status` records; `llm ask` nothing (= the one DOI). Publisher page
+  and Unpaywall per DOI stay with `pdf fetch --missing` (argued).
 - `textsearch.cached_full_text(..., fetch=None)`: own cached text ->
   versions' cached texts -> (with fetch) `fetched_full_text`: links of
   `links_to_fetch(paper)` (own links first, then each `known_versions`
   entry's), first that downloads is extracted at once (`cached_text_of`
-  with extract=True) and gets `FullText.fetched = link`; all fail ->
-  unknown `fetch-failed` (UNKNOWN_REASONS: "no cached full text, and
-  its PDF could not be downloaded"; detail `"<link>: <reason>; ..."`);
-  no link -> `no-pdf` as before. A cached VERSION's text is read before
+  with extract=True) and gets `FullText.fetched = link`,
+  `fetched_via` = route ("a known link", "a known link of its
+  preprint", "Semantic Scholar"); then the S2 step
+  (`<<the text of the link Semantic Scholar names, if any>>`); all fail
+  -> unknown `fetch-failed` (UNKNOWN_REASONS: "no cached full text, and
+  its PDF could not be downloaded"; detail `"<link>: <reason>; ...;
+  Semantic Scholar: no PDF link"` or `"<link> (Semantic Scholar):
+  <reason>"`); S2 naming no link is `fetch-failed` (so tools do not
+  retry), nothing to try (no link, no DOI or no `by_doi`) -> `no-pdf`
+  as before. A cached VERSION's text is read before
   downloading the record's own link (argued in textsearch.nw: grep's
   warning and `pdf fetch --missing` count the same records).
   `fetched_in_the_run` marks a text found cached but downloaded earlier
-  in the run. `as_dict` has `fetched` only when set.
+  in the run (link and route). `as_dict` has `fetched` (+
+  `fetched_via`) only when set; so do llmtools `record()` and
+  `GrepEvidence.record()`.
 - `has_cached_text(paper)`: paths only (`pdf.cached_pdf_candidates`,
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
   nothing opened.
@@ -352,10 +385,26 @@ quote check, `sessions decide -i`'s passages (pass no fetch: cache only).
   `test_full_text_reads_only_the_cache_without_fetching`). With
   fetching on, `--full-text` still uses `get_pdf` (moving it onto the
   known-link fetch is #676). Setting: `SCHOLAR_PDF_FETCH`;
-  `pdf.reader_fetch(no_fetch)` -> fetch or None;
-  a bad value warns once and counts as on.
+  `pdf.reader_fetch(no_fetch)` -> fetch or None (None = no S2 lookup
+  either); a bad value warns once and counts as on.
 - Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
   and the recorded Cloudflare 403; timeout injected at `network.get`.
+  Since #692 `RecordedHosts` also answers a POST (`answer_post(url,
+  function(body))`); `serve_s2_batch(recorded_hosts, entries)` stands in
+  for `POST /graph/v1/paper/batch` with bodies from
+  `S2_OPEN_ACCESS_PDF_RECORDING` / `S2_CLOSED_ACCESS_ENTRY` (recorded)
+  and returns the batches asked; fixture `s2_clock` (simulated limiter
+  clock + fresh `s2` provider). S2 tests: `TestReaderLooksUpByDoi`,
+  `test_reader_fetch_asks_s2_unless_the_order_leaves_it_out` (pdf),
+  `TestJustInTime.test_a_doi_alone_*`/`_refused_own_link_then_*`/
+  `test_no_link_in_semantic_scholar_is_a_reason` (textsearch), llmtools
+  `test_semantic_scholar_is_asked_only_when_the_model_reads` (the
+  laziness pin), `test_the_reading_model_sends_one_batch_for_the_run`,
+  `test_a_paper_without_an_abstract_is_read_by_semantic_scholars_link`,
+  cli `TestSessionsGrep.test_a_doi_alone_is_looked_up_in_semantic_scholar`.
+  `TestSessionsGrep._make_session` sets `SCHOLAR_PDF_ORDER=
+  publisher,unpaywall` (S2 off) so the grep tests written for #446/#672
+  keep their offline "no-pdf" record.
   `TestKnownLinkFetch`, `TestJustInTime` (textsearch),
   `TestSessionsGrep.test_records_are_fetched_as_they_are_reached` /
   `test_no_fetch_stays_offline`, llmtools `test_the_text_is_fetched_*`,
@@ -403,8 +452,9 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   warns once and takes the default). Default by
   `network.configured_proxy()`: with a proxy `publisher,s2,unpaywall`,
   without `s2,unpaywall,publisher` (argued in pdf.nw). Only the
-  `--missing` run follows it: `doi_pdf_candidates` (single-source
-  `pdf fetch`, `get_pdf`) keeps Unpaywall, S2, publisher.
+  `--missing` run follows its order: `doi_pdf_candidates` (single-source
+  `pdf fetch`, `get_pdf`) keeps Unpaywall, S2, publisher. The readers
+  (#692) read only whether it names `s2` (`reader_fetch`'s `by_doi`).
 - Tests: `TestFetchMissing` (pdf.nw; `RoutesStandIn` = `S2PdfStandIn`
   + pages), `test_the_order_follows_the_proxy_unless_set`, cli
   `test_fetch_missing_takes_the_records_without_a_text`.
