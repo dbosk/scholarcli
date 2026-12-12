@@ -534,7 +534,11 @@ before `paper_id`, #544): empty when unset,
   model call): `--include-llm-examples` with it, `--sample/--over/
   --rescreen` without it, `--sample` with `--over`, bad `--over`;
   unknown sample exit 2 (screen's chunk). Nothing left → exit 1. A
-  decision the same model made (unreviewed `llm`, `llm_model` = model)
+  decision the same model gave a verdict of (since #683 `verdict_by(d,
+  model, screenings=False, kind="llm")`: the unreviewed call, a
+  snapshot of it, or a call a reset cleared, so an overridden call
+  counts; a human's confirmation does not; test
+  `TestSecondScreen.test_an_overridden_call_is_still_the_same_models`)
   is screened, never refused, and announced ("Same model as the first
   screen for N paper(s)"; `SecondScreen.same_model`). Withheld answers
   store nothing (no snapshot) and are listed under "No screening

@@ -74,9 +74,14 @@ coordinator). `reset_key` = the reset record without the marker:
 marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
 concurrent save of the unmarked version is no new reset (would set
 aside screenings).
-`verdict_by(decision, name)`: any verdict of `record_verdicts` with that
-name (kind ignored); asked by `sessions screen`'s refusal and the
-sheet's `--undecided-by`. "Human takes precedence" = the decision
+`verdict_by(decision, name, screenings=True, kind=None)`: any verdict
+of `record_verdicts` with that name (kind ignored unless `kind`, #683);
+asked by `sessions screen`'s refusal and the sheet's `--undecided-by`,
+and since #683 by the TUI's `made_by_reviewer` (`screenings=False`,
+name only) and `llm classify --second-screen`'s same-model check
+(`screenings=False, kind="llm"`), which before read only the decision
+as it stands (`verdict_screener`) and missed a first screener's
+verdict cleared by an override. "Human takes precedence" = the decision
 (review status, report, audit table) is the human's when a human
 made/confirmed/changed it; nothing here writes a decision. Limits
 (stated in review.nw and agreement.nw): a human's TUI change of a
@@ -264,9 +269,11 @@ on) sets `blind_unbroken` False for the run: screenings then get
 "Blind: NAME". On selects the `llm_sample` filter. `blind_state(d,
 queue)`: None unless blind and `id(d)` in `blind_queue()` (= what
 `sampled_for_review` lists: every sample, band, census; not reset since
-draw); "own" if `made_by_reviewer` (`verdict_screener` kind human,
-name = reviewer; unreachable via the queue today, which holds only
-unreviewed machine decisions); "revealed" if `reviewer_screening` (a
+draw); "own" if `made_by_reviewer` (`verdict_by(d, reviewer,
+screenings=False)`: a verdict of the decision under the reviewer's
+name, as it stands, snapshotted or cleared by a reset, kind ignored as
+in `sessions screen`, #683; before, `verdict_screener` kind human only;
+test `TestBlindReviewHelpers.test_an_overridden_verdict_is_still_the_reviewers`); "revealed" if `reviewer_screening` (a
 counted `origin: screen` human screening of that name, also one from
 `sessions screen`), or if `seen_by_reviewer` (the name in
 `seen_by_names`: a model question or classification seen in decide -i
