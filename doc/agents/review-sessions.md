@@ -170,7 +170,17 @@ decision whole; saved only when set, `agent_audit_data`) and
 registered in `MACHINE_AUDIT_FIELDS`, so every later machine `decide`
 clears it; `--keep-trace` keeps only the LLM fields and clears the
 agent's. A human decide and `sessions relabel` keep it; `sessions
-reset` clears it and keeps it in `resets[-1]["trace"]`. `decide
+reset` clears it and keeps it in `resets[-1]["trace"]`; since #665
+that cleared verdict stays its screener's verdict in agreement
+(`review.record_verdicts`, screenings-agreement.md), whoever
+`sessions reset --by` names (stripped; empty refused, exit 2), and a
+screener who decided a paper, in a cleared decision too, may not
+`sessions screen` it (`verdict_by`; their own screening may be
+recorded again). A human's change of a machine
+call through `mark_as_reviewed` (TUI, decide, file row) overwrites the
+machine's status and tags without a reset, so agreement keeps the
+machine's verdict only if a screening snapshotted it before; the
+decision (status, report, audit table) stays the human's. `decide
 --source agent --reason TEXT [--by NAME]` gives every selected record
 that reason, `--by` (None if not given, never guessed) and one
 `utc_now_iso()` per run. `--reasons-file F` (lines

@@ -23,9 +23,84 @@ records (llm-screening.md, "Tools by default");
 `_screening_record` accepts it and omits it when None), built by
 `new_screening` (validates) or `decision_snapshot`. `record_screening(decision, record)` first adds a
 snapshot of a *decided* paper's current verdict (`origin: "decision"`,
-`via: "snapshot"`) unless a counted snapshot with the same
-`_snapshot_key` (status, tags, kind, name, confirmed_*, at) exists;
-pending papers get none. Snapshot screener (`verdict_screener`):
+`via: "snapshot"`, `decision_snapshot`) unless a counted snapshot
+(`counted_screenings`) has the same `_snapshot_key` (status, tags,
+kind, name, confirmed_*, at); pending papers get none. (PR #681's
+first fix, `overridden_verdict`/`first_screen_snapshots`/
+`is_later_override`/`OVERRIDE_MARK`, was replaced by the design below.)
+**Every verdict a record has had (#665, maintainer's decision
+2026-12-11: "compare all three ... the human takes precedence"; review.nw
+"Every verdict a record has had").** `record_verdicts(decision)` (read,
+never stored) lists, oldest first: each reset's cleared verdict
+(`reset_verdict` = status/tags + `verdict_screener` of
+`cleared_decision`, a stand-in `ReviewDecision` rebuilt from the
+reset's status/tags/source/`llm_confidence`/trace, trace keys filtered
+to `MACHINE_AUDIT_FIELDS`; channel `via: "reset"`, `recorded_at` = the
+reset's `at`), every valid stored screening *including those recorded
+before a reset* (no longer set aside for agreement), and the decision
+itself when decided (`via: "decision"`). Order `verdict_order`: time =
+`at` else `recorded_at` (`as_time`, naive = UTC), none last; ties
+`VERDICT_TIE_ORDER` reset < snapshot < screen < decision (a decision in
+the second of its reset is later; a snapshot before its screening). A
+decision verdict held twice (same `_snapshot_key`: decision and its
+snapshot, or snapshot and the reset that cleared it) is listed once,
+the first. No reset is classified as an override or a change of mind:
+screeners are kind+name, latest verdict each (agreement.nw).
+**Declared redo (#665 option B, maintainer 2026-12-11: "declared redo
+is left out").** A redo = the criterion changed, so a verdict made
+before it measures another standard; Scholar never guesses it from a
+reset's note or author. Declared with `sessions reset --redo` (reset
+record gets `"redo": true`, `REDO_MARK`, written only when true) or
+afterwards with `sessions mark-redo` (below). `record_verdicts` drops
+everything stored at or before the decision's latest declared redo,
+before the dedupe of verdicts held twice (re-review S3: a timeless
+decision made again with the same verdict has the cleared one's key)
+(`last_redo`, `before_redo`: the cleared verdicts of that and earlier
+resets, and snapshots/screenings with `recorded_at` <= the redo; same
+second = before); they stay in `resets`/`screenings`. So
+`counted_verdicts`, `informed_decision` (its screenings list comes from
+`record_verdicts`), the pairs, `screened_twice` and the sheet's
+`--undecided-by`/the screen refusal (`verdict_by`) all ignore them.
+`redo_left_out(decision)` counts them; `ScreeningOverview.redone` sums
+it. Deviation from the literal instruction (only the verdict the redo
+cleared): earlier resets' verdicts and screenings before the redo are
+dropped too, as made to the same earlier standard (reported to the
+coordinator). `reset_key` = the reset record without the marker:
+`add_reset` unites a marked and an unmarked copy as one reset, kept
+marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
+concurrent save of the unmarked version is no new reset (would set
+aside screenings).
+`verdict_by(decision, name)`: any verdict of `record_verdicts` with that
+name (kind ignored); asked by `sessions screen`'s refusal and the
+sheet's `--undecided-by`. "Human takes precedence" = the decision
+(review status, report, audit table) is the human's when a human
+made/confirmed/changed it; nothing here writes a decision. Limits
+(stated in review.nw and agreement.nw): a human's TUI change of a
+machine call (`mark_as_reviewed`, no reset) overwrites the machine's
+status/tags, so the machine's verdict survives only in a snapshot taken
+before; a machine `decide` replacing another machine's decision without
+a reset loses the earlier verdict; a human confirmation adds no machine
+verdict. Existing sessions are read, not rewritten (resets are in the
+file). help-answers-terminal before marking (read-only copy, 2026-12-11): of 129
+screened records, 105 hold a "claims-bd-redo (appendix E)" reset of
+2026-11-27 (101 with no later reset), 6 an appendix-e reset of
+2026-12-10; the 111 cleared verdicts (mostly the November llm
+classification, anthropic/claude-sonnet-5-5) become screeners: 34
+screeners, 74 pairs, pooled 355 pairs of verdicts on 129 records, cells
+((27,19),(5,304)), 331 agree, 93.2 %, kappa 0.656 (PI -0.78, BI 0.04),
+vs 125/129, kappa 0.734 without cleared verdicts; 199 of the 355 pairs
+are agent vs that llm, whose reset note says it was superseded by a
+redo "to the tier standard" (so these pairs compared two versions of
+the criteria; settled by option B: the maintainer marks that reset).
+Recounted with a script that does not use Scholar's code: same cells.
+After marking the copy with `sessions mark-redo --by "claims-bd-redo
+(appendix E)"` (4278 resets marked, nothing else changed): 32 screeners,
+39 pairs, 141 pairs on 129 records, cells ((13,6),(2,120)), 133 agree,
+94.3 %, kappa 0.733 (PI -0.76, BI 0.03); not 125/129 because the 6
+appendix-e resets (12-10, "the reading agent read the full text ...
+and decides again") are no redo, so each keeps a third screener (+12
+pairs, 8 agree). Same cells by the independent recount (agreement.nw "One
+figure for many pairs"). Snapshot screener (`verdict_screener`):
 unreviewed llm/agent → kind llm/agent named by `llm_model`/`agent_by`
 with its confidence, reason, time; `human`/`llm_reviewed`/
 `agent_reviewed` → kind `human`, `name` = `human_by`, `at` =
@@ -35,7 +110,9 @@ human's own `human_reason` and `human_batch`, None when not given);
 unknown source → all None. Read from `decision_trace` (#349), so an
 llm snapshot also takes `llm_batch`. `counted_screenings` = valid entries (`is_valid_screening`:
 dict with `id` and kept/discarded status), not marked `set_aside_at`,
-recorded strictly after the last reset's `at`; malformed entries are kept verbatim, skipped, one
+recorded strictly after the last reset's `at` (the screen as it stands
+now: TUI blind mode, `llm sample` re-screens, snapshot dedup;
+agreement reads `record_verdicts` instead, #665); malformed entries are kept verbatim, skipped, one
 WARNING per file (`warn_about_malformed_screenings`).
 **Not in `decision_state` nor `decision_verdict`** (on purpose, unlike
 `resets`): in the state a stale `screen` save would put an old decision
@@ -65,8 +142,12 @@ the relabels: `from` source plus the record's `human`). The reset
 record's count is not changed afterwards. Tested with real
 subprocesses in both save orders (`TestScreeningRaces`). `screenings_summary`
 gives `sessions show`'s line ("Screenings: N on P paper(s), S of them
-snapshots of the decision; K set aside by a reset; M malformed,
-skipped."); `show -f json` adds `screenings` per decision when
+snapshots of the decision; K recorded before a reset; C verdict(s)
+cleared by a reset, compared as their screeners'; M malformed,
+skipped."; until #665 "K set aside by a reset", C absent; with a
+declared redo "; R verdict(s) before a declared redo, left out" before
+the malformed part, and C counts only the cleared verdicts after the
+redo); `show -f json` adds `screenings` per decision when
 non-empty. Checked: the pre-change pipx build (1.29) loads such a file
 and drops the list on save. Size in indented JSON: ~670 bytes per
 screening, ~690 per snapshot, plus reasons.
@@ -76,10 +157,23 @@ screening, ~690 per snapshot, plus reasons.
 ID] [--all-copies] [--dry-run] [--strict-quotes] [--strict]`** (cli.nw
 `sec:sessions-screen`): `--as` defaults to human at a terminal, else
 exit 2; `--by` required for every kind (exit 2 before loading; the
-model for llm); a screener whose `(kind, name)` is that of a selected
-decided paper's `verdict_screener` is refused (exit 2, unsaved, papers
-named: a change of mind is a `decide`; self-agreement is not computed
-and a second record under one identity would hide the first); `-c`
+model for llm); a screener who decided a selected paper
+(`verdict_by(..., screenings=False)`: the decision or snapshot, or a
+cleared decision of theirs; name only, kind ignored; since #665,
+before only the decision's `verdict_screener`) is refused (exit 2,
+unsaved, line "PAPER: NAME already gave a verdict on this record": a
+change of mind is a `decide`; self-agreement is not computed and a
+second record under one name would hide the first). A screener may
+still record their own screening again (replaces it as latest): the
+`--not-blind` correction that `sessions screen` itself advises after
+an unnamed `llm ask` needs it (`TestLLMToolsCommands
+.test_an_unnamed_question_is_warned_of`), so the review's "refuse any
+verdict" was narrowed. `export -f screen-sheet --undecided-by NAME`
+asks `verdict_by` with screenings (leaves out every record NAME gave
+any verdict on); a test checks both per screener.
+`sessions reset --by` is stripped, empty -> exit 2 ("--by: empty name"),
+and its help says a cleared verdict stays its screener's verdict in
+agreement; `-c`
 refused with `--as human` (also file confidences). Verdicts file lines
 `ID<TAB>kept|discarded<TAB>TAGS<TAB>REASON[<TAB>CONFIDENCE]` (TAGS
 comma-separated, may be empty for a keep): parsed by `parse_tab_file`
@@ -286,7 +380,25 @@ several such commas, or one screener twice → ValueError, exit 2).
 name): header line "same model: m" plus both sides' prompt versions
 ("none recorded"), show line "(same model)". `screener_verdicts(decision)`: latest counted
 record per screener by `at` else `recorded_at` (ties: later in list);
-the live decision is never a verdict, its snapshot is.
+reads `counted_verdicts(decision)` = `record_verdicts` minus
+`informed_decision`s (never for `made_blind`: kind llm,
+`prompt_version` set, not `proposal_snapshot`: a classification run's own call
+(only llm_review's apply step writes a new `llm_prompt_version`; a
+`decide --source llm` by hand stores none, a ctrl+t proposal is a
+proposal snapshot; both stay informed, last re-review), which cannot see the
+paper's screenings: `label_examples` hides the paper's own work, read in
+llmtools; re-review S2 of 981594b): a verdict of a decision (origin decision:
+cleared, snapshot or live) whose own `at` is strictly after any
+screening's `recorded_at`, the screener's own included (an
+adjudication, a redo, the TUI blind review's confirmation after the
+human's blind verdict; same second -> kept unless the screening is the decider's own; no `at` -> kept). The screener's earlier
+verdicts still count, so a settled conflict stays a conflict, counted
+as resolved (`TestBlindReview.test_a_blind_verdict_is_a_conflict_until_confirmed`). Latest per screener =
+last in that list. `pair_verdicts(verdicts, a, b)` = the two latest
+verdicts, with the #635 proposal rule; `pair_compares` =
+`pair_verdicts(...) is not None`; `conflicts` takes the two verdicts
+without the rule. (PR #681's first fix paired a screening only with
+the snapshot it met, `PAIRED_SNAPSHOT`/`compared_verdicts`; removed.)
 `ScreenerProfile.label`: a screener all of whose records are snapshots
 with `confirmed_from` is "the human-confirmed decision (by NAME;
 proposed by llm MODEL)" (parts only when known/unique); partly →
@@ -363,7 +475,11 @@ without screenings (`TestSessionsConflicts.test_show_unchanged_without_screening
 `screener_verdicts` returns a snapshot of a proposal
 (`proposal_snapshot`: origin decision, the decision
 `proposed_in_conversation`, and kind llm with the decision's model and
-time, or `confirmed_from == "llm"`: confirmed or changed with `e`) as a
+time, or `confirmed_from == "llm"`: confirmed or changed with `e`;
+since #665 also a kind-llm verdict whose name/at are those of a call
+a reset cleared that was proposed, `_proposed_call` on
+`cleared_decision`; the same check applies to the live decision and
+cleared verdicts, all origin decision) as a
 copy marked `PROPOSAL_MARK` (`is_proposal`); stored records unchanged.
 Rule (maintainer's decision 2026-12-10, replacing "out of every
 figure"): `pair_compares(verdicts, a, b)` leaves a marked verdict out
@@ -417,12 +533,24 @@ numbers`), `resolved_outcomes`, `sorted_outcomes`, `outcome_line`
 ground), `unstated` (blind True, unknown ground), `not blind`,
 `unknown` (None); `ScreenerProfile` counts `snapshots` and `bases`
 (latest verdict per record). **Screened twice** =
-`screened_twice(decision)`: counted verdicts of >= 2
-`screener_identity`s (unknown-kind snapshots count as one); a pending
-paper's lone screening (no snapshot) or a snapshot left alone by a
-reset is not. `ScreeningOverview.screened_again`,
-`screened_without_decision` (pending papers with a counted
-screening), `second_screen_groups()` → {(kind, ground): (decisions,
+`screened_twice(decision)`: `counted_verdicts` of >= 2
+`screener_identity`s (unknown-kind verdicts count as one); a pending
+paper's lone screening is not. The overview is still made of the
+records holding a screening (a session never screened a second time
+gets no double-screen sentences, even with resets by other screeners).
+This gate and the left-out adjudication (`informed_decision`) are
+departures from "compare every verdict" that the maintainer accepted
+(2026-12-11); the audit caption ends with them as its limits
+(`screening_limits`, en/sv, always when there is an overview; it also
+says that a classification run's own call is compared even after a
+screening, and the asymmetry: a machine call a human changed in the TUI
+without a reset leaves no machine verdict, reset-then-decide keeps
+one), then
+`screening_redone[_one]` ("N verdict(s) made before a declared redo, to
+a criterion since changed, ... left out.") when `overview.redone`.
+`ScreeningOverview.screened_again`,
+`screened_without_decision` (pending papers with a counted screening
+and not screened twice), `second_screen_groups()` → {(kind, ground): (decisions,
 screeners)} over records screened twice, `screen_sample` (the one
 `sample_id` of every second-screen verdict, else None).
 - **Report** (`double_screening_sentences(decisions)`, English, called
@@ -495,36 +623,43 @@ screeners)} over records screened twice, `screen_sample` (the one
   ("The figures of each of the 81 pairs of screeners are given by
   \texttt{scholar sessions agreement}." / "Siffrorna för vart och ett av
   de 81 granskarparen ges av ..."), then conflicts and proposals as
-  before. One pair: caption unchanged. `first_against_second(records,
-  question)` → `(AgreementTable(FIRST_SCREEN, SECOND_SCREEN, ...),
-  records_counted)`: per record, every (snapshot `origin: decision`,
-  screening `origin: screen`) pair of screeners that `pair_compares`
-  (so the #635 proposal rule holds) adds one cell, snapshot as row;
-  screen-vs-screen and snapshot-vs-snapshot pairs are left out. So it
-  equals the sum of the per-pair status cells (`sessions show -f json`
-  `double_screening.pairs[*].status.cells`) when every screener is only
-  a decider or only a screener (a pair may be transposed: BI sign).
-  Sentence en "Agreement on kept/discarded between the first screen (the
-  decision as it stood when a second screen was recorded) and the second
-  screen, over {over}{proposals}: P (Cohen's kappa ...)." (sv "mellan
-  den första granskningen (beslutet som det stod när en andra granskning
-  registrerades) och den andra granskningen, över ..."); `over` = "n
-  records" when comparisons = records, else "n pairs of verdicts on m
-  records" / "n par av utlåtanden om m poster" (singular key
-  `screening_pooled_over_pairs_one`, unreachable for kept/discarded);
-  with table rows and fewer compared works than compared records, `over`
-  gets `screening_pooled_copies` (" (each copy of a work counted
-  apart)" / " (varje kopia av ett verk räknad för sig)"), since the
-  groups sentence counts hits by work (real session: 128 hits, 129
-  records). An undefined pooled kappa takes `pooled_kappa_reasons`
-  ("both screens gave only one verdict" / "båda granskningarna gav
-  bara ett slags utlåtande"), falling back to `kappa_reasons`. Real
-  session (36 pairs; 81 is the tests' invented 27x3 session): kappa is
-  undefined for all 36 pairs (34 both, 2 one screener with one
-  verdict; 1-7 records per pair). The wording is exact on
-  purpose: a snapshot is taken when a screening is recorded, so a
-  decision overridden before that (help-answers-terminal's full-text
-  overrides) counts as the first screen; that is #665, not fixed here.
+  before. One pair: caption unchanged. `pooled_pairs(records,
+  question)` -> `(AgreementTable(EARLIER_VERDICT, LATER_VERDICT, ...),
+  records_counted)` (#665; was `first_against_second`, snapshot vs
+  screening only): per record, every pair of distinct screeners that
+  `pair_verdicts` compares adds one cell, the earlier verdict
+  (`verdict_order`) as the row, so screen-vs-screen pairs count too.
+  Orientation matters for kappa (margins), not for observed agreement;
+  earlier-vs-later = first-vs-second for the usual record. Sentence en
+  "Pooled agreement on kept/discarded between the screeners of each
+  record, over n pairs of verdicts on m records{proposals}: P (kappa of
+  the pooled table K, ...; each pair counted as a comparison of its own,
+  also where several pairs share a record, although the pairs of one
+  record are not independent of each other)." sv "Sammanräknad
+  överensstämmelse om behållen/utesluten mellan granskarna av varje
+  post, över n par av utlåtanden, på sammanlagt m poster...: P (kappa
+  för den sammanräknade tabellen K, ...; varje par räknat som en egen
+  jämförelse, även där flera par gäller samma post, trots att paren på en
+  post inte är oberoende av varandra)." Always the pairs form
+  (`screening_pooled_over` removed). Not "Cohen's kappa" since the
+  re-review of 981594b: Hallgren 2012 (TQMP 8(1):23-34, p. 27, entry
+  `Hallgren2012` in doc/bibliography.bib with provenance) says Cohen's is
+  "only suitable for fully-crossed designs with exactly two coders", and
+  Fleiss's (p. 28) assumes a constant m coders; the pooled table is
+  neither, so it is named by what it is computed from, with the formula
+  in agreement.nw. Pair sentences keep "Cohen's kappa".
+  Non-independence (pairs of one record share the paper and verdicts; a
+  4-screener record counts 6 times) is stated in the prose; no CI or
+  test is given and no record-weighted statistic was offered, since none
+  was checked against sources for this change. With table rows and
+  fewer compared works than compared records, `over` gets
+  `screening_pooled_copies` (" (each copy of a work counted apart)" /
+  " (varje kopia av ett verk räknad för sig)"). An undefined pooled
+  kappa takes `pooled_kappa_reasons` ("both sides of the pairs gave
+  only one verdict" / "båda sidorna av paren gav bara ett slags
+  utlåtande"), falling back to `kappa_reasons`. Real session: see the
+  help-answers-terminal figures above (before #665: 36 pairs, kappa
+  undefined for all; 125/129, kappa 0.734).
   `sessions agreement` has no pooled figure (none existed; the 0.734 of
   the lecture notes was a hand sum of the pair cells, 125/129, which the
   pooled figure reproduces). Tests: `_many_screeners_session` (27 agent
@@ -533,8 +668,27 @@ screeners)} over records screened twice, `screen_sample` (the one
   (`test_many_pairs_give_one_pooled_figure`,
   `test_the_pooled_table_is_the_sum_of_the_pairs`,
   `test_few_pairs_keep_their_sentences`,
-  `test_two_snapshots_are_compared_with_the_screen_only`,
+  `test_a_decider_after_the_screen_is_not_compared` (a no-reset change
+  after the screen is snapshotted but left out as informed),
   `test_a_record_whose_comparisons_are_left_out_is_not_counted`,
   `test_the_pooled_figure_says_when_copies_count_apart`,
   `test_many_screeners_build_in_latex`
   with the `caption` package, en+sv, marker `latex`).
+  #665 tests: review.nw `TestRecordVerdicts` (every verdict listed
+  oldest first in the reviewer's A/C/C/B case, a decision without a
+  time is newest, a decision in the second of its reset is later, a
+  snapshot before its screening, `verdict_by`), agreement.nw
+  `TestEveryVerdictItsScreeners` (reviewer's case: three screeners, C's
+  latest; an override before the screen is a third screener + show
+  line; an adjudication after the screen is left out, also as a later
+  snapshot; a screener's own decision after their screening is left out; a
+  decision in the second of a screen is not after it; a record reset to
+  pending after its screen is screened twice; a human's TUI change keeps
+  no machine verdict; a redo after
+  the screen is left out while the earlier screening counts; a proposal
+  cleared by a reset stays out of machine pairs),
+  `TestScreenerVerdicts.test_a_reset_keeps_the_earlier_verdicts`, cli.nw
+  `TestSessionsScreen.test_a_coordinators_override_is_a_screener_of_its_own`
+  (reset with --by stripped and an empty --by refused, decide, screen,
+  show -f json with three pairs; the refusal and the sheet agree for
+  each screener, through the CLI).
