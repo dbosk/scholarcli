@@ -817,8 +817,8 @@ so the earlier dialogs can use them. `SearchFiltersModal` is a
 `SearchFiltersModal.ApplyFilters` to the focused widget, so the dialog
 reads the fields after the keys queued before (`2020` + ctrl+s in one
 write gave None); the binding stays priority, so the keymap checks are
-unchanged (`dialog_chains` still lists `Input` for these dialogs: same
-bindings). Tests `test_the_reason_dialog_takes_keys_in_a_burst`,
+unchanged; `dialog_chains` lists `LineInput` for ReasonModal and
+ReviewerNameModal, `Input` for SearchFiltersModal's fields). Tests `test_the_reason_dialog_takes_keys_in_a_burst`,
 `test_the_reviewers_name_takes_keys_in_a_burst`,
 `test_the_search_filters_take_a_year_in_a_burst`.
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
@@ -1265,7 +1265,7 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
   TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
-  LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  LineModal/ReasonModal/ReviewerNameModal, Input > SearchFiltersModal,
   OptionList > ReasonModal/CategoryModal, Button or SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
