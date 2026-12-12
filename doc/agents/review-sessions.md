@@ -1048,8 +1048,13 @@ labels the field for a new label and the key line were off the dialog.
 CSS cannot do it: a `1fr` list in an `auto` dialog makes the dialog its
 maximum height. `decide -i`'s `ChecklistModal` (carried tags with their note)
 has the same line under its list (`#checklist-whole`, `show_whole`,
-`fit_whole`); `CategoryModal` is an `OptionList`, which wraps, so it
-cuts nothing. Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
+`fit_whole`), which for carried tags (`wholes`, `carried_wholes`, #630)
+is the tag's line and its meaning (`meaning_words`, the tag dialog's
+words: ": MEANING" or ": no meaning recorded"); `CategoryModal` is an
+`OptionList`, which wraps, so it cuts nothing; its list's maximum is
+set in Python (`fit_list`, #630: the dialog's 90% less gutter and the
+title; with `max-height: 100%` alone it lost its bottom border at
+80x24). Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
 60x14, and across `pilot.resize_terminal`, reads the screen as drawn
 (`_compositor.render_strips`), with 14 labels and meanings written for
 the tests (one of 727 characters for the cap and the scrolling);
