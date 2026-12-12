@@ -12,7 +12,8 @@ Each record has every key of `review.SCREENING_KEYS` (`id` uuid4 hex,
 `confirmed_from`, `confirmed_name`, `status` kept|discarded, `tags`,
 `confidence`, `reason` whole, `at`, `recorded_at`, `prompt_version`,
 `abstract_truncated`, `blind`, `blind_basis` prompt|tui|decide-i|declared,
-`sample_id`, `batch` (#292), `via`), plus `evidence` only when set
+`sample_id`, `batch` (#292), `via`), plus `confirmed` (#654, below)
+and `evidence` only when set
 (`SCREENING_KEYS_SAVED_WHEN_SET`; a `llm classify --grep
 --second-screen` verdict's text search record, as `llm_evidence`, #549;
 since #580 a second screen reads with tools by default: its evidence
@@ -44,7 +45,10 @@ itself when decided (`via: "decision"`). Order `verdict_order`: time =
 the second of its reset is later; a snapshot before its screening). A
 decision verdict held twice (same `_snapshot_key`: decision and its
 snapshot, or snapshot and the reset that cleared it) is listed once,
-the first. No reset is classified as an override or a change of mind:
+the first; a listed snapshot without `confirmed` (stored before #654)
+takes the decision's `confirmed` when the decision is its copy (on a
+copy, `<<let the verdict listed say what its copy [[record]] says>>`).
+No reset is classified as an override or a change of mind:
 screeners are kind+name, latest verdict each (agreement.nw).
 **Declared redo (#665 option B, maintainer 2026-12-11: "declared redo
 is left out").** A redo = the criterion changed, so a verdict made
@@ -105,7 +109,11 @@ unreviewed llm/agent → kind llm/agent named by `llm_model`/`agent_by`
 with its confidence, reason, time; `human`/`llm_reviewed`/
 `agent_reviewed` → kind `human`, `name` = `human_by`, `at` =
 `human_decided_at`, `confirmed_from` llm/agent/None, `confirmed_name`
-model/`agent_by` (no machine confidence or reason; since #349 the
+model/`agent_by`, `confirmed` = `decision_trace(...).confirmed` (#654:
+True confirmed, False changed; saved only when set, so absent on every
+other screening; not in `_snapshot_key`; `correct_relabelled_snapshots`
+drops it when the new screener has none) (no machine confidence or
+reason; since #349 the
 human's own `human_reason` and `human_batch`, None when not given);
 unknown source → all None. Read from `decision_trace` (#349), so an
 llm snapshot also takes `llm_batch`. `counted_screenings` = valid entries (`is_valid_screening`:
@@ -399,11 +407,20 @@ verdicts, with the #635 proposal rule; `pair_compares` =
 `pair_verdicts(...) is not None`; `conflicts` takes the two verdicts
 without the rule. (PR #681's first fix paired a screening only with
 the snapshot it met, `PAIRED_SNAPSHOT`/`compared_verdicts`; removed.)
-`ScreenerProfile.label`: a screener all of whose records are snapshots
-with `confirmed_from` is "the human-confirmed decision (by NAME;
-proposed by llm MODEL)" (parts only when known/unique); partly →
-"human (X) (k of n records the human-confirmed decision)"; profiles
-also list prompt versions. **`AgreementTable`** (frozen; `cells[i][j]`
+`ScreenerProfile.label` (#654): `confirmed`/`changed` count origin-decision
+records with `confirmed_from`, `changed` when `confirmed is False`
+(None = pre-#654 snapshot not the decision's: read as confirmed; none
+in the maintainer's 7 sessions with screenings, checked 2026-12-12),
+counted over every record, proposals included (before #654 only over
+`unproposed`, so a pair of humans comparing a changed proposal was
+labelled "the human-confirmed decision"). All confirmed → "the
+human-confirmed decision (by NAME; proposed by llm MODEL)" (parts only
+when known/unique); all changed → "the human's decision (by NAME;
+changed from llm MODEL's)" ("a machine's" when several); partly or
+both → "human (X) (k of n records the human-confirmed decision, c the
+human's decision changed from a machine's)" (`reviewed_parts`); JSON
+`human_changed` beside `human_confirmed`; profiles also list prompt
+versions. **`AgreementTable`** (frozen; `cells[i][j]`
 = A's label i, B's label j, positive first; everything computed from
 cells): `n`, `agreeing`, `observed`, `positive_agreement` =
 2x11/(2x11+x12+x21), `negative_agreement`, `prevalence_index` =
@@ -496,8 +513,8 @@ conversation in which the model proposed a classification") in the
 report's pair sentence, JSON `proposals` per table, caption
 `screening_pair_proposals[_one]` (en/sv, `{proposals}` in
 `screening_agreement`). `ScreenerProfile.proposals` (counted in
-`records`, not in snapshots/bases/confirmed; label and caption use
-`unproposed` = records - proposals). Conflicts still list them
+`records`, not in snapshots/bases; confirmed/changed are counted
+before the proposals are set apart, #654). Conflicts still list them
 (`conflicts`, `conflict_counts`, the TUI filter, `sessions conflicts`).
 Totals: `ScreeningOverview.proposals` (`proposal_count`), line
 `proposals_line` ("N verdict(s) made in a conversation in which the
@@ -603,8 +620,12 @@ screeners)} over records screened twice, `screen_sample` (the one
   conflicts: s, of which r resolved by a human; category-only
   conflicts: c."; numbers via `audit_number`, negatives `$-$`; a
   screener all human-confirmed snapshots → "the human-confirmed
-  decisions", partly → "human Hum (k of n records human-confirmed
-  decisions)". sv: "k av N träffar granskades en andra gång (c
+  decisions", all changed → "the decisions a human changed" (sv "de av
+  en människa ändrade besluten"), partly → "human Hum (k of n records
+  human-confirmed decisions)" / "(k of n records decisions a human
+  changed)" / both "(k of n records human-confirmed decisions, c
+  changed by a human)" (`screener_changed`, `screener_partly_changed`,
+  `screener_partly_both`, en/sv in `AUDIT_STRINGS`). sv: "k av N träffar granskades en andra gång (c
   granskade/granskad av en agent, blint enligt agentens egen uppgift;
   …)." (grounds: "blint genom promptens utformning", "blint i Scholars
   granskningsvyer", "blint enligt {owner} egen uppgift", "markerat som
