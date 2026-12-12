@@ -178,7 +178,9 @@ decision", a yellow mark `TEXT_CHANGED_MARK`, JSON
 `text_changed_quotes` per decision (absent when empty); the report's
 sentence a clause "N a quote not checked, since the full text the
 model read has changed since the decision". `full_texts` keys are
-`(paper id, sha256)`. Tests: llmtools
+`(paper id, sha256)`. Only a byte-identical text is found again (same
+PDF, same extractor): a re-fetch may give another PDF, or the own one
+where a preprint's was read (PR #716 review reworded the cli.nw prose). Tests: llmtools
 `test_a_reason_is_checked_against_the_text_the_model_read` (classified
 on a preprint's text, then the own PDF cached with other words, then
 the preprint's text deleted), `test_a_model_that_read_no_full_text_quotes_the_record_alone`,
