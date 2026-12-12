@@ -381,7 +381,13 @@ context (#107). `review.save_session` now:
   the command then exits 130); an interrupt that still stops it gives
   "... could not be kept ..., so its changes are lost". SIGTERM is no
   interrupt: `decide`/TUI end at once without a kept file (143), only
-  `enrich` turns it into one. `reconcile_session` and
+  `enrich` turns it into one. Tests that SIGINT a child process
+  (`TestInterruptedWait.SAVER`, reused by
+  `TestSecondInterruptDuringTheKeep`) first restore
+  `signal.default_int_handler` in it: a suite run as a background job
+  of a non-interactive shell (`... &`) starts with SIGINT ignored,
+  Python keeps it ignored, the child inherits it, and the wait ran out
+  its 120 s with exit 1 (#705, not a load flake). `reconcile_session` and
   `keep_copy_before_run` take `session_lock` too (hint
   `NOTHING_CHANGED_HINT`; refused: `lock_refusal`, `SessionNotSaved`
   with no kept file, "run the command again"). `llm classify`'s
@@ -399,7 +405,21 @@ context (#107). `review.save_session` now:
   verdict `decided_by_hand` (see llm-screening.md, #483). `scholar enrich` stops
   at a refused chunk save ("Stopped: saved K of N ...", exit 1 or 130;
   earlier chunks saved, the chunk in the kept file); the TUI's exit
-  save raises through `run_review`/`sessions resume` to `main`; a
+  save raises through `run_review`/`sessions resume` (`tui.end_review`)
+  to `main`; after a review TUI that ended on an error (`return_code`
+  not 0/None, #700) `end_review` does not save: `refused_save(session,
+  path, RunStoppedOnError(reason))` keeps it (cause `fault`, "was not
+  saved after an error ended the run (TYPE: words)", "to keep the run's
+  changes, a change the error cut short included, merge it in with:
+  scholar sessions recover X"), file unchanged, exit 1, no report
+  prompt (before: saved what the crash left, exit 0). A run that
+  changed nothing keeps no file (`review.session_unchanged_since_read`:
+  digest of `session_file_text(session_file_data(s))`, the save's own
+  text function, equals `_file_digest`; no digest or another writer's
+  format counts as changed): `SessionNotSaved(path, None, reason,
+  cause="fault")`, "Nothing was changed; ...", still exit 1. The
+  `sessions list` warning says kept files hold "a session that was not
+  written to its session file" (no save was tried for `fault`); a
   refused `search -n` / `llm synthesize` prints nothing of its work
   (both save first; results in the kept file and the caches).
   `sessions list` warns about kept files (`unsaved_session_files`;

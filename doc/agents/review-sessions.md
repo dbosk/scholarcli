@@ -715,7 +715,9 @@ the answer is: in the kept `<name>.json.unsaved-*` file when
 it), else "Answer it again in a new run"; they speak of what was done
 since the paper's last save, since earlier saves stand. A meaning stored
 by an earlier save is said to be in the session file (`meanings_saved`,
-added after the save in `record` and `record_blind`). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
+added after the save in `record_now` (after the `saves_together` block
+for a proposal) and `record_blind`; since #701 only a blind verdict's
+save can precede a refused one on the same paper). A model turn's end (`finish_turn`, `end_abandoned`) makes its changes in
 memory and saves once (`saves_together`), so the kept file holds the
 sight and the model's writes whatever their order; after a refusal
 `persist` saves nothing to the session file (an unmount save could
@@ -769,7 +771,15 @@ unhandled error without `__rich__` (callbacks and workers alike), so
 DEBUG (`scholar -vv`), `Traceback.from_exception(..., show_locals=False)`,
 one `Group` since Textual prints only the first exit renderable. The
 rest of `_handle_exception` (return code 1, `_exception`) is Textual's.
-`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it. Three traps met in a real terminal and not
+`test_a_fault_in_a_callback_prints_no_locals` (cli.nw) pins it.
+`PaperReviewApp.failure()` unwraps `_exception` (`DecisionApp`'s puts
+`refused_save` first). The review TUI's commands (`sessions resume`,
+`search --review` via `run_review`) end in `tui.end_review(app,
+session)`: status 0/None saves; any other keeps the session beside the
+file and raises `SessionNotSaved` (cause `fault`, exit 1, #700;
+session-integrity.md), tested through `main` for both commands
+(`test_a_fault_in_the_review_keeps_the_session_beside_it`). Stand-in
+apps of these commands need `return_code`. Three traps met in a real terminal and not
 under Pilot's `run_test`, which settles after each key: the paper
 screen is redrawn by `DecideScreen.redraw()` (only `#decide-body`'s
 children); a full `recompose()` right after the push replaced the
@@ -799,8 +809,16 @@ notified and printed under the paper's closing line. The app saves with `save_se
 (`persist`; no stdout capture, no merge-back). `human_decided_via` is
 `decide-i` (a parameter of `record_verdicts`, not an option; the
 `HUMAN_CHANNEL` context variable is gone). Meanings of new labels are
-stored (`store_label_meanings`) BEFORE decide is called, so a refused
-answer then Ctrl-C leaves no label without its meaning. Parity test
+given (`cli.apply_label_meanings`, in memory; `store_label_meanings` =
+apply + save) only AFTER decide recorded the answer, and saved in the
+answer's one save (#701: before, a save of their own came first, and a
+refused answer said "No changes saved." of a changed glossary and
+dropped the model's proposal of the label). A refused answer stores
+nothing; its meanings wait in `DecisionApp.meanings_typed`, and
+`ask_meaning(label, typed)` fills the question in on the retry.
+Chosen over saying what was saved (#658's way): one save keeps a label
+from being in use without its meaning, which was the early save's
+reason, and a meaning, unlike a proposal, is nothing paid for. Parity test
 (`TestDecideInTheTUI.parity`) compares the stored JSON of the mode and
 of `sessions decide` but for `human_decided_via` and the screenings.
 
@@ -984,8 +1002,18 @@ before, 1 label proposal, is saved in the session." (or "is not in the
 session file, since a save was refused"), by that turn's own save
 (`CutOffTurn.saved`, set by `DecisionApp.end_abandoned` after its
 `saves_together` block; PR #699 review: of two cut-off turns the first
-saved and the second refused). In `sessions resume` a cut-off turn's
-writes are applied and saved too, but not yet said (#702).
+saved and the second refused). In `sessions resume` and `search --review`
+a cut-off turn's writes are applied and go with the one save at the
+end; `tui.end_review` then prints a line per turn on stdout
+(`say_cut_off_turns`, #702): "PAPER_ID (title): " + the same words
+(`turn_cut_off_words(turn, where)`, which `DecisionApp.cut_off_words`
+also uses), where = "is saved in the session" / "is not in the session
+file: it is in the kept file X with the rest of the run" (refused save
+or a run that ended on an error, printed before the refusal's line) /
+"... could not be kept with the rest of the run". One outcome for all
+turns (one save); `CutOffTurn.saved` is decide -i's only. Tested through
+`sessions resume` with a blocking scripted model, saved and refused
+(`test_resume_says_a_turn_cut_off_at_the_end`).
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
