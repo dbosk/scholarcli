@@ -2150,6 +2150,7 @@ def download_pdf(
             f"\nURL: {url}"
         )
     
+    sweep_stale_temporary_files()
     logger.info("Downloading PDF from %s", url)
     if progress_callback:
         progress_callback(f"Downloading PDF from {url}...")
@@ -4531,6 +4532,62 @@ def test_clear_deletes_stale_temporary_files(self, tmp_path, monkeypatch):
   assert get_pdf_cache_info()["stale_temporary_files"] == 0
 @
 
+\paragraph{Leftovers are swept by the next download.}  A user rarely
+clears the cache, and since the readers fetch just in time
+(\url{https://github.com/dbosk/scholarcli/issues/676}) more downloads
+run in threads that end with the process: the review's interface
+fetches a paper's text in a daemon thread, as it opens a PDF, and a
+daemon thread is killed at exit, its [[finally]] not run, so a download
+cut off there leaves its temporary file.  The review of
+\url{https://github.com/dbosk/scholarcli/pull/707} found one of 57~KB
+after a run.  Joining the thread at exit would keep the file from being
+left, but would hold the exit for up to the 30 seconds of a timeout,
+which is what the daemon thread is there to avoid
+(\cref{sec:tui-decide-fetch} in the TUI module); and a crash or a kill
+leaves the file anyway.  So the first download of a process deletes
+the temporary files older than an hour ([[stale_temporary_files]],
+above), whoever left them: the hour that keeps [[clear]] off a download
+in progress keeps this off one too.  Once a process per cache
+directory, so that a run of a thousand downloads lists the directory
+once.  No lock is taken: a file that old is no download in progress,
+and [[clear]] holds the lock for its own deletions, not for these.
+
+<<pdf cache functions>>=
+SWEPT_CACHE_DIRS: set[Path] = set()
+
+
+def sweep_stale_temporary_files() -> None:
+    """Delete the stale temporary files of the PDF cache, once a process
+    per cache directory."""
+    cache_dir = get_pdf_cache_dir()
+    if cache_dir in SWEPT_CACHE_DIRS:
+        return
+    SWEPT_CACHE_DIRS.add(cache_dir)
+    for leftover in stale_temporary_files():
+        leftover.unlink(missing_ok=True)
+@
+
+A download sweeps the stale file and leaves the young one, as [[clear]]
+does; the PDF is served by the loopback of recorded answers.
+
+<<test functions>>=
+def test_a_download_sweeps_stale_temporary_files(recorded_hosts):
+  import os
+  import time
+
+  cache_dir = get_pdf_cache_dir()
+  stale = cache_dir / ".0123456789abcdef.pdf.k3x9.tmp"
+  young = cache_dir / ".fedcba9876543210.pdf.q7w2.tmp"
+  for path in (stale, young):
+    path.write_bytes(b"%PDF-1.7 partial")
+  two_hours_ago = time.time() - 2 * 3600
+  os.utime(stale, (two_hours_ago, two_hours_ago))
+  url = "https://open.example/swept.pdf"
+  recorded_hosts.serve_pdf(url, pdf_document())
+  assert download_pdf(url).exists()
+  assert not stale.exists() and young.exists()
+@
+
 Import and clear share one lock for the directory, so a clear leaves
 that one lock file and no other.
 
@@ -6533,7 +6590,8 @@ class KnownLinkFetch:
             except OSError as error:
                 reason = error.strerror or str(error)
             else:
-                self.fetched.append(url)
+                if url not in self.fetched:
+                    self.fetched.append(url)
                 self.downloaded[path] = url
                 self.routes.setdefault(url, route)
                 return path, None
@@ -6794,23 +6852,32 @@ self.by_doi = by_doi
 self.run: dict[str, Any] = {}
 self.lookups: S2PdfLookups | None = None
 self.answers: dict[str, tuple[str | None, str | None]] = {}
+self.has_text: Callable | None = None
 <<known link fetch methods>>=
-def may_read(self, papers: Iterable) -> None:
+def may_read(
+    self, papers: Iterable, has_text: Callable | None = None
+) -> None:
     """Note `papers` as ones the run may read: their DOIs go in the
-    batches of Semantic Scholar lookups."""
+    batches of Semantic Scholar lookups. `has_text(paper)` says whether
+    a paper has the text the run's reader reads (by default any cached
+    text, `has_cached_text`); a paper that has it is not asked about."""
+    if has_text is not None:
+        self.has_text = has_text
     for paper in papers:
         self.run.setdefault(paper.id, paper)
 
 
 def dois_to_ask(self) -> list[str]:
-    """The DOIs of the papers the run may read that have no cached
-    text: those without a known link first, then the others."""
+    """The DOIs of the papers the run may read that have no text the
+    run's reader reads (`has_text`): those without a known link first,
+    then the others."""
     from scholar.textsearch import has_cached_text, links_to_fetch
 
+    has_text = self.has_text or has_cached_text
     unlinked, linked = [], []
     for paper in self.run.values():
         doi = paper_doi(paper)
-        if doi is not None and not has_cached_text(paper):
+        if doi is not None and not has_text(paper):
             (linked if links_to_fetch(paper) else unlinked).append(
                 normalized_pdf_doi(doi)
             )
@@ -6836,14 +6903,15 @@ def download_by_doi(
 ) -> tuple[Path | None, str | None, str | None]:
     """Download the link Semantic Scholar names for `doi`: `(path,
     link, None)`, or `(None, link or None, reason)`."""
-    link, reason = self.s2_link(doi)
-    if link is None:
-        return None, None, reason or S2_NO_LINK
-    route = PDF_ORDER_ROUTES["s2"]
-    path, reason = self.download(link, route)
-    if path is not None and import_record_of(path) is None:
-        record_doi_download(doi, path, route, link)
-    return path, link, reason
+    with self.lock:
+        link, reason = self.s2_link(doi)
+        if link is None:
+            return None, None, reason or S2_NO_LINK
+        route = PDF_ORDER_ROUTES["s2"]
+        path, reason = self.download(link, route)
+        if path is not None and import_record_of(path) is None:
+            record_doi_download(doi, path, route, link)
+        return path, link, reason
 @
 
 The tests stand in for Semantic Scholar on the loopback of
@@ -7122,13 +7190,46 @@ if a batch fails, \cref{sec:s2-pdf-batch}) where it cost $n$, and
 Unpaywall, [[doi.org]], the publishers' pages and OpenAlex cost none.
 What the routes left out would have found is for [[pdf fetch --session
 S --missing]] to fetch (\cref{sec:pdf-fetch-missing}), which asks them
-all for every record, before the run.
+all, before the run, for the records without a cached text.
 
 Only the record's own PDF is taken, not a version's, as the passages of
 [[--full-text]] always were: they are shown to the model with their
-pages, as the paper's, while a version's text, which the text search
-and the tools name as such, may differ from the published one in its
-pages and its words.
+pages, as the paper's, while a version's text may differ from the
+published one in its pages and its words.  In this the passages of
+[[--full-text]] differ from the other readers, [[sessions grep]],
+[[llm classify --grep]] and the model's tools, which read a version's
+cached text when the record has none of its own, and name it as such
+(\cref{sec:textsearch-fulltext} in the text search chapter).  It
+follows that a record whose cached text is a version's, or Europe
+PMC's XML, has no PDF of its own for the passages, and that [[pdf fetch
+--missing]] leaves it out, since it has a text
+([[missing_records]]): [[--full-text]] fetches the record's own PDF at
+run time, from its known links or Semantic Scholar's, and with
+[[--no-fetch]] it has no passages.
+
+\paragraph{The batch asks for what the reader will read.}  The DOIs a
+batch sends are those of the papers that have no text the reader will
+read ([[dois_to_ask]], \cref{sec:pdf-reader-s2}): for the text search
+and the tools any cached text, a version's and an XML included
+([[has_cached_text]]); for the passages of [[--full-text]] a usable
+PDF of the record's own ([[own_cached_pdf]]).  Before, a batch for
+[[--full-text]] left out a record with a version's text, and the
+record then sent a lookup of its own when it was reached, a request
+that the batch should have saved.  So [[may_read]] takes the test the
+run's reader applies ([[has_text]]), and the classifier gives the
+fetch of [[--full-text]] the record's own PDF.
+
+<<pdf fetch functions>>=
+def own_cached_pdf(paper) -> Path | None:
+    """The usable cached PDF of `paper`'s own record (by its DOI and
+    `pdf_url`), or None; no request is made."""
+    return best_cached_pdf(
+        cached_pdf_candidates(
+            paper_doi(paper), getattr(paper, "pdf_url", None) or None
+        ),
+        usable_only=True,
+    )
+@
 
 <<known link fetch methods>>=
 def record_pdf(self, paper) -> tuple[Path | None, str | None]:
@@ -7138,9 +7239,7 @@ def record_pdf(self, paper) -> tuple[Path | None, str | None]:
     `(None, reason)` naming every failure."""
     doi = paper_doi(paper)
     pdf_url = getattr(paper, "pdf_url", None) or None
-    path = best_cached_pdf(
-        cached_pdf_candidates(doi, pdf_url), usable_only=True
-    )
+    path = own_cached_pdf(paper)
     if path is not None:
         return path, None
     failures = []
@@ -7235,6 +7334,34 @@ def test_a_known_link_and_the_cache_ask_no_service(self, served):
   assert hosts.seen == [RecordedHosts.key(self.OWN)] and batches == []
 @
 
+A record whose cached text is its preprint's, not its own, still needs
+its own PDF for the passages, so it is in the run's batch: three
+records, the second with its preprint's PDF in the cache, cost one
+batch with all three DOIs (the second last: its preprint's link counts
+as a known link of the record's in the order of the batch, which only
+places it).  The review of
+\url{https://github.com/dbosk/scholarcli/pull/707} found two batches
+when the batch left out every record with any text.
+
+<<tests of a record's PDF>>=
+def test_a_version_s_text_does_not_leave_a_record_out_of_the_batch(
+    self, served):
+  from scholar.textsearch import has_cached_text
+  hosts, batches = served
+  preprint = "https://preprints.example/full-2.pdf"
+  get_cached_pdf_path(preprint).write_bytes(pdf_document())
+  papers = [self.paper(doi) for doi in self.DOIS]
+  papers[1].preprint_versions = [{"doi": None, "pdf_url": preprint}]
+  assert has_cached_text(papers[1])
+  fetch = KnownLinkFetch(by_doi=True)
+  fetch.may_read(papers,
+                 has_text=lambda paper: own_cached_pdf(paper) is not None)
+  for paper in papers:
+    assert fetch.record_pdf(paper)[1] is None
+  assert len(batches) == 1
+  assert sorted(batches[0]) == [f"DOI:{doi}" for doi in self.DOIS]
+@
+
 A cached file that PDFium cannot read, a download cut off, is not the
 record's PDF: its link is downloaded again.
 
@@ -7274,9 +7401,19 @@ asked again by the other.  [[KnownLinkFetch]] keeps what it learnt in
 dictionaries, and the batch of Semantic Scholar is made at its first
 need; two threads at that point would each send a batch.  So a
 download and a lookup hold the fetch's lock, and the second reader
-waits for the first, then finds its answer.  The lock is reentrant,
-since [[download_by_doi]] looks up and then downloads.  A reader of a
-single thread, every command's, takes the lock uncontested.
+waits for the first, then finds its answer.  [[download_by_doi]] holds
+it over its three steps, the lookup, the download and the record of
+the download under the DOI, so that a second reader of the same DOI
+finds them all done; since those steps take the lock themselves, it is
+reentrant.  The lock is held for the whole of a download, so a reader
+waits for another's download to end, even of another paper: a model's
+turn about one paper waits for the background fetch of the text of
+the paper on the screen, by up to the 30 seconds of a timeout.  That
+keeps the fetch simple, and the review's interface is the one reader
+with two threads; its screen never waits, since neither thread is the
+screen's.  A reader of a single thread, every command's, takes the
+lock uncontested.  A link is listed as fetched once, though a second
+reader's download of it finds it in the cache.
 
 <<initialise the run's lookups by DOI>>=
 self.lock = threading.RLock()
@@ -7286,7 +7423,8 @@ import threading
 
 Two threads that ask for the same paper's link at once send one batch
 and one download between them: the second waits for the first, then
-has the answer and the cached file.  The loopback answers each request
+has the answer and the cached file, and the link is listed as fetched
+once.  The loopback answers each request
 in a thread of its own, so the two threads do meet at the fetch.
 
 <<test functions>>=
@@ -7313,6 +7451,7 @@ def test_two_readers_share_one_lookup(recorded_hosts, s2_clock):
   assert [reason for _, reason in outcomes] == [None, None]
   assert len(batches) == 1
   assert recorded_hosts.seen.count(RecordedHosts.key(link)) == 1
+  assert fetch.fetched == [link]
 @
 
 \section{Fetching a session's missing texts}

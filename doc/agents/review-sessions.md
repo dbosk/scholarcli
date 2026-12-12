@@ -890,8 +890,9 @@ searched: the full text is unknown (...)". Just in time (#676, tui.nw
 reader_fetch(no_fetch)` (new `--no-fetch`, -i only), told of the chosen
 papers (`may_read`); with `--grep` on the full text, a paper whose text
 is `no-pdf` and that has a known link (or a DOI and `by_doi`) is
-fetched once a run in a daemon thread after its first draw
-(`fetch_text_in_background`; `text_fetches[id]`: None while running,
+fetched once a run in a daemon thread started before its first draw
+(`fetch_text_in_background` before `redraw` in `ask_paper`, PR #707
+review: after it, the screen said "unknown" until the end; `text_fetches[id]`: None while running,
 then the `FullText`), the record line says "; fetching it" and the
 passages "Fetching the full text; the passages follow."; the end
 (`from_turn` -> `text_fetched`) redraws if the paper is still on the
@@ -901,8 +902,10 @@ serialises `redraw`. The model pane shares the fetch
 (`chat_for` -> `PaperConversation(fetch=self.fetch)`). Tests:
 `TestDecideInTheTUI.test_the_passages_text_is_fetched_in_the_background`,
 `test_without_a_fetch_the_passages_read_the_cache`,
-`test_the_model_fetches_the_text_it_reads`, cli
-`test_the_passages_fetch_unless_no_fetch`. PDF (`open_paper_pdf`):
+`test_the_model_fetches_the_text_it_reads`,
+`test_the_screen_says_the_text_is_being_fetched` (download held on an
+Event), cli `test_the_passages_fetch_unless_no_fetch`; `--no-fetch`
+without -i is refused (`test_verdict_options_are_refused`). PDF (`open_paper_pdf`):
 cached first (`cached_pdf_of`: DOI/pdf_url/url, then `oa_url`), else
 `fetch_pdf`; the lookup, fetch and viewer run in a daemon thread, every
 line a notification via `from_turn` ("Fetching PDF...", "Opening ...",

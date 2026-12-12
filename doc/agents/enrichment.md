@@ -417,7 +417,20 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   usable_only=True)`), its known links, then `download_by_doi` (with
   `by_doi`); `(None, reasons joined "; ")` or
   `RECORD_PDF_NOTHING_TO_TRY`. The record's own PDF only, no version
-  (passages carry pages, shown as the paper's). Requests (read in
+  (passages carry pages, shown as the paper's) — unlike `sessions
+  grep`, `--grep` and the tools, which read a version's text. A record
+  whose cached text is a version's (or Europe PMC XML) is skipped by
+  `pdf fetch --missing` (`missing_records`), so `--full-text` fetches
+  its own PDF at run time, or has no passages with `--no-fetch`. The
+  batch follows the reader: `may_read(papers, has_text=)` sets
+  `KnownLinkFetch.has_text` (default `has_cached_text`), which
+  `dois_to_ask` uses; the classifier gives `--full-text`'s fetch
+  `own_cached_pdf(paper) is not None` (pdf.nw, the usable own PDF that
+  `record_pdf` reads), so such a record is in the run's one batch
+  (PR #707 review: before, `[[v-1, v-3], [v-2]]`; tests
+  `test_a_version_s_text_does_not_leave_a_record_out_of_the_batch`, the
+  cli `..._semantic_scholars_only` with a cached preprint; the order of
+  the batch still splits by `links_to_fetch`, versions' links included). Requests (read in
   `doi_pdf_candidates`/`download_doi_pdf`): before, per paper whose link
   failed or was missing, one single S2 GET (no batch), one Unpaywall
   GET (with email), doi.org + the landing page, and OpenAlex after a
@@ -427,9 +440,21 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   (order and email set so the old path would ask Unpaywall/doi.org),
   `test_rq_full_text_takes_no_fetch`.
 - **Thread safety (#676)**: `KnownLinkFetch.lock` (RLock) around
-  `download` and `s2_link`, since the decide TUI's background text
-  fetch and a model turn share one fetch
-  (`test_two_readers_share_one_lookup`: one batch, one download).
+  `download`, `s2_link` and `download_by_doi` (lookup + download +
+  `record_doi_download` as one step; reentrant since it calls the other
+  two), since the decide TUI's background text fetch and a model turn
+  share one fetch. Held for the whole download: a turn about paper B
+  waits for A's background fetch (up to the 30 s timeout); the screen
+  never waits. `fetched` lists a link once
+  (`test_two_readers_share_one_lookup`: one batch, one download, one
+  `fetched` entry).
+- **Stale temporary files swept (#676 fix round)**: `download_pdf`
+  calls `sweep_stale_temporary_files()` (once a process per cache dir,
+  `SWEPT_CACHE_DIRS`): deletes `stale_temporary_files()` (`.*.tmp` older
+  than `STALE_TEMP_SECONDS`, 1 h, by mtime), left by daemon threads
+  killed at exit (TUI text fetch, `p`/`o`), crashes, kills. Chosen over
+  joining the thread at exit (would hold the exit up to 30 s). Test
+  `test_a_download_sweeps_stale_temporary_files`.
 - **The quote check stays cache-only (#676, argued from #670)**: it
   checks quotes against the text the decision read; fetching at check
   time would check against a text no one read (#670's false
