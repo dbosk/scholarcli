@@ -184,6 +184,19 @@ left out: ..."). A removal prunes the groups it empties along its name
 (`config.prune_empty_groups`; no `{"tui": {"keys": {}}}` left; other
 empty groups stay). The TUI still checks at start (the file may be
 edited by hand).
+`scholar config --keys` (#717; cli.nw "The TUI's keys", `tui_key_lines`;
+tui.nw `binding_listing`) lists every id, sorted, one line: `tui.keys.<id>
+= <keys>: <meaning> in <places>`, `; `-joined when the keys differ by
+place (back: `escape,q,i` paper screen, `escape` model's pane); keys
+after `apply_keymap` of the usable stored keymap, so in Textual's merge
+order (`pagedown,z`, not the source's `z,pagedown`); a used stored id
+ends `(from the file)` (as `--settings`), a refused one shows the default
+with "(default; the file's j is left out: ...)", an unknown id comes last
+"(from the file, left out: it names no key of the TUI)". Refuses NAME,
+`-s`, `--settings` with it (exit 2). Every `-s` refusal of a TUI key ends
+"(scholar config --keys lists the TUI's keys)" (`KEYS_LISTED`).
+Unnamed holders show their class name (SortModal, FilterModal: not in
+`holder_words`).
 `test_keys_from_the_configuration` proves the plumbing with a test
 subclass that has an id'd binding;
 `test_a_clashing_setting_is_said_and_the_keys_stay` the check.
