@@ -982,8 +982,18 @@ before, 1 label proposal, is saved in the session." (or "is not in the
 session file, since a save was refused"), by that turn's own save
 (`CutOffTurn.saved`, set by `DecisionApp.end_abandoned` after its
 `saves_together` block; PR #699 review: of two cut-off turns the first
-saved and the second refused). In `sessions resume` a cut-off turn's
-writes are applied and saved too, but not yet said (#702).
+saved and the second refused). In `sessions resume` and `search --review`
+a cut-off turn's writes are applied and go with the one save at the
+end; `tui.end_review` then prints a line per turn on stdout
+(`say_cut_off_turns`, #702): "PAPER_ID (title): " + the same words
+(`turn_cut_off_words(turn, where)`, which `DecisionApp.cut_off_words`
+also uses), where = "is saved in the session" / "is not in the session
+file: it is in the kept file X with the rest of the run" (refused save
+or a run that ended on an error, printed before the refusal's line) /
+"... could not be kept with the rest of the run". One outcome for all
+turns (one save); `CutOffTurn.saved` is decide -i's only. Tested through
+`sessions resume` with a blocking scripted model, saved and refused
+(`test_resume_says_a_turn_cut_off_at_the_end`).
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
