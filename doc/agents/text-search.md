@@ -4,16 +4,31 @@
 cli.nw `sec:sessions-grep` the command. The session file is
 byte-identical afterwards (tested). Since #672 a record with no cached
 text (own or a version's) has its PDF downloaded when reached, from a
-known link only (`fetch=` of `cached_full_text`; enrichment.md "Readers
-fetch a missing PDF just in time"); `--no-fetch` / `pdf.fetch = off`
+known link (`fetch=` of `cached_full_text`; enrichment.md "Readers
+fetch a missing PDF just in time"), and since #692, when those fail or
+there are none, from the link Semantic Scholar names for its DOI
+(batched over the `--status` records, `fetch.may_read`; off when
+`pdf.order` leaves `s2` out); `--no-fetch` / `pdf.fetch = off`
 keeps the old no-request behaviour. Start: stderr warning
-(`fetch_warning`: "N records have no cached full text but a known PDF
-link; ... scholar pdf fetch --session S --missing --text"), counted by
-paper id over `--status`'s records with `has_cached_text` +
-`links_to_fetch`, only when N > 0. End: stderr `fetched_summary`
-("Fetched N PDFs in this run; K links failed (--unknown --json ...)");
-`--json` summary `fetched`/`fetch_failed` and record
-`fulltext.fetched` only when something was tried/fetched. A fetched
+(`fetch_warning(count, name, dois)`: without DOI-only records the #672
+words "N records have no cached full text but a known PDF link; ...
+look for links the others lack, stop here and run: scholar pdf fetch
+--session S --missing --text"; with M > 0 records with no cached text,
+no known link and a DOI: "N records have no cached full text but a
+known PDF link, and M have only a DOI, which Semantic Scholar is asked
+for a link, one request per 500 DOIs; ... look for links on the
+publishers' pages and in Unpaywall too, stop here and run: ..." or,
+N = 0, "M records without a cached full text have only a DOI, ..."),
+counted by paper id over `--status`'s records with `has_cached_text` +
+`links_to_fetch` (+ `paper_doi`), only when N + M > 0. End: stderr
+`fetched_summary` ("Fetched N PDFs in this run (S by a link Semantic
+Scholar named); K links failed (--unknown --json ...); Semantic
+Scholar named no link for D DOIs; Semantic Scholar could not be asked
+about F DOIs", parts only when non-zero), printed when `fetch_tried`
+(a download, a failure or a lookup); `--json` summary
+`fetched`/`fetch_failed`/`fetched_via` ({route: n}) and, when DOIs were
+looked up, `s2_no_link`/`s2_failed`; record `fulltext.fetched` and
+`fulltext.fetched_via` only when something was tried/fetched. A fetched
 text is extracted whatever `--extract`. Otherwise only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
 the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
