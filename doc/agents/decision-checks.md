@@ -155,6 +155,36 @@ more counted "; N more quote(s) found joined"), JSON `joined_quotes`
 (`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
 empty); the report's quote sentence adds ", N a quote found only with a
 word joined to its neighbour in the record" per kind when N > 0.
+**The text a tools reason is checked against (#670, review.nw "The
+checks of a decision and their counts", textsearch.nw "The text a
+verdict was made on")**: `reason_extra_texts(decision, kind,
+full_texts)` -> list or None. Only for an `llm` reason with `kind:
+tools` evidence: `unknown` in it -> [] (the model read no full text;
+before #670 the text cached now was used, a false pass); `sha256` ->
+`textsearch.cached_text_with_sha256(paper, sha256)` (hashes the text
+files at every `cached_pdf_candidates` path and Europe PMC XML of
+`text_works(paper)`: own `(doi, pdf_url, url)`, then each
+`known_versions` entry; nothing extracted, judged or fetched; current
+or stale alike), None when none matches; neither key (no
+classification writes that; old or hand-made records) -> the text
+cached now, as before. Nothing new is stored (argued: the hash names
+the text, own PDF, XML or version's; a path would break when the cache
+dir moves). None -> the quotes not found in title/abstract go to
+`ReasonQuoteCheck.text_changed` instead of `unmatched`
+(`text_changed_quotes_of`); tally key `text_changed` (reasons) only
+when > 0; `sessions show`: summary line adds ", N with a quote not
+checked, since the full text the model read has changed since the
+decision", a yellow mark `TEXT_CHANGED_MARK`, JSON
+`text_changed_quotes` per decision (absent when empty); the report's
+sentence a clause "N a quote not checked, since the full text the
+model read has changed since the decision". `full_texts` keys are
+`(paper id, sha256)`. Tests: llmtools
+`test_a_reason_is_checked_against_the_text_the_model_read` (classified
+on a preprint's text, then the own PDF cached with other words, then
+the preprint's text deleted), `test_a_model_that_read_no_full_text_quotes_the_record_alone`,
+textsearch `test_a_text_is_found_by_its_hash_whoever_s_it_is`, cli
+`TestShowTheQuoteCheck.test_a_quote_of_a_changed_text_is_neither`,
+review `TestReportReasonQuotes.test_the_sentence_counts_quotes_of_a_changed_text_apart`.
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched

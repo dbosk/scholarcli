@@ -1214,8 +1214,13 @@ by hand is classified: `classify` raises `CannotClassify`
 (`classify_refusal`, a module function the review TUI uses too, in its decide -i mode as in its list) before
 any request. **Quote check**: the run
 checks the reason against record + full text (`batch.passages`);
-`reason_quote_checks` (sessions show, report) adds the cached full
-text for `kind: tools` evidence, read once per paper per run (the
+`reason_quote_checks` (sessions show, report) adds, for `kind: tools`
+evidence, the full text the model read: since #670 the cached text
+whose hash is the evidence's `sha256` (`cached_text_with_sha256`, own
+or a version's, PDF or XML), none for `unknown`, the text cached now
+for an evidence with neither (legacy); no text with that hash ->
+the quotes not in the record go to `ReasonQuoteCheck.text_changed`
+(decision-checks.md), read once per paper and hash per run (the
 callers pass a `full_texts` dict). **Commands**: `llm ask S --paper-id
 X|--doi D "Q"` (one-shot, new conversation each run, answer not
 stored, quotes checked, told the stored decision unless

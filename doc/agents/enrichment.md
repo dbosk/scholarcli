@@ -459,6 +459,8 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   checks quotes against the text the decision read; fetching at check
   time would check against a text no one read (#670's false
   pass/fail, made worse) and make a check download. Callers unchanged.
+  Since #670 it finds that text by the evidence's `sha256`
+  (`textsearch.cached_text_with_sha256`, decision-checks.md).
 - Setting: `SCHOLAR_PDF_FETCH`;
   `pdf.reader_fetch(no_fetch)` -> fetch or None (None = no S2 lookup
   either); a bad value warns once and counts as on.
