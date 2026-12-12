@@ -1188,15 +1188,23 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `first-paper`/`last-paper`; before, Home/End/PgUp/PgDn scrolled the
   container without the cursor), `z`/PgDn and `Z`/PgUp a page of papers
   (`page_cursor`: view height // row height; at an end "This is the
-  last/first paper of the list."; ids `page-down`/`page-up`, shared
-  with the paper screens' text paging, so `tui.keys.page-down =
-  pagedown,space` is now refused: Space opens on the list), and `B`
+  last/first paper of the list."; ids `next-page`/`previous-page`,
+  mutt's names, NOT the paper screens' `page-down`/`page-up`: mutt binds
+  next-page per menu (z/PgDn generic 9.2, Space/PgDn pager 9.4) and
+  `tui.keys` has no menu, so a shared id refused `page-down =
+  pagedown,space` and let `pagedown,ctrl+f` take the list's `z`; PR
+  #714 review), and `B`
   (`app.open_page`, id `open-page`; also on `AbstractScreen` and
   `DecideScreen`): `paper_page_url` = `pdf.doi_resolver_url(doi)` else
-  `paper.url`, else "No page: ..."; opened with `webbrowser.get()`, in
+  `paper.url` only if its scheme is http(s) (`WEB_SCHEMES`; else "No
+  web page: the record's URL is not http(s)."; a `-x` URL used to stop
+  the TUI with webbrowser's ValueError, which is caught too), else "No
+  page: ..."; opened with `webbrowser.get()` by `open_in_browser`: in
   `App.suspend()` when `runs_in_the_terminal` (GenericBrowser not
   Background, or UnixBrowser not `background`: lynx/w3m/elinks without
-  a display), else directly. Not refused in blind mode (page shows no
+  a display) and the driver can suspend (`SuspendNotSupported`, headless
+  and web drivers: opened without suspending), else directly; `open`
+  giving false is said with the URL. Not refused in blind mode (page shows no
   decision). Tests stand in a `BackgroundBrowser` subclass for
   `webbrowser.get`.
   (`PaperList(ListView)`, so they act only with the list focused and
@@ -1217,8 +1225,7 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `_on_abstract_closed`; no wrap, "This is the last/first paper of the
   list."), `B` browser, Escape/`q`/`i` back (`i`: mutt's pager exit,
   #688; `x` left out), `j`/Enter `k`/Backspace a line, Space/`-` a page (chunk
-  `<<pager keys of a paper screen>>`, shared with `DecideScreen`),
-  Escape/`q` back.
+  `<<pager keys of a paper screen>>`, shared with `DecideScreen`).
 - Model pane: `ctrl+o` go on (was `ctrl+g`), `ctrl+g` abort (stop the
   turn if `chat.busy`, else back), `ctrl+s` stop, `ctrl+t`, Escape;
   all shown in the footer (maintainer's wish).

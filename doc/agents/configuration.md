@@ -20,7 +20,7 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   raises `ValueError` beyond `JSONDecodeError`, e.g. an int of over 4300
   digits, or `RecursionError`, e.g. 100000 nested lists, is "not valid
   JSON" too, #684).
-- Written only by `config.store(name, value)` (`None` removes): under
+- Written only by `config.store(name, value)` (`None` removes, and prunes the groups it empties): under
   `utils.file_lock(path, required=True)` (lock `.config.json.lock`
   beside it; a refusal says "is locked by another scholar process" or
   "cannot be locked (...; check its permissions)", as notes do), by `utils.atomic_write_text`, and created mode 600 in a
@@ -170,11 +170,20 @@ starts no app): with the stored keys and the new value in place, it
 refuses (exit 2, file unchanged) an unknown id (`NO_SUCH_ID`, with
 `difflib` close matches: "kep is the id of no key of the TUI; did you
 mean keep?"), a value the check leaves out ("... cannot be used: j is
-Down in the list of papers"), and a value that would leave out a stored
-setting the check used ("... would leave out tui.keys.down = x,j,down:
-x is Next match ..."); a stored setting already left out does not
-refuse it. A swap takes three stores (either half alone is refused).
-The TUI still checks at start (the file may be edited by hand).
+Down (tui.keys.down) in the list of papers": every clash names the
+holder's id, `binding_words`; Textual's own unmovable bindings have
+none; "two meanings" lists both), and a value that would leave out a
+stored setting the check used ("... would leave out tui.keys.down =
+x,j,down: x is Next match (tui.keys.search-next) ..."; `tui_keys_lost`);
+a stored setting already left out does not refuse it. A swap takes
+three stores: move the id the refusal names first (keep=e is refused
+naming tui.keys.notes, so notes -> free key, keep -> e, notes -> s).
+`-s ""` is never refused (the way out), but warns on stderr for each
+stored setting it leaves out ("Warning: tui.keys.keep = e will now be
+left out: ..."). A removal prunes the groups it empties along its name
+(`config.prune_empty_groups`; no `{"tui": {"keys": {}}}` left; other
+empty groups stay). The TUI still checks at start (the file may be
+edited by hand).
 `test_keys_from_the_configuration` proves the plumbing with a test
 subclass that has an id'd binding;
 `test_a_clashing_setting_is_said_and_the_keys_stay` the check.

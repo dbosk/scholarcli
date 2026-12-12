@@ -147,7 +147,10 @@ s,x`); the keys given replace all of the binding's keys. The ids are
 listed in the TUI's chapter of the documentation (the bindings of
 `tui.nw`; `keep`, `discard`, `notes`, `down`, `cancel`, ...). A
 setting that would take a key from another binding, or that names no
-binding, is left out, and the TUI says so when it starts.
+binding, is refused by `scholar config` (exit 2), with the id of the
+binding that holds the key; one written into the file by hand is left
+out, and the TUI says so when it starts. `-s ""` removes a key and is
+never refused; it warns when that leaves another stored key out.
 
 ## Sessions
 
