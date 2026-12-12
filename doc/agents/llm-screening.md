@@ -1495,7 +1495,13 @@ used by `test_a_recorded_answer_is_rendered_as_markdown`; the written
 `MARKDOWN_ANSWER` covers heading, code and numbered list. Answer lines
 (`answer_lines`): the text (kind `answer`), stopped/cut-short notes,
 every `checked_quotes` quote marked "found in the paper" / "not found
-in the paper" (`unmatched`) / joined note, then `cost_line`. A turn
+in the paper" (`unmatched`) / joined note, each distinct quote once at
+its first place, compared as shown (white space collapsed; #631, test
+`test_a_quote_used_twice_is_one_line`), then `cost_line`. Since #631
+`PaperConversation.answer_of` also keeps `PaperAnswer.unmatched` and
+`.joined` distinct (`llmtools.distinct_quotes`, same key), so `llm
+ask`'s "Quotes found in neither ..." list no longer repeats a quote the
+answer uses twice (test `test_a_quote_used_twice_is_listed_once`). A turn
 line of its own ("This turn: ...") was tried and dropped in the PR #626
 review: the cut-short note says when the budget is spent. A failed
 turn and a classification end with the same cost line; a failed turn
