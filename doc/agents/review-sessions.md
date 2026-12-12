@@ -940,7 +940,10 @@ stays stored, unreviewed, and the refusal's advice says so in place of
 proposal (VERDICT) is stored as its unreviewed decision on PROVIDER;
 your answer is not recorded.", then "The paper is asked again."); the
 paper's closing line repeats it if the paper is left undecided
-(`proposals_stored`, read by `leave`). Chosen over refusing before
+(`proposals_stored`, read by `leave`). Only the sentence "No changes
+saved." of decide's advice is replaced (`NOTHING_SAVED`); the rest,
+e.g. `category_refusal`'s "A stored category stays unless --untag
+removes it.", is kept. Chosen over refusing before
 storing: a pre-check would have to run decide on the session as it
 would be, and the proposal is the model's paid call, which `m` stores
 unasked. Deviation from
@@ -958,7 +961,11 @@ proposed, noted)` in `cut_off`, and the paper's closing line adds
 `cut_off_words`: "The model was still at work on this paper (a
 question) when the run ended: its answer is lost. What it wrote
 before, 1 label proposal, is saved in the session." (or "is not in the
-session file, since a save was refused").
+session file, since a save was refused"), by that turn's own save
+(`CutOffTurn.saved`, set by `DecisionApp.end_abandoned` after its
+`saves_together` block; PR #699 review: of two cut-off turns the first
+saved and the second refused). In `sessions resume` a cut-off turn's
+writes are applied and saved too, but not yet said (#702).
 How it differs from the TUI's blind mode (a review sample's papers
 hidden from a second screener, `blind_state`) is explained in tui.nw.
 
