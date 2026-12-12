@@ -780,6 +780,17 @@ attribute `inherit_bindings = False` is ignored, and the review list's
 keys (C, T, r, n, a/A fetches, F) were live. The four modals take
 their first answer only (`TakesOneAnswer`): pasted keys reached a
 `ChoiceModal` twice and the second dismiss popped the paper screen.
+Keys in a burst (#622, tui.nw "Keys in a burst" in "The context and
+the modals"): `ChecklistModal`'s list is `ItemChecklist(TagList)` (no
+priority Enter: Space+Enter in one write keeps the toggle) and
+`LineModal`'s field `LineInput(TagInput)` (Enter taken in its own key
+handler: `reason\ry` answers `reason`; the `y` is lost with the
+dialog, not joined). Tests: `TestDecideDialogsInBursts` and
+`TestDecideInTheTUI.test_keys_in_a_burst_answer_once` /
+`test_a_reason_and_the_next_key_in_a_burst`, all with
+`type_in_bursts` (#611's `burst`, which posted keys to the screen past
+the app's routing, is gone; run the terminal's way the summary's `Jy`
+never reaches a gone dialog, so the guard is tested per dialog).
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
 auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
@@ -874,7 +885,14 @@ key); a missing chat is said ("Not recorded: the conversation ...").
 tag's own record's machine; a tag a shown record carries is never
 unseen). `records`/`copies` are read after `ask_answer` (a save during
 the questions may merge in a hidden copy). The closing line of a
-decided paper lists each record's verdict by provider when they differ. Carried tags in a `ChecklistModal`
+decided paper lists each record's verdict by provider when they differ. The paper
+screen's Decision shows every record under the id (#653,
+`decision_widgets` over `records_of`, each by `record_lines`, the rule
+of one record as before), each led by "PROVIDER: " when two or more
+show something; so after a blind verdict, `e` from the summary shows
+the revealed copy's verdict, tags and reason (before, only the first,
+pending record: nothing). A hidden record shows nothing before the
+verdict, so the screen does not tell it exists. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
 dropped by default, category included; otherwise the other kind is
 dropped when the status changes). Summary `ChoiceModal` (`y` record,
@@ -905,7 +923,24 @@ is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
 refuse and `?` asks first on a pending paper whose copy is hidden;
 `label_hider` = the same rule for `labels_only_hidden` /
 `label_uses_shown` (glossary, checklists, a classification's excluded
-tags); `told_shown` = `machine_shown_to` (what a question is told,
+tags); a meaning is withheld by it too (#652,
+`PaperReviewApp.withheld_meaning_keys`/`meaning_withheld`: glossary
+names, by `meaning_key`, that only hidden decisions' labels take, never
+a built-in): the tag dialog shows such a label typed as new as "no
+meaning recorded" (`TagSelectionModal.withheld_keys`, read once per
+dialog; blind mode of the review TUI too), and decide -i's
+`check_tags` treats it as new (meaning asked, no "X is y in another
+case" naming the glossary's spelling); the given meaning is never
+stored over one (`storable_meanings`: only labels without any meaning;
+also guards a define by another process meanwhile), the summary after
+the reveal says "X is defined already: STORED Your meaning (GIVEN) is
+not stored." (`new_label_line`; while still withheld, a label of
+another chosen paper's hidden verdict, it shows "New label X: GIVEN"),
+and the paper's closing lines say "The meaning you gave X is not
+stored: the glossary defines it already: STORED" (`unstored_notes`, in
+`warnings`, not notified, so nothing tells before the run ends; chosen
+over storing it, which would reword another screener's label, and over
+saying the label exists, which is the hint withheld); `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
@@ -1037,12 +1072,35 @@ labels the field for a new label and the key line were off the dialog.
 CSS cannot do it: a `1fr` list in an `auto` dialog makes the dialog its
 maximum height. `decide -i`'s `ChecklistModal` (carried tags with their note)
 has the same line under its list (`#checklist-whole`, `show_whole`,
-`fit_whole`); `CategoryModal` is an `OptionList`, which wraps, so it
-cuts nothing. Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
+`fit_whole`), which for carried tags (`wholes`, `carried_wholes`, #630)
+is the tag's line and its meaning (`meaning_words`, the tag dialog's
+words: ": MEANING" or ": no meaning recorded"); `CategoryModal` is an
+`OptionList`, which wraps, so it cuts nothing; its list's maximum is
+set in Python (`fit_list`, #630: the dialog's 90% less gutter and the
+title; with `max-height: 100%` alone it lost its bottom border at
+80x24). Tests: `TestTagMeaningBox` at 80x24, 120x40, 60x20 and
 60x14, and across `pilot.resize_terminal`, reads the screen as drawn
 (`_compositor.render_strips`), with 14 labels and meanings written for
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
+
+Screens too small for the tag dialog (#655; tui.nw "Screens too small
+for the dialog"): `fit_checklist` first calls `shed_chrome`, which
+sheds `SHED_ORDER` (field-margin, keys -> `SHORT_KEYS` "Enter: done;
+Escape: cancel", box, title) while `chrome_rows` (the dialog with the
+list at one label and the box at one line, title and keys measured by
+`wrapped_lines` at the dialog's width, the field `FIELD_ROWS` 3) is
+taller than the screen; if even all shed does not fit, the dialog is
+hidden and `#tag-too-small` says "The screen is too small for this
+dialog: it needs N lines and has M. Escape cancels; a larger window
+shows the dialog." Each fit starts from the whole dialog, so a larger
+screen restores it (`focus_first` when the focus was lost);
+`SCREEN_MARGIN` is not counted (60x14 sheds nothing, as before).
+Measured: 50x12 sheds margin+keys, 40x10 also the box, 30x8 shows the
+notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
+`test_a_screen_too_small_sheds_the_chrome`,
+`test_a_screen_far_too_small_says_so`,
+`test_a_larger_screen_gets_the_chrome_back`.
 
 ## The TUI's keys (#618)
 
@@ -1102,8 +1160,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   are `home` (the app's bindings are theirs); VerticalScroll >
   AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
-  TagSelectionModal, VimSelectionList > ChecklistModal, Input >
-  LineModal/ReasonModal/ReviewerNameModal/SearchFiltersModal,
+  TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
+  LineModal, Input > ReasonModal/ReviewerNameModal/SearchFiltersModal,
   OptionList > ReasonModal/CategoryModal, Button or SelectionList >
   SearchFiltersModal, VerticalScroll > ChoiceModal; every dialog with
   both apps, deliberately conservative; some dialog chains find nothing
