@@ -802,6 +802,19 @@ dialog, not joined). Tests: `TestDecideDialogsInBursts` and
 `type_in_bursts` (#611's `burst`, which posted keys to the screen past
 the app's routing, is gone; run the terminal's way the summary's `Jy`
 never reaches a gone dialog, so the guard is tested per dialog).
+The review TUI's `ReasonModal` and `ReviewerNameModal` have the same
+(#711, tui.nw `sec:tui-reason-burst`): `LineInput` field,
+`TakesOneAnswer`; `LineInput`, `ItemChecklist` and `TakesOneAnswer`
+are tangled into `<<tui tag widgets>>` (written in the decide section)
+so the earlier dialogs can use them. `SearchFiltersModal` is a
+`TakesOneAnswer` and its priority ctrl+s `action_apply` posts
+`SearchFiltersModal.ApplyFilters` to the focused widget, so the dialog
+reads the fields after the keys queued before (`2020` + ctrl+s in one
+write gave None); the binding stays priority, so the keymap checks are
+unchanged (`dialog_chains` still lists `Input` for these dialogs: same
+bindings). Tests `test_the_reason_dialog_takes_keys_in_a_burst`,
+`test_the_reviewers_name_takes_keys_in_a_burst`,
+`test_the_search_filters_take_a_year_in_a_burst`.
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
 auto_pilot=...)` with real sleeps; the CLI's failure tests use it.
 
