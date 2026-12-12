@@ -1048,13 +1048,33 @@ category though a theme `Supports-Claim` sorts first; built-in names
 exact; no prompt text or version moves), else an open
 proposal's, marked "Meaning (proposed by a model, M, not yet accepted
 by the review's author)", without its paper (`meaning_text`); the
-whole answer, header too, is framed).
+whole answer, header too, is framed). **Meanings not told** (#712,
+llmtools.nw "Meanings the reader is not told"): a label whose
+glossary meaning the reader may not see is answered as unknown, by
+`PaperTools.meaning_withheld(label)`: casefold in `excluded_tags`, or
+its `meaning_key` in `withheld_meanings` (dict glossary name -> what is
+shown instead, the reviewer's own meaning of the run or None; empty
+by default; the TUI's `start_turn` sets it before each turn from
+`meanings_for_tools()` = `withheld_meaning_keys()` with
+`shown_meaning`, the module never imports the TUI). Such a name is
+left out of label_examples' names (spelled as asked unless a visible
+decision spells it; excluded tags also leave the pool tags), and its
+meaning is `told_meaning`: own meaning, else built-in
+(`glossary_meaning({}, label)`), else "none recorded."; never the
+review's own. Tests `test_a_withheld_meaning_is_not_told`,
+`test_a_definition_tells_nothing_of_a_withheld_name`, and in
+test_tui.py `test_the_tools_do_not_tell_a_withheld_meaning`,
+`test_the_tools_tell_the_reviewers_meaning_of_a_typed_label`,
+`test_blind_mode_keeps_a_withheld_meaning_from_the_tools`.
 `define_label(label, kind, meaning)` and `add_note(about, text)` (#583,
 llmtools.nw `sec:llmtools-writes`) write for the author: kind theme or
 motivation (categories are fixed), about paper or review; refused with
 the existing meaning (framed) when the glossary, a built-in or an open
 proposal holds the name (casefolded), as rejected when rejected, or
-when the conversation defined it; bounds `LABEL_NAME_MAX` 60,
+when the conversation defined it; a glossary name whose meaning is not
+told (`meaning_withheld`, #712) is not refused (apply_writes drops the
+definition, the glossary has the name), a built-in one is refused with
+`told_meaning` (built-in meaning, not the review's own); bounds `LABEL_NAME_MAX` 60,
 `LABEL_MEANING_MAX` 300 (one line), `NOTE_MAX` 1000, 2 definitions and
 2 notes per turn, 10 and 20 per run (`WriteBudget`, shared by a run's
 conversations; `writable=False` for `llm ask --read-only`), judgement
@@ -1400,8 +1420,9 @@ run labelled and saved are examples and vocabulary for the later ones,
 `test_a_later_paper_of_a_run_sees_the_earlier_answers`);
 unreadable count minus `readable_with_tools`. `--exclude-tag` reaches
 the tools: `PaperTools(excluded_tags=)` (casefolded) drops them from
-label_examples' tag lines and answers a left-out label as one no
-decided paper carries. Report: `llm_screening_sentence` adds "for N of
+label_examples' tag lines and answers a left-out label as an unknown
+one: no decided paper carries it, no review meaning (#712; a built-in
+keeps its built-in meaning), and define_label does not refuse it. Report: `llm_screening_sentence` adds "for N of
 them the model read the paper with tools" (decisions with
 `llm_evidence.kind == "tools"`; English only, no Swedish twin). Tests: test_llmtools.py (run of two papers,
 saved before the second is asked, failure, readable text, blind

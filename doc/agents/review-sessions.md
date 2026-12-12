@@ -991,7 +991,13 @@ so it may over-withhold after another holder's reveal, until the last
 hidden holder is revealed. Where it would be shown, the reviewer's own
 meaning from this run is (`shown_meaning`, `reviewer_meaning`): tag
 dialog, context screen (`withhold_meanings` over `label_listing` in
-both apps' `context_lines`), carried-tags checklist, proposal dialog; `told_shown` = `machine_shown_to` (what a question is told,
+both apps' `context_lines`), carried-tags checklist, proposal dialog
+(both tested with the hidden holder on another paper, run of three
+papers: a decision of a paper outside the run is not hidden in decide
+-i, `copy_of_hidden`), and the model's tools (#712: `start_turn` sets
+`tools.withheld_meanings = meanings_for_tools()` before each turn;
+label_examples/define_label answer such a label as unknown, with the
+own meaning if any; llm-screening.md "Meanings not told"); `told_shown` = `machine_shown_to` (what a question is told,
 #582; `--without-decision` tells nothing); `note_seen` records
 `seen_record(by, how, at, via="decide-i")` on `copies_of(d)`
 (`surely_same_work_as_any`, sure copies only, not a namesake), adds
