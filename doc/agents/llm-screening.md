@@ -1431,8 +1431,9 @@ not the paper id, which enrichment may change) for the app's life:
 Lines reach the pane only while `pane.is_attached` (Textual leaves
 `is_mounted` True on a removed widget) and it registered itself
 (`on_mount`/`on_unmount`). Model: `sessions resume --model` (only
-option of the model's, beside `--without-decision`, #582; `search
---review` uses llm's default), looked up at the first
+option of the model's, beside `--without-decision`, #582, and
+`--no-fetch`, #708: the pane's model fetches a missing text just in
+time, enrichment.md; `search --review` uses llm's default), looked up at the first
 key (`tools_model`); without tools / unknown / any failure: a
 notification (`model_failure`: ValueError's words, else class only).
 A turn runs in a plain daemon thread (not a Textual thread worker: it

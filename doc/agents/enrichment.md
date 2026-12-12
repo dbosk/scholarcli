@@ -326,9 +326,22 @@ Readers: `sessions grep`, `llm classify --grep` (`grep_evidence`), the
 model's tools (`llm ask`, `llm classify` with tools), since #676
 `llm classify --full-text`/`rq --full-text` (`record_pdf`, below) and
 `sessions decide -i` (passages in the background, model pane; tui.nw
-`sec:tui-decide-fetch`). NOT the quote check (cache only, below), nor
-the review list's TUI (`sessions resume`, `search --review`: the app's
-`fetch` stays None, its model pane reads the cache).
+`sec:tui-decide-fetch`), since #708 the review list's model pane
+(`sessions resume`, `search --review`: `PaperReviewApp(fetch=)`, the
+`reader_fetch(no_fetch)` told every session paper with `may_read`;
+`run_review(fetch=)` tells the session it makes; tui.nw
+`sec:tui-model`). NOT the quote check (cache only, below).
+- The screen says a download is running (#708): `TurnWatcher.fetching()`
+  is told by `PaperTools.reach_full_text` before the download when
+  `fetchable()`; `pane_watcher` shows `FETCHING_TEXT` (kind
+  `fetching`, under the tool call) in decide -i's pane and the list's;
+  `line_watcher` (llm ask/classify) does not take it. Tests: llmtools
+  `test_the_watcher_is_told_before_the_download`, tui
+  `TestModelInTheTUI.test_the_lists_model_fetches_the_text_and_says_so`
+  (download held on an Event, pane read while held),
+  `test_run_review_hands_the_fetch_to_the_app`, cli
+  `test_resume_hands_the_model_to_the_tui`,
+  `test_search_review_hands_the_opt_out_to_the_tui`.
 - `KnownLinkFetch(by_doi=False)` (one per run): `download(url,
   route="a known link")` -> `(path, None)` or
   `(None, reason)` via `download_pdf` (refusal `PDFRefusedError.reason`,
@@ -400,7 +413,8 @@ the review list's TUI (`sessions resume`, `search --review`: the app's
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;
   nothing opened.
 - Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
-  classify`, `llm ask`, since #676 `rq` and `sessions decide -i`) or
+  classify`, `llm ask`, since #676 `rq` and `sessions decide -i`, since
+  #708 `sessions resume` and `search` (for `--review`)) or
   setting `pdf.fetch` = off. `--full-text` offline:
   `classify_papers_with_llm(fulltext_fetch=None)` ->
   `_gather_supporting_quotes(fetch=None)` ->
