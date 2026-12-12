@@ -6505,24 +6505,25 @@ class KnownLinkFetch:
     ) -> tuple[Path | None, str | None]:
         """Download `url`, named by `route`, into the cache: `(path,
         None)` or `(None, reason)`."""
-        if url in self.failures:
-            return None, self.failures[url]
-        try:
-            path = download_pdf(url)
-        except PDFRefusedError as error:
-            reason = error.reason
-        except PDFDownloadError as error:
-            reason = str(error).splitlines()[0]
-        except OSError as error:
-            reason = error.strerror or str(error)
-        else:
-            self.fetched.append(url)
-            self.downloaded[path] = url
-            self.routes.setdefault(url, route)
-            return path, None
-        logger.info("Could not fetch %s for a reader: %s", url, reason)
-        self.failures[url] = reason
-        return None, reason
+        with self.lock:
+            if url in self.failures:
+                return None, self.failures[url]
+            try:
+                path = download_pdf(url)
+            except PDFRefusedError as error:
+                reason = error.reason
+            except PDFDownloadError as error:
+                reason = str(error).splitlines()[0]
+            except OSError as error:
+                reason = error.strerror or str(error)
+            else:
+                self.fetched.append(url)
+                self.downloaded[path] = url
+                self.routes.setdefault(url, route)
+                return path, None
+            logger.info("Could not fetch %s for a reader: %s", url, reason)
+            self.failures[url] = reason
+            return None, reason
 
     <<known link fetch methods>>
 @
@@ -6805,12 +6806,13 @@ def s2_link(self, doi: str) -> tuple[str | None, str | None]:
     asked in a batch with the run's other DOIs; an answer is remembered
     for the run, a failed lookup is asked again."""
     doi = normalized_pdf_doi(doi)
-    if doi not in self.answers or self.answers[doi][1] is not None:
-        if self.lookups is None:
-            self.lookups = S2PdfLookups([doi, *self.dois_to_ask()])
-        self.lookups.include(doi)
-        self.answers[doi] = s2_pdf_link(doi, self.lookups)
-    return self.answers[doi]
+    with self.lock:
+        if doi not in self.answers or self.answers[doi][1] is not None:
+            if self.lookups is None:
+                self.lookups = S2PdfLookups([doi, *self.dois_to_ask()])
+            self.lookups.include(doi)
+            self.answers[doi] = s2_pdf_link(doi, self.lookups)
+        return self.answers[doi]
 
 
 def download_by_doi(
@@ -7062,6 +7064,239 @@ def test_a_doi_is_asked_in_one_spelling(self, served):
   fetch.download_by_doi("https://doi.org/10.5555/Pre-1")
   fetch.download_by_doi("10.5555/pre-2")
   assert len(batches) == 1
+@
+
+\subsection{The PDF of a record, for the passages of [[--full-text]]}
+\label{sec:pdf-reader-record}
+
+[[llm classify --full-text]] and [[rq --full-text]] show the model, for
+each paper of the batch, the passages of its PDF that match the
+research context ([[find_quote_candidates]],
+\cref{sec:quote-extraction}).  Until
+\url{https://github.com/dbosk/scholarcli/issues/676} they had the PDF
+from [[get_pdf]], the fetch of [[pdf open]]: the record's link, then
+the DOI by every route of the setting [[pdf.order]]
+(\cref{sec:doi-candidates}).  For a record whose link failed or that
+had none, that is, read in [[doi_pdf_candidates]] and
+[[download_doi_pdf]]: without a proxy, a single lookup in Semantic
+Scholar for each paper (no batch of the run, so at about one request
+in three seconds without a key), then a request to Unpaywall for each
+DOI, then [[doi.org]] and the publisher's page, and after a refusal
+OpenAlex's open locations.  Those passages are a reader, as the text
+search and the model's tools are, and the maintainer's rule for
+readers holds for them (\cref{sec:pdf-reader-fetch}, above): a reader
+downloads the links it knows, and asks Semantic Scholar in batches,
+nothing else.  So [[record_pdf]] gives them the PDF through the run's
+[[KnownLinkFetch]]:
+\begin{description}
+\item[The cached PDF of the record,] usable ones only, as [[get_pdf]]
+  takes it: a file cut off by an interrupted download is fetched again
+  rather than handed to PDFium.
+\item[The record's known links,] its [[pdf_url]], then the link of a
+  cached Unpaywall answer for its DOI, with no request but the
+  download.
+\item[The link Semantic Scholar names for its DOI,] when the run asks
+  it ([[by_doi]]), in the batch of the papers the run may read: the
+  classifier tells the run's fetch of its selection, as it tells the
+  fetch of the text search and of the model's tools.
+\end{description}
+For a batch of $n$ papers with a DOI and no PDF that a known link
+delivers, Semantic Scholar now costs $\lceil n/500 \rceil$ requests (more
+if a batch fails, \cref{sec:s2-pdf-batch}) where it cost $n$, and
+Unpaywall, [[doi.org]], the publishers' pages and OpenAlex cost none.
+What the routes left out would have found is for [[pdf fetch --session
+S --missing]] to fetch (\cref{sec:pdf-fetch-missing}), which asks them
+all for every record, before the run.
+
+Only the record's own PDF is taken, not a version's, as the passages of
+[[--full-text]] always were: they are shown to the model with their
+pages, as the paper's, while a version's text, which the text search
+and the tools name as such, may differ from the published one in its
+pages and its words.
+
+<<known link fetch methods>>=
+def record_pdf(self, paper) -> tuple[Path | None, str | None]:
+    """The PDF of `paper`'s own record: the usable cached one, else the
+    first of its known links that downloads, else the link Semantic
+    Scholar names for its DOI (with `by_doi`). `(path, None)`, or
+    `(None, reason)` naming every failure."""
+    doi = paper_doi(paper)
+    pdf_url = getattr(paper, "pdf_url", None) or None
+    path = best_cached_pdf(
+        cached_pdf_candidates(doi, pdf_url), usable_only=True
+    )
+    if path is not None:
+        return path, None
+    failures = []
+    for link in known_pdf_links(doi, pdf_url):
+        path, reason = self.download(link)
+        if path is not None:
+            return path, None
+        failures.append(f"{link}: {reason}")
+    if doi is not None and self.by_doi:
+        path, link, reason = self.download_by_doi(doi)
+        if path is not None:
+            return path, None
+        failures.append(
+            f"{link} (Semantic Scholar): {reason}"
+            if link is not None
+            else f"Semantic Scholar: {reason}"
+        )
+    return None, "; ".join(failures) or RECORD_PDF_NOTHING_TO_TRY
+<<pdf constants>>=
+RECORD_PDF_NOTHING_TO_TRY = "no cached PDF and no known link"
+@
+
+The tests serve the record's links on the loopback of recorded answers
+and stand in for Semantic Scholar's batch with recorded entries
+([[serve_s2_batch]], above).  A batch of three papers with a DOI and no
+link, of which the run's fetch was told, costs one batch, the
+downloads of the links it names, and nothing else: no single lookup,
+no Unpaywall, no [[doi.org]], whatever [[pdf.order]] names.
+
+<<test functions>>=
+class TestRecordPdf:
+  """The PDF of a record for `--full-text`: known links, then S2 (#676)."""
+
+  DOIS = ("10.5555/full-1", "10.5555/full-2", "10.5555/full-3")
+  OPEN_ACCESS = json.loads(S2_OPEN_ACCESS_PDF_RECORDING)
+  OWN = "https://open.example/own.pdf"
+
+  @staticmethod
+  def paper(doi=None, pdf_url=None):
+    from scholar.scholar import Paper
+    return Paper(title="A Record", authors=["A. Author"], doi=doi,
+                 pdf_url=pdf_url)
+
+  def s2_link(self, doi):
+    return f"https://pdfs.example/{doi.rsplit('/', 1)[1]}.pdf"
+
+  @pytest.fixture
+  def served(self, recorded_hosts, s2_clock, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_EMAIL", "scholar-tests@example.org")
+    monkeypatch.setenv("SCHOLAR_PDF_ORDER", "unpaywall,publisher,s2")
+    for doi in self.DOIS:
+      recorded_hosts.serve_pdf(self.s2_link(doi), pdf_document())
+    batches = serve_s2_batch(recorded_hosts, {
+      doi: dict(self.OPEN_ACCESS, openAccessPdf={
+        "url": self.s2_link(doi), "status": "GREEN"})
+      for doi in self.DOIS})
+    return recorded_hosts, batches
+
+  <<tests of a record's PDF>>
+@
+
+<<tests of a record's PDF>>=
+def test_a_batch_of_papers_costs_one_lookup(self, served):
+  hosts, batches = served
+  papers = [self.paper(doi) for doi in self.DOIS]
+  fetch = KnownLinkFetch(by_doi=True)
+  fetch.may_read(papers)
+  for paper in papers:
+    path, reason = fetch.record_pdf(paper)
+    assert reason is None and path.read_bytes() == pdf_document()
+  assert batches == [[f"DOI:{doi}" for doi in self.DOIS]]
+  assert hosts.seen == [S2_HOST + S2_BATCH_PATH] + [
+    RecordedHosts.key(self.s2_link(doi)) for doi in self.DOIS]
+@
+
+The record's own link comes first and asks no service; a cached PDF
+asks nothing at all, and neither does a record without a link when the
+run leaves Semantic Scholar out.
+
+<<tests of a record's PDF>>=
+def test_a_known_link_and_the_cache_ask_no_service(self, served):
+  hosts, batches = served
+  hosts.serve_pdf(self.OWN, pdf_document(text="Own."))
+  fetch = KnownLinkFetch(by_doi=True)
+  path, reason = fetch.record_pdf(self.paper(self.DOIS[0], self.OWN))
+  assert (path, reason) == (get_cached_pdf_path(self.OWN), None)
+  assert hosts.seen == [RecordedHosts.key(self.OWN)]
+  assert fetch.record_pdf(self.paper(self.DOIS[0], self.OWN)) == (
+    path, None)
+  assert KnownLinkFetch().record_pdf(self.paper(self.DOIS[1])) == (
+    None, RECORD_PDF_NOTHING_TO_TRY)
+  assert hosts.seen == [RecordedHosts.key(self.OWN)] and batches == []
+@
+
+A cached file that PDFium cannot read, a download cut off, is not the
+record's PDF: its link is downloaded again.
+
+<<tests of a record's PDF>>=
+def test_a_cut_off_file_is_fetched_again(self, served):
+  hosts, batches = served
+  hosts.serve_pdf(self.OWN, pdf_document(text="Own."))
+  get_cached_pdf_path(self.OWN).write_bytes(b"%PDF-1.4 truncated")
+  path, reason = KnownLinkFetch().record_pdf(self.paper(pdf_url=self.OWN))
+  assert reason is None and path.read_bytes() == pdf_document(text="Own.")
+  assert hosts.seen == [RecordedHosts.key(self.OWN)]
+@
+
+A failure is a reason that names each attempt: the record's link,
+refused here with the recorded Cloudflare page, and Semantic Scholar's
+answer without a link.
+
+<<tests of a record's PDF>>=
+def test_each_failure_is_named(self, served):
+  hosts, batches = served
+  hosts.answer(BIORXIV_PDF, 403, RECORDED_CLOUDFLARE_HEADERS,
+               RECORDED_CLOUDFLARE_403)
+  fetch = KnownLinkFetch(by_doi=True)
+  path, reason = fetch.record_pdf(self.paper("10.5555/closed",
+                                             BIORXIV_PDF))
+  assert path is None
+  assert reason.startswith(f"{BIORXIV_PDF}: refused by the publisher")
+  assert reason.endswith("; Semantic Scholar: no PDF link")
+@
+
+\paragraph{Two readers at once.}  The review's interface reads with two
+threads beside its own (\cref{sec:tui-decide-fetch} in the TUI
+module): a model's turn reads the paper with its tools, and the
+passages of the paper on the screen are fetched in the background, and
+both use the run's one fetch, so that a link that failed for one is not
+asked again by the other.  [[KnownLinkFetch]] keeps what it learnt in
+dictionaries, and the batch of Semantic Scholar is made at its first
+need; two threads at that point would each send a batch.  So a
+download and a lookup hold the fetch's lock, and the second reader
+waits for the first, then finds its answer.  The lock is reentrant,
+since [[download_by_doi]] looks up and then downloads.  A reader of a
+single thread, every command's, takes the lock uncontested.
+
+<<initialise the run's lookups by DOI>>=
+self.lock = threading.RLock()
+<<pdf imports>>=
+import threading
+@
+
+Two threads that ask for the same paper's link at once send one batch
+and one download between them: the second waits for the first, then
+has the answer and the cached file.  The loopback answers each request
+in a thread of its own, so the two threads do meet at the fetch.
+
+<<test functions>>=
+def test_two_readers_share_one_lookup(recorded_hosts, s2_clock):
+  import threading
+  from scholar.scholar import Paper
+
+  doi = "10.5555/shared"
+  link = "https://pdfs.example/shared.pdf"
+  recorded_hosts.serve_pdf(link, pdf_document())
+  batches = serve_s2_batch(recorded_hosts, {doi: dict(
+    json.loads(S2_OPEN_ACCESS_PDF_RECORDING),
+    openAccessPdf={"url": link, "status": "GREEN"})})
+  fetch = KnownLinkFetch(by_doi=True)
+  paper = Paper(title="Shared", authors=["A"], doi=doi)
+  outcomes = []
+  readers = [threading.Thread(
+    target=lambda: outcomes.append(fetch.record_pdf(paper)))
+    for _ in range(2)]
+  for reader in readers:
+    reader.start()
+  for reader in readers:
+    reader.join()
+  assert [reason for _, reason in outcomes] == [None, None]
+  assert len(batches) == 1
+  assert recorded_hosts.seen.count(RecordedHosts.key(link)) == 1
 @
 
 \section{Fetching a session's missing texts}
@@ -8911,6 +9146,12 @@ source with none has no passages.  [[llm classify --full-text]] asks
 for this when the run stays offline ([[--no-fetch]] or the setting
 [[pdf.fetch]] off, \cref{sec:pdf-reader-fetch}): until then
 [[get_pdf]] resolved every paper's DOI there, whatever the switch said.
+With a [[fetch]], the run's [[KnownLinkFetch]], the PDF is the
+record's own, cached or downloaded from a link the record knows or
+that Semantic Scholar names in the run's batch ([[record_pdf]],
+\cref{sec:pdf-reader-record}): what the passages of
+[[--full-text]] read when the run may fetch.  Without either,
+[[get_pdf]] fetches as [[pdf quote]] does, by every route.
 
 <<quote extraction functions>>=
 def find_quote_candidates(
@@ -8926,6 +9167,7 @@ def find_quote_candidates(
     progress_callback: Callable[[str], None] | None = None,
     raise_errors: bool = False,
     offline: bool = False,
+    fetch: "KnownLinkFetch | None" = None,
 ) -> list[QuoteCandidate]:
     """Find passages in a source that may support a claim.
 
@@ -8947,6 +9189,10 @@ def find_quote_candidates(
             PDF cannot be fetched or read.
         offline: Read only a PDF already cached (`cached_pdf_of`):
             no download, no DOI resolution.
+        fetch: A run's `KnownLinkFetch`: the PDF of the record
+            `source`, cached or downloaded from a known link or the
+            link Semantic Scholar names (`record_pdf`); no other
+            route. It wins over `offline`.
 
     Returns:
         Up to ``limit`` candidates, best first. Empty if the PDF cannot be
@@ -8965,7 +9211,11 @@ def find_quote_candidates(
     try:
         import pypdfium2 as pdfium
 
-        if offline:
+        if fetch is not None:
+            path, reason = fetch.record_pdf(source)
+            if path is None:
+                raise PDFDownloadError(reason)
+        elif offline:
             path = cached_pdf_of(source)
             if path is None:
                 raise PDFDownloadError("no cached PDF (offline)")
