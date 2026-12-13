@@ -1381,7 +1381,9 @@ def resolve_doi_landing(
             return response.url
         if "html" in content_type:
             head = next(response.iter_content(LANDING_PAGE_BYTES), b"")
-    except (requests.exceptions.RequestException, UnicodeError) as e:
+    except (
+        requests.exceptions.RequestException, UnicodeError, RateLimited
+    ) as e:
         logger.debug("DOI landing page failed for %s: %s", doi, e)
     finally:
         if response is not None:
@@ -1400,7 +1402,7 @@ def landing_page_response(doi: str, user_agent: str | None = None):
     headers = {"Accept": "text/html,application/pdf"}
     if user_agent:
         headers["User-Agent"] = user_agent
-    return network.get(
+    return paced_get(
         doi_resolver_url(doi), headers=headers, timeout=30, stream=True
     )
 @
@@ -2128,7 +2130,8 @@ content-type validation. We verify the response is actually a PDF before
 saving it.
 
 Every request in this module goes through [[network.get]]
-(\cref{ch:network}), for two reasons that matter more here than
+(\cref{ch:network}), by way of [[paced_get]], which paces the hosts
+that publish a rate (\cref{sec:pdf-host-limits}), for two reasons that matter more here than
 anywhere else.
 The route: a publisher that admits subscribers by address serves the
 PDF only to a request that leaves from the subscribing network, so
@@ -2264,7 +2267,7 @@ def download_into_cache(
     options = {"headers": {"User-Agent": user_agent}} if user_agent else {}
     
     try:
-        response = network.get(url, timeout=30, stream=True, **options)
+        response = paced_get(url, timeout=30, stream=True, **options)
         response.raise_for_status()
         
         # Validate content type
@@ -2305,6 +2308,12 @@ def download_into_cache(
     except UnicodeError as e:
         logger.warning("Request could not be sent: %s", e)
         raise PDFDownloadError(f"Request could not be sent: {e}\nURL: {url}")
+    except RateLimited as e:
+        from scholar.ratelimit import format_retry
+
+        raise PDFDownloadError(
+            f"{e}; retry {format_retry(e.retry_at)}\nURL: {url}"
+        )
 @
 
 A request that cannot be put into bytes (a header outside Latin-1,
@@ -3233,6 +3242,277 @@ def test_apis_never_see_the_given_agent(self, recorded_hosts, s2_clock,
   apis = [agent for key, agent in recorded_hosts.agents
           if key.startswith((S2_HOST, "api.unpaywall.org"))]
   assert len(apis) == 2 and set(apis) == {user_agent()}
+@
+
+\subsection{A host's published rate: Zenodo}
+\label{sec:pdf-host-limits}
+
+Zenodo publishes the rate it allows.  Its developer documentation
+(\url{https://developers.zenodo.org/}, section \enquote{Rate Limiting},
+read 13~December 2026) gives a \enquote{Global limit for guest users}
+of \enquote{60 requests per minute, 2000 requests per hour}, which is
+what scholar is, since it sends Zenodo no token.  The page also lists
+the headers [[X-RateLimit-Limit]], [[X-RateLimit-Remaining]] and
+[[X-RateLimit-Reset]], and status 429, \enquote{Request failed, due to
+rate limiting}.  It says nothing on whether the download of a record's
+file counts; a global limit is taken to count it.
+Before \url{https://github.com/dbosk/scholarcli/issues/732} nothing
+paced Zenodo, so a [[--missing]] run over a session of many Zenodo
+records (data sets have copies there) could go past the limit and be
+refused.
+
+The pace uses the limiters of the APIs (\cref{ch:ratelimit}), as the
+Crossref, Unpaywall and Europe PMC clients do: [[acquire]] before each
+request, [[record_response]] after it, so the pace holds across the
+threads of a run and across processes, a 429 starts a cooldown that
+the next [[scholar]] respects too, and Zenodo's [[X-RateLimit-*]]
+headers are kept as the provider's own count.
+A limiter knows a rate and a daily budget, not a window of an hour
+(\cref{ch:ratelimit} says why it has no other windows), so the two
+rates are met by one interval between requests.  $n$ requests within
+a window take $n-1$ intervals, so a window holds at most $N$ requests
+when the interval is at least the window divided by $N-1$: an hour
+divided by 1999, about 1.8009~seconds, and a minute divided by 59,
+about 1.017.  The pace is the stricter, 1999 requests an hour, which
+keeps a minute at 34.  (The plain quotient, 1.8~seconds, lets the
+2001st request land on the hour's last instant, within a window of
+an hour.)  The price is the bursts Zenodo would allow and the interval
+forgoes; a download takes longer than that interval in most cases
+anyway.
+The group is named [[zenodo]], its state file [[zenodo.json]] beside
+those of the APIs.  Importing this module registers the limiter, so
+[[scholar providers limits]] shows it with its limits in a process that
+has loaded this module; one that has not (the command loads the
+Crossref, Unpaywall and Europe PMC modules only) shows it from its
+state file once Zenodo has been asked, without them.  The limits are
+given with every request ([[acquire(limits=...)]],
+\cref{sec:ratelimit-redeclare}), since a limiter made from the state
+file alone, by [[all_status]], has none.
+
+<<pdf constants>>=
+ZENODO_GUEST_PER_MINUTE = 60  # requests; developers.zenodo.org, see prose
+ZENODO_GUEST_PER_HOUR = 2000
+ZENODO_LIMITS = Limits(
+    per_second=min(
+        (ZENODO_GUEST_PER_MINUTE - 1) / 60, (ZENODO_GUEST_PER_HOUR - 1) / 3600
+    )
+)
+HOST_LIMITS = {"zenodo.org": ("zenodo", ZENODO_LIMITS)}
+get_limiter("zenodo", ZENODO_LIMITS)
+<<pdf imports>>=
+from urllib.parse import urljoin
+
+from scholar.ratelimit import Limits, get_limiter
+@
+
+Which requests are Zenodo's is decided per request, not per link.  A
+link that names [[zenodo.org]] is paced before it is sent; a DOI of
+Zenodo's ([[10.5281/zenodo.N]]) asked at [[doi.org]] for the
+publisher's page is redirected to the record's page on Zenodo, and that
+hop is a request to Zenodo too.  So every request of the downloads and
+of the publisher's page goes through [[paced_get]], which paces the
+first request by its URL and hands [[requests]] a response hook,
+[[pace_the_next_hop]]: [[requests]] calls it with each response,
+the redirects' included, before it sends the next hop
+([[Session.send]] calls the hook, then [[resolve_redirects]], which
+sends the next request through [[send]] again, with the hooks of the
+first; read in the source of requests 2.34.2, the version scholar has).  The hook records a
+Zenodo response with Zenodo's limiter and, when the response redirects
+to Zenodo, waits for the turn of the hop.  A host is Zenodo when its
+name is [[zenodo.org]] or ends in [[.zenodo.org]], as [[download_slot]]
+matches the domains of [[HOST_CAPS]]; another host with a published
+rate can be given its own in [[HOST_LIMITS]], with its source.
+
+<<pdf download functions>>=
+def host_limiter(url: str):
+    """The limiter of the host of `url` and its limits
+    (`HOST_LIMITS`), or None for a host without a published rate."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return None
+    for domain, (group, limits) in HOST_LIMITS.items():
+        if host == domain or host.endswith("." + domain):
+            return get_limiter(group, limits), limits
+    return None
+
+
+def pace_host(url: str) -> None:
+    """Wait for the turn of a request to `url` at its host's rate.
+
+    Raises `RateLimited` while the host's limiter is in a cooldown.
+    """
+    paced = host_limiter(url)
+    if paced is not None:
+        limiter, limits = paced
+        limiter.acquire(limits=limits)
+
+
+def pace_the_next_hop(response, *args, **kwargs):
+    """A response hook of `requests`: record a paced host's response
+    with its limiter, and wait for the turn of a redirect to one."""
+    paced = host_limiter(response.url)
+    if paced is not None:
+        paced[0].record_response(response)
+    if response.is_redirect:
+        pace_host(urljoin(response.url, response.headers["location"]))
+    return response
+
+
+def paced_get(url: str, **kwargs) -> requests.Response:
+    """`network.get(url)`, each request, redirects included, paced at
+    its host's published rate (`HOST_LIMITS`)."""
+    pace_host(url)
+    return network.get(url, hooks={"response": pace_the_next_hop}, **kwargs)
+@
+
+A refusal of the limiter, a [[RateLimited]] while Zenodo's cooldown
+lasts, is a failed download that says so and when to try again, as a
+cooldown of Semantic Scholar is a failed lookup
+(\cref{sec:doi-resolution}); the run goes on with the other links, and
+the refused one is not asked.  For the publisher's page it is a page
+that names no PDF.
+
+The pace and the one connection a host gets at a time
+(\cref{sec:pdf-downloads-at-once}) are two different limits, and both
+apply.  The cap bounds how many downloads from Zenodo run at once, one;
+it says nothing of how often they start, and small files on a fast line
+could start more than 60 in a minute one after the other.  The pace
+bounds how often requests start, from any thread or process, and says
+nothing of how many are open.  In a run they meet so: the worker that
+holds Zenodo's slot waits in [[acquire]] for the turn, while the other
+workers download from other hosts; a link at [[doi.org]] that
+redirects to Zenodo counts against [[doi.org]]'s slot, not Zenodo's,
+and its hop waits for Zenodo's turn like any other request to it.
+The publisher's pages are asked in the run's own thread, one at a time.
+
+The tests run the real download against the loopback of recorded hosts,
+with the limiters' clock simulated (as the tests of
+\cref{sec:doi-resolution} do: [[_sleep]] moves the clock on), and keep
+the simulated time at which each request leaves.  Three links on
+Zenodo and one elsewhere: the Zenodo ones leave an interval apart, the
+other at once.
+
+<<test functions>>=
+@pytest.fixture
+def sent_at(recorded_hosts, monkeypatch):
+  """A simulated limiter clock, and `(host/path, time)` of each request
+  as it leaves."""
+  import requests.adapters
+
+  from scholar import ratelimit
+
+  now = [ratelimit._now()]
+  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+  monkeypatch.setattr(ratelimit, "_sleep",
+                      lambda seconds: now.__setitem__(0, now[0] + seconds))
+  sent, served_send = [], requests.adapters.HTTPAdapter.send
+
+  def send(adapter, request, **kwargs):
+    sent.append((RecordedHosts.key(request.url), now[0]))
+    return served_send(adapter, request, **kwargs)
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  return sent
+
+
+ZENODO_INTERVAL = 3600 / 1999  # seconds: 2000 requests an hour at most
+
+
+def test_zenodo_downloads_are_paced(recorded_hosts, sent_at):
+  urls = [f"https://zenodo.org/records/{n}/files/paper.pdf"
+          for n in (6030275, 6030276, 6030277)]
+  elsewhere = "https://open.example/paper.pdf"
+  for url in [*urls, elsewhere]:
+    recorded_hosts.serve_pdf(url, pdf_document())
+  for url in (urls[0], elsewhere, urls[1], urls[2]):
+    assert download_pdf(url).exists()
+  times = dict(sent_at)
+  start = times[RecordedHosts.key(urls[0])]
+  assert times[RecordedHosts.key(elsewhere)] == start
+  assert [times[RecordedHosts.key(url)] - start for url in urls] == (
+    pytest.approx([0, ZENODO_INTERVAL, 2 * ZENODO_INTERVAL]))
+@
+
+A DOI of Zenodo's, through the publisher's page: [[doi.org]] answers
+with a redirect to the record's page, as it does for such a DOI (the
+answer here is made for the test: a 302 to the record, and a page with
+the [[citation_pdf_url]] tag, the shape \cref{sec:doi-resolution}
+reads).  The request to [[doi.org]] is not paced, the hop to Zenodo is,
+and the PDF the page names waits its turn after the hop.
+
+<<test functions>>=
+def test_a_redirect_to_zenodo_is_paced(recorded_hosts, sent_at):
+  doi = "10.5281/zenodo.6030275"
+  page = "https://zenodo.org/records/6030275"
+  pdf = page + "/files/paper.pdf"
+  recorded_hosts.answer(f"https://doi.org/{doi}", 302, {"Location": page},
+                        b"")
+  recorded_hosts.answer(
+    page, 200, {"Content-Type": "text/html"},
+    f'<meta name="citation_pdf_url" content="{pdf}">'.encode())
+  recorded_hosts.serve_pdf(pdf, pdf_document())
+  assert resolve_doi_landing(doi) == pdf
+  assert download_pdf(pdf).exists()
+  (resolver, asked), (hop, paced), (download, after) = sent_at
+  assert (resolver, hop, download) == tuple(
+    RecordedHosts.key(url) for url in (f"https://doi.org/{doi}", page, pdf))
+  assert (paced - asked, after - paced) == (0, pytest.approx(ZENODO_INTERVAL))
+@
+
+A 429 from Zenodo is a failed download and a cooldown: the next Zenodo
+link fails without a request, its reason naming the limit and when to
+try again, while a link elsewhere still downloads; and a Zenodo DOI's
+page names no PDF, its redirect to Zenodo not followed.  The 429 is written
+for the test, with the [[Retry-After]] the limiter reads; no answer of
+Zenodo's over its limit was recorded, since that would take going over
+it.
+
+<<test functions>>=
+def test_a_zenodo_429_pauses_zenodo(recorded_hosts, sent_at):
+  refused, next_one = (f"https://zenodo.org/records/{n}/files/paper.pdf"
+                       for n in (6030275, 6030276))
+  elsewhere = "https://open.example/paper.pdf"
+  recorded_hosts.answer(refused, 429, {"Retry-After": "60"}, b"")
+  for url in (next_one, elsewhere):
+    recorded_hosts.serve_pdf(url, pdf_document())
+  with pytest.raises(PDFDownloadError, match="HTTP error 429"):
+    download_pdf(refused)
+  with pytest.raises(PDFDownloadError) as paused:
+    download_pdf(next_one)
+  assert str(paused.value).startswith("zenodo: rate limited (HTTP 429)")
+  assert "retry" in str(paused.value)
+  assert download_pdf(elsewhere).exists()
+  resolver = "https://doi.org/10.5281/zenodo.6030277"
+  recorded_hosts.answer(resolver, 302,
+                        {"Location": "https://zenodo.org/records/6030277"},
+                        b"")
+  assert resolve_doi_landing("10.5281/zenodo.6030277") is None
+  assert [key for key, _ in sent_at] == [
+    RecordedHosts.key(url) for url in (refused, elsewhere, resolver)]
+@
+
+And the interval keeps both of Zenodo's numbers, whatever the order of
+the requests: 2001 requests paced one after the other span more than an
+hour, so no hour holds more than 2000, and any 61 more than a minute.
+A host without a published rate is not paced.
+
+<<test functions>>=
+def test_the_zenodo_pace_keeps_both_guest_limits(monkeypatch):
+  from scholar import ratelimit
+
+  now, stamps = [ratelimit._now()], []
+  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+  monkeypatch.setattr(ratelimit, "_sleep",
+                      lambda seconds: now.__setitem__(0, now[0] + seconds))
+  for _ in range(2001):
+    pace_host("https://zenodo.org/records/1/files/paper.pdf")
+    stamps.append(now[0])
+  assert all(later - first > 60
+             for first, later in zip(stamps, stamps[60:]))
+  assert stamps[2000] - stamps[0] > 3600
+  pace_host("https://open.example/paper.pdf")
+  assert now[0] == stamps[-1]
 @
 
 \subsection{Downloading by DOI}
@@ -7080,7 +7360,8 @@ already knows, and asks no service for one:
 \end{description}
 A download of such a link goes to the host of the PDF through
 [[network.get]] (the proxy route, \cref{ch:network}) and spends no
-quota of an API.
+quota of an API; a host that publishes a rate, Zenodo, is paced at it
+(\cref{sec:pdf-host-limits}).
 
 \paragraph{Then Semantic Scholar, in batches.}  A record whose known
 links all failed, or that has none, but has a DOI, is looked up in
@@ -9279,7 +9560,8 @@ connections.
 Zenodo's developer documentation (\url{https://developers.zenodo.org/})
 gives rates, \enquote{60 requests per minute, 2000 requests per hour}
 for guests, but none for connections, and does not say whether file
-downloads count.
+downloads count; scholar paces Zenodo at that rate as well
+(\cref{sec:pdf-host-limits}, which says how the two limits meet).
 PubMed Central's page on its open-access subset
 (\url{https://pmc.ncbi.nlm.nih.gov/tools/openftlist/}, last modified
 24~August 2026) says that its cloud service, OAI-PMH, E-Utilities and
@@ -9495,10 +9777,12 @@ own:
   Unpaywall's run in the run's thread.  A cache would be safe in a thread
   anyway, since each serialises the use of its connection with a lock
   of its own (\cref{sec:persistent-cache} in the cache module).
-\item[The rate limiters.]  No download acquires one: the limiters pace
-  APIs, and a download goes to the host of a PDF.  A limiter is safe
-  across threads too, since every read-modify-write of its state file
-  runs under its lock and the file's (\cref{ch:ratelimit}).
+\item[The rate limiters.]  A download acquires one only from a host
+  that publishes a rate, Zenodo (\cref{sec:pdf-host-limits}); the
+  other limiters pace APIs, which the workers do not ask.  A limiter is
+  safe across threads, since every read-modify-write of its state file
+  runs under its lock and the file's, and it sleeps outside them
+  (\cref{ch:ratelimit}).
 \item[The progress output.]  The workers report through the run's
   callback, which [[serialised]] wraps in a lock, so that two lines
   from two downloads never interleave on the terminal.
