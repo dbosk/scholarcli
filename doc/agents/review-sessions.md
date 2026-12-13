@@ -122,7 +122,9 @@ A machine
 `decide` never replaces a decided
 paper whose source is `human`, `llm_reviewed` or `agent_reviewed`:
 the batch is refused unsaved (exit 2, each conflict named) unless
-`--force`. When `decide` changes a record's status, only its old
+`--force`, which since #718 keeps the human's verdict and review record
+in a replaced-verdict reset record and names each replaced human on
+stderr (screenings-agreement.md, #682/#718). When `decide` changes a record's status, only its old
 category tags (`AUDIT_CATEGORIES`) are dropped before the new `--tag`s
 are added (`review.tags_after_status_change`, #177); themes,
 motivations and notes stay (dropping motivations lost themes on
