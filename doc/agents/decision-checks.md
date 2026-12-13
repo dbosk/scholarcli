@@ -13,7 +13,8 @@ apply to `sessions screen` too.
 `human_batch` (5th of `HUMAN_AUDIT_FIELDS`, set by
 `record_human_decision(batch=)`, cleared by a later human record
 without one; the review TUI's `;` gives its batch of picked papers
-`tui-YYYYMMDDTHHMMSSZ-N`, review-sessions.md "Picks and `;`", #639) and `llm_batch` (6th of `LLM_AUDIT_FIELDS`, the only one
+`tui-YYYYMMDDTHHMMSSZ-N`, review-sessions.md "Picks and `;`", #639;
+`reset --batch` selects such a batch but refuses it, as a human's) and `llm_batch` (6th of `LLM_AUDIT_FIELDS`, the only one
 of them saved only when set: `llm_audit_data`,
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; in `MACHINE_AUDIT_FIELDS`, kept by
 `--keep-trace`, in a reset's trace; `llm classify` leaves it None); CSV

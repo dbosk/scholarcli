@@ -1411,14 +1411,14 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   reviewed machine decision (= filter's `l`/`L`). Ranges (`~y`, `~n`):
   `N`, `A-B`, `A-`, `-B`, `<A`, `>A` (bounds of `<`/`>` excluded, mutt
   table 4.8); `A>B` refused; no year/confidence = in no range.
-- Text atoms: Python `re`, mutt's smart case (upper case letter in the
+- Text atoms: Python `re` (not POSIX: no `\<`/`\>`, and `[[:upper:]]` is a set to re, FutureWarning, matches neither "ABC" nor "pure"), mutt's smart case (upper case letter in the
   operand = case-sensitive); `=x` = the operand as text (re.escape),
   same smart case; field text with white space runs made one space; a
   list (authors, tags, deciders) matches if one item does.
 - Words: end at white space, `|`, `)`; quotes keep them; quoted and
   bare parts that touch are one word; a backslash takes the next
   character and is removed (mutt strips one level: regex `\b` is
-  typed `\\b`). `~a (A|B)` = `(~a A | ~a B)` (mutt ex. 4.6's `~f
+  typed `\\b`). `~a (A|B)` = `(~a A | ~a B)` (the unnumbered example after mutt's ex. 4.6: `~f
   ("Jim..."|"Ed...")`). Precedence `!` > juxtaposition (AND) > `|`.
 - No unescaped `~ = %` -> simple search = the list's `/`
   (`paper_matches`, moved here from tui.nw; tui imports it); `all`,
@@ -1431,7 +1431,7 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - Three values (Kleene): only `~B` can be unknown; `!unknown` unknown;
   AND false if a part is false else unknown; OR true if a part is true;
   `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
-  Shown = True only. `Limit.unknown` = paper ids left unknown.
+  Shown = True only. `Limit.unknown` = paper ids whose WHOLE pattern was unknown (added in `matches` when the value is None, not by the `~B` atom: `~B x | ~y 2020` on a 2020 paper is not counted; PR #738 review).
 - `LimitRow(decision, picked)`: a row is one decision now; #641 (rows of works
   with copies) decides how a row of several copies is matched.
 - TUI: `l` -> `LineModal(LIMIT_QUESTION, limit_typed or limit.text)`
@@ -1470,7 +1470,7 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   "Picked: N" when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
-  refuses decision atoms (`refuses_a_decision_limit(refused=)`).
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay.
 - `;`: `ChoiceModal` of the decisions with the app's keys as the
   keymap left them (`batch_keys`: `_merge_bindings().copy()` +
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
@@ -1495,8 +1495,17 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   `human_batch` = `picked_batch_id(at, n)` =
   `tui-YYYYMMDDTHHMMSSZ-N` (N-th batch of the run), one
   `human_decided_at`, the reason (else a kept human reason as alone).
-  So `sessions check-batches` lists it and `sessions reset --batch`
-  takes it. Decided papers leave the picks; refused stay picked. One
+  `sessions check-batches` checks it: the text only counts batches
+  ("Stored batches ...: N, ...; k with findings") and names an id only
+  for a batch with findings; `-f json` `batches` lists it (what "human
+  decisions", batch id, rows); with a reason it is also a stored run of
+  one reason ("human NAME, TIME (N human decisions)"). `sessions reset
+  --batch` selects it but REFUSES it (exit 2, "N selected decision(s)
+  were made or confirmed by a human ...", nothing saved): reset's rule
+  for human/reviewed decisions, no `--force`; a human changes them in
+  the TUI or with `sessions decide --source human`. Pinned by
+  `test_the_batch_is_stored_once`; changing reset's rule is the
+  maintainer's call. Decided papers leave the picks; refused stay picked. One
   notice names the batch id. Saved once at the end of the run, as
   every key.
 - Tests: tui `TestThePicks` (run_for_real): `t`, patterns, `;` with
