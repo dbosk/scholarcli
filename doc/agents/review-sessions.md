@@ -1259,14 +1259,17 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
 - List (`PaperReviewApp.BINDINGS`): `q` quit, `j`/down `k`/up, `s`
   keep (was `K`), `T`, `d`, `C`, `r`, `o` sort (was `s`), `O` reverse
   sort (`sort(True)`, id `sort-reverse`: `SortModal(reversed_)` flips
-  the choice in `dismiss`), `f`/`l` filter (`l` = mutt's limit, same
-  binding, so blind mode refuses it as `f`),
+  the choice in `dismiss`), `f` filter, `l` limit (#640; was a second
+  key of the filter; "The limit" below),
   `F` "Paper filters" (label was "Search"), `e` notes (was `n`),
   `a`/`A`, `b`, `c`, F1 the keys' panel (`toggle_help`: Textual's
   `HelpPanel`, also the palette's "Keys"). On the list widget itself
   also `J`/`K` (cursor down/up, ids `next-paper`/`previous-paper`) and
   `p` (`app.open_pdf` → `open_paper_pdf`, the threaded opener of decide
-  -i, now an app method; the issue's bug 1). Since #688 the list widget
+  -i, now an app method; the issue's bug 1), and since #639 `t` pick,
+  `P` pick by pattern, `ctrl+t` unpick by pattern, `;` apply to picked
+  (ids `pick`, `pick-pattern`, `unpick-pattern`, `apply-to-picked`;
+  "Picks and `;`" below). Since #688 the list widget
   also has Enter/Space open (id `open-paper`, replaces ListView's Enter
   binding), Home/`=` first and End/`*` last paper (`to_end`, ids
   `first-paper`/`last-paper`; before, Home/End/PgUp/PgDn scrolled the
@@ -1390,3 +1393,122 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   their keys as held. Before the #618 fix rounds each class was checked
   alone, then without focused widgets and priority bindings, then on
   the values as written (`keep = /` passed).
+
+## The limit: mutt's patterns (#640)
+
+Language: `limit.nw` (`scholar.limit`, no TUI, no network); the TUI's
+side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
+2026-01-05, ch. 4 sec. 3 (patterns), sec. 2 (regex, smart case).
+
+- Atoms (`ATOM_KINDS`): paper `~A`, `~t` title, `~a` an author, `~v`
+  venue, `~y` year, `~b` abstract, `~B` cached full text, `~p`
+  provider, `~i` DOI or `Paper.id`, `~T` picked (#639; the row's
+  `LimitRow.picked`, allowed in blind mode); decision (`AtomKind.decision`,
+  refused in blind mode) `~s` status (prefix of kept/discarded/pending),
+  `~Y` a tag, `~o` source value (llm, agent_reviewed, ...), `~n`
+  confidence in percent as the row shows it (`int(c*100)`), `~f` who
+  decided (human_by, agent_by, llm_model), `~U`/`~R` unreviewed /
+  reviewed machine decision (= filter's `l`/`L`). Ranges (`~y`, `~n`):
+  `N`, `A-B`, `A-`, `-B`, `<A`, `>A` (bounds of `<`/`>` excluded, mutt
+  table 4.8); `A>B` refused; no year/confidence = in no range.
+- Text atoms: Python `re` (not POSIX: no `\<`/`\>`, and `[[:upper:]]` is a set to re, FutureWarning, matches neither "ABC" nor "pure"), mutt's smart case (upper case letter in the
+  operand = case-sensitive); `=x` = the operand as text (re.escape),
+  same smart case; field text with white space runs made one space; a
+  list (authors, tags, deciders) matches if one item does.
+- Words: end at white space, `|`, `)`; quotes keep them; quoted and
+  bare parts that touch are one word; a backslash takes the next
+  character and is removed (mutt strips one level: regex `\b` is
+  typed `\\b`). `~a (A|B)` = `(~a A | ~a B)` (the unnumbered example after mutt's ex. 4.6: `~f
+  ("Jim..."|"Ed...")`). Precedence `!` > juxtaposition (AND) > `|`.
+- No unescaped `~ = %` -> simple search = the list's `/`
+  (`paper_matches`, moved here from tui.nw; tui imports it); `all`,
+  `.`, `^` = `~A`.
+- `~B QUERY`: `grep_query` + `grep_record(fields=("fulltext",),
+  passages=False)` on `cached_full_text(paper)` (no fetch, no extract:
+  a cached PDF without text is unknown); `=B` = `~B`; grep refusals
+  (NOT, field codes) -> `LimitError`. Verdict cached per (operand,
+  paper id) in `Limit.verdicts` for the limit's life.
+- Three values (Kleene): only `~B` can be unknown; `!unknown` unknown;
+  AND false if a part is false else unknown; OR true if a part is true;
+  `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
+  Shown = True only. `Limit.unknown` = paper ids whose WHOLE pattern was unknown (added in `matches` when the value is None, not by the `~B` atom: `~B x | ~y 2020` on a 2020 paper is not counted; PR #738 review).
+- `LimitRow(decision, picked)`: a row is one decision now; #641 (rows of works
+  with copies) decides how a row of several copies is matched.
+- TUI: `l` -> `LineModal(LIMIT_QUESTION, limit_typed or limit.text)`
+  -> `take_limit`. Empty: nothing changes ("No pattern given ...; ~A
+  shows every paper."), as `/`'s empty query. Unreadable: "Limit not
+  applied: <LimitError>", text offered again. No match: not applied
+  ("No paper in the list matches X; the limit stays as it was.").
+  `~A`/`all`: clears pattern and status filter (in blind mode the
+  pattern only; the sample stays). `get_filtered_decisions` = status
+  filter AND search filters AND pattern. Status bar: "Limit: FILTER and
+  PATTERN (n)" (`limit_status`; was "Filter: X (n)"), brackets shown
+  via `as_plain_markup` (Textual's markup ate `[KP]`; Rich/Textual
+  `escape` only escapes `[` before a-z # / @). `~B` unknowns:
+  "N papers have no cached full text ... nothing was fetched ...".
+- Blind: `refuses_a_decision_limit` (by syntax, names the atoms only,
+  same words whatever is hidden); `b` on -> `drop_a_decision_limit`.
+- decide -i: no list, no limit.
+- Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
+  `~t work ~f smith` one, errors, `~B` with the text search's test
+  paper and the real cache); tui `TestTheLimit` through `run_for_real`.
+
+## Picks and `;`: deciding several papers at once (#639)
+
+tui.nw `sec:tui-picks`. Mutt's tag, called a **pick** in code and UI
+(scholar's "tags" are labels; "mark" is the row's status/machine marks
+and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
+`id(decision)` for the run (same objects all run, as `blind_queue`).
+
+- Keys on `PaperList` (list focus only): `t` toggle + cursor down
+  (mutt's `$resolve`, default yes), `P` pick by pattern (mutt's `T` is
+  scholar's keep-with-themes; `P` = parent-message in mutt, no threads
+  here), `ctrl+t` unpick by pattern (mutt's `^T`; the conversation screen's
+  `ctrl+t`, #624, is another chain), `;` apply (mutt's tag-prefix).
+  Mutt's `Esc t` (tag-thread) left free for #641. Row: `*` after the
+  status mark (mutt table 2.8), in the space that was there. Status bar
+  "Picked: N" when N > 0.
+- `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
+  picked: ..."), over the papers shown (mutt: non-hidden); blind mode
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay.
+- `;`: `ChoiceModal` of the decisions with the app's keys as the
+  keymap left them (`batch_keys`: `_merge_bindings().copy()` +
+  `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
+  confirm); question says how many picked are outside the limit (all
+  picked are decided, shown or not). `T`/`d`: one `TagSelectionModal`
+  (ticked: tags all seen picked papers hold; blind hides hidden ones'
+  tags). Then whose-the-unnamed question once if any paper needs it
+  (`asks_who_decides`, answer is the run's). Then ONE reason
+  (`LineModal`; Enter empty = none, Escape cancels; > 
+  `MAX_AGENT_REASON_CHARS` refused).
+- Checked first (maintainer, 2026-12-13): `batch_refusal` per paper:
+  blind hidden ("blind mode hides its decision ..." same words whatever
+  is hidden) / own; `C` on a non-unreviewed or misfitting category;
+  category rule (`decision_refusal`); a changed unreviewed machine
+  decision without the batch's reason ("needs a reason"). Refusals ->
+  `ChoiceModal` listing "title: why" with `a` apply to the other K /
+  `c` cancel (Escape = c; all refused -> only `c`). No copies check:
+  the list's single keys have none (decide -i's `copies_refusal` is for
+  its whole-paper decisions).
+- Applied via `decide_as_human(batch=)` / `confirm_as_human(batch=)`
+  with a `PickedBatch(batch_id, at, reason)`: every decision gets
+  `human_batch` = `picked_batch_id(at, n)` =
+  `tui-YYYYMMDDTHHMMSSZ-N` (N-th batch of the run), one
+  `human_decided_at`, the reason (else a kept human reason as alone).
+  `sessions check-batches` checks it: the text only counts batches
+  ("Stored batches ...: N, ...; k with findings") and names an id only
+  for a batch with findings; `-f json` `batches` lists it (what "human
+  decisions", batch id, rows); with a reason it is also a stored run of
+  one reason ("human NAME, TIME (N human decisions)"). `sessions reset
+  --batch` selects it but REFUSES it (exit 2, "N selected decision(s)
+  were made or confirmed by a human ...", nothing saved): reset's rule
+  for human/reviewed decisions, no `--force`; a human changes them in
+  the TUI or with `sessions decide --source human`. Pinned by
+  `test_the_batch_is_stored_once`; changing reset's rule is the
+  maintainer's call. Decided papers leave the picks; refused stay picked. One
+  notice names the batch id. Saved once at the end of the run, as
+  every key.
+- Tests: tui `TestThePicks` (run_for_real): `t`, patterns, `;` with
+  `s`/`T`/`d`/`C`, a refusal with both answers, all refused, blind,
+  keymap-moved key, whose-question once, the save writes once and the
+  stored batch is in `stored_batch_check`; test_limit `test_picked_rows`.
