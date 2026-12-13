@@ -107,10 +107,33 @@ agreement pairs it only on a record with screenings
 screening is an informed decision, left out, so then the human pairs
 only with the screeners; the conflict with the machine stays
 unresolved (`conflict_resolved` needs a human decision); `decide`
-prints per paper "ID: replaced the kept decision of NAME (SOURCE),
-which is kept in its history." (or "of a human whose name was not
-recorded"; dry run "would replace ... would be kept",
-`cli.replaced_human_line`); review.nw "A machine decision forced over a
+prints per paper, unwrapped (`soft_wrap`), "ID: replaced NAME's
+decision (SOURCE); their verdict and review record stay in the
+paper's history." (or "a human's decision (SOURCE, no name
+recorded)", "(SOURCE, no review record); the verdict stays"; dry run
+"would replace ... would stay"; `cli.replaced_human_line`), for the
+records the run added (compared with the records before the run,
+`resets_before`, not by time: one-second resolution re-announced an
+earlier run's replacement, PR #725's review), plus, when the audit
+placed the human's decision as cited (`cli.audit_order` =
+`audit_reason`'s order with no `--cited-from`, before and after), "The
+audit table no longer counts it as cited[ unless a --cited-from text
+cites it (a keep only)][, and --bearing-only leaves it out (new order >
+AUDIT_ORDER_BEARING)]." (`no_longer_cited_note`; a machine keep with a
+bearing category keeps its bearing row; test
+`test_the_line_says_what_the_audit_no_longer_counts` checks the
+exported `-f table --bearing-only`); samples (PR #725's review MUST 1):
+the earliest record since a sample's draw that keeps a human's review
+made at/after the draw (`llm_review.drawn_review_kept`: `is_replaced`,
+source in `REVIEWED_BY_A_HUMAN`, `human.human_decided_at` >= drawn_at)
+is the review of the drawn call, counted reviewed (changed when its
+status differs from the drawn one) by `sample_reports`, kept in the
+agreement band (`drawn_decision_gone` false), by `sample_holding` and
+the second screen's sample selection; `sampled_for_review` still uses
+`reset_since_draw` (no re-queue); before, the force dropped the
+reviewer's change from the estimate (census 4, changed 1 -> "changed
+0 (0.0%)"); test `TestLLMSampleReportAfterAForce`,
+`TestDrawnDecisionReplaced`; review.nw "A machine decision forced over a
 human's" lists what show, audit, prov, mark-redo and samples see;
 tests `TestReplacedHumanVerdict`,
 `TestSessionsScreen.test_a_forced_decision_keeps_the_humans_verdict`,
@@ -122,7 +145,15 @@ verdict of the other screener they replace ..." on stderr; test
 `TestSessionsScreen.test_an_override_without_a_reset_keeps_the_call`;
 the record ends no sight and no reviewer screening (only a redo does,
 above); it takes the paper out of a sample drawn before it
-(`reset_since_draw`), as a reset does; `mark-redo` leaves it alone
+(`drawn_decision_gone`), as a reset does, counted also as
+`replaced_since_draw` (a subset of `reset_since_draw` in
+`SampleReport`/`StratifiedReport`, `SampleBand`,
+`SecondScreenSelection`; JSON `replaced_since_draw` in `llm sample
+--report` and `sessions agreement --sample` bands; text "N sampled
+decisions were replaced by another screener's decision after the
+draw", `gone_since_draw_text`; agreement/second-screen lines "N reset
+to pending and M replaced by another screener's decision since the
+draw", `cli.gone_since_draw_phrase`; unchanged when M = 0); `mark-redo` leaves it alone
 unless `--include-replaced` (`is_replaced`); `sessions show` marks it
 "(replaced a discarded decision by llm)", a human's with ", made by
 NAME" from `kept_human_name`);
@@ -518,7 +549,9 @@ takes `screener_verdicts` maps (computed once); a record = a decision
 (copies counted each). `screener_pairs` (fixed order by
 `SCREENING_KINDS` then name). **Samples**: `sample_bands(sessions, id)`
 (id or stratified group id; one `SampleBand` per stored band, papers
-by id as `sample_reports`: `reset_since_draw` left out and counted,
+by id as `sample_reports`: `drawn_decision_gone` left out and counted
+as `reset_since_draw` (of them `replaced_since_draw`), a forced-over
+review of the drawn call kept,
 missing papers and sessions not given → `not_found`); `band_agreement`
 adds `modified_wilson_interval(agreeing, n)` unless
 `interval_withheld`: census, or any counted sampled paper lacks a

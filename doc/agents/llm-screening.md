@@ -511,7 +511,9 @@ before `paper_id`, #544): empty when unset,
   `machine` = `is_unreviewed_machine`, `--sample` = a band's
   `sample_id` (that band) or a banded draw's group id (`sample_group`,
   all bands; each screening stores its band's id); sampled papers
-  `reset_since_draw` are skipped and counted. Session order, `-n` per
+  `drawn_decision_gone` are skipped and counted (`reset_since_draw`, of
+  them `replaced_since_draw`); a review of the drawn call a forced
+  decision replaced (`drawn_review_kept`) is selected. Session order, `-n` per
   run (one batch request + at most one retry request, as classify);
   decisions with a
   counted screening of identity `("llm", model, True)`
@@ -590,6 +592,15 @@ before `paper_id`, #544): empty when unset,
   and are not counted"), never as reviewed, changed or unreviewed, is
   part of the `counted` total for sessions not given, and is not queued
   by `sampled_for_review`. A reset before the draw counts as usual.
+  Exceptions since PR #725's review (#718): when the earliest record
+  since the draw keeps a human's review made at/after the draw that a
+  forced machine decision replaced (`drawn_review_kept`), the paper is
+  counted reviewed, and changed when that record's status differs from
+  the drawn one; when it keeps a replaced verdict that is not such a
+  review (`replaced_since_draw`, #682's machine-over-machine), it is
+  counted in `reset_since_draw` and in `replaced_since_draw` (JSON key
+  of that name), and the sentence says "replaced by another screener's
+  decision after the draw" (`gone_since_draw_text`).
   `LLMSample.sessions` are labels (`session_label`: name or query);
   since #231 `session_files` (same order, `session_file_path(s).name`,
   saved only when present; old samples load with None) records each
