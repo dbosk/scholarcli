@@ -152,7 +152,14 @@ kept the human's verdict with the set fields under `"human"` in a
 `REPLACED_NOTE` reset record (#718, see screenings-agreement.md); `relabel_source` clears it and
 keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset only takes unreviewed decisions, which have
-none; a later human decision overwrites it (time included). Counted by
+none; a later human decision overwrites it (time included), and
+since #726 the overwritten record is kept under `"human"` in a
+`REPLACED_NOTE` record marked `by_human` when the later human is
+another screener (screenings-agreement.md, "Several human
+verdicts"); a mistaken one is taken out of the comparison with
+`sessions withdraw-decision NAME --by B` (`withdraw_human_decision`,
+the `withdrawn` mark; `--at`, `--doi`, `--paper-id` narrow it), which
+keeps the history and says where B's decision still stands. Counted by
 `human_record_counts(decisions)` (decided papers with
 `human_decided_at` per `REVIEWED_BY_A_HUMAN` source) and
 `decision_source_rows(decisions, always_note=False)` → `(label, count,
