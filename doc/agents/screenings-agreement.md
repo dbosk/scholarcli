@@ -92,7 +92,30 @@ decision without a reset keeps the earlier verdict as a reset since
 #682 (review.nw "A machine decision over another's": `reset_record`,
 `replaced_verdict` before the change, `keep_replaced_verdict` after it
 when kind+name differ; note `REPLACED_NOTE`, `by` the new decider; a
-screener's own re-decide and a `--force` over a human keep nothing;
+screener's own re-decide keeps nothing; a `--force` over a human's
+decision (source human/llm_reviewed/agent_reviewed) kept nothing until
+#718 and now keeps the human's verdict the same way, plus the cleared
+human record under `"human"` (set fields only, as relabel stores it;
+`reset_record` adds it, so `sessions reset` records, which only take
+unreviewed decisions, are unchanged); `cleared_decision` restores
+those fields (filtered to `HUMAN_AUDIT_FIELDS`) and `is_example`, so
+`reset_verdict` names it kind human, `human_by`, `human_decided_at`,
+`confirmed_from`/`confirmed_name`/`confirmed` (False when the human
+changed the call); a snapshot of the same verdict dedupes with it;
+agreement pairs it only on a record with screenings
+(`ScreeningOverview.of`), and a coordinator who forces *after* a
+screening is an informed decision, left out, so then the human pairs
+only with the screeners; the conflict with the machine stays
+unresolved (`conflict_resolved` needs a human decision); `decide`
+prints per paper "ID: replaced the kept decision of NAME (SOURCE),
+which is kept in its history." (or "of a human whose name was not
+recorded"; dry run "would replace ... would be kept",
+`cli.replaced_human_line`); review.nw "A machine decision forced over a
+human's" lists what show, audit, prov, mark-redo and samples see;
+tests `TestReplacedHumanVerdict`,
+`TestSessionsScreen.test_a_forced_decision_keeps_the_humans_verdict`,
+`test_force_over_a_machine_call_is_as_without_it`,
+`TestDecideKeepsTheHumanRecord.test_a_forced_machine_decision_moves_it_to_the_history`;
 kept rather than refused: refusing loses the verdict under `--force`
 and breaks scripts; `sessions decide` prints "N decision(s) keep the
 verdict of the other screener they replace ..." on stderr; test
@@ -101,7 +124,8 @@ the record ends no sight and no reviewer screening (only a redo does,
 above); it takes the paper out of a sample drawn before it
 (`reset_since_draw`), as a reset does; `mark-redo` leaves it alone
 unless `--include-replaced` (`is_replaced`); `sessions show` marks it
-"(replaced a discarded decision by llm)");
+"(replaced a discarded decision by llm)", a human's with ", made by
+NAME" from `kept_human_name`);
 a human confirmation adds no machine
 verdict. Existing sessions are read, not rewritten (resets are in the
 file). help-answers-terminal before marking (read-only copy, 2026-12-11): of 129
