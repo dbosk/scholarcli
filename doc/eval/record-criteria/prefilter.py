@@ -1,8 +1,8 @@
 """Tell whether #678 can change the audit table of one session file.
 
-Usage: python -I prefilter.py SESSION_FILE NAME
+Usage: python -I prefilter.py COPY_OF_SESSION_FILE NAME
 
-A cheap scan of the JSON, without Scholar, so that measure.sh need only
+Pass a copy of the session, since the file given is read.  A cheap scan of the JSON, without Scholar, so that measure.sh need only
 run the sessions it names.  Prints NAME and two counts:
 
 ranking  discards without a category that hold one of Scholar's notes

@@ -508,7 +508,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `[not-literate-programming, no-abstract-title-only]` and
   `[no-abstract, off-topic-field, recorded-not-cited]` stay about the
   work (`test_a_topical_criterion_beside_a_record_note_judges_the_work`); a discard holding a category stays about the work,
-  dataset-record or not. OPEN GAP (put to the maintainer, not changed):
+  dataset-record or not (the maintainer keeps this; follow-up #728).
+  `dataset-record` means a data set, replication package or other copy
+  OF an article's work (built-in meaning narrowed 2026-12-13, see
+  review-sessions.md "Glossary"); a data set usable as evidence in its
+  own right is screened as a work, kept with its category, not tagged
+  dataset-record. OPEN GAP (#728, behaviour not changed):
   a data set record discarded under a category still represents its
   work; hpc-cli holds 445 such discards (299 adjacent, 86 off-topic,
   32 supports, 28 qualifies), which give 437 rows without `--theme`,

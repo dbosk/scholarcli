@@ -1,6 +1,8 @@
 """Print the audit rows and caption of one session file as JSON (#678).
 
-Usage: python dump.py SESSION_FILE > out.json
+Usage: python dump.py COPY_OF_SESSION_FILE > out.json
+
+Pass a copy of the session, since the file given is read.
 
 Run it once with the base checkout's `src` and once with the branch's on
 PYTHONPATH, with SCHOLAR_DATA_DIR and SCHOLAR_CACHE_DIR set to scratch

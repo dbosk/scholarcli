@@ -9,8 +9,9 @@
 # name, a file NAME.json in SESSIONS (default: Scholar's session
 # directory).  Every session is copied to a scratch directory before it
 # is read, and the copy is deleted afterwards; nothing is ever written to
-# SESSIONS.  SCRATCH (default: a new mktemp -d directory) holds the copy,
-# the dumps and the scratch cache.  PYTHON defaults to python3.
+# SESSIONS.  SCRATCH holds the copy, the dumps and the scratch cache; by
+# default it is a new mktemp -d directory, removed on exit (a SCRATCH
+# given is kept).  PYTHON defaults to python3.
 #
 # prefilter.py tells which sessions can change at all, so that only
 # those need naming:
@@ -23,7 +24,12 @@ shift 2
 here=$(cd "$(dirname "$0")" && pwd)
 python=${PYTHON:-python3}
 sessions=${SESSIONS:-$HOME/.local/share/scholar/review_sessions}
-scratch=${SCRATCH:-$(mktemp -d)}
+if [ -n "$SCRATCH" ]; then
+  scratch=$SCRATCH
+else
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+fi
 mkdir -p "$scratch/data" "$scratch/cache"
 for name in "$@"; do
   for side in base branch; do

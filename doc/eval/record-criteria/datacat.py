@@ -1,10 +1,10 @@
 """Count what #678 leaves open: data set records discarded under a category.
 
-Usage: python datacat.py SESSION_FILE
+Usage: python datacat.py COPY_OF_SESSION_FILE
 
-With the branch's `src` on PYTHONPATH and SCHOLAR_DATA_DIR and
-SCHOLAR_CACHE_DIR set to scratch directories.  The session file is read,
-never saved.  Prints the discards that hold dataset-record and a
+Pass a copy of the session, since the file given is read.  Run with the
+branch's `src` on PYTHONPATH and SCHOLAR_DATA_DIR and SCHOLAR_CACHE_DIR
+set to scratch directories.  The file is never saved.  Prints the discards that hold dataset-record and a
 category, by category; the audit rows (no --theme) such a copy
 represents; and how many of the rows the caption counts as excluded
 although judged to bear a dataset-record copy represents.  The copy

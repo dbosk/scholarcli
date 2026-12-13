@@ -511,9 +511,15 @@ in use has no meaning, `-f json` gives the vocabulary with meanings.
 (label → meaning). Built-in meanings for the four categories and the
 record criteria `no-abstract`, `insufficient-information`,
 `dataset-record` ("Exclusion criterion: the record is a data set,
-replication package or other record that is not the article reporting
-the work, so the work itself was not judged by it.", #678; a session's
-own meaning, as help-answers-terminal's, overrides),
+replication package or other copy of an article's work rather than the
+article, so the work itself was not judged by it. A data set usable as
+evidence in its own right is screened as a work and kept with its
+category, not tagged dataset-record.", #678; narrowed by the
+maintainer 2026-12-13, since a data set can bear on a claim in its own
+right; pinned by `test_a_data_set_record_is_a_copy_of_an_article`; no
+rule changed: a dataset-record discard with a category stays a verdict
+on the work, #728; a session's own meaning, as help-answers-terminal's,
+overrides),
 `no-abstract-title-only` ("Note: ... judged on its title alone; as the
 reason of a discard ...", #678; `label_fit` "For a kept or discarded
 paper; the reason of a discard without a category.", since it is also
