@@ -430,8 +430,9 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
 - Offline: `--no-fetch` (`cli.NoFetchOption`, on `sessions grep`, `llm
   classify`, `llm ask`, since #676 `rq` and `sessions decide -i`, since
   #708 `sessions resume` and `search` (only with `--review`: without
-  it exit 2, "--no-fetch goes with --review", chunk "refuse a fetch
-  option without the review", test
+  it exit 2, "--no-fetch goes with --review", chunk "refuse the
+  model's options without the review" (since #720 it also refuses
+  `--without-decision` without `--review`), test
   `test_search_refuses_no_fetch_without_the_review`; PR #716 NIT)) or
   setting `pdf.fetch` = off. `--full-text` offline:
   `classify_papers_with_llm(fulltext_fetch=None)` ->
