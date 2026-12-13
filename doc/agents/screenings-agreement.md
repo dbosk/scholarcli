@@ -560,7 +560,12 @@ Fixes from the review of PR #733 (2026-12-13):
 - **Taking back a mistake** (S3): `WITHDRAWN_MARK` (`"withdrawn":
   true`) on a by_human record, `withdraw_human_decision(d, by, at)`,
   `is_withdrawn`, `withdrawn_verdict` (kind human, the record's `by`
-  and `at`), left out by `counted_verdicts`; CLI `sessions
+  and `at`; since #739 also a verdict its decider took back with
+  `sessions reset --batch ID --by NAME`: `taken_back`,
+  `taken_back_verdict`, kind human, the kept `human_by` and
+  `human_decided_at`), left out by `counted_verdicts`; `opening_marks`
+  also leaves out a by_human record whose decider's decision was taken
+  back; CLI `sessions
   withdraw-decision NAME --by B [--at T] [--doi D | --paper-id P]...
   [--dry-run]` (copy label `pre-withdraw`, exit 1 on no match or a
   selector not in the session; `--at` is a whole `decide` run, `--doi`/

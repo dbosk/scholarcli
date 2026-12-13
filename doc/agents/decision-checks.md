@@ -14,7 +14,8 @@ apply to `sessions screen` too.
 `record_human_decision(batch=)`, cleared by a later human record
 without one; the review TUI's `;` gives its batch of picked papers
 `tui-YYYYMMDDTHHMMSSZ-N`, review-sessions.md "Picks and `;`", #639;
-`reset --batch` selects such a batch but refuses it, as a human's) and `llm_batch` (6th of `LLM_AUDIT_FIELDS`, the only one
+`reset --batch` selects such a batch and resets it only with `--by`
+naming its reviewer, #739) and `llm_batch` (6th of `LLM_AUDIT_FIELDS`, the only one
 of them saved only when set: `llm_audit_data`,
 `LLM_AUDIT_FIELDS_SAVED_WHEN_SET`; in `MACHINE_AUDIT_FIELDS`, kept by
 `--keep-trace`, in a reset's trace; `llm classify` leaves it None); CSV
@@ -63,7 +64,9 @@ whole>>`. `sessions reset --batch ID` (repeatable, `read_batch_id`;
 alone or narrowing like `--source`) selects decisions by
 `decision_trace(d).batches` (any source's batch, #349), never
 screenings; a human or reviewed decision among them still refuses the
-run (help says so); an id no decision carries is a stderr note (a
+run (help says so), unless `--by NAME` names the human who decided it
+in that batch (`human_batch` = ID, `human_by` = NAME; #739,
+session-corrections.md); an id no decision carries is a stderr note (a
 reset clears it). `stored_batch_check` → also
 `StoredBatchCheck.batches` (`stored_batches`: rows with a batch id per
 (what, kind, name, batch), what = agent decisions, human decisions,

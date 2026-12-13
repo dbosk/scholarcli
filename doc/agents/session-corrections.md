@@ -79,14 +79,15 @@ sessions decide replaced ..." (dry run too; test
 `TestSessionsReset.test_mark_redo_leaves_a_replaced_verdict_alone`);
 returns the count; clears nothing (a separate command, not
 a reset option, because reset selects decisions and clears them).
-`review.reset_decision(decision, at, note, by, redo=False)`: status →
-pending, tags → [], `llm_confidence` → None, `clear_machine_audit`,
+`review.reset_decision(decision, at, note, by, redo=False, by_the_decider=False)`: status →
+pending, tags → [], `llm_confidence` → None, `clear_machine_audit`, `clear_human_record` (#739),
 `is_example` → False, source → `human` (the default of an undecided
 paper; a pending `llm` would still get "(LLM, unreviewed)" from
 `unreviewed_mark`); paper, provider, `found_by`, `same_id_copies`,
 `relabelled`, records, rounds, samples, context untouched. Only
 unreviewed sources (`agent`, `llm`, unknown stored values) can be
-reset; `ValueError` otherwise. History in `ReviewDecision.resets`
+reset, and with `by_the_decider` a human's decision whose `human_by`
+is `by` (#739); `ValueError` otherwise. History in `ReviewDecision.resets`
 (`[{"at", "status", "tags", "source", "llm_confidence", "is_example",
 "trace", "note", "by"}]`; `trace` = the non-None fields of
 `MACHINE_AUDIT_FIELDS` read at call time, so newly registered audit
@@ -109,6 +110,27 @@ and pending papers selected by id are named and skipped. Any selected
 `human`/`llm_reviewed`/`agent_reviewed` decision refuses the batch
 (exit 2, unsaved, first `RESET_REFUSAL_NAMES` = 20 named, the rest
 counted by source; no `--force`, leave them out with `--source`).
+Exception (#739, maintainer 2026-12-13): `--batch ID --by NAME` resets
+the batch's human/reviewed decisions whose `human_batch` is ID and
+whose `human_by` is NAME (`decided_by_the_human`, both stripped, as
+mark-redo matches `by`; `reset_decision(..., by_the_decider=True)`,
+which also clears the human record, kept under `"human"` in the reset
+record). A confirmation of a machine's call from ID made outside the
+batch is not the human's batch: refused. Every other human decision
+still refuses the whole run, named with ", by NAME" / ", without a
+name" (unnamed: nobody can say whose, #726) plus the rule's sentence.
+Without `--by` or `--batch` nothing changed. The verdict taken back
+is out of agreement: `taken_back(reset)` (not `is_replaced`, `by` ==
+the kept `human_by`; no mark stored) makes `withdrawn_verdict` true
+for it (`taken_back_verdict`: kind human, that name, its
+`human_decided_at`), and a by_human record it made no longer opens a
+double screen (`opening_marks`). Tests: review `TestResetDecision`
+(`test_the_decider_takes_a_decision_back`, `..._only_the_named_...`,
+`test_a_verdict_taken_back_is_no_screen`), cli `TestResetByBatch`
+(`test_the_decider_takes_back_a_human_batch` with `--dry-run`,
+`test_another_person_or_no_name_is_refused`,
+`test_a_confirmation_of_a_machines_batch_is_not_the_humans`), tui
+`test_the_batch_is_stored_once`.
 Copies decided apart (`same_id_pairs`) need `--all-copies`. Prints
 `status by source: N`; `--dry-run` writes nothing (refusals still
 apply); else `keep_copy_before_run(session, "pre-reset")`, one
@@ -151,8 +173,9 @@ decision) calls `clear_human_record`, after `replaced_verdict` has
 kept the human's verdict with the set fields under `"human"` in a
 `REPLACED_NOTE` reset record (#718, see screenings-agreement.md); `relabel_source` clears it and
 keeps the set fields as `"human"` in its relabel record (key absent
-without a record); a reset only takes unreviewed decisions, which have
-none; a later human decision overwrites it (time included), and
+without a record); a reset takes unreviewed decisions, which have
+none, and since #739 a human's batch taken back by its decider, whose
+record it clears and keeps under `"human"`; a later human decision overwrites it (time included), and
 since #726 the overwritten record is kept under `"human"` in a
 `REPLACED_NOTE` record marked `by_human` when the later human is
 another screener (screenings-agreement.md, "Several human

@@ -1500,12 +1500,13 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   for a batch with findings; `-f json` `batches` lists it (what "human
   decisions", batch id, rows); with a reason it is also a stored run of
   one reason ("human NAME, TIME (N human decisions)"). `sessions reset
-  --batch` selects it but REFUSES it (exit 2, "N selected decision(s)
-  were made or confirmed by a human ...", nothing saved): reset's rule
-  for human/reviewed decisions, no `--force`; a human changes them in
-  the TUI or with `sessions decide --source human`. Pinned by
-  `test_the_batch_is_stored_once`; changing reset's rule is the
-  maintainer's call. Decided papers leave the picks; refused stay picked. One
+  --batch ID --by NAME` resets it when NAME is the reviewer who decided
+  it (#739, maintainer 2026-12-13; `human_by`, stripped); without
+  `--by`, with another name, or for a TUI run without a name it is
+  refused (exit 2, "N selected decision(s) were made or confirmed by a
+  human ...", nothing saved). The verdicts taken back leave agreement
+  (`taken_back`, session-corrections.md). Pinned by
+  `test_the_batch_is_stored_once` (all three). Decided papers leave the picks; refused stay picked. One
   notice names the batch id. Saved once at the end of the run, as
   every key.
 - Tests: tui `TestThePicks` (run_for_real): `t`, patterns, `;` with
