@@ -478,7 +478,8 @@ pending paper take nothing). `replaced_by_human(reset)` =
 `is_replaced` and the mark; machine replacements (#682/#718) are not
 marked. Same human = same `human_by` (None = the unnamed human, one
 screener): alice→bob kept, alice→alice not, alice→unnamed and
-unnamed→bob kept, unnamed→unnamed not; with or without `--force`.
+unnamed→bob asked (below), unnamed→unnamed not; with or without
+`--force`.
 `sessions decide` prints once per run, before recording, when
 `--source human` without `--by` meets a decision `decided_by_hand`:
 "N decision(s) a human made are decided again without --by, so
@@ -506,6 +507,68 @@ and siblings (cli), `TestHumanDecisionInTheTUI
 (read-only copies, 2026-12-13): 201 sessions, 1 with named human
 records (5 decisions, one name), no human snapshot: no human decision
 over another human's can be detected in the existing files.
+
+Fixes from the review of PR #733 (2026-12-13):
+
+- **End of the double screen** (agreement.nw "The end of the double
+  screen"): `review.double_screen_opened(d)` = earliest `at` of
+  `opening_marks(d)` (by_human records, not withdrawn, not holding a
+  withdrawn verdict, not at/before the last redo). `informed_decision`
+  leaves out every `origin == "decision"` verdict strictly after it
+  (B's own verdict, at the mark, stays), so later decisions by A, B or
+  C resolve conflicts and are not compared; `in_double_screen` uses
+  `opening_marks`; `opens_the_conflict` uses `double_screen_opened`.
+  A third screener to be compared uses `sessions screen`. Repro test:
+  `TestTwoHumansDecideAgain` (agreement) and
+  `TestAdjudicationsAreNotCompared` (cli): six papers, alice/bob 50.0
+  %, kappa 0.00, 3 conflicts; after carol on two and alice on one: the
+  one pair, same table, 3 of 3 resolved (before the fix: 66.7 %, kappa
+  0.40, pairs with carol).
+- **Own correction after the mark**: `keep_replaced_verdict` keeps a
+  `by_human` record whoever decides once a double screen is open
+  (bob's correction keeps bob's first call, the compared one).
+- **A name after none** (maintainer's decision; a read-only scan of
+  copies, 2026-12-13, found 2,614 decided `source: human` records
+  without a name in 34 sessions: agents' decisions stored as human
+  because `sessions decide` defaulted to human until 5499805,
+  2026-11-18; the maintainer's own are 5, named; relabelling them is a
+  separate step, not done): `asks_who_decides(d,
+  by)` = `by` given, `decided_by_hand`, no `human_by`, no open double
+  screen. `sessions decide` refuses the whole run (exit 2, nothing
+  written, also dry run; `who_decides_refusal` names the count and
+  both options) unless `--same-person` (keep nothing) or
+  `--other-person` (keep it); both: exit 2. `record_verdicts(...,
+  same_person=)` → `keep_replaced_verdict(..., same_person=)`.
+  `decide_answer_on(..., same_person=None)` refuses such an answer
+  without one. TUI: `PaperReviewApp.same_person` (None until
+  answered), `who_decided_unanswered`/`ask_who_decided` (ChoiceModal,
+  keys `s`/`o`, `WHO_DECIDED_KEYS`, once per session; `decide_as_human`
+  returns None and the answer calls the caller's `retry`; the reason
+  key asks too); `DecisionApp.settle_who_decided` asks in
+  `answer_paper` after the confirmation. Unnamed over named: kept,
+  with the warning, as before.
+- **Report and caption** (S2): `screener_verdicts` marks the human
+  decision verdicts of a record with an open double screen
+  (`PEOPLE_MARK`, `marked_people`); the profile counts them as
+  `people` with `PEOPLE_PHRASE` ("decided in Scholar where another
+  person also decided the record, with no record of whether the
+  screener was blind"), not `SNAPSHOT_PHRASE`;
+  `second_screen_groups` counts the one that opened the screen
+  (`opened_the_screen`) as `(human, UNKNOWN_BLINDNESS)` ("blindness
+  not recorded" in the caption).
+- **Taking back a mistake** (S3): `WITHDRAWN_MARK` (`"withdrawn":
+  true`) on a by_human record, `withdraw_human_decision(d, by, at)`,
+  `is_withdrawn`, `withdrawn_verdict` (kind human, the record's `by`
+  and `at`), left out by `counted_verdicts`; CLI `sessions
+  withdraw-decision NAME --by B [--at T] [--dry-run]` (copy label
+  `pre-withdraw`, exit 1 on no match). `reset_key` ignores both marks,
+  `add_reset` unites them. `sessions show` adds ", withdrawn".
+  `mark-redo` does not help here: a redo leaves out the verdict the
+  record holds (alice's), not the decision that made it.
+- **Whose words** (S4): TUI `decided_by_another` is true for a hand
+  decision whose `human_by` differs from the reviewer, None included,
+  except an unnamed decision the reviewer said was theirs.
+- Names are compared as written: "Alice" and "alice" are two screeners.
 
 ### Agreement and conflicts (#253, part B)
 

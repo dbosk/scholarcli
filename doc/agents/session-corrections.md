@@ -156,7 +156,9 @@ none; a later human decision overwrites it (time included), and
 since #726 the overwritten record is kept under `"human"` in a
 `REPLACED_NOTE` record marked `by_human` when the later human is
 another screener (screenings-agreement.md, "Several human
-verdicts"). Counted by
+verdicts"); a mistaken one is taken out of the comparison with
+`sessions withdraw-decision NAME --by B` (`withdraw_human_decision`,
+the `withdrawn` mark), which keeps the history. Counted by
 `human_record_counts(decisions)` (decided papers with
 `human_decided_at` per `REVIEWED_BY_A_HUMAN` source) and
 `decision_source_rows(decisions, always_note=False)` → `(label, count,
