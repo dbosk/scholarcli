@@ -1483,7 +1483,7 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   "Picked: N" when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
-  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay.
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested).
 - `;`: `ChoiceModal` of the decisions with the app's keys as the
   keymap left them (`batch_keys`: `_merge_bindings().copy()` +
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
