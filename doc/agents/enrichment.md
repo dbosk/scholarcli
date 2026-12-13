@@ -263,7 +263,11 @@ account of it.
   recordings; Cloudflare documents the header); `Akamai-GRN` header, or
   `errors.edgesuite.net` in the first 8 KB of the page after
   `html.unescape` (MDPI writes it as `&#46;` references) →
-  `akamai-denied` (MDPI recordings only; no Akamai doc found); else
+  `akamai-denied` (MDPI recordings only; no Akamai doc found);
+  `<title>Client Challenge</title>` → `client-challenge` (Springer, per
+  #628), an `<input ... type="password">` → `login-form` (both in the
+  same 8 KB, case-insensitive; NO recordings: tests use hand-written
+  pages, `CLIENT_CHALLENGE_403`, `LOGIN_FORM_403`; #730 MUST 1); else
   None (PMC's bare 403). No retry, no other headers: never past the
   protection. Every `PDFDownloadError` has `refusals` (tuple of
   `PDFRefusedError`); `download_doi_pdf` collects them, ends its message
@@ -315,6 +319,35 @@ account of it.
   each response the URL asked (not the loopback's); `no_open_locations`
   seeds OpenAlex's cache so a test with a 403 makes no OpenAlex
   request (the Europe PMC fetch tests need it).
+- **A User-Agent for one more try** (#628, pdf.nw `sec:pdf-given-agent`,
+  cli.nw `sec:pdf-fetch-user-agent-cli`): `pdf fetch --user-agent STR`
+  (fetch only: exit 2 with another action, empty, or anything but
+  printable ASCII 0x20-0x7E, since http.client encodes headers in
+  Latin-1 and an em dash raised UnicodeEncodeError out of the run;
+  stripped; `download_into_cache` also turns a `UnicodeError` into a
+  `PDFDownloadError`). The command always runs inside
+  `fetch_agents(FetchAgents(given))` (a `contextvars.ContextVar`,
+  `FETCH_AGENTS`); only `download_pdf` and `resolve_doi_landing` read
+  it, so S2, Unpaywall, OpenAlex, Europe PMC, Crossref never get STR
+  (test `test_apis_never_see_the_given_agent`). Rules (`may_retry`):
+  the first request is always scholar's name; only a 403 with
+  `protection` None (Cloudflare challenge, Akamai denial, Client
+  Challenge page and 403 login form are stops)
+  is retried, once per link per run (`retried`), never on a host in
+  `stopped`; a retry that fails in any way (403, login page, unreadable)
+  `stop_at`s the refusing host and re-raises the refusal with
+  `retried` = the retry's reason ("...; once more with the given
+  User-Agent: ..."). The landing page gets the same retry
+  (`landing_page_response(doi, user_agent)`); a retried page naming no
+  PDF stops the host; the PDF it names goes under scholar's name first.
+  `FetchAgents.note(path, agent)` for every download of the run;
+  JSON `user_agent` / `user_agent_given` (null for a file not
+  downloaded in the run: cache hit, import; not persisted across runs);
+  stderr "Note: S: fetched with the given User-Agent, after the
+  publisher refused scholar's own". `download_pdf` = cache checks +
+  `download_into_cache(url, cache_path, progress, user_agent)` (the old
+  request body). `RecordedHosts.answer(..., agent=)`, `.agents`,
+  `.agents_of(url)`. Not for readers, `pdf open/quote` (argued in cli.nw).
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
@@ -583,8 +616,49 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   trailing full stop. Tests:
   `TestFetchMissing.test_each_route_asks_a_work_once`,
   `TestFetchMissingAfterTheRoutes` (recorded_hosts + serve_s2_batch +
-  s2_clock + europepmc_server). Not parallel (commit 3 of #672 not
-  done).
+  s2_clock + europepmc_server).
+- **Downloads at once (#674, pdf.nw `sec:pdf-downloads-at-once`)**: only
+  `fetch_missing`'s downloads: known links in rounds (round r = the r-th
+  link of each record still without a PDF; same per-record order as
+  before) and the links each route found, via `download_all` ->
+  `download_at_once(urls, download, at_once=DOWNLOADS_AT_ONCE (4),
+  cap=download_cap)`; outcomes go into `tried`, then the run's thread
+  `take`s them in record order (rows, reasons, DOI records unchanged).
+  Lookups (S2 batch, pages, Unpaywall, OpenAlex) and other open copies
+  stay serial; `fetch_pdfs` (sources) and the readers stay serial; no
+  look-ahead for `sessions grep` (not done). Caps: `download_slot(url)` =
+  host name, or the `HOST_CAPS` domain it is in (`arxiv.org` covers
+  `export.arxiv.org`); `HOST_CAPS = {"arxiv.org": 1}` (arXiv API ToU:
+  "a single connection at a time"; robots.txt Crawl-delay 15 NOT
+  applied, left open), `DEFAULT_HOST_CAP = 1` (status quo; no guidance
+  read allows more: Zenodo gives rates only; PMC forbids bulk retrieval
+  from its website, unchanged). The total 4 is scholar's own, unmeasured.
+  Scheduler: workers (daemon threads, each in `contextvars.copy_context()`
+  so `FETCH_AGENTS` reaches them) take the first queued link whose slot
+  has room, else wait on a Condition; a non-download exception stops new
+  takes and is raised in the caller. Fewer than 2 links or `at_once` < 2:
+  in the caller's thread. Thread safety: own temp file per download +
+  `pdf_cache_lock` (filelock thread-local context, flock); PDFium under
+  `PDFIUM_LOCK` (RLock; `pdf_file_problem`, `pdf_has_text`,
+  `extract_pdf_pages`; pypdfium2 says PDFium is not thread-safe); workers
+  touch no SQLite cache and no limiter; progress via `serialised(cb)`.
+  The cap counts the link's host name, not the host a redirect ends at.
+  `download_slot` returns the URL itself when `urlsplit` raises
+  (`http://[bad/x.pdf`: a failed row, as serially); a cap below 1 counts
+  as 1; an interrupt in the joins is appended to `unexpected` under the
+  condition (workers take no new link) and re-raised. Tests added in
+  #730's fix round: `test_pdfium_runs_under_its_lock` (stand-in
+  `PdfDocument` asks from another thread whether the lock is free),
+  `test_a_malformed_link_is_a_failed_row`,
+  `test_a_record_its_own_link_delivered_asks_no_version` (the rounds'
+  `outcome.path is None` filter).
+  Tests: `GatedDownloads` stand-in (holds each download until released,
+  counts per host; the test waits for states, never times),
+  `test_downloads_at_once_keep_the_caps`,
+  `test_two_downloads_of_one_link_leave_one_good_file` (loopback sends
+  half of each body and waits at a Barrier: `RecordedHosts.before_body`),
+  `test_a_run_downloads_several_hosts_at_once_and_arxiv_alone`,
+  `test_the_links_a_route_finds_are_downloaded_at_once`.
 - Summary line after the rows: "PDFs by route: N a known link, M
   Semantic Scholar, ...; K records without a PDF." (`missing_summary`);
   with records whose text came from Europe PMC (`fetch_status` TEXT):

@@ -27,9 +27,15 @@ identity of every outgoing request:
   UA goes to every host (publishers included); OpenAlex/Crossref/
   Unpaywall get `SCHOLAR_EMAIL` via their own parameters. A
   caller's own User-Agent header is kept (arXiv's `arxiv.py/...`;
-  DBLP's own `DBLP_USER_AGENT` is gone, #120). Never imitate a browser: bot checks
-  (Cloudflare challenges, login pages) are a stopping point, not
-  something to work around.
+  DBLP's own `DBLP_USER_AGENT` is gone, #120). Never imitate a browser
+  on scholar's own: bot checks (Cloudflare challenges, login pages) are
+  a stopping point, not something to work around. One exception, the
+  person's (#628): `pdf fetch --user-agent STR` (pdf.nw
+  `sec:pdf-given-agent`) tries a link refused by a plain 403 once more
+  with STR, publisher hosts only (`download_pdf`, `resolve_doi_landing`
+  read the context variable `pdf.FETCH_AGENTS`; no API code does);
+  `SCHOLAR_USER_AGENT` stays global (argued in network.nw "The
+  identity" intro).
 - **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
   that patch `requests.get` still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's
@@ -248,6 +254,12 @@ Searches fetch everything by default (#301, see Search Limit), so one
 broad IEEE search (200 requests of 200 records) can spend the day, and
 every OpenAlex page counts against its budget; the large-total notice
 appears while such a search runs.
+
+PDF downloads acquire no limiter. What bounds them is the per-host cap
+of `pdf fetch --missing`'s parallel downloads (#674: one connection per
+host, arXiv's domain as one host, four in all; `enrichment.md`,
+"Downloads at once"). No pause between two downloads from one host:
+arXiv's robots.txt `Crawl-delay: 15` is not applied (left open).
 
 - Providers declare limits as class attributes read via `getattr`:
   `LIMITS = Limits(per_second=10.0, daily=200)` (IEEE), plus optional
