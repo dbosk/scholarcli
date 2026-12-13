@@ -1370,31 +1370,39 @@ def resolve_doi_landing(
     """
     if progress_callback:
         progress_callback("Checking the publisher's page...")
-    response = None
+    response, retried_at, head = None, None, b""
+    agents = FETCH_AGENTS.get()
     try:
-        response = network.get(
-            doi_resolver_url(doi),
-            headers={"Accept": "text/html,application/pdf"},
-            timeout=30,
-            stream=True,
-        )
+        response = landing_page_response(doi)
+        <<ask a refusing publisher's page once more with the given User-Agent>>
         response.raise_for_status()
         content_type = response.headers.get("content-type", "").lower()
         if "pdf" in content_type:
             return response.url
-        if "html" not in content_type:
-            return None
-        head = next(response.iter_content(LANDING_PAGE_BYTES), b"")
+        if "html" in content_type:
+            head = next(response.iter_content(LANDING_PAGE_BYTES), b"")
     except requests.exceptions.RequestException as e:
         logger.debug("DOI landing page failed for %s: %s", doi, e)
-        return None
     finally:
         if response is not None:
             response.close()
     match = CITATION_PDF_URL.search(head.decode("utf-8", "replace"))
     if not match:
+        if retried_at is not None:
+            agents.stop_at(retried_at)
         return None
     return html.unescape(match.group(1) or match.group(2))
+
+
+def landing_page_response(doi: str, user_agent: str | None = None):
+    """The streamed answer of doi.org for `doi`, under scholar's own
+    User-Agent or `user_agent`."""
+    headers = {"Accept": "text/html,application/pdf"}
+    if user_agent:
+        headers["User-Agent"] = user_agent
+    return network.get(
+        doi_resolver_url(doi), headers=headers, timeout=30, stream=True
+    )
 @
 
 Let's verify that both resolvers that put the DOI into a path send it
@@ -2078,8 +2086,12 @@ through a working campus tunnel while [[curl]] succeeded.
 Scholar's own User-Agent is honest about being a tool; where a publisher
 answers it with a bot challenge (HTTP 403, \cref{sec:pdf-refused}) or a
 login page, the download fails, as a refusal or at the content-type
-check below, and that is where it stops: we do not imitate a browser to
-get past a publisher's refusal.
+check below, and that is where it stops: scholar does not imitate a
+browser to get past a publisher's refusal on its own.
+The one exception is the person's: after a plain refusal, a User-Agent
+they give to [[pdf fetch --user-agent]] gets one more try of that link,
+and a challenge or a login page still ends it
+(\cref{sec:pdf-given-agent}).
 
 A cached file counts as a hit only when PDFium can read it
 ([[usable_cached_pdf]], \cref{sec:pdf-import-check}); a truncated or
@@ -2166,12 +2178,39 @@ def download_pdf(
         )
     
     sweep_stale_temporary_files()
+    agents = FETCH_AGENTS.get()
+    try:
+        path = download_into_cache(url, cache_path, progress_callback)
+    except PDFRefusedError as refusal:
+        if agents is None or not agents.may_retry(refusal):
+            raise
+        <<try the refused link once more with the given User-Agent>>
+    if agents is not None:
+        agents.note(path, None)
+    return path
+
+
+def download_into_cache(
+    url: str,
+    cache_path: Path,
+    progress_callback: Callable[[str], None] | None = None,
+    user_agent: str | None = None,
+) -> Path:
+    """
+    Download `url` into `cache_path`, under scholar's own User-Agent
+    or `user_agent`; the request and its checks of `download_pdf`.
+
+    Raises:
+        PDFDownloadError: If the download fails (`PDFRefusedError` for
+            HTTP 403).
+    """
     logger.info("Downloading PDF from %s", url)
     if progress_callback:
         progress_callback(f"Downloading PDF from {url}...")
+    options = {"headers": {"User-Agent": user_agent}} if user_agent else {}
     
     try:
-        response = network.get(url, timeout=30, stream=True)
+        response = network.get(url, timeout=30, stream=True, **options)
         response.raise_for_status()
         
         # Validate content type
@@ -2284,7 +2323,9 @@ recorded on 7 December 2026 to see what the 403 is:
 \end{description}
 These are bot protections, and scholar does not get past them: no
 browser's User-Agent, no other headers, no second try
-(\cref{sec:pdf-download} says why).
+(\cref{sec:pdf-download} says why); a User-Agent that the person gives
+gets one more try only after a 403 that names no protection
+(\cref{sec:pdf-given-agent}).
 The only route past a refusal is the user's: whoever can read the
 paper in a browser saves the PDF and imports it
 (\cref{sec:pdf-import}).
@@ -2364,7 +2405,8 @@ class PDFRefusedError(PDFDownloadError):
     `url` is the route, `refused_at` the URL that answered 403 (where
     a redirect ended; `url` itself without one), `protection` the bot
     protection its answer named (a key of `REFUSAL_PROTECTIONS`), or
-    None.
+    None. `retried` is how the one retry with a User-Agent the user
+    gave ended, in words, when there was one (`FetchAgents`).
     """
 
     def __init__(
@@ -2372,10 +2414,12 @@ class PDFRefusedError(PDFDownloadError):
         url: str,
         protection: str | None = None,
         refused_at: str | None = None,
+        retried: str | None = None,
     ):
         self.url = url
         self.protection = protection
         self.refused_at = refused_at or url
+        self.retried = retried
         super().__init__(
             f"{self.reason}; if you have access, {import_hint(url=url)}"
             f"\nURL: {url}",
@@ -2386,7 +2430,10 @@ class PDFRefusedError(PDFDownloadError):
     def reason(self) -> str:
         """The refusal in words, without the way out."""
         named = REFUSAL_PROTECTIONS.get(self.protection)
-        return f"refused by the publisher (HTTP 403{', ' + named if named else ''})"
+        reason = f"refused by the publisher (HTTP 403{', ' + named if named else ''})"
+        if self.retried:
+            reason += f"; once more with the given User-Agent: {self.retried}"
+        return reason
 
 
 def import_hint(url: str | None = None, doi: str | None = None) -> str:
@@ -2472,10 +2519,13 @@ RECORDED_MDPI_PAGE_403 = RECORDED_MDPI_403.replace(
 class RecordedHosts:
   """A loopback stand-in for named hosts, answering recorded responses.
 
-  `answer(url, status, headers, body)` sets the answer for a URL;
+  `answer(url, status, headers, body)` sets the answer for a URL,
+  with `agent` the answer to a request with that User-Agent;
   `answer_post(url, function)` answers a POST to it with
   `function(body)`, a `(status, headers, body)`. The requests that
-  arrive are kept in `seen` as `host/path`, decoded.
+  arrive are kept in `seen` as `host/path`, decoded, and in `agents`
+  as `(host/path, User-Agent)`. `before_body[key]`, if set, is called
+  when half the body of the answer to `key` has been sent.
   """
 
   def __init__(self):
@@ -2484,6 +2534,7 @@ class RecordedHosts:
     from urllib.parse import unquote
 
     self.answers, self.post_answers, self.seen = {}, {}, []
+    self.agents, self.before_body = [], {}
     hosts = self
     missing = (404, {"Content-Type": "text/plain"}, b"none")
 
@@ -2491,21 +2542,30 @@ class RecordedHosts:
       def do_GET(self):
         key = unquote(self.path.partition("?")[0])[1:]
         hosts.seen.append(key)
-        self.reply(*hosts.answers.get(key, missing))
+        agent = self.headers.get("User-Agent")
+        hosts.agents.append((key, agent))
+        answer = hosts.answers.get((key, agent))
+        self.reply(*answer or hosts.answers.get(key, missing), key=key)
 
       def do_POST(self):
         key = unquote(self.path.partition("?")[0])[1:]
         hosts.seen.append(key)
+        hosts.agents.append((key, self.headers.get("User-Agent")))
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         answer = hosts.post_answers.get(key)
         self.reply(*(answer(body) if answer is not None else missing))
 
-      def reply(self, status, headers, body):
+      def reply(self, status, headers, body, key=None):
         self.send_response(status)
         for name, value in headers.items():
           self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if key in hosts.before_body:
+          self.wfile.write(body[:len(body) // 2])
+          self.wfile.flush()
+          hosts.before_body[key]()
+          body = body[len(body) // 2:]
         self.wfile.write(body)
 
       def log_message(self, *args):
@@ -2522,8 +2582,13 @@ class RecordedHosts:
     parts = urlsplit(url)
     return unquote(parts.netloc + parts.path)
 
-  def answer(self, url, status, headers, body):
-    self.answers[self.key(url)] = (status, headers, body)
+  def answer(self, url, status, headers, body, agent=None):
+    key = self.key(url) if agent is None else (self.key(url), agent)
+    self.answers[key] = (status, headers, body)
+
+  def agents_of(self, url):
+    """The User-Agents of the requests for `url`, in order."""
+    return [agent for key, agent in self.agents if key == self.key(url)]
 
   def answer_post(self, url, function):
     self.post_answers[self.key(url)] = function
@@ -2550,8 +2615,9 @@ def recorded_hosts(monkeypatch, tmp_path):
   def send(adapter, request, **kwargs):
     asked = request.url
     url = urlsplit(asked)
-    if not any(key.startswith(url.netloc + "/")
-               for key in [*hosts.answers, *hosts.post_answers]):
+    keys = [key if isinstance(key, str) else key[0]
+            for key in [*hosts.answers, *hosts.post_answers]]
+    if not any(key.startswith(url.netloc + "/") for key in keys):
       return real_send(adapter, request, **kwargs)
     request.url = (hosts.base + "/" + url.netloc
                    + asked[len(f"{url.scheme}://{url.netloc}"):])
@@ -2619,6 +2685,413 @@ class TestRecordedRefusals:
     assert not isinstance(error.value, PDFRefusedError)
     assert error.value.refusals == ()
     assert str(error.value).startswith("HTTP error 404")
+@
+
+\subsection{One more try with a User-Agent the user gives}
+\label{sec:pdf-given-agent}
+
+A literature session that fetched full texts through an institutional
+tunnel on 9 December 2026 was refused by ACM ([[dl.acm.org]], HTTP
+403) for three papers.
+The maintainer decided
+(\url{https://github.com/dbosk/scholarcli/issues/628}) that a person,
+or an agent working for one, may then try such a paper once more with
+a browser's User-Agent, as they would in a browser, under these
+conditions:
+\begin{description}
+\item[Never as the first try.]  Scholar asks under its own name first
+  (\cref{ch:network} says why that name is honest and why it matters);
+  the given agent is only for a link that this run has seen refused.
+\item[Once, and only after a refusal.]  A link is tried once more,
+  once in a run, and only after HTTP 403.  Scholar never switches by
+  itself: the person decides, by giving [[scholar pdf fetch
+  --user-agent STR]].
+\item[A challenge or a login form is still a stop.]  A 403 whose
+  answer names a bot protection ([[cf-mitigated: challenge]] or
+  Akamai's Access Denied, \cref{sec:pdf-refused}) is not tried again:
+  the protection has recognised the client, and a second try in other
+  clothes is the disguise the maintainer ruled out.  The issue names
+  Cloudflare's challenge; Akamai's denial is the same kind of answer,
+  a protection that has recognised a script, so it is treated alike.
+  A login form is no 403 at all (it comes as an HTML page with status
+  200, which the content-type check refuses), so it is never tried
+  again either.  Nothing is solved and nothing is waited out.
+\item[Publisher hosts only.]  The given agent goes to the host of a PDF
+  link and to the publisher's page ([[doi.org]] and the landing page it
+  redirects to, \cref{sec:doi-resolution}), never to a search or
+  metadata API: Semantic Scholar, Unpaywall, OpenAlex, Europe PMC and
+  Crossref get scholar's own name, on whose honesty their polite pools
+  rely (\cref{ch:network}).
+\end{description}
+And the run records which agent got each file, so that a record of
+where a text came from (a [[FOUND-VIA]] line of the claim-checking
+skill) can say that a browser's agent was needed.
+
+The Springer observation of \cref{ch:network} adds one rule.  There a
+browser's string drew a \enquote{Client Challenge} page on every later
+request, so after a retry that does not deliver (a challenge, another
+refusal, a login page, anything but a readable PDF) the host is given
+no more retries in the run: its later links are asked under scholar's
+own name only.  A second refusal under the browser's name also says
+that the name was not the problem.
+
+\paragraph{Where the agent is read.}  The routes to a download are
+long: a run of sources goes through [[get_pdf]], [[download_doi_pdf]]
+and its candidates, a run of [[--missing]] through its steps, and both
+reach [[download_pdf]] and [[resolve_doi_landing]] only at the end.
+Rather than thread an argument through all of them, the command sets
+the run's [[FetchAgents]] in a context variable ([[FETCH_AGENTS]],
+[[fetch_agents]]), as [[refreshing_cache]] does for the providers'
+caches (\cref{sec:doubtful-zeros}), and exactly those two functions read
+it.  That makes the scope something one can check by reading: no
+function that asks an API reads the variable, so none can send the
+given agent.  A context variable rather than a module global, so that
+the agent belongs to the run that set it: a test or a second run in the
+same process cannot see another's, and a thread that downloads for the
+run sees it only when it runs in a copy of the run's context.
+
+[[FetchAgents]] holds the given agent ([[None]] when the person gave
+none: then it only records), the links tried once more, the hosts
+where a retry failed, and the agent each file of the run was
+downloaded with.  Its sets are changed under a lock, since the
+downloads of a run may finish in several threads at once.
+
+<<pdf download functions>>=
+class FetchAgents:
+    """The User-Agents of one fetch run (#628).
+
+    `given` is the User-Agent the user gave for one more try after a
+    refusal, or None. `may_retry(refusal)` says whether a refused link
+    may be tried once more with it (and counts the try): only a 403
+    that names no bot protection, once per link, never on a host where
+    a retry failed (`stop_at`). `note(path, agent)` records the agent
+    a file was downloaded with (None: scholar's own); `agent_of(path)`
+    reads it back.
+    """
+
+    def __init__(self, given: str | None = None):
+        import threading
+
+        self.given = given
+        self.lock = threading.Lock()
+        self.retried: set[str] = set()
+        self.stopped: set[str] = set()
+        self.downloads: dict[Path, str | None] = {}
+
+    def may_retry(self, refusal: "PDFRefusedError") -> bool:
+        """Whether `refusal` may be tried once more with `given`; a yes
+        is the one try of its link in the run."""
+        host = urlsplit(refusal.refused_at).netloc.lower()
+        with self.lock:
+            if (
+                self.given is None
+                or refusal.protection is not None
+                or host in self.stopped
+                or refusal.url in self.retried
+            ):
+                return False
+            self.retried.add(refusal.url)
+            return True
+
+    def stop_at(self, url: str) -> None:
+        """Give the host of `url` no more tries with `given` in the run."""
+        with self.lock:
+            self.stopped.add(urlsplit(url).netloc.lower())
+
+    def note(self, path: Path, agent: str | None) -> None:
+        """Record that `path` was downloaded with `agent` (None:
+        scholar's own User-Agent)."""
+        with self.lock:
+            self.downloads[Path(path)] = agent
+
+    def agent_of(self, path: Path | None) -> tuple[str, bool] | None:
+        """The User-Agent `path` was downloaded with in this run, and
+        whether it was the given one; None when it was not downloaded
+        in this run (a file already cached, an import)."""
+        with self.lock:
+            if path is None or Path(path) not in self.downloads:
+                return None
+            agent = self.downloads[Path(path)]
+        return (agent, True) if agent else (network.user_agent(), False)
+
+
+FETCH_AGENTS: "contextvars.ContextVar[FetchAgents | None]" = (
+    contextvars.ContextVar("fetch_agents", default=None)
+)
+
+
+@contextmanager
+def fetch_agents(agents: FetchAgents):
+    """Make `agents` the User-Agents of the downloads in the block."""
+    token = FETCH_AGENTS.set(agents)
+    try:
+        yield agents
+    finally:
+        FETCH_AGENTS.reset(token)
+<<pdf imports>>=
+import contextvars
+@
+
+\paragraph{The retry of a download.}  [[download_pdf]] asks under
+scholar's name; when that is refused and [[may_retry]] agrees, it asks
+once more with the given agent.  A retry that delivers is noted as the
+given agent's; one that fails stops the host and raises the first
+refusal again, with the way the retry ended added to its reason
+([[PDFRefusedError.retried]]), so that the record counts as refused, as
+it was, and the person reads both answers in its row.
+
+<<try the refused link once more with the given User-Agent>>=
+logger.info("%s refused scholar's User-Agent; once more with the given one",
+            url)
+if progress_callback:
+    progress_callback(f"Refused; once more with the given User-Agent: {url}")
+try:
+    path = download_into_cache(url, cache_path, progress_callback, agents.given)
+except PDFDownloadError as error:
+    agents.stop_at(refusal.refused_at)
+    raise PDFRefusedError(
+        url,
+        refusal.protection,
+        refusal.refused_at,
+        retried=(
+            error.reason
+            if isinstance(error, PDFRefusedError)
+            else str(error).splitlines()[0]
+        ),
+    ) from error
+agents.note(path, agents.given)
+return path
+@
+
+\paragraph{The retry of the publisher's page.}  A publisher that
+refuses the PDF may refuse its landing page too, and then no page names
+the PDF.  The page is tried once more under the same rules; the
+refusal is judged by the answer's own URL (where the redirect from
+[[doi.org]] ended), and a retried page that names no PDF stops the
+host.  The PDF it names is then downloaded like any other link: under
+scholar's name first.
+
+<<ask a refusing publisher's page once more with the given User-Agent>>=
+if response.status_code == REFUSED_STATUS and agents is not None:
+    refusal = PDFRefusedError(response.url, refusal_protection(response))
+    if agents.may_retry(refusal):
+        response.close()
+        logger.info(
+            "The publisher's page of %s refused scholar's User-Agent; "
+            "once more with the given one",
+            doi,
+        )
+        if progress_callback:
+            progress_callback(
+                "Refused; the publisher's page once more with the given "
+                "User-Agent..."
+            )
+        retried_at = refusal.refused_at
+        response = landing_page_response(doi, agents.given)
+@
+
+The tests answer from the loopback of recorded hosts, which answers by
+User-Agent too and keeps the agent of every request.  The refusals are
+the recorded ones of \cref{sec:pdf-refused}: PubMed Central's bare 403
+(no protection named), the Cloudflare challenge and MDPI's Akamai page;
+the hosts of the made-up ACM links answer with the same bare 403.  The
+given agent is a browser's string of the usual shape; nothing is sent
+outside the loopback.
+
+A bare refusal is tried once more, and the given agent's PDF is kept
+and recorded as the given agent's; the first request carries scholar's
+own name, and a later download of the link is a cache hit.  Without a
+given agent the refusal stands, after one request.
+
+<<test functions>>=
+GIVEN_AGENT = ("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) "
+               "Gecko/20100101 Firefox/140.0")
+PMC_PDF = "https://pmc.ncbi.nlm.nih.gov/articles/PMC13763751/pdf/"
+
+
+def refuse(hosts, url):
+  """Answer `url` with PubMed Central's recorded bare 403."""
+  from test_europepmc import RECORDED_PMC_403
+
+  hosts.answer(url, 403, {"Content-Type": "text/html; charset=UTF-8"},
+               RECORDED_PMC_403)
+
+
+class TestGivenAgent:
+  """`pdf fetch --user-agent`: one more try after a refusal (#628)."""
+
+  def test_a_bare_refusal_is_tried_once_more(self, recorded_hosts):
+    from scholar.network import user_agent
+
+    refuse(recorded_hosts, PMC_PDF)
+    recorded_hosts.answer(PMC_PDF, 200, {"Content-Type": "application/pdf"},
+                          pdf_document(), agent=GIVEN_AGENT)
+    with fetch_agents(FetchAgents(GIVEN_AGENT)) as agents:
+      path = download_pdf(PMC_PDF)
+      assert download_pdf(PMC_PDF) == path
+    assert recorded_hosts.agents_of(PMC_PDF) == [user_agent(), GIVEN_AGENT]
+    assert pdf_file_problem(path) is None
+    assert agents.agent_of(path) == (GIVEN_AGENT, True)
+
+  def test_without_a_given_agent_the_refusal_stands(self, recorded_hosts):
+    from scholar.network import user_agent
+
+    refuse(recorded_hosts, PMC_PDF)
+    with fetch_agents(FetchAgents()) as agents:
+      with pytest.raises(PDFRefusedError) as refused:
+        download_pdf(PMC_PDF)
+    assert refused.value.retried is None
+    assert recorded_hosts.agents_of(PMC_PDF) == [user_agent()]
+    assert agents.downloads == {}
+
+  <<given agent test methods>>
+@
+
+A refusal that names a bot protection is no reason to try again: one
+request each, under scholar's name, and the reason says nothing of a
+second try.
+
+<<given agent test methods>>=
+@pytest.mark.parametrize("url, headers, body", [
+  (BIORXIV_PDF, RECORDED_CLOUDFLARE_HEADERS, RECORDED_CLOUDFLARE_403),
+  (MDPI_PDF, RECORDED_MDPI_HEADERS, RECORDED_MDPI_403),
+], ids=["cloudflare", "akamai"])
+def test_a_named_protection_is_not_tried_again(self, recorded_hosts, url,
+                                               headers, body):
+  from scholar.network import user_agent
+
+  recorded_hosts.answer(url, 403, headers, body)
+  recorded_hosts.answer(url, 200, {"Content-Type": "application/pdf"},
+                        pdf_document(), agent=GIVEN_AGENT)
+  with fetch_agents(FetchAgents(GIVEN_AGENT)):
+    with pytest.raises(PDFRefusedError) as refused:
+      download_pdf(url)
+  assert recorded_hosts.agents_of(url) == [user_agent()]
+  assert "given User-Agent" not in str(refused.value)
+@
+
+A retry that does not deliver is a stop for its host.  The given agent
+is answered with a login page (HTML with status 200); the reason says
+so after the refusal, and another refused link on the same host is not
+tried again, while a refused link on another host still is.
+
+<<given agent test methods>>=
+def test_a_failed_retry_stops_the_host(self, recorded_hosts):
+  from scholar.network import user_agent
+
+  other = "https://pmc.ncbi.nlm.nih.gov/articles/PMC13763752/pdf/"
+  elsewhere = "https://dl.acm.org/doi/pdf/10.5555/3000001"
+  for url in (PMC_PDF, other, elsewhere):
+    refuse(recorded_hosts, url)
+  recorded_hosts.answer(PMC_PDF, 200, {"Content-Type": "text/html"},
+                        b"<html><title>Sign in</title></html>",
+                        agent=GIVEN_AGENT)
+  recorded_hosts.answer(elsewhere, 200, {"Content-Type": "application/pdf"},
+                        pdf_document(), agent=GIVEN_AGENT)
+  with fetch_agents(FetchAgents(GIVEN_AGENT)):
+    with pytest.raises(PDFRefusedError) as refused:
+      download_pdf(PMC_PDF)
+    with pytest.raises(PDFRefusedError):
+      download_pdf(other)
+    assert download_pdf(elsewhere).exists()
+  assert refused.value.reason == (
+    "refused by the publisher (HTTP 403); once more with the given "
+    "User-Agent: URL did not return a PDF. Content-Type: text/html")
+  assert recorded_hosts.agents_of(PMC_PDF) == [user_agent(), GIVEN_AGENT]
+  assert recorded_hosts.agents_of(other) == [user_agent()]
+  assert recorded_hosts.agents_of(elsewhere) == [user_agent(), GIVEN_AGENT]
+@
+
+A link is tried once more once in a run.  The second time a link that
+the given agent could not fetch comes up, it is not tried with the
+agent again; the host here never stops (the agent's retries on it
+always deliver but for this link, which a stand-in for a host that
+recovers would need), so the test marks the link as tried and sees
+that it is asked under scholar's name alone.
+
+<<given agent test methods>>=
+def test_a_link_is_tried_once_more_once(self, recorded_hosts):
+  from scholar.network import user_agent
+
+  link = "https://dl.acm.org/doi/pdf/10.5555/3000002"
+  refuse(recorded_hosts, link)
+  recorded_hosts.answer(link, 200, {"Content-Type": "application/pdf"},
+                        pdf_document(), agent=GIVEN_AGENT)
+  with fetch_agents(FetchAgents(GIVEN_AGENT)) as agents:
+    agents.retried.add(link)
+    with pytest.raises(PDFRefusedError):
+      download_pdf(link)
+  assert recorded_hosts.agents_of(link) == [user_agent()]
+@
+
+The publisher's page is tried once more under the same rules, and the
+PDF it names is asked under scholar's name first (and delivers to it
+here).  A page that the given agent cannot get either stops the host.
+
+<<given agent test methods>>=
+def test_a_refusing_publishers_page_is_asked_once_more(self,
+                                                       recorded_hosts):
+  from scholar.network import user_agent
+
+  doi, pdf = "10.5555/3000003", "https://dl.acm.org/doi/pdf/10.5555/3000003"
+  page = f"https://doi.org/{doi}"
+  refuse(recorded_hosts, page)
+  recorded_hosts.answer(
+    page, 200, {"Content-Type": "text/html"},
+    f'<meta name="citation_pdf_url" content="{pdf}">'.encode(),
+    agent=GIVEN_AGENT)
+  recorded_hosts.serve_pdf(pdf, pdf_document())
+  closed = "https://doi.org/10.5555/3000004"
+  refuse(recorded_hosts, closed)
+  with fetch_agents(FetchAgents(GIVEN_AGENT)) as agents:
+    assert resolve_doi_landing(doi) == pdf
+    assert download_pdf(pdf).exists()
+    assert resolve_doi_landing("10.5555/3000004") is None
+  assert recorded_hosts.agents_of(page) == [user_agent(), GIVEN_AGENT]
+  assert recorded_hosts.agents_of(pdf) == [user_agent()]
+  assert recorded_hosts.agents_of(closed) == [user_agent(), GIVEN_AGENT]
+  assert agents.stopped == {"doi.org"}
+@
+
+The scope through a whole run: a [[--missing]] run with the given agent
+asks Semantic Scholar (one batch), the publisher's page and Unpaywall,
+and only the hosts of the PDF links and the publisher's page see the
+given agent.  Semantic Scholar names a refused link for the first
+record (the recorded open-access entry with that link), which the given
+agent then gets; the second record's page refuses both agents, and
+Unpaywall, asked about it last, has no open copy.
+
+<<given agent test methods>>=
+def test_apis_never_see_the_given_agent(self, recorded_hosts, s2_clock,
+                                        monkeypatch):
+  from scholar.network import user_agent
+  from scholar.scholar import Paper
+
+  monkeypatch.setenv("SCHOLAR_EMAIL", "scholar-tests@example.org")
+  link = "https://dl.acm.org/doi/pdf/10.5555/3000005"
+  serve_s2_batch(recorded_hosts, {"10.5555/3000005": dict(
+    json.loads(S2_OPEN_ACCESS_PDF_RECORDING),
+    openAccessPdf={"url": link, "status": "GREEN"})})
+  refuse(recorded_hosts, link)
+  recorded_hosts.answer(link, 200, {"Content-Type": "application/pdf"},
+                        pdf_document(), agent=GIVEN_AGENT)
+  refuse(recorded_hosts, "https://doi.org/10.5555/3000006")
+  recorded_hosts.answer(
+    "https://api.unpaywall.org/v2/10.5555/3000006", 200, JSON_HEADERS,
+    json.dumps({"doi": "10.5555/3000006", "is_oa": False}).encode())
+  papers = [Paper(title="One", authors=["A. Author"], doi="10.5555/3000005"),
+            Paper(title="Two", authors=["B. Author"], doi="10.5555/3000006")]
+  with fetch_agents(FetchAgents(GIVEN_AGENT)) as agents:
+    outcomes = fetch_missing(papers, ("s2", "publisher", "unpaywall"))
+  assert outcomes[0].via == "Semantic Scholar"
+  assert agents.agent_of(outcomes[0].path) == (GIVEN_AGENT, True)
+  assert outcomes[1].path is None
+  given = {key.partition("/")[0] for key, agent in recorded_hosts.agents
+           if agent == GIVEN_AGENT}
+  assert given == {"dl.acm.org", "doi.org"}
+  apis = [agent for key, agent in recorded_hosts.agents
+          if key.startswith((S2_HOST, "api.unpaywall.org"))]
+  assert len(apis) == 2 and set(apis) == {user_agent()}
 @
 
 \subsection{Downloading by DOI}

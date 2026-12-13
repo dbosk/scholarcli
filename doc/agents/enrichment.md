@@ -315,6 +315,31 @@ account of it.
   each response the URL asked (not the loopback's); `no_open_locations`
   seeds OpenAlex's cache so a test with a 403 makes no OpenAlex
   request (the Europe PMC fetch tests need it).
+- **A User-Agent for one more try** (#628, pdf.nw `sec:pdf-given-agent`,
+  cli.nw `sec:pdf-fetch-user-agent-cli`): `pdf fetch --user-agent STR`
+  (fetch only: exit 2 with another action, empty, or a control
+  character; stripped). The command always runs inside
+  `fetch_agents(FetchAgents(given))` (a `contextvars.ContextVar`,
+  `FETCH_AGENTS`); only `download_pdf` and `resolve_doi_landing` read
+  it, so S2, Unpaywall, OpenAlex, Europe PMC, Crossref never get STR
+  (test `test_apis_never_see_the_given_agent`). Rules (`may_retry`):
+  the first request is always scholar's name; only a 403 with
+  `protection` None (Cloudflare challenge and Akamai denial are stops)
+  is retried, once per link per run (`retried`), never on a host in
+  `stopped`; a retry that fails in any way (403, login page, unreadable)
+  `stop_at`s the refusing host and re-raises the refusal with
+  `retried` = the retry's reason ("...; once more with the given
+  User-Agent: ..."). The landing page gets the same retry
+  (`landing_page_response(doi, user_agent)`); a retried page naming no
+  PDF stops the host; the PDF it names goes under scholar's name first.
+  `FetchAgents.note(path, agent)` for every download of the run;
+  JSON `user_agent` / `user_agent_given` (null for a file not
+  downloaded in the run: cache hit, import; not persisted across runs);
+  stderr "Note: S: fetched with the given User-Agent, after the
+  publisher refused scholar's own". `download_pdf` = cache checks +
+  `download_into_cache(url, cache_path, progress, user_agent)` (the old
+  request body). `RecordedHosts.answer(..., agent=)`, `.agents`,
+  `.agents_of(url)`. Not for readers, `pdf open/quote` (argued in cli.nw).
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.

@@ -27,9 +27,15 @@ identity of every outgoing request:
   UA goes to every host (publishers included); OpenAlex/Crossref/
   Unpaywall get `SCHOLAR_EMAIL` via their own parameters. A
   caller's own User-Agent header is kept (arXiv's `arxiv.py/...`;
-  DBLP's own `DBLP_USER_AGENT` is gone, #120). Never imitate a browser: bot checks
-  (Cloudflare challenges, login pages) are a stopping point, not
-  something to work around.
+  DBLP's own `DBLP_USER_AGENT` is gone, #120). Never imitate a browser
+  on scholar's own: bot checks (Cloudflare challenges, login pages) are
+  a stopping point, not something to work around. One exception, the
+  person's (#628): `pdf fetch --user-agent STR` (pdf.nw
+  `sec:pdf-given-agent`) tries a link refused by a plain 403 once more
+  with STR, publisher hosts only (`download_pdf`, `resolve_doi_landing`
+  read the context variable `pdf.FETCH_AGENTS`; no API code does);
+  `SCHOLAR_USER_AGENT` stays global (argued in network.nw "The
+  identity" intro).
 - **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
   that patch `requests.get` still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's
