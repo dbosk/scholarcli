@@ -263,7 +263,11 @@ account of it.
   recordings; Cloudflare documents the header); `Akamai-GRN` header, or
   `errors.edgesuite.net` in the first 8 KB of the page after
   `html.unescape` (MDPI writes it as `&#46;` references) →
-  `akamai-denied` (MDPI recordings only; no Akamai doc found); else
+  `akamai-denied` (MDPI recordings only; no Akamai doc found);
+  `<title>Client Challenge</title>` → `client-challenge` (Springer, per
+  #628), an `<input ... type="password">` → `login-form` (both in the
+  same 8 KB, case-insensitive; NO recordings: tests use hand-written
+  pages, `CLIENT_CHALLENGE_403`, `LOGIN_FORM_403`; #730 MUST 1); else
   None (PMC's bare 403). No retry, no other headers: never past the
   protection. Every `PDFDownloadError` has `refusals` (tuple of
   `PDFRefusedError`); `download_doi_pdf` collects them, ends its message
@@ -317,14 +321,18 @@ account of it.
   request (the Europe PMC fetch tests need it).
 - **A User-Agent for one more try** (#628, pdf.nw `sec:pdf-given-agent`,
   cli.nw `sec:pdf-fetch-user-agent-cli`): `pdf fetch --user-agent STR`
-  (fetch only: exit 2 with another action, empty, or a control
-  character; stripped). The command always runs inside
+  (fetch only: exit 2 with another action, empty, or anything but
+  printable ASCII 0x20-0x7E, since http.client encodes headers in
+  Latin-1 and an em dash raised UnicodeEncodeError out of the run;
+  stripped; `download_into_cache` also turns a `UnicodeError` into a
+  `PDFDownloadError`). The command always runs inside
   `fetch_agents(FetchAgents(given))` (a `contextvars.ContextVar`,
   `FETCH_AGENTS`); only `download_pdf` and `resolve_doi_landing` read
   it, so S2, Unpaywall, OpenAlex, Europe PMC, Crossref never get STR
   (test `test_apis_never_see_the_given_agent`). Rules (`may_retry`):
   the first request is always scholar's name; only a 403 with
-  `protection` None (Cloudflare challenge and Akamai denial are stops)
+  `protection` None (Cloudflare challenge, Akamai denial, Client
+  Challenge page and 403 login form are stops)
   is retried, once per link per run (`retried`), never on a host in
   `stopped`; a retry that fails in any way (403, login page, unreadable)
   `stop_at`s the refusing host and re-raises the refusal with
@@ -634,6 +642,16 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `PDFIUM_LOCK` (RLock; `pdf_file_problem`, `pdf_has_text`,
   `extract_pdf_pages`; pypdfium2 says PDFium is not thread-safe); workers
   touch no SQLite cache and no limiter; progress via `serialised(cb)`.
+  The cap counts the link's host name, not the host a redirect ends at.
+  `download_slot` returns the URL itself when `urlsplit` raises
+  (`http://[bad/x.pdf`: a failed row, as serially); a cap below 1 counts
+  as 1; an interrupt in the joins is appended to `unexpected` under the
+  condition (workers take no new link) and re-raised. Tests added in
+  #730's fix round: `test_pdfium_runs_under_its_lock` (stand-in
+  `PdfDocument` asks from another thread whether the lock is free),
+  `test_a_malformed_link_is_a_failed_row`,
+  `test_a_record_its_own_link_delivered_asks_no_version` (the rounds'
+  `outcome.path is None` filter).
   Tests: `GatedDownloads` stand-in (holds each download until released,
   counts per host; the test waits for states, never times),
   `test_downloads_at_once_keep_the_caps`,
