@@ -1259,8 +1259,8 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
 - List (`PaperReviewApp.BINDINGS`): `q` quit, `j`/down `k`/up, `s`
   keep (was `K`), `T`, `d`, `C`, `r`, `o` sort (was `s`), `O` reverse
   sort (`sort(True)`, id `sort-reverse`: `SortModal(reversed_)` flips
-  the choice in `dismiss`), `f`/`l` filter (`l` = mutt's limit, same
-  binding, so blind mode refuses it as `f`),
+  the choice in `dismiss`), `f` filter, `l` limit (#640; was a second
+  key of the filter; "The limit" below),
   `F` "Paper filters" (label was "Search"), `e` notes (was `n`),
   `a`/`A`, `b`, `c`, F1 the keys' panel (`toggle_help`: Textual's
   `HelpPanel`, also the palette's "Keys"). On the list widget itself
@@ -1390,3 +1390,61 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   their keys as held. Before the #618 fix rounds each class was checked
   alone, then without focused widgets and priority bindings, then on
   the values as written (`keep = /` passed).
+
+## The limit: mutt's patterns (#640)
+
+Language: `limit.nw` (`scholar.limit`, no TUI, no network); the TUI's
+side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
+2026-01-05, ch. 4 sec. 3 (patterns), sec. 2 (regex, smart case).
+
+- Atoms (`ATOM_KINDS`): paper `~A`, `~t` title, `~a` an author, `~v`
+  venue, `~y` year, `~b` abstract, `~B` cached full text, `~p`
+  provider, `~i` DOI or `Paper.id`; decision (`AtomKind.decision`,
+  refused in blind mode) `~s` status (prefix of kept/discarded/pending),
+  `~Y` a tag, `~o` source value (llm, agent_reviewed, ...), `~n`
+  confidence in percent as the row shows it (`int(c*100)`), `~f` who
+  decided (human_by, agent_by, llm_model), `~U`/`~R` unreviewed /
+  reviewed machine decision (= filter's `l`/`L`). Ranges (`~y`, `~n`):
+  `N`, `A-B`, `A-`, `-B`, `<A`, `>A` (bounds of `<`/`>` excluded, mutt
+  table 4.8); `A>B` refused; no year/confidence = in no range.
+- Text atoms: Python `re`, mutt's smart case (upper case letter in the
+  operand = case-sensitive); `=x` = the operand as text (re.escape),
+  same smart case; field text with white space runs made one space; a
+  list (authors, tags, deciders) matches if one item does.
+- Words: end at white space, `|`, `)`; quotes keep them; quoted and
+  bare parts that touch are one word; a backslash takes the next
+  character and is removed (mutt strips one level: regex `\b` is
+  typed `\\b`). `~a (A|B)` = `(~a A | ~a B)` (mutt ex. 4.6's `~f
+  ("Jim..."|"Ed...")`). Precedence `!` > juxtaposition (AND) > `|`.
+- No unescaped `~ = %` -> simple search = the list's `/`
+  (`paper_matches`, moved here from tui.nw; tui imports it); `all`,
+  `.`, `^` = `~A`.
+- `~B QUERY`: `grep_query` + `grep_record(fields=("fulltext",),
+  passages=False)` on `cached_full_text(paper)` (no fetch, no extract:
+  a cached PDF without text is unknown); `=B` = `~B`; grep refusals
+  (NOT, field codes) -> `LimitError`. Verdict cached per (operand,
+  paper id) in `Limit.verdicts` for the limit's life.
+- Three values (Kleene): only `~B` can be unknown; `!unknown` unknown;
+  AND false if a part is false else unknown; OR true if a part is true;
+  `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
+  Shown = True only. `Limit.unknown` = paper ids left unknown.
+- `LimitRow(decision)`: a row is one decision now; #641 (rows of works
+  with copies) decides how a row of several copies is matched.
+- TUI: `l` -> `LineModal(LIMIT_QUESTION, limit_typed or limit.text)`
+  -> `take_limit`. Empty: nothing changes ("No pattern given ...; ~A
+  shows every paper."), as `/`'s empty query. Unreadable: "Limit not
+  applied: <LimitError>", text offered again. No match: not applied
+  ("No paper in the list matches X; the limit stays as it was.").
+  `~A`/`all`: clears pattern and status filter (in blind mode the
+  pattern only; the sample stays). `get_filtered_decisions` = status
+  filter AND search filters AND pattern. Status bar: "Limit: FILTER and
+  PATTERN (n)" (`limit_status`; was "Filter: X (n)"), brackets shown
+  via `as_plain_markup` (Textual's markup ate `[KP]`; Rich/Textual
+  `escape` only escapes `[` before a-z # / @). `~B` unknowns:
+  "N papers have no cached full text ... nothing was fetched ...".
+- Blind: `refuses_a_decision_limit` (by syntax, names the atoms only,
+  same words whatever is hidden); `b` on -> `drop_a_decision_limit`.
+- decide -i: no list, no limit.
+- Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
+  `~t work ~f smith` one, errors, `~B` with the text search's test
+  paper and the real cache); tui `TestTheLimit` through `run_for_real`.
