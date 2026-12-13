@@ -386,7 +386,20 @@ status, tags)` (None = refused: notification, timeout
 whether a decided record's status or category changed, machine's or
 human's, which opens the prompt; a human's decision decided again with
 the same status and category keeps `human_reason` unless
-`decided_by_another`) or `confirm_as_human(d, reason=None)` (refused on
+`decided_by_another`; since #734 a decision a human made or reviewed
+becomes the deciding human's own through `review.take_as_the_humans_own(d,
+changed)`, called by the TUI and by `sessions decide`'s human branch
+alike: source → `human`, and a reviewed machine decision whose verdict
+changes turns `is_example` over (a changed confirmation now differs
+from the machine's call: True; a changed correction: False, since the
+machine's own call is not stored); unchanged or a human's own: flag
+kept; `is_confirmed` (#593) reads the source only, so the example pool
+is the same either way, the flag only ranks corrections first;
+pinned by tui `test_the_tui_and_the_cli_leave_the_same_decision` and
+review `test_a_human_takes_a_reviewed_decision_as_their_own`; before,
+bob's discard over alice's confirmation of m-1's keep stayed
+`llm_reviewed`, flag clear, and read as a confirmation) or
+`confirm_as_human(d, reason=None)` (refused on
 a stored misfit pair or two categories: it would become the human's;
 otherwise exactly as before, pinned field by field). Key `r`
 (both screens) → `ask_reason` → `ReasonModal`: the machine's reason
