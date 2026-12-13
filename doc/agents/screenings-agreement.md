@@ -458,6 +458,55 @@ change (tested through `double_screening_sentences`). The old test
 pinning the help's advice (`--by NAME (or --without-decision)`) was
 replaced by `test_the_blind_help_says_a_question_ends_blindness`.
 
+### Several human verdicts (#726)
+
+Maintainer's decision on #726 (2026-12-13): keep several human
+verdicts. review.nw "A human's decision over another human's":
+`record_verdicts` (cli) takes `replaced = (replaced_verdict if machine
+else replaced_human_verdict)(decision, at, by)` before anything changes
+(`<<take the verdict the decision replaces>>`); for a human,
+`keep_replaced_verdict` runs after `record_human_decision`
+(`<<keep the verdict of another human's decision>>`), so the kind+name
+test (`verdict_screener`) sees the new `human_by`. TUI
+`decide_as_human` does the same with one `utc_now_iso()` for record
+and review (`<<take the verdict of a human's decision the TUI
+replaces>>`); `sessions decide -i` goes through `record_verdicts`.
+`replaced_human_verdict` = `replaced_verdict` + `BY_HUMAN_MARK`
+(`"by_human": true`, written only when true), None unless
+`decided_by_hand` (so a review of an unreviewed machine call and a
+pending paper take nothing). `replaced_by_human(reset)` =
+`is_replaced` and the mark; machine replacements (#682/#718) are not
+marked. Same human = same `human_by` (None = the unnamed human, one
+screener): alice→bob kept, alice→alice not, alice→unnamed and
+unnamed→bob kept, unnamed→unnamed not; with or without `--force`.
+`sessions decide` prints once per run, before recording, when
+`--source human` without `--by` meets a decision `decided_by_hand`:
+"N decision(s) a human made are decided again without --by, so
+Scholar cannot tell who decides: ... Pass --by NAME to say who
+decides." (also dry run; TUI and decide -i do not). Readers:
+agreement gate `agreement.in_double_screen` (screenings or a
+`replaced_by_human` record; used by `ScreeningOverview.of`,
+`unknown_origin_count`, `sessions agreement`), so show, report,
+synthesis summary, audit caption include the record; caption limit
+text `screening_limits` (en/sv) now names these records (test strings
+updated); conflicts: `opens_the_conflict` (above) makes the second
+human's decision no resolution, any later human decision (B again, A
+over B, C) resolves (earliest marked record, strict `_iso_after`); B
+after a screening is informed, so resolves as before; `sessions show`
+"(replaced a kept decision by human, made by alice)"; `mark-redo`
+leaves it unless `--include-replaced`; samples: `drawn_review_kept`
+finds the first human's review (earliest record since the draw), so
+the paper counts reviewed with the first human's status (before #726
+the second's); decide line `replaced_human_line` as for #718. Tests:
+`TestHumanOverHuman` (review), `TestTwoHumansDecide` (agreement),
+`TestDecideKeepsTheHumanRecord.test_another_human_keeps_the_first_verdict`
+and siblings (cli), `TestHumanDecisionInTheTUI
+.test_another_reviewers_decision_keeps_the_first` (tui),
+`TestLLMSampleReportAfterAnotherHuman` (cli, the sample). Data
+(read-only copies, 2026-12-13): 201 sessions, 1 with named human
+records (5 decisions, one name), no human snapshot: no human decision
+over another human's can be detected in the existing files.
+
 ### Agreement and conflicts (#253, part B)
 
 `agreement.nw` (new module, chapter after llm_review; reads, never
@@ -560,7 +609,10 @@ No interval over all records. **Conflicts**: `conflicts(decision,
 verdicts=None)` per screener pair: `status` if statuses differ, else
 `category` if both categories present and different. `conflict_resolved`:
 decided, source not `is_unreviewed`, `human_decided_at` not older
-than the latest counted screening's `recorded_at`.
+than the latest counted screening's `recorded_at`, and not
+`opens_the_conflict` (#726: the decision that first kept another
+human's verdict, at or before the earliest `by_human` record, and
+not `informed_decision`).
 `conflict_outcome` → `a`/`b`/`neither` (status: decision status;
 category: `audit_category(decision.tags)`). **Text**:
 `agreement_block` (table, measures, then two sentences, always: "X of
@@ -572,7 +624,9 @@ verbal label is given for kappa."; bearing worded "judged (not)
 bearing"), `agreement_data`
 (JSON, `interval` only for samples, category without kappa keys),
 `pair_header`, `ScreeningOverview.of(decisions)` (None without any
-decision with screenings; `lines()`, `data()`, `conflict_counts()`).
+decision `in_double_screen`: screenings, or since #726 a
+`replaced_by_human` reset record; `sessions agreement` uses the
+same gate; `lines()`, `data()`, `conflict_counts()`).
 `conflict_counts(entries)`/`conflict_counts_line`: one definition for
 show and `sessions conflicts` (a paper with any status conflict counts
 as status, else "category only").
