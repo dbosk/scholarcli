@@ -147,7 +147,9 @@ with a human source (`--source human` or the terminal default; one
 `utc_now_iso()` per run; `--by NAME` now accepted with human). The
 API (`ReviewDecision(source=HUMAN)`, `mark_as_reviewed` alone) sets
 nothing. A machine `decide` (with `--force` over a human/reviewed
-decision) calls `clear_human_record`; `relabel_source` clears it and
+decision) calls `clear_human_record`, after `replaced_verdict` has
+kept the human's verdict with the set fields under `"human"` in a
+`REPLACED_NOTE` reset record (#718, see screenings-agreement.md); `relabel_source` clears it and
 keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset only takes unreviewed decisions, which have
 none; a later human decision overwrites it (time included). Counted by
