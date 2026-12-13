@@ -851,7 +851,7 @@ ReviewerNameModal, `Input` for SearchFiltersModal's fields). Tests `test_the_rea
 `test_the_reviewers_name_takes_keys_in_a_burst`,
 `test_the_search_filters_take_a_year_in_a_burst`.
 `TestDecideInTheTUI.run_for_real` runs `App.run(headless=True,
-auto_pilot=...)`; before each step it waits (60 s at most, failing with the step's name, the screen and the focus) for a mounted, unchanged screen and for what the step declares with `TestDecideInTheTUI.needs` (`pick`, `tags`, `line` and the asking steps do), never for a fixed time (#721; the record question's `y` is `TestDecideInTheTUI.yes()`, which needs a `ChoiceModal`; the whole run is bounded too, a lost last key failing in 60 s); the CLI's failure tests use it.
+auto_pilot=...)`; before each step it waits (60 s at most, failing with the step's name, the screen and the focus) for a mounted, unchanged screen and for what the step declares with `TestDecideInTheTUI.needs` (`pick`, `tags`, `line` and the asking steps do), never for a fixed time (#721; the record question's `y` is `TestDecideInTheTUI.yes()`, which needs a `ChoiceModal`; the whole run is bounded too, a lost last key failing in 60 s); the CLI's failure tests use it, and so do the model-in-TUI tests of #691 and #710 (`TestModelInTheTUI.proposal_steps`); `wait_until` is the one bounded wait (#724; `wait_for` is gone).
 
 One path for the record: every answer is a `DecisionAnswer` (status,
 tags, reason, untag, meanings) recorded by `decide_answer_on(session,
