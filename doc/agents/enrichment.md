@@ -697,6 +697,24 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   (429 written by hand: none recorded), and
   `test_the_zenodo_pace_keeps_both_guest_limits` (2001 real acquires,
   ~6 s).
+- **PMC website links (#731, pdf.nw `sec:pdf-pmc-links`, a decision,
+  no code)**: links to `pmc.ncbi.nlm.nih.gov/articles/PMC.../pdf/...`
+  reach a fetch from S2's `openAccessPdf`, Unpaywall's best location or
+  a record's known link (a provider's PDF link); scholar calls none of
+  PMC's own services (no module names E-Utilities, BioC, OAI or
+  ncbi.nlm.nih.gov). PMC's "PMC Open Access Subset" page
+  (pmc.ncbi.nlm.nih.gov/tools/openftlist/, as quoted in #731): "The PMC
+  Cloud Service, PMC OAI-PMH Service, E-Utilities and BioC API are the
+  only services that may be used for automated retrieval of PMC
+  content. Systematic retrieval (or bulk retrieval) of articles through
+  any other automated process is prohibited." Nothing on PDFs,
+  downloads or links found elsewhere (per the issue). Maintainer's
+  decision (2026-12-13): use such links as given; a link S2 or Unpaywall
+  returns counts as a valid link to download, since those services
+  obtained it, and following it saves PMC's own services the requests.
+  No routing through PMC's Cloud bucket. It rests on the maintainer's
+  reading, not on the page's words. The code neither skips nor warns
+  about PMC links, and must not start to without a new decision.
 - Summary line after the rows: "PDFs by route: N a known link, M
   Semantic Scholar, ...; K records without a PDF." (`missing_summary`);
   with records whose text came from Europe PMC (`fetch_status` TEXT):
