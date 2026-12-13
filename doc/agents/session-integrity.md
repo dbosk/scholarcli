@@ -240,7 +240,14 @@ context (#107). `review.save_session` now:
   along, the later by `at`, #512). Both-changed warning:
   "... was decided by another process meanwhile (S T) by <source>
   [name] [at time]; keeping this process's decision (S T) by ..."
-  (`decider_words`, `renamed_paper_label`). The old passes (#228,
+  (`decider_words`, `renamed_paper_label`). "Changed here" is judged
+  without the redo and withdrawal marks on reset records
+  (`unmarked_state(state, decision)`, `RESET_MARKS`; PR #733): a
+  process that only marked takes the file's verdict, its marks united
+  by `add_reset`, and two that only marked log nothing. Before, a
+  `mark-redo` or `withdraw-decision` saved after another process's
+  decision kept the stale verdict, with the warning
+  (`TestAMarkIsNoVerdict` in review.nw). The old passes (#228,
   `pair_renamed_file_copies` for renamed copies, #428) remain for
   decisions without a matching identity and for every decision when a
   side's ids are derived (a kept baseline from before, a file

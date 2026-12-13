@@ -130,7 +130,8 @@ first verdict the same way when the names differ (`--by`; the
 TUI's reviewer name); a decision without `--by` over a human's
 prints one warning asking for `--by`, and one with `--by` over an
 unnamed human's is refused (exit 2, nothing written) unless
-`--same-person` or `--other-person`; the TUI and `decide -i` ask once
+`--same-person` or `--other-person` (either without `--by` or with a
+machine `--source`: exit 2); the TUI and `decide -i` ask once
 per session (screenings-agreement.md, "Several human verdicts"). When `decide` changes a record's status, only its old
 category tags (`AUDIT_CATEGORIES`) are dropped before the new `--tag`s
 are added (`review.tags_after_status_change`, #177); themes,

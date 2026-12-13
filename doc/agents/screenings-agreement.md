@@ -537,7 +537,8 @@ Fixes from the review of PR #733 (2026-12-13):
   screen. `sessions decide` refuses the whole run (exit 2, nothing
   written, also dry run; `who_decides_refusal` names the count and
   both options) unless `--same-person` (keep nothing) or
-  `--other-person` (keep it); both: exit 2. `record_verdicts(...,
+  `--other-person` (keep it); both: exit 2, and so is either without
+  `--by` or with a machine `--source`. `record_verdicts(...,
   same_person=)` → `keep_replaced_verdict(..., same_person=)`.
   `decide_answer_on(..., same_person=None)` refuses such an answer
   without one. TUI: `PaperReviewApp.same_person` (None until
@@ -560,9 +561,28 @@ Fixes from the review of PR #733 (2026-12-13):
   true`) on a by_human record, `withdraw_human_decision(d, by, at)`,
   `is_withdrawn`, `withdrawn_verdict` (kind human, the record's `by`
   and `at`), left out by `counted_verdicts`; CLI `sessions
-  withdraw-decision NAME --by B [--at T] [--dry-run]` (copy label
-  `pre-withdraw`, exit 1 on no match). `reset_key` ignores both marks,
-  `add_reset` unites them. `sessions show` adds ", withdrawn".
+  withdraw-decision NAME --by B [--at T] [--doi D | --paper-id P]...
+  [--dry-run]` (copy label `pre-withdraw`, exit 1 on no match or a
+  selector not in the session; `--at` is a whole `decide` run, `--doi`/
+  `--paper-id` narrow it to papers via `select_decisions`). Each listed
+  paper whose decision is still B's (`decided_by_hand`, `human_by ==
+  B`) gets "the decision still stands as B's; decide the paper again
+  to replace it" (`still_stands_note`): the withdrawal changes the
+  comparison, not the decision. `reset_key` ignores both marks,
+  `add_reset` unites them; the save's merge compares a decision
+  without them (`unmarked_state`, session-integrity.md), so a
+  withdrawal or redo mark saved after another process decided the
+  paper takes that decision instead of the stale one. `sessions show`
+  adds ", withdrawn".
+- **One's own decision again**: bob deciding his paper again after the
+  double screen opened keeps his first verdict (the `opened` rule of
+  `keep_replaced_verdict`), so `sessions agreement`/`conflicts` still
+  compare alice's keep with bob's discard (CLI test
+  `test_ones_own_decision_again_keeps_the_conflict`).
+- **Conflict sentence**: the report's "resolved by a human who decided
+  after ..." names the bar of the records in a status conflict
+  (`resolution_bar`): "the latest screening", "the second person's
+  decision" (two people's records only), or both.
   `mark-redo` does not help here: a redo leaves out the verdict the
   record holds (alice's), not the decision that made it.
 - **Whose words** (S4): TUI `decided_by_another` is true for a hand
