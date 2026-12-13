@@ -1269,7 +1269,10 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   -i, now an app method; the issue's bug 1), and since #639 `t` pick,
   `P` pick by pattern, `ctrl+t` unpick by pattern, `;` apply to picked
   (ids `pick`, `pick-pattern`, `unpick-pattern`, `apply-to-picked`;
-  "Picks and `;`" below). Since #688 the list widget
+  "Picks and `;`" below), and since #641 `alt+v`/`alt+shift+v`
+  collapse a work / all works, `ctrl+n,alt+n`/`alt+p` next/previous
+  work, `alt+t` pick the work (ids `collapse-work`, `collapse-all`,
+  `next-work`, `previous-work`, `pick-work`; "Threads" below). Since #688 the list widget
   also has Enter/Space open (id `open-paper`, replaces ListView's Enter
   binding), Home/`=` first and End/`*` last paper (`to_end`, ids
   `first-paper`/`last-paper`; before, Home/End/PgUp/PgDn scrolled the
@@ -1432,8 +1435,9 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   AND false if a part is false else unknown; OR true if a part is true;
   `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
   Shown = True only. `Limit.unknown` = paper ids whose WHOLE pattern was unknown (added in `matches` when the value is None, not by the `~B` atom: `~B x | ~y 2020` on a 2020 paper is not counted; PR #738 review).
-- `LimitRow(decision, picked)`: a row is one decision now; #641 (rows of works
-  with copies) decides how a row of several copies is matched.
+- `LimitRow(decision, picked)`: one decision. Since #641 the TUI matches
+  a work's row copy by copy (`view_decisions`) and shows it when any
+  copy matches, with a matching copy on the row ("Threads" below).
 - TUI: `l` -> `LineModal(LIMIT_QUESTION, limit_typed or limit.text)`
   -> `take_limit`. Empty: nothing changes ("No pattern given ...; ~A
   shows every paper."), as `/`'s empty query. Unreadable: "Limit not
@@ -1465,9 +1469,10 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   scholar's keep-with-themes; `P` = parent-message in mutt, no threads
   here), `ctrl+t` unpick by pattern (mutt's `^T`; the conversation screen's
   `ctrl+t`, #624, is another chain), `;` apply (mutt's tag-prefix).
-  Mutt's `Esc t` (tag-thread) left free for #641. Row: `*` after the
-  status mark (mutt table 2.8), in the space that was there. Status bar
-  "Picked: N" when N > 0.
+  Mutt's `Esc t` (tag-thread) is `alt+t` since #641 (pick every copy of
+  the work). Row: `*` after the status mark (mutt table 2.8), in the
+  space that was there; `+` when only some copies of a collapsed work's
+  row are picked. Status bar "Picked: N" (records) when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
   refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay.
@@ -1488,8 +1493,15 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   decision without the batch's reason ("needs a reason"). Refusals ->
   `ChoiceModal` listing "title: why" with `a` apply to the other K /
   `c` cancel (Escape = c; all refused -> only `c`). No copies check:
-  the list's single keys have none (decide -i's `copies_refusal` is for
-  its whole-paper decisions).
+  the picks are records the reviewer chose (decide -i's `copies_refusal`
+  is for its whole-paper decisions; a collapsed work's row asks about
+  copies decided apart itself, #641). Since #641 `batch_refusal(...,
+  hides)` also refuses, in blind mode, a decision `label_hider` hides
+  (an unreviewed machine decision on a copy of a hidden paper's work,
+  e.g. picked with its work's row) with "blind mode hides it: " +
+  `HIDDEN_VERDICT_WORDS`, before any check that reads it. The refusal
+  dialog is `check_then_apply(choice, tags, reason, decisions, what,
+  name, nouns)`, shared with a work's row; `apply_batch(..., nouns)`.
 - Applied via `decide_as_human(batch=)` / `confirm_as_human(batch=)`
   with a `PickedBatch(batch_id, at, reason)`: every decision gets
   `human_batch` = `picked_batch_id(at, n)` =
@@ -1512,3 +1524,83 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   `s`/`T`/`d`/`C`, a refusal with both answers, all refused, blind,
   keymap-moved key, whose-question once, the save writes once and the
   stored batch is in `stored_batch_check`; test_limit `test_picked_rows`.
+
+## Threads: the copies of a work (#641)
+
+tui.nw `sec:tui-threads` (`work_threads`, `ListRow`, `list_rows`,
+`TestThreads`). Maintainer's decision (2026-12-13, on the issue): a
+decision on a collapsed work's row goes to every copy, as `sessions
+decide`'s copies rule; expanding lets one copy be decided alone.
+
+- One work = what the session's own links join (union-find over
+  `session.decisions`, `work_threads(session)` -> `{id(d): tuple}`, one
+  tuple per work in session order): (1) copies under one id in one
+  `copy_unions` union (any under a DOI id; hash id only when
+  `plausibly_same_work`; an ambiguous copy alone); (2) a DOI-less copy
+  and its DOI copy (`doi_copy_of` over one paper per id, so two copies
+  under one DOI do not make the target ambiguous, and `foldable_copy`:
+  a copy without year or first author is only a possible copy); (3)
+  `version_link_dois` (preprint/published links) naming another
+  decision's id (`newer_versions` left out); (4) `renamed_copy_pairs` +
+  `folded_then_renamed_pairs`. Namesakes join nothing (each link has its
+  guard). No guessed links (no `audit_work_key`).
+- Shown copy (`shown_first`): published with DOI, then preprint DOI
+  (`utils.is_preprint_paper`), then DOI-less, session order within;
+  among the copies the limit lets through. Rationale: the copy a fold
+  or a version dedup keeps.
+- Rows: `view_decisions()` (old `get_filtered_decisions` body: status
+  filter, search filters, pattern, per decision) -> `list_rows()`: a
+  work at its first viewed copy's place; collapsed = one row, `copies`
+  = every copy of the work (also those outside the limit), `shown` =
+  copies in view; expanded = one row per viewed copy (`branch` `|-> ` /
+  last `` `-> ``, mutt's ascii_chars tree; "copy i of N"). Collapsed
+  row's 2nd line "N copies" (+ ", decided apart" when two decided
+  copies' `decision_verdict` differ, not in blind mode when hidden).
+  `get_filtered_decisions()` = the rows' decisions (moves, search, J/K
+  on the paper screen); `get_current_row()`. Works are cached in
+  `app.works`, reset at each `_refresh_list`. Default: collapsed.
+  `app.expanded` = ids of decisions of expanded works. Status bar
+  "Works with copies: N" when N > 0; the kept/discarded/pending counts
+  stay counts of records; the limit's "(n)" counts rows.
+- Keys (PaperList, ids): `alt+v` collapse-work (mutt Esc v),
+  `alt+shift+v` collapse-all (Esc V; collapses all, or expands all when
+  none expanded), `ctrl+n,alt+n` next-work (^N, Esc n), `alt+p`
+  previous-work (Esc p; mutt's ^P is Textual's palette, a priority app
+  binding), `alt+t` pick-work (Esc t). NeoMutt manual 2026-01-05 table
+  2.13. No wrap ("This is the last/first work of the list."); a paper
+  without a copy: "This paper has no other copy in the session."
+- A decision on a collapsed row (`decides_the_work` in `action_keep`,
+  `_keep_with_themes`, `_discard`, `_confirm_llm`): blind check for the
+  whole work (`hides_a_copy`: any copy `label_hider` hides -> refused
+  whole, `WORK_HIDDEN`, nothing recorded, no per-copy words) -> copies
+  decided apart (not for confirm): ChoiceModal naming them
+  (`copy_conflict_line`), `a` all / `c` cancel (the TUI's
+  `--all-copies`) -> tags once (T/d; common tags ticked) -> whose
+  question once -> ONE reason (`LineModal`, `WORK_REASON`) only when a
+  decided copy's verdict changes -> `batch_reasoned(..., decisions=)` ->
+  per-copy `batch_refusal` (blind, confirm rule, category rule, needs a
+  reason), refused copies named "id (provider): why", `a` apply to the
+  others / `c` -> `apply_batch`: one batch id/time/reason on every copy
+  ("Discard: 3 copies of the work as batch tui-..."). `r` on a collapsed
+  row refused (`WORK_REASON_ALONE`). Enter/e/p/B act on the shown copy;
+  the paper screen decides that copy alone.
+- Blind: a collapsed row is hidden (B, no machine mark, no "decided
+  apart") when any copy is `label_hider`-hidden (`row_hidden`); an
+  expanded copy's row is judged alone, as before threads. In blind mode
+  the view is the sample, so only sampled copies make rows; the copies
+  outside it are still in `copies` (decided, picked) of a collapsed row.
+- Limit: atoms per copy; a work's row is shown when any viewed copy
+  matches, showing a matching copy. `~T` true when a viewed copy is
+  picked. `t` on a collapsed row (and `alt+t` on any) toggles every copy
+  (all picked -> unpick all); `P`/`ctrl+t` pick/unpick every copy of a
+  row any viewed copy of which matches. The manual does not say what
+  `t` does on a collapsed thread (it says only "Collapsing a thread
+  displays only the first message in the thread and hides the others").
+- Tests: tui `TestThreads` (session made by `create_review_session` from
+  deduplicated `SearchResult`s of three searches: a version-linked
+  preprint, a DOI-less copy, a namesake of 2009, a DOI-less copy without
+  a year; one-id copies by save/load; a rename by `record_rename`;
+  run_for_real for the keys, a decision on the row and on an expanded
+  copy, a refused copy with both answers, copies decided apart, blind
+  row / refusal / blind verdict on an expanded copy / `;` of a picked
+  work, the limit and picks).
