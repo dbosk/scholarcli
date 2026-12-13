@@ -451,8 +451,10 @@ category, beside a tag about the record
 dataset-record/no-abstract-title-only (the last two since #678) or an
 `AUDIT_VERSION_NOTES` note, anywhere among the tags: "...cannot go
 beside X: it is about the record, not a judgement of the work, so it
-cannot mark the work as bearing" (#678 reworded it from "the work was
-not judged", which a title-only judgement contradicts); otherwise the caption counted it as bearing while the tier
+cannot mark the work as bearing"; beside no-abstract-title-only (a
+record criterion that is also a note) "...: it judges the record, not
+the work, so ..." (#678 reworded both from "the work was not
+judged"); otherwise the caption counted it as bearing while the tier
 sample called it unjudged), or without a criterion (`reason_tags`,
 which leaves the mark out, so the mark alone or with note tags is
 refused); pending not checked. Checked: `decision_refusal` (last, every session,

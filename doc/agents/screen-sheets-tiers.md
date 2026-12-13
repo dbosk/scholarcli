@@ -187,9 +187,10 @@ Part of the documents of a double screen (screenings-agreement.md,
   (one function for counts, show, table, JSON, sentence): a discard
   with a version note (`AUDIT_VERSION_NOTES`) or a record criterion
   as its reason (`audit_record_reason`: its criterion in
-  `AUDIT_RECORD_CRITERIA`, or for a note row without a category any
-  record criterion among its tags; #678 added dataset-record and
-  no-abstract-title-only) is EXCLUDED (counted by reason, out of the
+  `AUDIT_RECORD_CRITERIA`, or for a note row without a category its
+  latest tag that is not a note, named theme or the mark if that is a
+  record criterion, else no-abstract-title-only if it holds it; #678
+  added dataset-record and no-abstract-title-only) is EXCLUDED (counted by reason, out of the
   denominator `judged`); any other discard does not bear; in a session
   using categories (any tag in `AUDIT_CATEGORIES`) a keep bears iff its
   category is of bearing order, a keep without one is UNDETERMINED

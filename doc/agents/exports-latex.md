@@ -499,11 +499,22 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   the discard's criterion (which skips named `--theme`s), or, for a
   discard with neither category nor criterion that holds a note (a
   note row; a discard whose tags are all named themes is not one, so a
-  criterion named as a theme stays a theme), any record criterion
-  among its tags, so `[no-abstract-title-only]`, `[usable,
-  no-abstract-title-only]` and `[no-abstract, recorded-not-cited]` are
-  about the record; a discard holding a category stays about the work,
-  dataset-record or not (hpc-cli: 74 such discards, left as they are);
+  criterion named as a theme stays a theme), its latest tag that is not
+  a note, a named theme or the mark, if that is a record criterion, and
+  with no such tag `no-abstract-title-only` if held (review-727 SHOULD
+  1: the first version took the first record criterion anywhere and so
+  overrode a later topical criterion); so `[no-abstract-title-only]`
+  and `[no-abstract, recorded-not-cited]` are about the record, while
+  `[not-literate-programming, no-abstract-title-only]` and
+  `[no-abstract, off-topic-field, recorded-not-cited]` stay about the
+  work (`test_a_topical_criterion_beside_a_record_note_judges_the_work`); a discard holding a category stays about the work,
+  dataset-record or not. OPEN GAP (put to the maintainer, not changed):
+  a data set record discarded under a category still represents its
+  work; hpc-cli holds 445 such discards (299 adjacent, 86 off-topic,
+  32 supports, 28 qualifies), which give 437 rows without `--theme`,
+  60 of the caption's 175 "excluded although judged to bear"
+  (`doc/eval/record-criteria/datacat.py`; an earlier count of 74 took
+  only discards whose category was the last tag);
   pinned by `test_a_confirmed_data_set_record_does_not_discard_the_work`,
   the issue's case of a confirmed `[dataset-record, bears-on-claim]`
   copy and an unreviewed keep), whoever made them; on equal
@@ -546,9 +557,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `--theme` and now reads "supports the claim (0.90)"
   (`test_a_data_set_record_lends_nothing`); the marking tests use a
   review tag Scholar does not know, `replication-package`. Measured on
-  copies of 39 of the maintainer's sessions (every one holding a record
-  criterion where #678 could change something), base vs branch, plain
-  and with every keep tag named as a theme: no row's status, order or
+  copies of 39 of the maintainer's 198 sessions (those where
+  `doc/eval/record-criteria/prefilter.py` found a decision #678 could
+  touch), base vs branch, plain and with every keep tag named as a
+  theme, by `doc/eval/record-criteria/measure.sh BASE_SRC BRANCH_SRC
+  SESSION...` (dump.py + compare.py): no row's status, order or
   criterion and no caption figure changed; under `--theme` the lent
   `no-abstract`/`dataset-record` left 216 rows in six sessions
   (hpc-cli 107, cli-efficiency 85, unix-lineage 19,
