@@ -1659,7 +1659,11 @@ told_decision`; `print_paper_answer` (llm ask, decide -i) prints
 `with_decision=False` = `--without-decision` (cli.nw `<<constants>>`
 `WithoutDecisionOption`) in `llm ask`, `sessions decide -i` (refused
 without -i, exit 2), `sessions resume`, `search --review` (through
-`run_review(with_decision=)`): for a reading that cannot draw on the
+`run_review(with_decision=)`; without `--review` exit 2 before any
+search, "--without-decision goes with --review: only the review's
+model is asked about a paper", #720, chunk "refuse the model's options
+without the review", after the `--no-fetch` check,
+`test_search_refuses_without_decision_without_the_review`): for a reading that cannot draw on the
 stored decision; since #590 no help offers it for a blind screen (a
 question ends blindness either way;
 `test_no_help_offers_without_decision_for_a_blind_screen`). Known gap

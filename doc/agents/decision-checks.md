@@ -278,8 +278,11 @@ wherever flat does (file, each named batch, each stored batch), and the
 With `labels=True` (#595), `exclusion-label-on-keep`
 (`keep_label_finding`): the kept rows whose tags hold one of
 `keep_excluding_labels()` = categories `STATUS_CATEGORIES` does not let
-a keep take (off-topic-false-hit) + `AUDIT_RECORD_CRITERIA`
-(no-abstract, insufficient-information) + `bears-on-claim`, read from
+a keep take (off-topic-false-hit) + `record_criteria_that_exclude()`
+(no-abstract, insufficient-information, dataset-record: the
+`AUDIT_RECORD_CRITERIA` that are not notes; no-abstract-title-only, a
+record criterion since #678, is a note and fits a keep) +
+`bears-on-claim`, read from
 the rules at call time; one finding, detail "N kept row(s) (lines a, b)
 carry a label that says why a record is not kept (label: n, ...); the
 verdict and the label contradict each other" (first
