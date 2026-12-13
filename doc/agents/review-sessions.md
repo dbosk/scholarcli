@@ -446,11 +446,13 @@ beside the criterion of a discard without a category to say the work
 bears on the claim. `bears_tag_problem(status, tags)` refuses a tag
 equal to the mark but for letter case (any status: "the mark is
 written bears-on-claim, not X"), and the mark on a keep, beside a
-category, beside a tag that says the work was not judged
-(`AUDIT_RECORD_CRITERIA` no-abstract/insufficient-information or an
+category, beside a tag about the record
+(`AUDIT_RECORD_CRITERIA` no-abstract/insufficient-information/
+dataset-record/no-abstract-title-only (the last two since #678) or an
 `AUDIT_VERSION_NOTES` note, anywhere among the tags: "...cannot go
-beside X: the work was not judged, so it cannot be marked as
-bearing"; otherwise the caption counted it as bearing while the tier
+beside X: it is about the record, not a judgement of the work, so it
+cannot mark the work as bearing" (#678 reworded it from "the work was
+not judged", which a title-only judgement contradicts); otherwise the caption counted it as bearing while the tier
 sample called it unjudged), or without a criterion (`reason_tags`,
 which leaves the mark out, so the mark alone or with note tags is
 refused); pending not checked. Checked: `decision_refusal` (last, every session,
@@ -505,7 +507,17 @@ in use has no meaning, `-f json` gives the vocabulary with meanings.
 
 **Glossary** (review.nw `sec:label-meanings`): `ReviewSession.label_meanings`
 (label → meaning). Built-in meanings for the four categories and the
-record criteria `no-abstract`, `insufficient-information`, and the mark
+record criteria `no-abstract`, `insufficient-information`,
+`dataset-record` ("Exclusion criterion: the record is a data set,
+replication package or other record that is not the article reporting
+the work, so the work itself was not judged by it.", #678; a session's
+own meaning, as help-answers-terminal's, overrides),
+`no-abstract-title-only` ("Note: ... judged on its title alone; as the
+reason of a discard ...", #678; `label_fit` "For a kept or discarded
+paper; the reason of a discard without a category.", since it is also
+a note and fits a keep; the others "For a discarded paper, without a
+category.", `record_criteria_that_exclude()` = the criteria minus the
+English notes), and the mark
 `bears-on-claim` ("Mark: the paper bears on the claim, but the
 exclusion criterion beside it keeps it out."; `label_fit`: a discard
 without a category, beside a criterion that judges the work, per

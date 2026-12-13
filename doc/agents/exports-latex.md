@@ -492,9 +492,21 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `is_unreviewed`, topical criterion discards included; tier 1 = such a
   keep or discard by an unreviewed/unknown source (#664); tier 2 =
   pending copies and discards of the *record* (an
-  `AUDIT_VERSION_NOTES` note, or a criterion in
-  `AUDIT_RECORD_CRITERIA` = `no-abstract`, `insufficient-information`;
-  the criterion skips named `--theme`s), whoever made them; on equal
+  `AUDIT_VERSION_NOTES` note, or a reason in
+  `AUDIT_RECORD_CRITERIA` = `no-abstract`, `insufficient-information`,
+  `dataset-record`, `no-abstract-title-only` (the last two since #678,
+  maintainer's option (a) 2026-12-12), found by `audit_record_reason`:
+  the discard's criterion (which skips named `--theme`s), or, for a
+  discard with neither category nor criterion that holds a note (a
+  note row; a discard whose tags are all named themes is not one, so a
+  criterion named as a theme stays a theme), any record criterion
+  among its tags, so `[no-abstract-title-only]`, `[usable,
+  no-abstract-title-only]` and `[no-abstract, recorded-not-cited]` are
+  about the record; a discard holding a category stays about the work,
+  dataset-record or not (hpc-cli: 74 such discards, left as they are);
+  pinned by `test_a_confirmed_data_set_record_does_not_discard_the_work`,
+  the issue's case of a confirmed `[dataset-record, bears-on-claim]`
+  copy and an unreviewed keep), whoever made them; on equal
   order a confirmed copy wins, not the machine's copy and its
   confidence; a human "qualifies, excluded" discard thus beats an
   unreviewed "supports" keep and stays out of `--bearing-only`; an
@@ -527,7 +539,20 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   tell the review's own record tags from work tags like
   `cited-in-report`, so every lent note is marked; its one known record
   note, `AUDIT_RECORD_NOTES` = `no-abstract-title-only`, is never lent,
-  though a winner still shows its own; `dataset-record` open in #678);
+  though a winner still shows its own; since #678 the never-lent list is
+  `AUDIT_RECORD_CRITERIA` itself (`AUDIT_RECORD_NOTES` removed), so
+  `dataset-record` is no longer lent at all: the DevGPT row read
+  "supports the claim (0.90) (another copy: dataset-record)" under
+  `--theme` and now reads "supports the claim (0.90)"
+  (`test_a_data_set_record_lends_nothing`); the marking tests use a
+  review tag Scholar does not know, `replication-package`. Measured on
+  copies of 39 of the maintainer's sessions (every one holding a record
+  criterion where #678 could change something), base vs branch, plain
+  and with every keep tag named as a theme: no row's status, order or
+  criterion and no caption figure changed; under `--theme` the lent
+  `no-abstract`/`dataset-record` left 216 rows in six sessions
+  (hpc-cli 107, cli-efficiency 85, unix-lineage 19,
+  help-answers-terminal 2, insecure-code 2, newer-models 1));
   themes are not united; a
   lent version note makes the row a version row for the caption). The
   per-decision CSV is unaffected. The *last* category tag
