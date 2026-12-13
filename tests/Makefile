@@ -17,6 +17,7 @@ TESTS+=		test_llm_review.py
 TESTS+=		test_agreement.py
 TESTS+=		test_query.py
 TESTS+=		test_textsearch.py
+TESTS+=		test_limit.py
 TESTS+=		test_llmtools.py
 TESTS+=		test_pdf.py
 TESTS+=		test_utils.py
@@ -83,6 +84,9 @@ test_query.py: ../src/scholar/query.nw
 
 test_textsearch.py: ../src/scholar/textsearch.nw
 	notangle -R"test [[textsearch.py]]" $< | cpif $@
+
+test_limit.py: ../src/scholar/limit.nw
+	notangle -R"test [[limit.py]]" $< | cpif $@
 
 test_llmtools.py: ../src/scholar/llmtools.nw
 	notangle -R"test [[llmtools.py]]" $< | cpif $@
