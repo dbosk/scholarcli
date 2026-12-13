@@ -255,6 +255,12 @@ broad IEEE search (200 requests of 200 records) can spend the day, and
 every OpenAlex page counts against its budget; the large-total notice
 appears while such a search runs.
 
+PDF downloads acquire no limiter. What bounds them is the per-host cap
+of `pdf fetch --missing`'s parallel downloads (#674: one connection per
+host, arXiv's domain as one host, four in all; `enrichment.md`,
+"Downloads at once"). No pause between two downloads from one host:
+arXiv's robots.txt `Crawl-delay: 15` is not applied (left open).
+
 - Providers declare limits as class attributes read via `getattr`:
   `LIMITS = Limits(per_second=10.0, daily=200)` (IEEE), plus optional
   `QUOTA_GROUP` for providers sharing one API budget (the eight

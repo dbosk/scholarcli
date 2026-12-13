@@ -1928,7 +1928,23 @@ A file PDFium refuses for want of a password (PDFium's error code
 [[FPDF_ERR_PASSWORD]], whose message reads \enquote{Incorrect password
 error}) is encrypted, and the user can save an unencrypted copy.
 
+PDFium may be used by one thread at a time: \enquote{PDFium is
+inherently not thread-safe}, says the documentation of pypdfium2 (5.15.2,
+under \enquote{Known limitations}).  Scholar uses it from more than one
+thread: the downloads of a run that go at once check their files
+(\cref{sec:pdf-downloads-at-once}), and the TUI fetches a text in the
+background while its screen goes on (\cref{sec:tui-decide-fetch} in the
+TUI module).  So every function of this module that opens a document
+holds one lock, [[PDFIUM_LOCK]], while PDFium works; the three that do
+are this check, the test for text below, and [[extract_pdf_pages]]
+(\cref{sec:quote-extraction}).  A reentrant lock, so that a function
+holding it may call another that takes it.
+
 <<pdf check functions>>=
+PDFIUM_LOCK = threading.RLock()
+"""Held while PDFium works: it is not thread-safe."""
+
+
 def pdf_file_problem(path: Path) -> str | None:
     """
     Return why the file at `path` is not a readable PDF, or None.
@@ -1938,23 +1954,24 @@ def pdf_file_problem(path: Path) -> str | None:
     """
     import pypdfium2 as pdfium
 
-    try:
-        document = pdfium.PdfDocument(str(path))
-    except pdfium.PdfiumError as error:
-        if is_password_error(error):
-            return "the PDF is encrypted; save an unencrypted copy"
-        reason = f"PDFium cannot read it ({error})"
-        if looks_like_html(path):
-            reason += (
-                "; it begins like an HTML page, such as a login or "
-                "bot-check page"
-            )
-        return reason
-    try:
-        if len(document) == 0:
-            return "it has no pages"
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        try:
+            document = pdfium.PdfDocument(str(path))
+        except pdfium.PdfiumError as error:
+            if is_password_error(error):
+                return "the PDF is encrypted; save an unencrypted copy"
+            reason = f"PDFium cannot read it ({error})"
+            if looks_like_html(path):
+                reason += (
+                    "; it begins like an HTML page, such as a login or "
+                    "bot-check page"
+                )
+            return reason
+        try:
+            if len(document) == 0:
+                return "it has no pages"
+        finally:
+            document.close()
     return None
 
 
@@ -1989,18 +2006,19 @@ def pdf_has_text(path: Path) -> bool:
     """Whether any page of the readable PDF at `path` yields text."""
     import pypdfium2 as pdfium
 
-    document = pdfium.PdfDocument(str(path))
-    try:
-        for page in document:
-            textpage = page.get_textpage()
-            text = textpage.get_text_range()
-            textpage.close()
-            page.close()
-            if text.strip():
-                return True
-        return False
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(str(path))
+        try:
+            for page in document:
+                textpage = page.get_textpage()
+                text = textpage.get_text_range()
+                textpage.close()
+                page.close()
+                if text.strip():
+                    return True
+            return False
+        finally:
+            document.close()
 @
 
 A cached file is used only when it is readable.
@@ -2748,7 +2766,8 @@ function that asks an API reads the variable, so none can send the
 given agent.  A context variable rather than a module global, so that
 the agent belongs to the run that set it: a test or a second run in the
 same process cannot see another's, and a thread that downloads for the
-run sees it only when it runs in a copy of the run's context.
+run sees it only when it runs in a copy of the run's context, as the
+downloads that go at once do (\cref{sec:pdf-downloads-at-once}).
 
 [[FetchAgents]] holds the given agent ([[None]] when the person gave
 none: then it only records), the links tried once more, the hosts
@@ -8379,22 +8398,35 @@ def fetch_missing(
 Each record carries its outcome, the reasons of its failed attempts,
 and whether any route named a link for it.  A PDF that a lookup by DOI
 found ([[take_for_doi]]) is also recorded under the DOI.
+[[download_all]] downloads a batch of links several at once
+([[download_at_once]], \cref{sec:pdf-downloads-at-once}) into [[tried]],
+before the run's thread takes their outcomes one record after another;
+[[download_once]] fetches a single link in the run's thread, for the
+other open copies, which are looked up one at a time.  The progress
+callback is [[serialised]], since the downloads report from their
+threads.
 
 <<start an outcome for each missing record>>=
 runs = [(PDFFetch(paper.id), paper, []) for paper in papers]
 tried: dict[str, Path | Exception] = {}
 named_a_link: set[int] = set()
+progress_callback = serialised(progress_callback)
+
+
+def download(url: str) -> Path:
+    return download_pdf(url, progress_callback)
 
 
 def download_once(url: str) -> Path | Exception:
     if url not in tried:
-        try:
-            tried[url] = download_pdf(url, progress_callback)
-        except PDFDownloadError as error:
-            tried[url] = error
-        except OSError as error:
-            tried[url] = PDFDownloadError(error.strerror or str(error))
+        tried[url] = download_outcome(download, url)
     return tried[url]
+
+
+def download_all(urls: Iterable[str]) -> None:
+    tried.update(
+        download_at_once([url for url in urls if url not in tried], download)
+    )
 
 
 def take(index: int, url: str, via: str, other_version=False) -> bool:
@@ -8426,21 +8458,32 @@ def take_for_doi(
 @
 
 The known links come first, the record's own before its versions', and
-the first that delivers ends the record's step.
+the first that delivers ends the record's step.  They go in rounds, so
+that the downloads of a round can run at once: the first link of every
+record, then the second link of every record that the first did not
+deliver, and so on.  A record meets its links in the same order as one
+after another, and a link that two records share is downloaded once.
 
 <<download every known link>>=
 from scholar.textsearch import links_to_fetch
 from scholar.unpaywall import is_configured as unpaywall_configured
 
-for index, (outcome, paper, failures) in enumerate(runs):
-    for version, link in links_to_fetch(paper):
+known = [links_to_fetch(paper) for _, paper, _ in runs]
+for round_ in range(max(map(len, known), default=0)):
+    this_round = [
+        index
+        for index, (outcome, _, _) in enumerate(runs)
+        if outcome.path is None and len(known[index]) > round_
+    ]
+    download_all(known[index][round_][1] for index in this_round)
+    for index in this_round:
+        version, link = known[index][round_]
         via = (
             KNOWN_LINK_ROUTE
             if version is None
             else f"{KNOWN_LINK_ROUTE} of its {version['kind']}"
         )
-        if take(index, link, via, other_version=version is not None):
-            break
+        take(index, link, via, other_version=version is not None)
 <<pdf constants>>=
 KNOWN_LINK_ROUTE = "a known link"
 @
@@ -8455,7 +8498,9 @@ DOIs, so the first lookup sends them all, 500 to a batch
 ([[resolve_doi_s2]], which falls back to a single request, in the same
 spelling, for a DOI a batch could not send); the other two routes are
 asked one DOI at a time.  Every link is looked up before any is
-downloaded, so that the progress lines of one route stay together.
+downloaded, so that the progress lines of one route stay together, and
+then the links found are downloaded at once
+(\cref{sec:pdf-downloads-at-once}).
 Unpaywall is not asked without a contact address, which it requires;
 the run says so once instead of giving every record a reason that is
 not one.
@@ -8489,6 +8534,7 @@ elif dois:
     for index, doi in waiting:
         spellings.setdefault(doi, []).append(paper_doi(runs[index][1]))
     found = {doi: resolvers[route](doi) for doi in dois}
+    download_all(found[doi] for doi in dois if found[doi])
     for index, doi in waiting:
         if not found[doi]:
             runs[index][2].append(f"{PDF_ORDER_ROUTES[route]}: no PDF link")
@@ -9061,6 +9107,502 @@ def test_europe_pmc_is_searched_alike_by_both_fetches(
     "/search?query=DOI%3A%2210.5555%2FSYNTHETIC-JATS%22"]
 @
 
+\subsection{Several downloads at once, one per host}
+\label{sec:pdf-downloads-at-once}
+
+A run of [[--missing]] used to download one PDF after another, and
+most of a download is waiting for another host: the request, the
+redirects, the body.
+Different hosts can be asked at the same time without asking any one
+of them more than before, so the run's downloads now go several at
+once (\url{https://github.com/dbosk/scholarcli/issues/674}), under two
+caps: a cap per host, so that a session with many papers on one host
+(arXiv, one publisher) does not open many connections to it, and a
+total, which bounds what scholar itself holds open.
+
+\paragraph{The cap per host.}  The number is the host's to give, so the
+caps were chosen from what the hosts publish about automated access,
+read on 13~December 2026.
+arXiv says the most, on three pages:
+\begin{description}
+\item[Its robots file] (\url{https://arxiv.org/robots.txt}) opens with
+  \enquote{Indiscriminate automated downloads from this site are not
+  permitted}, allows [[/pdf]] to every agent, and asks every agent for
+  [[Crawl-delay: 15]].  Its first line says it is for
+  \enquote{http://arxiv.org/ and mirror sites http://*.arxiv.org/}.
+\item[Its terms of use for its APIs]
+  (\url{https://info.arxiv.org/help/api/tou.html}) ask, \enquote{When
+  using the legacy APIs (including OAI-PMH, RSS, and the arXiv API)},
+  to \enquote{make no more than one request every three seconds, and
+  limit requests to a single connection at a time}, and add that
+  \enquote{the following rate limits apply to all of the machines under
+  your control as a whole}.
+\item[Its page for robots] (\url{https://info.arxiv.org/help/robots.html})
+  gives no number, but says that \enquote{arXiv monitors activity and
+  will deny access to sites that violate these guidelines}.
+\end{description}
+The one number arXiv gives for connections is one, and it is given for
+its APIs, not its PDFs; the robots file asks crawlers for more restraint
+still.  So arXiv gets one connection at a time, for the whole domain:
+[[export.arxiv.org]] and [[arxiv.org]] share the slot, as the robots
+file covers the mirrors and the terms count all of a user's machines
+as one.
+The crawl delay is not applied: scholar has never waited between two
+downloads, and one at a time keeps arXiv's load where it was before
+this change; whether a [[--missing]] run should also wait fifteen
+seconds between two arXiv PDFs is a question this change leaves open.
+
+Of the other hosts whose guidance was read, none gives a number for
+connections.
+Zenodo's developer documentation (\url{https://developers.zenodo.org/})
+gives rates, \enquote{60 requests per minute, 2000 requests per hour}
+for guests, but none for connections, and does not say whether file
+downloads count.
+PubMed Central's page on its open-access subset
+(\url{https://pmc.ncbi.nlm.nih.gov/tools/openftlist/}, last modified
+24~August 2026) says that its cloud service, OAI-PMH, E-Utilities and
+BioC API \enquote{are the only services that may be used for automated
+retrieval of PMC content} and that \enquote{Systematic retrieval (or
+bulk retrieval) of articles through any other automated process is
+prohibited}: a cap does not answer that, and this change leaves it as
+it was.
+
+So every host gets one connection at a time, the number of
+[[DEFAULT_HOST_CAP]]: it is not a host's number, but it changes nothing
+for any host, which was asked one at a time before.
+No host's guidance that was read allows more, so no host has more;
+a host that publishes a higher number can be given it in
+[[HOST_CAPS]], with its source.
+arXiv is listed there with the same one, so that its number stays its
+own if the default ever changes.
+
+\paragraph{The total.}  [[DOWNLOADS_AT_ONCE]], four, is scholar's own
+bound, not a host's: each download holds a thread, a connection
+(through the proxy, when there is one, all of them to the proxy) and a
+temporary file in the cache.  The number was not measured and no
+guidance backs it; it is scholar's choice, kept small, and it can be
+changed in one place.
+
+\paragraph{What runs at once.}  Only the downloads of [[fetch_missing]]:
+in each round of known links and after each route
+(\cref{sec:pdf-fetch-missing}), the links to download are handed to
+[[download_at_once]], which returns a path or a failure for each; the
+run's own thread then takes the outcomes in the records' order, as
+before, so that the rows, the reasons and the DOI records come out as
+they did.  The lookups stay in the run's thread: Semantic Scholar's
+batches, the publisher's pages, Unpaywall and OpenAlex are asked one
+after another, as before.  A run of sources ([[fetch_pdfs]]) still
+fetches one source after another: each source's routes are a lazy chain
+of lookups and downloads, and to run them at once would run the lookups
+at once too.  The readers (\cref{sec:pdf-reader-fetch}) fetch the paper
+at hand, one at a time.
+
+\paragraph{The scheduler.}  The workers take the links in the order
+given, each the first link whose host has room; a worker that finds no
+such link waits until a download ends.  That keeps the caps exact
+whatever the order of the links (a run of many arXiv links does not
+hold up the links to other hosts behind them) and needs no timing: a
+link starts only when a slot is free, and a slot is freed only when a
+download ends.  A host is the URL's host name, or the domain of
+[[HOST_CAPS]] it belongs to.  Each worker runs in a copy of the run's
+context, so that the User-Agent of the run (\cref{sec:pdf-given-agent})
+reaches its downloads.  A failure of a download is its outcome; any
+other exception, a bug, stops the workers from taking new links and is
+raised in the caller once the running downloads have ended.  The
+workers are daemon threads: a Ctrl-C ends the run without waiting for
+downloads to time out, and the temporary files they leave are swept by
+a later download (\cref{sec:pdf-reader-fetch}).
+
+<<pdf constants>>=
+DEFAULT_HOST_CAP = 1
+HOST_CAPS = {"arxiv.org": 1}
+DOWNLOADS_AT_ONCE = 4
+<<pdf fetch functions>>=
+def download_slot(url: str) -> str:
+    """The host whose cap `url` counts against: its host name, or the
+    domain of `HOST_CAPS` it is in."""
+    host = (urlsplit(url).hostname or "").lower()
+    for domain in HOST_CAPS:
+        if host == domain or host.endswith("." + domain):
+            return domain
+    return host
+
+
+def download_cap(slot: str) -> int:
+    """How many downloads from `slot` may run at once."""
+    return HOST_CAPS.get(slot, DEFAULT_HOST_CAP)
+
+
+def download_outcome(download: Callable[[str], Path], url: str):
+    """`download(url)`, or the `PDFDownloadError` it failed with (an
+    `OSError` made one)."""
+    try:
+        return download(url)
+    except PDFDownloadError as error:
+        return error
+    except OSError as error:
+        return PDFDownloadError(error.strerror or str(error))
+
+
+def download_at_once(
+    urls: Iterable[str],
+    download: Callable[[str], Path],
+    at_once: int = DOWNLOADS_AT_ONCE,
+    cap: Callable[[str], int] = download_cap,
+) -> dict[str, Path | Exception]:
+    """Download each of `urls` (once) with `download`, up to `at_once`
+    at a time and `cap(slot)` at a time per host (`download_slot`).
+    Returns each URL's path or failure, in the order given."""
+    queue = list(dict.fromkeys(urls))
+    order, results = list(queue), {}
+    if len(queue) < 2 or at_once < 2:
+        return {url: download_outcome(download, url) for url in queue}
+    running: dict[str, int] = {}
+    unexpected: list[BaseException] = []
+    condition = threading.Condition()
+    <<the workers of [[download_at_once]]>>
+    workers = [
+        threading.Thread(
+            target=contextvars.copy_context().run, args=(work,), daemon=True
+        )
+        for _ in range(min(at_once, len(queue)))
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    if unexpected:
+        raise unexpected[0]
+    return {url: results[url] for url in order}
+<<pdf imports>>=
+import threading
+@
+
+A worker takes, under the condition, the first link whose host is
+below its cap, and counts it as running there; it downloads outside
+the condition, and then counts it as ended and wakes the others, which
+look again.  A worker that finds the queue empty, or a bug reported,
+is done.
+
+<<the workers of [[download_at_once]]>>=
+def take_a_link():
+    for position, url in enumerate(queue):
+        slot = download_slot(url)
+        if running.get(slot, 0) < cap(slot):
+            del queue[position]
+            running[slot] = running.get(slot, 0) + 1
+            return url, slot
+    return None
+
+
+def work():
+    while True:
+        with condition:
+            taken = None
+            while queue and not unexpected:
+                taken = take_a_link()
+                if taken:
+                    break
+                condition.wait()
+            if taken is None:
+                return
+        url, slot = taken
+        try:
+            got = download_outcome(download, url)
+        except BaseException as error:
+            got = error
+            with condition:
+                unexpected.append(error)
+        with condition:
+            running[slot] -= 1
+            results[url] = got
+            condition.notify_all()
+@
+
+\paragraph{What the threads share.}  Four kinds of state are reached by
+more than one download at once, and each is safe for a reason of its
+own:
+\begin{description}
+\item[The PDF cache and the DOI records.]  Each download streams into a
+  temporary file of its own ([[temp_beside]] makes it with
+  [[tempfile.mkstemp]], which picks a new name), checks it there, and
+  puts it in place under [[pdf_cache_lock]] (\cref{sec:pdf-download}),
+  so two downloads of one link at once write two files, and the cache
+  ends with one of them whole (tested below).  The lock is
+  [[utils.file_lock]], which keeps one [[FileLock]] per path for the
+  process; filelock (4.2.12, read in its source) gives each thread its
+  own context of such a lock by default ([[thread_local]]) and locks
+  with [[fcntl.flock]] on a descriptor of its own, so two threads
+  exclude each other as two processes do.  The DOI records are written
+  by the run's thread, after the downloads ([[take_for_doi]]).  A run
+  hands each link to the workers once, so no two of them download one
+  link, and the memory of unreadable downloads ([[UNREADABLE_DOWNLOADS]],
+  by cache file) gets each entry from one thread.  The sweep of stale
+  temporary files may run twice when two first downloads start at once,
+  which deletes nothing but files an hour old.
+\item[PDFium.]  A download is checked with PDFium before it is put in
+  place ([[pdf_file_problem]]), and a cached file before it is used.
+  \enquote{PDFium is inherently not thread-safe} (the documentation of
+  pypdfium2 5.15.2, the version scholar has, under \enquote{Known
+  limitations}), so every use of it in this module takes one lock,
+  [[PDFIUM_LOCK]] (\cref{sec:pdf-import-check}).  The checks are short,
+  and the downloads still overlap.
+\item[The SQLite caches.]  No worker reads or writes one: a download
+  asks no API, and the lookups that use the provider caches and
+  Unpaywall's run in the run's thread.  A cache would be safe in a thread
+  anyway, since each serialises the use of its connection with a lock
+  of its own (\cref{sec:persistent-cache} in the cache module).
+\item[The rate limiters.]  No download acquires one: the limiters pace
+  APIs, and a download goes to the host of a PDF.  A limiter is safe
+  across threads too, since every read-modify-write of its state file
+  runs under its lock and the file's (\cref{ch:ratelimit}).
+\item[The progress output.]  The workers report through the run's
+  callback, which [[serialised]] wraps in a lock, so that two lines
+  from two downloads never interleave on the terminal.
+\end{description}
+
+<<pdf fetch functions>>=
+def serialised(
+    callback: Callable[[str], None] | None,
+) -> Callable[[str], None] | None:
+    """`callback`, called by one thread at a time; None stays None."""
+    if callback is None:
+        return None
+    lock = threading.Lock()
+
+    def call(message: str) -> None:
+        with lock:
+            callback(message)
+
+    return call
+@
+
+The caps are tested with a stand-in for the download that holds every
+download until the test lets it go and counts the downloads running
+per host (the ladder's step down from a real download: a real one ends
+when the loopback has sent it, so the test could not hold several at
+once and look).  The test waits until the running downloads are the
+ones the caps allow and then lets some go; it never waits for a time,
+only for a state, with a long limit that only a hang reaches.  Seven
+links on three hosts, a cap of one for the first and two for the
+others, three at a time: first the first host's first link and the
+second host's two run, all three workers busy, so no fourth can start;
+when the second host's end, the third host's two start, not the first
+host's next; then the first host's links one by one.  Every download
+saw the run's User-Agents, set in the thread that called.
+
+<<test functions>>=
+class GatedDownloads:
+  """A stand-in for `download_pdf` that holds each download until the
+  test lets its URL go, and counts the downloads running per host."""
+
+  def __init__(self):
+    import threading
+
+    self.condition = threading.Condition()
+    self.running, self.most, self.released = {}, {}, set()
+    self.agents = []
+
+  def __call__(self, url):
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname
+    with self.condition:
+      self.running[host] = self.running.get(host, 0) + 1
+      self.most[host] = max(self.most.get(host, 0), self.running[host])
+      self.agents.append(FETCH_AGENTS.get())
+      self.condition.notify_all()
+      assert self.condition.wait_for(lambda: url in self.released, 60)
+      self.running[host] -= 1
+      self.condition.notify_all()
+    return Path(url)
+
+  def wait_until(self, running):
+    def now():
+      return {host: n for host, n in self.running.items() if n}
+
+    with self.condition:
+      assert self.condition.wait_for(lambda: now() == running, 60), now()
+
+  def release(self, *urls):
+    with self.condition:
+      self.released.update(urls)
+      self.condition.notify_all()
+
+
+def test_downloads_at_once_keep_the_caps():
+  import threading
+
+  gated, caps = GatedDownloads(), {"b.example": 2, "c.example": 2}
+  urls = [f"https://{host}.example/{n}.pdf" for host, n in (
+    ("a", 1), ("a", 2), ("a", 3), ("b", 1), ("b", 2), ("c", 1), ("c", 2))]
+  agents, results = FetchAgents(GIVEN_AGENT), {}
+
+  def run():
+    with fetch_agents(agents):
+      results.update(download_at_once(
+        urls, gated, at_once=3, cap=lambda slot: caps.get(slot, 1)))
+
+  caller = threading.Thread(target=run)
+  caller.start()
+  gated.wait_until({"a.example": 1, "b.example": 2})
+  gated.release(*urls[3:5])
+  gated.wait_until({"a.example": 1, "c.example": 2})
+  gated.release(*urls[5:])
+  gated.wait_until({"a.example": 1})
+  gated.release(*urls[:3])
+  caller.join(60)
+  assert not caller.is_alive()
+  assert results == {url: Path(url) for url in urls}
+  assert list(results) == urls
+  assert gated.most == {"a.example": 1, "b.example": 2, "c.example": 2}
+  assert all(seen is agents for seen in gated.agents)
+@
+
+arXiv is one host, mirrors and all, with one connection; any other host
+is itself, with one too.
+
+<<test functions>>=
+def test_arxiv_is_one_host_with_one_connection():
+  assert download_slot("https://export.arxiv.org/pdf/2612.00002") == (
+    "arxiv.org")
+  assert download_slot("https://arxiv.org/pdf/2612.00001") == "arxiv.org"
+  assert download_slot("https://www.MDPI.com/1/pdf") == "www.mdpi.com"
+  assert download_cap("arxiv.org") == 1
+  assert download_cap("www.mdpi.com") == DEFAULT_HOST_CAP == 1
+@
+
+A failed download is its link's outcome, a full disk too, in the
+words of [[OSError]]; a bug in a download is raised in the caller.
+
+<<test functions>>=
+def test_a_failure_is_an_outcome_and_a_bug_is_raised():
+  import errno
+
+  ok, refused, full = ("https://a.example/ok.pdf",
+                       "https://b.example/refused.pdf",
+                       "https://c.example/full.pdf")
+
+  def download(url):
+    if url == refused:
+      raise PDFRefusedError(url)
+    if url == full:
+      raise OSError(errno.ENOSPC, "No space left on device")
+    return Path(url)
+
+  got = download_at_once([ok, refused, full, ok], download)
+  assert list(got) == [ok, refused, full]
+  assert got[ok] == Path(ok)
+  assert isinstance(got[refused], PDFRefusedError)
+  assert str(got[full]) == "No space left on device"
+
+  def buggy(url):
+    raise ValueError("a bug")
+
+  with pytest.raises(ValueError, match="a bug"):
+    download_at_once([ok, refused], buggy)
+@
+
+Two downloads of one link at once, in two threads, against the
+loopback: the loopback sends half of each body and waits until both
+requests have come that far, so both downloads are writing at the same
+time; both return the cache file, which holds the whole PDF, and no
+temporary file is left.
+
+<<test functions>>=
+def test_two_downloads_of_one_link_leave_one_good_file(recorded_hosts):
+  import threading
+
+  url = "https://open.example/twice.pdf"
+  body = pdf_document()
+  recorded_hosts.serve_pdf(url, body)
+  both = threading.Barrier(2, timeout=60)
+  recorded_hosts.before_body[RecordedHosts.key(url)] = both.wait
+  paths = []
+  threads = [threading.Thread(target=lambda: paths.append(download_pdf(url)))
+             for _ in range(2)]
+  for thread in threads:
+    thread.start()
+  for thread in threads:
+    thread.join(60)
+  assert recorded_hosts.seen.count(RecordedHosts.key(url)) == 2
+  assert paths == [get_cached_pdf_path(url)] * 2
+  assert paths[0].read_bytes() == body
+  assert pdf_file_problem(paths[0]) is None
+  assert list(paths[0].parent.glob(".*.tmp")) == []
+@
+
+And through a whole run, against the loopback: five records with known
+links, two on arXiv (one at [[export.arxiv.org]]) and three on other
+hosts.  The three others' answers wait for each other halfway, so they
+deliver only if they run at the same time, and the first arXiv answer
+waits until they have met; the loopback counts the arXiv downloads
+running at once.  With arXiv's cap broken, the four workers would take
+both arXiv links and two of the others, and the three would never meet.
+
+<<test functions>>=
+def test_a_run_downloads_several_hosts_at_once_and_arxiv_alone(
+    recorded_hosts):
+  import threading
+  from scholar.scholar import Paper
+
+  arxiv = ["https://arxiv.org/pdf/2612.00001",
+           "https://export.arxiv.org/pdf/2612.00002"]
+  others = [f"https://{host}/paper.pdf"
+            for host in ("one.example", "two.example", "three.example")]
+  met, lock, running, most = threading.Event(), threading.Lock(), [0], [0]
+  three = threading.Barrier(3, timeout=60, action=met.set)
+
+  def hold_arxiv():
+    with lock:
+      running[0] += 1
+      most[0] = max(most[0], running[0])
+    met.wait(60)
+    with lock:
+      running[0] -= 1
+
+  for url in arxiv + others:
+    recorded_hosts.serve_pdf(url, pdf_document())
+  for url in arxiv:
+    recorded_hosts.before_body[RecordedHosts.key(url)] = hold_arxiv
+  for url in others:
+    recorded_hosts.before_body[RecordedHosts.key(url)] = three.wait
+  papers = [Paper(title=f"Paper {n}", authors=["A. Author"], pdf_url=url)
+            for n, url in enumerate(arxiv + others)]
+  outcomes = fetch_missing(papers, ())
+  assert [o.via for o in outcomes] == ["a known link"] * 5
+  assert met.is_set() and most[0] == 1
+@
+
+The links a route finds go at once too: three records with DOIs only,
+for which Semantic Scholar's batch (the recorded open-access entry,
+with a link on another host for each) names links whose answers wait
+for each other halfway.
+
+<<test functions>>=
+def test_the_links_a_route_finds_are_downloaded_at_once(recorded_hosts,
+                                                         s2_clock):
+  import threading
+  from scholar.scholar import Paper
+
+  hosts = ("one.example", "two.example", "three.example")
+  dois = [f"10.5555/at-once-{n}" for n in range(3)]
+  three = threading.Barrier(3, timeout=60)
+  entries = {}
+  for n, (doi, host) in enumerate(zip(dois, hosts)):
+    link = f"https://{host}/paper-{n}.pdf"
+    entries[doi] = dict(json.loads(S2_OPEN_ACCESS_PDF_RECORDING),
+                        openAccessPdf={"url": link, "status": "GREEN"})
+    recorded_hosts.serve_pdf(link, pdf_document())
+    recorded_hosts.before_body[RecordedHosts.key(link)] = three.wait
+  batches = serve_s2_batch(recorded_hosts, entries)
+  papers = [Paper(title=f"Paper {n}", authors=["A. Author"], doi=doi)
+            for n, doi in enumerate(dois)]
+  outcomes = fetch_missing(papers, ("s2",))
+  assert [o.via for o in outcomes] == ["Semantic Scholar"] * 3
+  assert len(batches) == 1
+@
+
 \section{Opening PDFs}
 
 We provide a cross-platform function to open PDFs with the system default
@@ -9247,16 +9789,17 @@ def extract_pdf_pages(path: Path) -> list[str]:
     import pypdfium2 as pdfium
 
     pages: list[str] = []
-    document = pdfium.PdfDocument(str(path))
-    try:
-        for index in range(len(document)):
-            page = document[index]
-            textpage = page.get_textpage()
-            pages.append(textpage.get_text_range())
-            textpage.close()
-            page.close()
-    finally:
-        document.close()
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(str(path))
+        try:
+            for index in range(len(document)):
+                page = document[index]
+                textpage = page.get_textpage()
+                pages.append(textpage.get_text_range())
+                textpage.close()
+                page.close()
+        finally:
+            document.close()
     return pages
 @
 

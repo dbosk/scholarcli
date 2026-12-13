@@ -608,8 +608,39 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   trailing full stop. Tests:
   `TestFetchMissing.test_each_route_asks_a_work_once`,
   `TestFetchMissingAfterTheRoutes` (recorded_hosts + serve_s2_batch +
-  s2_clock + europepmc_server). Not parallel (commit 3 of #672 not
-  done).
+  s2_clock + europepmc_server).
+- **Downloads at once (#674, pdf.nw `sec:pdf-downloads-at-once`)**: only
+  `fetch_missing`'s downloads: known links in rounds (round r = the r-th
+  link of each record still without a PDF; same per-record order as
+  before) and the links each route found, via `download_all` ->
+  `download_at_once(urls, download, at_once=DOWNLOADS_AT_ONCE (4),
+  cap=download_cap)`; outcomes go into `tried`, then the run's thread
+  `take`s them in record order (rows, reasons, DOI records unchanged).
+  Lookups (S2 batch, pages, Unpaywall, OpenAlex) and other open copies
+  stay serial; `fetch_pdfs` (sources) and the readers stay serial; no
+  look-ahead for `sessions grep` (not done). Caps: `download_slot(url)` =
+  host name, or the `HOST_CAPS` domain it is in (`arxiv.org` covers
+  `export.arxiv.org`); `HOST_CAPS = {"arxiv.org": 1}` (arXiv API ToU:
+  "a single connection at a time"; robots.txt Crawl-delay 15 NOT
+  applied, left open), `DEFAULT_HOST_CAP = 1` (status quo; no guidance
+  read allows more: Zenodo gives rates only; PMC forbids bulk retrieval
+  from its website, unchanged). The total 4 is scholar's own, unmeasured.
+  Scheduler: workers (daemon threads, each in `contextvars.copy_context()`
+  so `FETCH_AGENTS` reaches them) take the first queued link whose slot
+  has room, else wait on a Condition; a non-download exception stops new
+  takes and is raised in the caller. Fewer than 2 links or `at_once` < 2:
+  in the caller's thread. Thread safety: own temp file per download +
+  `pdf_cache_lock` (filelock thread-local context, flock); PDFium under
+  `PDFIUM_LOCK` (RLock; `pdf_file_problem`, `pdf_has_text`,
+  `extract_pdf_pages`; pypdfium2 says PDFium is not thread-safe); workers
+  touch no SQLite cache and no limiter; progress via `serialised(cb)`.
+  Tests: `GatedDownloads` stand-in (holds each download until released,
+  counts per host; the test waits for states, never times),
+  `test_downloads_at_once_keep_the_caps`,
+  `test_two_downloads_of_one_link_leave_one_good_file` (loopback sends
+  half of each body and waits at a Barrier: `RecordedHosts.before_body`),
+  `test_a_run_downloads_several_hosts_at_once_and_arxiv_alone`,
+  `test_the_links_a_route_finds_are_downloaded_at_once`.
 - Summary line after the rows: "PDFs by route: N a known link, M
   Semantic Scholar, ...; K records without a PDF." (`missing_summary`);
   with records whose text came from Europe PMC (`fetch_status` TEXT):
