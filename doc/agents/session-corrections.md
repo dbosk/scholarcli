@@ -116,9 +116,12 @@ whose `human_by` is NAME (`decided_by_the_human`, both stripped, as
 mark-redo matches `by`; `reset_decision(..., by_the_decider=True)`,
 which also clears the human record, kept under `"human"` in the reset
 record). A confirmation of a machine's call from ID made outside the
-batch is not the human's batch: refused. Every other human decision
+batch is not the human's batch: refused, named ", by NAME, outside the
+batch" (the rule's sentence says so too; without the suffix the line
+contradicted the rule, PR #745 review). Every other human decision
 still refuses the whole run, named with ", by NAME" / ", without a
-name" (unnamed: nobody can say whose, #726) plus the rule's sentence.
+name" (unnamed: nobody can say whose, #726; ", outside the batch"
+added when its `human_batch` is not ID) plus the rule's sentence.
 Without `--by` or `--batch` nothing changed. The verdict taken back
 is out of agreement: `taken_back(reset)` (not `is_replaced`, `by` ==
 the kept `human_by`; no mark stored) makes `withdrawn_verdict` true
@@ -126,7 +129,11 @@ for it (`taken_back_verdict`: kind human, that name, its
 `human_decided_at`), and a by_human record it made no longer opens a
 double screen (`opening_marks`). Tests: review `TestResetDecision`
 (`test_the_decider_takes_a_decision_back`, `..._only_the_named_...`,
-`test_a_verdict_taken_back_is_no_screen`), cli `TestResetByBatch`
+`test_a_verdict_taken_back_is_no_screen`,
+`test_only_the_verdict_taken_back_is_withdrawn`: the decider's earlier
+verdict, which opened the double screen, and another human's of the
+same second stay counted; pins the time and name checks), cli
+`TestResetByBatch`
 (`test_the_decider_takes_back_a_human_batch` with `--dry-run`,
 `test_another_person_or_no_name_is_refused`,
 `test_a_confirmation_of_a_machines_batch_is_not_the_humans`), tui

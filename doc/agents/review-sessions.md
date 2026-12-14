@@ -388,15 +388,24 @@ human's, which opens the prompt; a human's decision decided again with
 the same status and category keeps `human_reason` unless
 `decided_by_another`; since #734 a decision a human made or reviewed
 becomes the deciding human's own through `review.take_as_the_humans_own(d,
-changed)`, called by the TUI and by `sessions decide`'s human branch
-alike: source → `human`, and a reviewed machine decision whose verdict
-changes turns `is_example` over (a changed confirmation now differs
-from the machine's call: True; a changed correction: False, since the
-machine's own call is not stored); unchanged or a human's own: flag
-kept; `is_confirmed` (#593) reads the source only, so the example pool
+changed)`, called by the TUI (so also `;` batches) and by `sessions
+decide`'s human branch alike: source → `human`, and a reviewed machine
+decision whose verdict changes turns `is_example` over (a changed
+confirmation now differs from the machine's call: True; a changed
+correction: False, since the machine's own call is not stored); a
+human's own: flag kept, so the flag freezes after the first take-over.
+Maintainer's decision (PR #745 review): a decided `llm_reviewed` /
+`agent_reviewed` decision decided again **unchanged** (same status and
+category) keeps its reviewed source and flag: bob re-affirming alice's
+confirmation of m-1 reads as bob confirming m-1 (the human record names
+bob, it stays in the report's LLM confirmed / LLM changed rows); this
+changed `sessions decide --source human`, which used to make every such
+decision `human`; a pending one still becomes `human`; `is_confirmed` (#593) reads the source only, so the example pool
 is the same either way, the flag only ranks corrections first;
-pinned by tui `test_the_tui_and_the_cli_leave_the_same_decision` and
-review `test_a_human_takes_a_reviewed_decision_as_their_own`; before,
+pinned by tui `test_the_tui_and_the_cli_leave_the_same_decision`
+(a change and an unchanged keep, flag clear and set; the reset records'
+`human` compared without `human_decided_at`) and review
+`test_a_human_takes_a_reviewed_decision_as_their_own`; before,
 bob's discard over alice's confirmation of m-1's keep stayed
 `llm_reviewed`, flag clear, and read as a confirmation) or
 `confirm_as_human(d, reason=None)` (refused on
