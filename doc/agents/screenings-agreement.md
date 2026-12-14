@@ -1042,7 +1042,14 @@ call").
   against the call. One verdict each: the call is held by the
   screening's snapshot and by the REVIEWED_NOTE record, which
   `record_verdicts` dedupes (`_snapshot_key`); the human's decision
-  after it is `informed_decision` (same second and name). Tests:
+  after it is `informed_decision` (same second and name). A review
+  screening informs only its own reviewer's decisions
+  (`counted_verdicts`' `informing`, PR #767 review MUST 1): bob
+  reviews, alice decides over bob, and alice is the second person of
+  #726, so the record pairs (llm, bob), (llm, alice) and (alice, bob);
+  before, bob's screening made alice's decision informed and two
+  people never paired over a model's call (cli
+  `test_a_second_person_after_a_review_is_compared`). Tests:
   agreement.nw `TestReviewedCallsCompared` (incl. blind screening plus
   review counted once), tui `test_every_key_keeps_the_machines_call`,
   `test_a_batch_keeps_the_machines_calls`, the proposal tests
@@ -1060,15 +1067,37 @@ call").
   `reviews`/`blind_screenings`; the pair note "K of the N records with a
   human's review of a machine's call, not an independent verdict; B
   with a blind screening" (`pair_reviews_note`, `pair_notes`), caption
-  `screening_pair_reviews` en/sv; `screening_limits` en/sv now say only
-  a change in an earlier version of Scholar leaves no machine verdict.
+  `screening_pair_reviews` en/sv; `screening_limits` en/sv: records
+  with a screening or two people's decisions are compared, a review
+  through the screening recorded with it; only a change in an earlier
+  version of Scholar leaves no machine verdict; a review screening
+  leaves out only its reviewer's later decisions. Swedish keeps
+  "granskning" for screening and says "bedömning" for a review.
   The resolution bar stays "the latest screening".
 - **decide -i paper screen** ends with `answer_record_words`: a blind
   screening; a screening not blind (asked the model / machine's verdict
   shown, its call kept); "Your screening is recorded; ... the decision
   only"; or a decision only, "the earlier human verdict is kept in the
-  paper's history" when another human decided (the maintainer's 12
-  `--show-machine` answers, 5 on human-decided papers, could not tell).
+  paper's history" when the answer keeps it (`earlier_verdict_kept`,
+  the rule of `keep_replaced_verdict`: open double screen or another
+  person's verdict; "... unless you say it was yours" over an unnamed
+  human's verdict until `same_person` is answered; nothing for the
+  reviewer's own or unnamed over unnamed). The maintainer's 12
+  `--show-machine` answers, 5 on human-decided papers, could not tell.
+- **Hiding after a review** (cli.nw `screenings_ending_the_hiding`,
+  read by `machine_hidden_from` and by the TUI blind mode's
+  `reviewer_screening`): a review screening ends the hiding of the call
+  it reviewed only (it must still be in `counted_screenings`); a new
+  call after a reset or a forced machine decision is hidden from the
+  reviewer again (PR #767 review SHOULD 1; cli
+  `test_a_new_call_after_a_review_is_hidden_again`, tui
+  `test_a_review_screening_ends_the_hiding_of_its_call_only`). A blind
+  screening keeps the #682 rule (`screenings_since_redo`).
+- **Tests of the skips** (PR #767 review SHOULD 2): review.nw
+  `test_a_screening_saved_meanwhile_stays_counted` (`ConcurrentHistory`,
+  both save orders), cli `test_a_relabel_before_the_review_is_shown`
+  ("(relabelled from llm to agent, now agent_reviewed) (reviewed a kept
+  decision by agent)"), cli `test_mark_redo_does_not_count_a_review`.
 - **Side effect**: `verdict_by` finds the model on a reviewed call
   (review.nw `test_the_model_gave_a_verdict_of_a_reviewed_call`); see
   llm-screening.md.
