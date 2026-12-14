@@ -740,7 +740,7 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   with neither."
 - Setting `pdf.order` (`SCHOLAR_PDF_ORDER`): comma list of `s2`,
   `publisher`, `unpaywall`, each at most once, left out = not asked
-  (`parse_pdf_order`; `check_setting_value` refuses others; a bad value
+  (`parse_pdf_order` via the setting's type, so `config -s` refuses others; a bad value
   warns once and takes the default). Default by
   `network.configured_proxy()`: with a proxy `publisher,s2,unpaywall`,
   without `s2,unpaywall,publisher` (argued in pdf.nw). Since #675
