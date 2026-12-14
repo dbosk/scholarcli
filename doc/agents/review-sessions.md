@@ -152,13 +152,20 @@ what decide keeps: a keep's themes, a discarded paper's motivations and
 category; over the decisions `label_hider` does not hide). The kept
 papers' themes (`discard_themes`/`own_themes`) come first, marked
 "(theme)", and are no motivation (the converse of #195, as decide's own
-`--tag` rule). The answer is a `DiscardTags(chosen, carried)`; `.of(d)`
-= d's own ticked carried tags in d's order + every ticked tag nobody
-carries (= decide's `decision_tags` with unticked carried tags as
-`--untag`); `.motivates(d)`: d is left with a tag besides its own
-themes. The dialog's requirement is `motivates` for every paper
-(`TagSelectionModal(accepts=...)`; refusal `DISCARD_THEMES_REQUIRED`
-for one paper, `DISCARD_EACH_REQUIRED` for several). A tag one picked
+`--tag` rule). The answer is a `DiscardTags(chosen, carried)`;
+`.given` = the ticked tags no picked paper carries (decide's `--tag`);
+`.of(d)` = `tags_after_decision(d's own ticked carried tags in d's
+order, False, given)` + given (= decide's `decision_tags` with unticked
+carried tags as `--untag`): a given category replaces d's carried one
+and `bears-on-claim` (#762; before, the dialog kept both and
+`decide_as_human` refused two categories). The dialog's requirement is
+decide's: a given tag (`bool(given)`, one condition for all papers;
+#762: a re-discard with only the paper's own motivations ticked was
+accepted, now refused as `--discard` without `--tag` is; `C` confirms a
+machine's discard as it stands) (`TagSelectionModal(accepts=...)`;
+refusal `DISCARD_EACH_REQUIRED` for several, `DISCARD_AGAIN_REQUIRED`
+for one discarded paper, `DISCARD_THEMES_REQUIRED` for a kept one with
+themes). A tag one picked
 paper holds (theme or motivation) cannot be given to the others in the
 same batch. Before the PR #761 review the batch ticked the tags every
 picked paper shared and carried only themes, so a discarded paper's own
@@ -1578,8 +1585,8 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   picked are decided, shown or not). `T`/`d`: one `TagSelectionModal`
   (`T` ticks the tags all picked papers not hidden by `label_hider`
   hold; `d` goes through `discard_dialog`: each paper's carried tags
-  ticked and kept on the papers holding them, a motivation required for
-  each, #746). Then whose-the-unnamed question once if any paper needs it
+  ticked and kept on the papers holding them, a motivation none of
+  them holds required, #746, #762). Then whose-the-unnamed question once if any paper needs it
   (`asks_who_decides`, answer is the run's). Then ONE reason
   (`LineModal`; Enter empty = none, Escape cancels; > 
   `MAX_AGENT_REASON_CHARS` refused).
