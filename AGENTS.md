@@ -190,8 +190,10 @@ test** naming the hosts (providers swallow errors, so a refusal alone
 would go unnoticed). Both exempt `@pytest.mark.integration` tests, which
 run only with `--run-live` and keep the developer's keys. The autouse
 `block_viewers` fails any test (live ones too) that opens a web
-browser or `open_pdf` without a stand-in of its own, naming the URL or
-file (#752; see network-cache-ratelimits.md). No `env -u`
+browser (also through a hand-built `webbrowser` controller), `open_pdf`
+(every callable of `scholar.pdf.subprocess` is refused) or an editor
+(`click.edit`) without a stand-in of its own, naming the URL or file
+(#752, #756; see network-cache-ratelimits.md). No `env -u`
 prefix is needed to run the suite safely. The autouse
 `fresh_paper_registry` fixture gives every test an empty `PaperRegistry`
 (`Paper.from_dict` returns the registered object for a known id, so a
@@ -199,11 +201,11 @@ shared registry let one test's titles leak into the next), and
 `fresh_rate_limiters` returns the limiter registry to its import-time
 state after every test (test-created limiters dropped, the others'
 limits, last request and warning flag reset). It restores rather than
-empties: `providers limits` lists Crossref/Unpaywall only because
-importing `scholar.crossref`/`scholar.unpaywall` registers their
-limiters. `scholar.cli` imports Unpaywall lazily, so the fixture imports
-`scholar.providers`, `crossref` and `unpaywall` itself (inside the
-fixture, never at conftest level, #132) before taking its snapshot;
+empties: the clients' and Zenodo's limiters are registered when their
+modules are imported, which `providers limits` and the fixture both do
+through `ratelimit.import_limiter_modules()` (`LIMITER_MODULES`, #742),
+the fixture inside its body (never at conftest level, #132) before
+taking its snapshot;
 otherwise the first test to trigger the import lost the registration at
 teardown (#131). No test needs to pop `ratelimit._LIMITERS`.
 The autouse `drop_log_handlers_of_closed_runs` removes, after each

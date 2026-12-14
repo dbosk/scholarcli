@@ -252,7 +252,13 @@ context (#107). `review.save_session` now:
   of two"): a process that decides while the file only gained a mark
   keeps its verdict with no warning; until #737 it logged the
   "decided by another process" warning, though nothing was
-  overwritten. The old passes (#228,
+  overwritten. The file's verdict is compared with ours as well as
+  with the baseline's: when both sides made the same change and only
+  one also marked, nothing is logged
+  (`test_the_same_change_and_a_mark_logs_nothing`, #751); and
+  `unmarked_state` drops the marks of every reset record, not the last
+  (`test_the_marks_are_left_out` has an earlier marked record). The
+  old passes (#228,
   `pair_renamed_file_copies` for renamed copies, #428) remain for
   decisions without a matching identity and for every decision when a
   side's ids are derived (a kept baseline from before, a file
