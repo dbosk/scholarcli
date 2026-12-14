@@ -90,22 +90,40 @@ autouse fixture and wins (`test_a_tests_own_stand_in_comes_first`).
 A binding of the real `open_pdf` made before the fixture (tui.py's
 top-level import, unused; test_pdf.py's star import) is caught one
 level down: the fixture also replaces `scholar.pdf.subprocess` (used
-only by `open_pdf`) with a namespace whose `run` notes the command and
-raises `OSError` (so `open_pdf` answers False), the rest delegating to
-`subprocess`; a test's `patch("scholar.pdf.subprocess.run")` lands on
+only by `open_pdf`) with a namespace whose callables (`run`, `Popen`,
+`call`, `check_call`, `check_output`, ...: every callable but the
+exception classes, #756) note the command and raise `OSError` (so
+`open_pdf` answers False), the constants and exception classes being
+`subprocess`'s; a test's `patch("scholar.pdf.subprocess.run")` lands on
 the namespace and wins (TestOpenPDF,
-`test_a_binding_made_before_the_guard_is_caught`). Not covered:
+`test_a_binding_made_before_the_guard_is_caught`). Conversely, a test
+that replaces `subprocess.run` globally (`patch("subprocess.run")`) no
+longer reaches `open_pdf`, which sees the namespace: such a test must
+replace `scholar.pdf.subprocess.run`. Hand-built `webbrowser`
+controllers (`webbrowser.BackgroundBrowser("x").open(url)`, around
+`get`) are refused too: every controller class of `webbrowser` that
+defines `open` (BaseBrowser, GenericBrowser, BackgroundBrowser,
+UnixBrowser, Konqueror in 3.13; read from the module) gets the
+refusing `open` (#756: a guard rather than a grep test of src/scholar,
+which would miss libraries and tests). Editors: the fixture replaces
+`click._termui_impl.Editor.edit_files`, where `click.edit` (text or
+files) starts `$VISUAL`/`$EDITOR` (click 8.5.1), noting
+`editor <file>`; `click.edit(text)` then answers None, an editor quit
+unsaved. Tests that stub `click.edit` / `notes.click.edit` replace it
+above that and win. typer 0.29.2 has no `typer.edit` (cli.nw's `rq`
+without a question still calls it). The failure message reads "test
+tried to open a browser, a viewer or an editor". Not covered:
 Windows's `os.startfile` branch; a TUI PDF thread (`open_paper_pdf`,
 a daemon thread that imports `open_pdf` when it gets there) that runs
-after its test ended; a hand-built `webbrowser` controller; editors
-started by `click.edit`/`typer.edit`. Integration tests are not exempt.
+after its test ended. Integration tests are not exempt.
 Guard tests compare the last dotted part of `__module__` with
 `conftest` (`tests.conftest` under `--import-mode=importlib`).
-`test_a_test_that_opens_something_fails` runs two tests without
-stand-ins (`B` in the review TUI, `open_pdf`) in a subprocess
-(`BROWSER=true`, `-rE`) and expects an `ERROR` line for each (not the
-closing count, which a warning changes), naming the DOI's page and the
-file. Found with a logging browser:
+`test_a_test_that_opens_something_fails` runs three tests without
+stand-ins (`B` in the review TUI, `open_pdf`, `click.edit` with
+`EDITOR=true`) in a subprocess (`BROWSER=true`, `-rE`) and expects an
+`ERROR` line for each (not the closing count, which a warning
+changes), naming the DOI's page, the file and the editor's file.
+Found with a logging browser:
 `BROWSER="log.sh %s"`, the script appending `$PYTEST_CURRENT_TEST` and
 its argument to a file.
 
@@ -357,8 +375,16 @@ pause between two downloads from another host: arXiv's robots.txt
 - CLI: `scholar providers limits` shows usage/remaining/reset per
   quota group; `--reset <name|all>` clears state (use after a key
   rotation or when the real quota is known to have rolled over).
+  It first calls `ratelimit.import_limiter_modules()`, which imports
+  `LIMITER_MODULES` (crossref, europepmc, pdf, providers, unpaywall:
+  the modules that register a limiter at import), so every row has its
+  declared limits (#742). A new module that registers a limiter at
+  import goes in that tuple;
+  `test_the_list_names_every_module_that_registers_a_limiter` compares
+  two child interpreters (the list vs every module of the package).
 - Tests: `tests/conftest.py` isolates `SCHOLAR_DATA_DIR` per test,
-  resets the in-memory limiters (`fresh_rate_limiters`) and
+  resets the in-memory limiters (`fresh_rate_limiters`, whose snapshot
+  is taken after `import_limiter_modules()`, #131/#742) and
   no-ops the pacing sleep; `test_ratelimit.py` controls time via the
   module's `_now`/`_sleep` seams.
 - OpenAlex meters requests in credits (a search is 10 credits, $0.001;

@@ -579,8 +579,8 @@ Fixes from the review of PR #733 (2026-12-13):
   withdrawal or redo mark saved after another process decided the
   paper takes that decision instead of the stale one. `sessions show`
   adds ", withdrawn".
-- **One's own decision again**: bob deciding his paper again after the
-  double screen opened keeps his first verdict (the `opened` rule of
+- **One's own decision again**: bob deciding their own paper again after
+  the double screen opened keeps bob's first verdict (the `opened` rule of
   `keep_replaced_verdict`), so `sessions agreement`/`conflicts` still
   compare alice's keep with bob's discard (CLI test
   `test_ones_own_decision_again_keeps_the_conflict`).
