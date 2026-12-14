@@ -369,9 +369,10 @@ the total); every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
 before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
-the blind dialog preselects nothing. The discard dialog's ticked themes
-(#746, `discard_dialog`) come only from decisions `label_hider()` does
-not hide, so a hidden keep's themes are neither offered nor ticked
+the blind dialog preselects nothing. The discard dialog's ticked
+carried tags (#746, `discard_dialog`: themes and a discarded paper's
+motivations) come only from decisions `label_hider()` does not hide, so
+a hidden keep's themes are neither offered nor ticked
 (pinned by tui `TestThePicks.test_blind_review`). Picks outside the
 sample made before `b` are dropped as blind mode starts, with a notice
 naming how many (`drop_picks_outside_the_sample`, #758; picks in the

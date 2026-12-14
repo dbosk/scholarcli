@@ -146,16 +146,27 @@ still needs a `--tag` on the command line. The review TUI's discard
 dialog does the same since #746 (maintainer 2026-12-14: both keep the
 themes): every discard dialog (`d` in the list and on the paper screen,
 a collapsed work's row, `;`) goes through `discard_dialog` (tui.nw
-`sec:tui-discard-themes`), which lists the kept papers' themes
-(`discard_themes` = `tags_after_status_change` of each KEPT decision not
-hidden by `label_hider`) first, ticked, marked "(theme)"; they do not
-meet the dialog's "at least one" (`DISCARD_THEMES_REQUIRED`: a theme is
-no motivation, the converse of #195, as decide's own `--tag` rule). The
-answer is a `DiscardTags(chosen, themes)`; `.of(d)` = d's own ticked
-themes in d's order + every ticked non-theme tag (= decide's
-`decision_tags` with unticked themes as `--untag`). A tag one picked
-paper holds as a theme cannot be given to the others as a motivation in
-the same batch. The old category of a keep is not ticked any more
+`sec:tui-discard-themes`), which ticks every carried tag
+(`discard_carried(d)` = `decision_tags(d.tags, d.status != DISCARDED)`,
+what decide keeps: a keep's themes, a discarded paper's motivations and
+category; over the decisions `label_hider` does not hide). The kept
+papers' themes (`discard_themes`/`own_themes`) come first, marked
+"(theme)", and are no motivation (the converse of #195, as decide's own
+`--tag` rule). The answer is a `DiscardTags(chosen, carried)`; `.of(d)`
+= d's own ticked carried tags in d's order + every ticked tag nobody
+carries (= decide's `decision_tags` with unticked carried tags as
+`--untag`); `.motivates(d)`: d is left with a tag besides its own
+themes. The dialog's requirement is `motivates` for every paper
+(`TagSelectionModal(accepts=...)`; refusal `DISCARD_THEMES_REQUIRED`
+for one paper, `DISCARD_EACH_REQUIRED` for several). A tag one picked
+paper holds (theme or motivation) cannot be given to the others in the
+same batch. Before the PR #761 review the batch ticked the tags every
+picked paper shared and carried only themes, so a discarded paper's own
+motivations were lost (the CLI keeps them) and a category every kept
+paper shared was ticked; the `ticked=` argument and `own_motivations`
+are gone. Exception: `ctrl+t` "edit" of a model's discard proposal
+(`edit_proposal`) has its own dialog: `apply_llm_decisions` replaces the
+tags with the model's first. The old category of a keep is not ticked
 (decide drops it). `decide -i` too (PR #761 review): its carried-tags
 checklist preselects to drop only a DISCARDED record's tags on a
 changed status (`dropped_by_default`, cli.nw; #195), not a keep's
@@ -1565,9 +1576,10 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
   confirm); question says how many picked are outside the limit (all
   picked are decided, shown or not). `T`/`d`: one `TagSelectionModal`
-  (ticked: tags all picked papers not hidden by `label_hider` hold; `d`
-  through `discard_dialog`, the kept papers' themes ticked and kept on
-  the papers holding them, #746). Then whose-the-unnamed question once if any paper needs it
+  (`T` ticks the tags all picked papers not hidden by `label_hider`
+  hold; `d` goes through `discard_dialog`: each paper's carried tags
+  ticked and kept on the papers holding them, a motivation required for
+  each, #746). Then whose-the-unnamed question once if any paper needs it
   (`asks_who_decides`, answer is the run's). Then ONE reason
   (`LineModal`; Enter empty = none, Escape cancels; > 
   `MAX_AGENT_REASON_CHARS` refused).
@@ -1678,8 +1690,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `refuses_a_hidden_work`) -> copies decided apart (confirm too):
   ChoiceModal naming them (`copy_conflict_line`), `a` all (for C:
   "confirm each copy's own verdict") / `c` cancel (the TUI's
-  `--all-copies`) -> tags once (T/d; common tags ticked; d keeps each
-  copy's themes, #746) -> whose
+  `--all-copies`) -> tags once (T: common tags ticked; d: each copy's
+  carried tags ticked and kept where held, #746) -> whose
   question once -> ONE reason (`LineModal`, `WORK_REASON`) only when a
   decided copy's verdict changes -> `batch_reasoned(..., decisions=)` ->
   per-copy `batch_refusal` (blind, confirm rule, category rule, needs a
