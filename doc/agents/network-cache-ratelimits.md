@@ -110,8 +110,8 @@ which would miss libraries and tests). Editors: the fixture replaces
 files) starts `$VISUAL`/`$EDITOR` (click 8.5.1), noting
 `editor <file>`; `click.edit(text)` then answers None, an editor quit
 unsaved. Tests that stub `click.edit` / `notes.click.edit` replace it
-above that and win. typer 0.29.2 has no `typer.edit` (cli.nw's `rq`
-without a question still calls it). The failure message reads "test
+above that and win. `rq` without a question calls `click.edit` since
+#759 (before, `typer.edit`, which typer 0.29.2 lacks). The failure message reads "test
 tried to open a browser, a viewer or an editor". Not covered:
 Windows's `os.startfile` branch; a TUI PDF thread (`open_paper_pdf`,
 a daemon thread that imports `open_pdf` when it gets there) that runs
