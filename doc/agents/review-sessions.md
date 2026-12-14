@@ -1477,7 +1477,14 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - Atoms (`ATOM_KINDS`): paper `~A`, `~t` title, `~a` an author, `~v`
   venue, `~y` year, `~b` abstract, `~B` cached full text, `~p`
   provider, `~i` DOI or `Paper.id`, `~T` picked (#639; the row's
-  `LimitRow.picked`, allowed in blind mode); decision (`AtomKind.decision`,
+  `LimitRow.picked`, allowed in blind mode), `~W` part of a collapsed
+  work of 2+ copies (#749: mutt's `~v`, "messages part of a collapsed
+  thread.", table 4.4; `~v` stays the venue, maintainer 2026-12-14; `W`
+  is in no row of mutt's table; `LimitRow.collapsed`, the TUI's
+  `collapsed_test` = no copy in `app.expanded`; allowed in blind mode:
+  works are session links, collapse is the view; re-matched at every
+  drawing, so expanding a work under `l ~W` drops it, the list may go
+  empty, `l ~A` restores); decision (`AtomKind.decision`,
   refused in blind mode) `~s` status (prefix of kept/discarded/pending),
   `~Y` a tag, `~o` source value (llm, agent_reviewed, ...), `~n`
   confidence in percent as the row shows it (`int(c*100)`), `~f` who
@@ -1704,7 +1711,7 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   sample.
 - Limit: atoms per copy; a work's row is shown when any viewed copy
   matches, showing a matching copy. `~T` true when a viewed copy is
-  picked. `t` on a collapsed row (and `alt+t` on any) toggles every copy
+  picked; `~W` (#749) true of every copy of a collapsed work. `t` on a collapsed row (and `alt+t` on any) toggles every copy
   (all picked -> unpick all); `P`/`ctrl+t` pick/unpick every copy of a
   row any viewed copy of which matches. The manual does not say what
   `t` does on a collapsed thread (it says only "Collapsing a thread
