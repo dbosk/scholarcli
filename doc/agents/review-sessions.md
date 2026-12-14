@@ -1546,7 +1546,7 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   row are picked. Status bar "Picked: N" (records) when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
-  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested).
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested). Then `drop_picks_outside_the_sample` (#758, its own chunk `<<drop the picks outside the sample as blind mode starts>>`, after the decision drop): picks not in `sampled_for_review` go, notice "N picks outside the review sample, which blind mode screens alone, are dropped; K picked in all."; picks of sampled papers hidden by the limit stay. Chosen over "`;` in blind mode acts on picks in view only": keeps `pick_targets`' invariant (every pick in blind mode is in the sample) so `;`, `~T`, marks and "Picked" need no blind rule (`test_blind_mode_drops_picks_outside_the_sample`).
 - `;`: `ChoiceModal` of the decisions with the app's keys as the
   keymap left them (`batch_keys`: `_merge_bindings().copy()` +
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
@@ -1699,7 +1699,9 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `copies_of` (`surely_same_work`) does not unblind a thread-only copy,
   whose verdict then stays blind. Picks in blind mode
   (`pick_targets`: t, alt+t, P, ctrl+t, and the row's `*`/`+`) take only
-  the viewed copies, so `;` never decides a record outside the sample.
+  the viewed copies, and picks from before `b` outside the sample are
+  dropped as it starts (#758), so `;` never decides a record outside the
+  sample.
 - Limit: atoms per copy; a work's row is shown when any viewed copy
   matches, showing a matching copy. `~T` true when a viewed copy is
   picked. `t` on a collapsed row (and `alt+t` on any) toggles every copy

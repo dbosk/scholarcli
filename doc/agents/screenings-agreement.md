@@ -372,7 +372,11 @@ before, in blind mode the tags of that status of the decisions `label_hider()` d
 the blind dialog preselects nothing. The discard dialog's ticked themes
 (#746, `discard_dialog`) come only from decisions `label_hider()` does
 not hide, so a hidden keep's themes are neither offered nor ticked
-(pinned by tui `TestThePicks.test_blind_review`). `blind_verdict(d, status,
+(pinned by tui `TestThePicks.test_blind_review`). Picks outside the
+sample made before `b` are dropped as blind mode starts, with a notice
+naming how many (`drop_picks_outside_the_sample`, #758; picks in the
+sample stay, also those the limit hides), so `;` in blind mode never
+decides a record outside the sample (review-sessions.md, "Picks"). `blind_verdict(d, status,
 ask_tags, done)` runs first in s/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
 blind=blind_unbroken and not asked, blind_basis="tui" if blind else
