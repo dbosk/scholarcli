@@ -675,8 +675,9 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   window take n-1 intervals, so the plain 1.8 s would let 2001 land in a
   closed hour. Limiter group `zenodo` (registered at pdf import;
   `acquire(limits=ZENODO_LIMITS)` every time, since `all_status` may
-  have made it bare from `zenodo.json`). Every request of `download_into_cache`
-  and `landing_page_response` goes through `paced_get`: `pace_host(url)`
+  have made it bare from `zenodo.json`). Every request of
+  `download_into_cache` and `landing_page_response` goes through
+  `paced_get`: `pace_host(url)`
   (acquire for a `HOST_LIMITS` host or subdomain) then `network.get(...,
   hooks={"response": pace_the_next_hop})`; the hook (requests 2.34.2:
   `Session.send` dispatches it per response, redirects included, before
@@ -694,9 +695,26 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   brought the row). Tests (`sent_at` fixture: simulated limiter clock + send
   times, over `recorded_hosts`): `test_zenodo_downloads_are_paced`,
   `test_a_redirect_to_zenodo_is_paced`, `test_a_zenodo_429_pauses_zenodo`
-  (429 written by hand: none recorded), and
-  `test_the_zenodo_pace_keeps_both_guest_limits` (2001 real acquires,
-  ~6 s).
+  (429 written by hand: none recorded),
+  `test_the_zenodo_pace_keeps_both_guest_limits` (62 acquires on the
+  `limiter_clock` fixture; the hour from `2000 * interval > 3600`),
+  `test_zenodo_is_its_host_and_its_subdomains` (sandbox.zenodo.org yes,
+  notzenodo.org no) and
+  `test_a_zenodo_limiter_made_without_limits_still_paces` (a bare
+  `RateLimiter("zenodo")` in the registry: `acquire(limits=...)` is
+  load-bearing). The page's other limits (search API, OAI-PMH,
+  thumbnails: "different endpoints have different limits configured")
+  are for endpoints scholar does not ask.
+  A cooldown that refuses a given-agent retry (#628's `--user-agent`)
+  does not `stop_at` the host (#744): the retry was never sent.
+  `download_into_cache` raises its `PDFDownloadError` `from` the
+  `RateLimited`, and the retry chunk checks `error.__cause__`;
+  `resolve_doi_landing` sets `retried_at = None` on `RateLimited`.
+  The link stays refused (its `retried` names the cooldown) and its one
+  try is spent. Tests: `TestACooldownDuringARetry` (the cooldown starts
+  from the progress callback that announces the retry).
+  `download_into_cache`'s `UnicodeError` guard:
+  `test_a_request_that_cannot_be_sent_is_a_failed_download`.
 - **PMC website links (#731, pdf.nw `sec:pdf-pmc-links`, a decision,
   no code)**: links to `pmc.ncbi.nlm.nih.gov/articles/PMC.../pdf/...`
   reach a fetch from S2's `openAccessPdf`, Unpaywall's best location or
