@@ -247,7 +247,12 @@ context (#107). `review.save_session` now:
   by `add_reset`, and two that only marked log nothing. Before, a
   `mark-redo` or `withdraw-decision` saved after another process's
   decision kept the stale verdict, with the warning
-  (`TestAMarkIsNoVerdict` in review.nw). The old passes (#228,
+  (`TestAMarkIsNoVerdict` in review.nw). The file's side is judged
+  without its marks too (#737, chunk "take the file's verdict or warn
+  of two"): a process that decides while the file only gained a mark
+  keeps its verdict with no warning; until #737 it logged the
+  "decided by another process" warning, though nothing was
+  overwritten. The old passes (#228,
   `pair_renamed_file_copies` for renamed copies, #428) remain for
   decisions without a matching identity and for every decision when a
   side's ids are derived (a kept baseline from before, a file
