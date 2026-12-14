@@ -142,7 +142,22 @@ keep→discard→keep). Same status: tags append as before, except that a
 `--untag TAG` (repeatable) removes tags first, from every selected
 record (machine sources too; the `--force` guard is unchanged); a tag
 no selected record had is named once on stderr, not an error. A discard
-still needs a `--tag` on the command line. More than one category among
+still needs a `--tag` on the command line. The review TUI's discard
+dialog does the same since #746 (maintainer 2026-12-14: both keep the
+themes): every discard dialog (`d` in the list and on the paper screen,
+a collapsed work's row, `;`) goes through `discard_dialog` (tui.nw
+`sec:tui-discard-themes`), which lists the kept papers' themes
+(`discard_themes` = `tags_after_status_change` of each KEPT decision not
+hidden by `label_hider`) first, ticked, marked "(theme)"; they do not
+meet the dialog's "at least one" (`DISCARD_THEMES_REQUIRED`: a theme is
+no motivation, the converse of #195, as decide's own `--tag` rule). The
+answer is a `DiscardTags(chosen, themes)`; `.of(d)` = d's own ticked
+themes in d's order + every ticked non-theme tag (= decide's
+`decision_tags` with unticked themes as `--untag`). A tag one picked
+paper holds as a theme cannot be given to the others as a motivation in
+the same batch. The old category of a keep is not ticked any more
+(decide drops it). Not changed: `decide -i`'s carried-tags checklist,
+which preselects other-kind tags to be dropped (`dropped_by_default`). More than one category among
 the `--tag`s is refused (exit 2, before the session loads). `--untag` is
 part of a decision (needs `--keep`/`--discard`): a machine untag without
 `-c` clears `llm_confidence` and the audit fields (pass `-c` again), and
@@ -1537,8 +1552,9 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
   confirm); question says how many picked are outside the limit (all
   picked are decided, shown or not). `T`/`d`: one `TagSelectionModal`
-  (ticked: tags all seen picked papers hold; blind hides hidden ones'
-  tags). Then whose-the-unnamed question once if any paper needs it
+  (ticked: tags all picked papers not hidden by `label_hider` hold; `d`
+  through `discard_dialog`, the kept papers' themes ticked and kept on
+  the papers holding them, #746). Then whose-the-unnamed question once if any paper needs it
   (`asks_who_decides`, answer is the run's). Then ONE reason
   (`LineModal`; Enter empty = none, Escape cancels; > 
   `MAX_AGENT_REASON_CHARS` refused).
@@ -1649,7 +1665,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `refuses_a_hidden_work`) -> copies decided apart (confirm too):
   ChoiceModal naming them (`copy_conflict_line`), `a` all (for C:
   "confirm each copy's own verdict") / `c` cancel (the TUI's
-  `--all-copies`) -> tags once (T/d; common tags ticked) -> whose
+  `--all-copies`) -> tags once (T/d; common tags ticked; d keeps each
+  copy's themes, #746) -> whose
   question once -> ONE reason (`LineModal`, `WORK_REASON`) only when a
   decided copy's verdict changes -> `batch_reasoned(..., decisions=)` ->
   per-copy `batch_refusal` (blind, confirm rule, category rule, needs a
