@@ -255,11 +255,17 @@ broad IEEE search (200 requests of 200 records) can spend the day, and
 every OpenAlex page counts against its budget; the large-total notice
 appears while such a search runs.
 
-PDF downloads acquire no limiter. What bounds them is the per-host cap
-of `pdf fetch --missing`'s parallel downloads (#674: one connection per
-host, arXiv's domain as one host, four in all; `enrichment.md`,
-"Downloads at once"). No pause between two downloads from one host:
-arXiv's robots.txt `Crawl-delay: 15` is not applied (left open).
+PDF downloads acquire no limiter, but for hosts that publish a rate:
+Zenodo (#732, pdf.nw `sec:pdf-host-limits`; `enrichment.md`, "Zenodo's
+guest rate"): group `zenodo`, one request per 3600/1999 s (guests: 60
+a minute, 2000 an hour, developers.zenodo.org), every request and every
+redirect hop to `zenodo.org` paced (`paced_get` + a requests response
+hook), 429s and `X-RateLimit-*` headers recorded. What else bounds
+downloads is the per-host cap of `pdf fetch --missing`'s parallel
+downloads (#674: one connection per host, arXiv's domain as one host,
+four in all; `enrichment.md`, "Downloads at once"); both apply. No
+pause between two downloads from another host: arXiv's robots.txt
+`Crawl-delay: 15` is not applied (left open).
 
 - Providers declare limits as class attributes read via `getattr`:
   `LIMITS = Limits(per_second=10.0, daily=200)` (IEEE), plus optional

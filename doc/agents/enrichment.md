@@ -631,8 +631,8 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `export.arxiv.org`); `HOST_CAPS = {"arxiv.org": 1}` (arXiv API ToU:
   "a single connection at a time"; robots.txt Crawl-delay 15 NOT
   applied, left open), `DEFAULT_HOST_CAP = 1` (status quo; no guidance
-  read allows more: Zenodo gives rates only; PMC forbids bulk retrieval
-  from its website, unchanged). The total 4 is scholar's own, unmeasured.
+  read allows more: Zenodo gives rates only, paced since #732, see
+  below; PMC: see "PMC website links"). The total 4 is scholar's own, unmeasured.
   Scheduler: workers (daemon threads, each in `contextvars.copy_context()`
   so `FETCH_AGENTS` reaches them) take the first queued link whose slot
   has room, else wait on a Condition; a non-download exception stops new
@@ -641,12 +641,18 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `pdf_cache_lock` (filelock thread-local context, flock); PDFium under
   `PDFIUM_LOCK` (RLock; `pdf_file_problem`, `pdf_has_text`,
   `extract_pdf_pages`; pypdfium2 says PDFium is not thread-safe); workers
-  touch no SQLite cache and no limiter; progress via `serialised(cb)`.
+  touch no SQLite cache and no API's limiter (Zenodo's host limiter
+  only, #732); progress via `serialised(cb)`.
   The cap counts the link's host name, not the host a redirect ends at.
   `download_slot` returns the URL itself when `urlsplit` raises
   (`http://[bad/x.pdf`: a failed row, as serially); a cap below 1 counts
   as 1; an interrupt in the joins is appended to `unexpected` under the
-  condition (workers take no new link) and re-raised. Tests added in
+  condition (workers take no new link) and re-raised
+  (`test_an_interrupt_stops_the_workers`, #736: a `KeyboardInterrupt`
+  raised from a replaced `Thread.join` once two gated downloads run;
+  after releasing all, only those two were taken; dropping the append
+  fails it). The cap test finds the caller's join frame by
+  `frame.f_code is threading.Thread.join.__code__` (#736). Tests added in
   #730's fix round: `test_pdfium_runs_under_its_lock` (stand-in
   `PdfDocument` asks from another thread whether the lock is free),
   `test_a_malformed_link_is_a_failed_row`,
@@ -659,6 +665,56 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   half of each body and waits at a Barrier: `RecordedHosts.before_body`),
   `test_a_run_downloads_several_hosts_at_once_and_arxiv_alone`,
   `test_the_links_a_route_finds_are_downloaded_at_once`.
+- **Zenodo's guest rate (#732, pdf.nw `sec:pdf-host-limits`)**:
+  developers.zenodo.org "Rate Limiting" (read 2026-12-13): guests 60
+  requests/minute, 2000/hour; headers `X-RateLimit-Limit/-Remaining/
+  -Reset`; 429 = rate limiting; silent on whether file downloads count
+  (taken to count). `HOST_LIMITS = {"zenodo.org": ("zenodo",
+  ZENODO_LIMITS)}`, `ZENODO_LIMITS = Limits(per_second=min(59/60,
+  1999/3600))` = one request per 3600/1999 s (~1.8009): n requests in a
+  window take n-1 intervals, so the plain 1.8 s would let 2001 land in a
+  closed hour. Limiter group `zenodo` (registered at pdf import;
+  `acquire(limits=ZENODO_LIMITS)` every time, since `all_status` may
+  have made it bare from `zenodo.json`). Every request of `download_into_cache`
+  and `landing_page_response` goes through `paced_get`: `pace_host(url)`
+  (acquire for a `HOST_LIMITS` host or subdomain) then `network.get(...,
+  hooks={"response": pace_the_next_hop})`; the hook (requests 2.34.2:
+  `Session.send` dispatches it per response, redirects included, before
+  `resolve_redirects` sends the next hop with the same hooks) calls
+  `record_response` for a Zenodo response and paces a redirect to Zenodo
+  (`doi.org/10.5281/zenodo.N` -> record page). `RateLimited` (cooldown
+  after a 429): a `PDFDownloadError` "zenodo: rate limited (HTTP 429);
+  retry ..." without a request; `resolve_doi_landing` returns None.
+  Meets the #674 cap: both apply (cap = one open, pace = how often they
+  start); the worker holding Zenodo's slot sleeps in `acquire`, others
+  go on; a doi.org link's hop to Zenodo counts against doi.org's slot
+  but waits for Zenodo's turn. Not in `scholar providers limits` until
+  pdf is imported in that process or `zenodo.json` exists (cli imports
+  only crossref/europepmc/unpaywall there; then the row has no declared
+  limits). Tests (`sent_at` fixture: simulated limiter clock + send
+  times, over `recorded_hosts`): `test_zenodo_downloads_are_paced`,
+  `test_a_redirect_to_zenodo_is_paced`, `test_a_zenodo_429_pauses_zenodo`
+  (429 written by hand: none recorded), and
+  `test_the_zenodo_pace_keeps_both_guest_limits` (2001 real acquires,
+  ~6 s).
+- **PMC website links (#731, pdf.nw `sec:pdf-pmc-links`, a decision,
+  no code)**: links to `pmc.ncbi.nlm.nih.gov/articles/PMC.../pdf/...`
+  reach a fetch from S2's `openAccessPdf`, Unpaywall's best location or
+  a record's known link (a provider's PDF link); scholar calls none of
+  PMC's own services (no module names E-Utilities, BioC, OAI or
+  ncbi.nlm.nih.gov). PMC's "PMC Open Access Subset" page
+  (pmc.ncbi.nlm.nih.gov/tools/openftlist/, as quoted in #731): "The PMC
+  Cloud Service, PMC OAI-PMH Service, E-Utilities and BioC API are the
+  only services that may be used for automated retrieval of PMC
+  content. Systematic retrieval (or bulk retrieval) of articles through
+  any other automated process is prohibited." Nothing on PDFs,
+  downloads or links found elsewhere (per the issue). Maintainer's
+  decision (2026-12-13): use such links as given; a link S2 or Unpaywall
+  returns counts as a valid link to download, since those services
+  obtained it, and following it saves PMC's own services the requests.
+  No routing through PMC's Cloud bucket. It rests on the maintainer's
+  reading, not on the page's words. The code neither skips nor warns
+  about PMC links, and must not start to without a new decision.
 - Summary line after the rows: "PDFs by route: N a known link, M
   Semantic Scholar, ...; K records without a PDF." (`missing_summary`);
   with records whose text came from Europe PMC (`fetch_status` TEXT):
