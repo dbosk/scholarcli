@@ -405,7 +405,10 @@ is the same either way, the flag only ranks corrections first;
 pinned by tui `test_the_tui_and_the_cli_leave_the_same_decision`
 (a change and an unchanged keep, flag clear and set; the reset records'
 `human` compared without `human_decided_at`) and review
-`test_a_human_takes_a_reviewed_decision_as_their_own`; before,
+`test_a_human_takes_a_reviewed_decision_as_their_own`; the export's
+rows (`machine_review_rows`) after such re-decisions on both ways (four
+m-1 calls alice reviewed, confirmed 2 / changed 2, become 1 / 1) by tui
+`test_the_export_counts_what_both_ways_leave` (#757); before,
 bob's discard over alice's confirmation of m-1's keep stayed
 `llm_reviewed`, flag clear, and read as a confirmation) or
 `confirm_as_human(d, reason=None)` (refused on
