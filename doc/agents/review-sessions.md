@@ -156,8 +156,10 @@ themes in d's order + every ticked non-theme tag (= decide's
 `decision_tags` with unticked themes as `--untag`). A tag one picked
 paper holds as a theme cannot be given to the others as a motivation in
 the same batch. The old category of a keep is not ticked any more
-(decide drops it). Not changed: `decide -i`'s carried-tags checklist,
-which preselects other-kind tags to be dropped (`dropped_by_default`). More than one category among
+(decide drops it). `decide -i` too (PR #761 review): its carried-tags
+checklist preselects to drop only a DISCARDED record's tags on a
+changed status (`dropped_by_default`, cli.nw; #195), not a keep's
+themes on a discard; hidden (`unseen`) tags stay preselected. More than one category among
 the `--tag`s is refused (exit 2, before the session loads). `--untag` is
 part of a decision (needs `--keep`/`--discard`): a machine untag without
 `-c` clears `llm_confidence` and the audit fields (pass `-c` again), and
@@ -1020,8 +1022,9 @@ the revealed copy's verdict, tags and reason (before, only the first,
 pending record: nothing). A hidden record shows nothing before the
 verdict, so the screen does not tell it exists. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
-dropped by default, category included; otherwise the other kind is
-dropped when the status changes). Summary `ChoiceModal` (`y` record,
+dropped by default, category included; otherwise a DISCARDED
+record's tags are dropped when the status changes, a keep's themes on
+a discard are not, PR #761 review). Summary `ChoiceModal` (`y` record,
 `e` edit, `J` skip; `s` until the #618 fix round, which threw away the
 composed answer on a keep key) with "You agree with it." / "You change it."
 (`changes_the_verdict`); a human's decision changed asks to confirm.
