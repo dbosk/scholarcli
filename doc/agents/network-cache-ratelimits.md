@@ -357,8 +357,16 @@ pause between two downloads from another host: arXiv's robots.txt
 - CLI: `scholar providers limits` shows usage/remaining/reset per
   quota group; `--reset <name|all>` clears state (use after a key
   rotation or when the real quota is known to have rolled over).
+  It first calls `ratelimit.import_limiter_modules()`, which imports
+  `LIMITER_MODULES` (crossref, europepmc, pdf, providers, unpaywall:
+  the modules that register a limiter at import), so every row has its
+  declared limits (#742). A new module that registers a limiter at
+  import goes in that tuple;
+  `test_the_list_names_every_module_that_registers_a_limiter` compares
+  two child interpreters (the list vs every module of the package).
 - Tests: `tests/conftest.py` isolates `SCHOLAR_DATA_DIR` per test,
-  resets the in-memory limiters (`fresh_rate_limiters`) and
+  resets the in-memory limiters (`fresh_rate_limiters`, whose snapshot
+  is taken after `import_limiter_modules()`, #131/#742) and
   no-ops the pacing sleep; `test_ratelimit.py` controls time via the
   module's `_now`/`_sleep` seams.
 - OpenAlex meters requests in credits (a search is 10 credits, $0.001;

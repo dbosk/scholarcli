@@ -688,10 +688,10 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   Meets the #674 cap: both apply (cap = one open, pace = how often they
   start); the worker holding Zenodo's slot sleeps in `acquire`, others
   go on; a doi.org link's hop to Zenodo counts against doi.org's slot
-  but waits for Zenodo's turn. Not in `scholar providers limits` until
-  pdf is imported in that process or `zenodo.json` exists (cli imports
-  only crossref/europepmc/unpaywall there; then the row has no declared
-  limits). Tests (`sent_at` fixture: simulated limiter clock + send
+  but waits for Zenodo's turn. `scholar providers limits` shows the
+  row with its limits: it imports `ratelimit.LIMITER_MODULES`, which
+  names `scholar.pdf` (#742; before, only europepmc's import of pdf
+  brought the row). Tests (`sent_at` fixture: simulated limiter clock + send
   times, over `recorded_hosts`): `test_zenodo_downloads_are_paced`,
   `test_a_redirect_to_zenodo_is_paced`, `test_a_zenodo_429_pauses_zenodo`
   (429 written by hand: none recorded), and
