@@ -113,10 +113,9 @@ chain holds, puts two meanings on one key, gives a priority binding a
 key without Ctrl or Alt, names a key no terminal sends under that name
 (`esc`, `ctrl+G`), keeps no key for terminals with (or without) the
 kitty keyboard protocol (`ctrl+i` alone), or names no id is left out,
-with a
-notification when the TUI starts. Values are read and handed on as
-Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
-rebinding cannot weaken blind review.
+with a notification when the TUI starts. Values are read and handed on
+as Textual normalises them (`App._normalize_keymap`: `/` is `slash`).
+Actions keep their guards, so a rebinding cannot weaken blind review.
 
 The family `tui.TUI_KEYS` (tui.nw `sec:tui-keys-setting`):
 - type `key_list`: keys separated by commas, each stripped (`"s, K"` is
