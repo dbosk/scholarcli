@@ -142,7 +142,35 @@ keep→discard→keep). Same status: tags append as before, except that a
 `--untag TAG` (repeatable) removes tags first, from every selected
 record (machine sources too; the `--force` guard is unchanged); a tag
 no selected record had is named once on stderr, not an error. A discard
-still needs a `--tag` on the command line. More than one category among
+still needs a `--tag` on the command line. The review TUI's discard
+dialog does the same since #746 (maintainer 2026-12-14: both keep the
+themes): every discard dialog (`d` in the list and on the paper screen,
+a collapsed work's row, `;`) goes through `discard_dialog` (tui.nw
+`sec:tui-discard-themes`), which ticks every carried tag
+(`discard_carried(d)` = `decision_tags(d.tags, d.status != DISCARDED)`,
+what decide keeps: a keep's themes, a discarded paper's motivations and
+category; over the decisions `label_hider` does not hide). The kept
+papers' themes (`discard_themes`/`own_themes`) come first, marked
+"(theme)", and are no motivation (the converse of #195, as decide's own
+`--tag` rule). The answer is a `DiscardTags(chosen, carried)`; `.of(d)`
+= d's own ticked carried tags in d's order + every ticked tag nobody
+carries (= decide's `decision_tags` with unticked carried tags as
+`--untag`); `.motivates(d)`: d is left with a tag besides its own
+themes. The dialog's requirement is `motivates` for every paper
+(`TagSelectionModal(accepts=...)`; refusal `DISCARD_THEMES_REQUIRED`
+for one paper, `DISCARD_EACH_REQUIRED` for several). A tag one picked
+paper holds (theme or motivation) cannot be given to the others in the
+same batch. Before the PR #761 review the batch ticked the tags every
+picked paper shared and carried only themes, so a discarded paper's own
+motivations were lost (the CLI keeps them) and a category every kept
+paper shared was ticked; the `ticked=` argument and `own_motivations`
+are gone. Exception: `ctrl+t` "edit" of a model's discard proposal
+(`edit_proposal`) has its own dialog: `apply_llm_decisions` replaces the
+tags with the model's first. The old category of a keep is not ticked
+(decide drops it). `decide -i` too (PR #761 review): its carried-tags
+checklist preselects to drop only a DISCARDED record's tags on a
+changed status (`dropped_by_default`, cli.nw; #195), not a keep's
+themes on a discard; hidden (`unseen`) tags stay preselected. More than one category among
 the `--tag`s is refused (exit 2, before the session loads). `--untag` is
 part of a decision (needs `--keep`/`--discard`): a machine untag without
 `-c` clears `llm_confidence` and the audit fields (pass `-c` again), and
@@ -1005,8 +1033,9 @@ the revealed copy's verdict, tags and reason (before, only the first,
 pending record: nothing). A hidden record shows nothing before the
 verdict, so the screen does not tell it exists. Carried tags in a `ChecklistModal`
 (`carried_tags`/`dropped_by_default`: a hidden decision's are all
-dropped by default, category included; otherwise the other kind is
-dropped when the status changes). Summary `ChoiceModal` (`y` record,
+dropped by default, category included; otherwise a DISCARDED
+record's tags are dropped when the status changes, a keep's themes on
+a discard are not, PR #761 review). Summary `ChoiceModal` (`y` record,
 `e` edit, `J` skip; `s` until the #618 fix round, which threw away the
 composed answer on a keep key) with "You agree with it." / "You change it."
 (`changes_the_verdict`); a human's decision changed asks to confirm.
@@ -1465,7 +1494,14 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - Atoms (`ATOM_KINDS`): paper `~A`, `~t` title, `~a` an author, `~v`
   venue, `~y` year, `~b` abstract, `~B` cached full text, `~p`
   provider, `~i` DOI or `Paper.id`, `~T` picked (#639; the row's
-  `LimitRow.picked`, allowed in blind mode); decision (`AtomKind.decision`,
+  `LimitRow.picked`, allowed in blind mode), `~W` part of a collapsed
+  work of 2+ copies (#749: mutt's `~v`, "messages part of a collapsed
+  thread.", table 4.4; `~v` stays the venue, maintainer 2026-12-14; `W`
+  is in no row of mutt's table; `LimitRow.collapsed`, the TUI's
+  `collapsed_test` = no copy in `app.expanded`; allowed in blind mode:
+  works are session links, collapse is the view; re-matched at every
+  drawing, so expanding a work under `l ~W` drops it, the list may go
+  empty, `l ~A` restores); decision (`AtomKind.decision`,
   refused in blind mode) `~s` status (prefix of kept/discarded/pending),
   `~Y` a tag, `~o` source value (llm, agent_reviewed, ...), `~n`
   confidence in percent as the row shows it (`int(c*100)`), `~f` who
@@ -1534,14 +1570,16 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   row are picked. Status bar "Picked: N" (records) when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
-  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested).
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested). Then `drop_picks_outside_the_sample` (#758, its own chunk `<<drop the picks outside the sample as blind mode starts>>`, after the decision drop): picks not in `sampled_for_review` go, notice "N picks outside the review sample are dropped: blind mode screens the sample only. K paper(s) still picked."; picks of sampled papers hidden by the limit stay (`test_a_sampled_pick_the_limit_hides_stays`). `b` asks the name (when none) BEFORE anything changes: `switch_blind_on` (blind, sample filter, both drops, `drop_a_decision_limit`) runs only once named, so Escape on the name keeps picks, limit and filter (`test_a_name_refused_keeps_the_picks`; before the PR #761 review the drops ran before the question). `--blind` at mount still turns on before asking (the list is first drawn under the question). Chosen over "`;` in blind mode acts on picks in view only": keeps `pick_targets`' invariant (every pick in blind mode is in the sample) so `;`, `~T`, marks and "Picked" need no blind rule (`test_blind_mode_drops_picks_outside_the_sample`).
 - `;`: `ChoiceModal` of the decisions with the app's keys as the
   keymap left them (`batch_keys`: `_merge_bindings().copy()` +
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
   confirm); question says how many picked are outside the limit (all
   picked are decided, shown or not). `T`/`d`: one `TagSelectionModal`
-  (ticked: tags all seen picked papers hold; blind hides hidden ones'
-  tags). Then whose-the-unnamed question once if any paper needs it
+  (`T` ticks the tags all picked papers not hidden by `label_hider`
+  hold; `d` goes through `discard_dialog`: each paper's carried tags
+  ticked and kept on the papers holding them, a motivation required for
+  each, #746). Then whose-the-unnamed question once if any paper needs it
   (`asks_who_decides`, answer is the run's). Then ONE reason
   (`LineModal`; Enter empty = none, Escape cancels; > 
   `MAX_AGENT_REASON_CHARS` refused).
@@ -1652,7 +1690,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `refuses_a_hidden_work`) -> copies decided apart (confirm too):
   ChoiceModal naming them (`copy_conflict_line`), `a` all (for C:
   "confirm each copy's own verdict") / `c` cancel (the TUI's
-  `--all-copies`) -> tags once (T/d; common tags ticked) -> whose
+  `--all-copies`) -> tags once (T: common tags ticked; d: each copy's
+  carried tags ticked and kept where held, #746) -> whose
   question once -> ONE reason (`LineModal`, `WORK_REASON`) only when a
   decided copy's verdict changes -> `batch_reasoned(..., decisions=)` ->
   per-copy `batch_refusal` (blind, confirm rule, category rule, needs a
@@ -1685,10 +1724,12 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `copies_of` (`surely_same_work`) does not unblind a thread-only copy,
   whose verdict then stays blind. Picks in blind mode
   (`pick_targets`: t, alt+t, P, ctrl+t, and the row's `*`/`+`) take only
-  the viewed copies, so `;` never decides a record outside the sample.
+  the viewed copies, and picks from before `b` outside the sample are
+  dropped as it starts (#758), so `;` never decides a record outside the
+  sample.
 - Limit: atoms per copy; a work's row is shown when any viewed copy
   matches, showing a matching copy. `~T` true when a viewed copy is
-  picked. `t` on a collapsed row (and `alt+t` on any) toggles every copy
+  picked; `~W` (#749) true of every copy of a collapsed work. `t` on a collapsed row (and `alt+t` on any) toggles every copy
   (all picked -> unpick all); `P`/`ctrl+t` pick/unpick every copy of a
   row any viewed copy of which matches. The manual does not say what
   `t` does on a collapsed thread (it says only "Collapsing a thread

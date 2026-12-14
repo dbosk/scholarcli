@@ -322,7 +322,9 @@ NAME]` (`PaperReviewApp(..., blind=True)`) starts blind mode in
 (else notice, off) and `app.reviewer` (`--by`, else
 `ReviewerNameModal`; empty/Escape → off; empty `--by` exits 2 before
 loading). Key `b` toggles during a run, only from the paper list
-(`len(screen_stack) > 1` → refused); switching on mid-run (or off and
+(`len(screen_stack) > 1` → refused); `b` asks the name first and starts
+blind mode only once named (`switch_blind_on`; Escape changes nothing:
+filter, limit, picks kept; PR #761 review); switching on mid-run (or off and
 on) sets `blind_unbroken` False for the run: screenings then get
 `blind: False, blind_basis: None` (still `via: "tui"`), status bar
 "Blind (verdicts were shown earlier in this run): NAME" instead of
@@ -360,12 +362,24 @@ Themes/Motivations heading; `f` refused in blind mode
 example filter selects by decision; PR B's conflict filter `x` is in the
 same dialog, so refused too, tested), `F` (year, venue, citations, OA,
 pub type: `SearchFilters.matches` on the paper only) allowed; status
-bar counts via `status_counts()` leave hidden papers out and add
-"Hidden: N"; every tag dialog (normal and blind, both screens) takes
+bar counts via `status_counts()` leave out every decision `label_hider()`
+hides (since #748: the hidden papers and an unreviewed machine decision
+on a copy of a hidden paper's work, its whole thread included; before,
+a copy's machine discard showed as "Discarded: 1") and count them all in
+"Hidden: N" (so Hidden may exceed the B rows; the counts still add up to
+the total); every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
 before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
-the blind dialog preselects nothing. `blind_verdict(d, status,
+the blind dialog preselects nothing. The discard dialog's ticked
+carried tags (#746, `discard_dialog`: themes and a discarded paper's
+motivations) come only from decisions `label_hider()` does not hide, so
+a hidden keep's themes are neither offered nor ticked
+(pinned by tui `TestThePicks.test_blind_review`). Picks outside the
+sample made before `b` are dropped as blind mode starts (once named), with a notice
+naming how many (`drop_picks_outside_the_sample`, #758; picks in the
+sample stay, also those the limit hides), so `;` in blind mode never
+decides a record outside the sample (review-sessions.md, "Picks"). `blind_verdict(d, status,
 ask_tags, done)` runs first in s/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
 blind=blind_unbroken and not asked, blind_basis="tui" if blind else
