@@ -1636,7 +1636,9 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   apart") when any copy is `label_hider`-hidden (`row_hidden`); an
   expanded copy's row is judged alone, as before threads. In blind mode
   the view is the sample, so only sampled copies make rows; the copies
-  outside it are still in `copies` (decided) of a collapsed row.
+  outside it are still in `copies` of a collapsed row, but in blind
+  mode they are neither decided nor picked from the row
+  (`work_copies` uses `shown`, `pick_targets` uses `viewed`).
   `PaperReviewApp.copy_of_hidden` (so `label_hider`, `paper_hidden`)
   counts a hidden decision's whole thread too, not only
   `same_work_as_any`: a rename whose title changed is joined by the
