@@ -1586,9 +1586,12 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `get_filtered_decisions()` = the rows' decisions (moves, search, J/K
   on the paper screen); `get_current_row()`. Works are cached in
   `app.works` = (`thread_key(session)`, works), found again when the key
-  changes (ids of decisions and papers, paper id, year, first author,
-  version-link counts, `renamed`, `folded`); `work_threads` takes 0.37 s
-  on 10,000 decisions. Default: collapsed. The note mark of a collapsed
+  changes (ids of decisions and papers, titles, `renamed`, `folded`;
+  papers are replaced, not changed, by adoption (`replace`, preprint.nw)
+  and enrichment (`replace`/`merge_with`), except `enrich_paper`'s
+  in-place text cleaning: ids are cached properties, but
+  `doi_copy_index` hashes a DOI copy's title live, hence the title); `work_threads` took 0.37 s
+  on 10,000 decisions on one machine. Default: collapsed. The note mark of a collapsed
   row: a note on ANY of its copies.
   `app.expanded` = ids of decisions of expanded works. Status bar
   "Works with copies: N" when N > 0; the kept/discarded/pending counts
@@ -1602,13 +1605,16 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   without a copy: "This paper has no other copy in the session."
 - A decision on a collapsed row (`decides_the_work` in `action_keep`,
   `_keep_with_themes`, `_discard`, `_confirm_llm`; the copies are
-  `work_copies(row)`, None for an expanded/single row and, in blind mode,
-  for a row whose ONE viewed copy is hidden: that copy takes the blind
-  verdict as on its own row): blind check for the
+  `work_copies(row)`: None for an expanded/single row; in blind mode
+  ONLY the viewed copies (`row.shown`), None when one is left (that copy
+  is decided as on its own row, a hidden one taking the blind verdict).
+  Before round 2 of the review, `C` after a lone hidden copy's verdict
+  confirmed a copy outside the sample): blind check for the
   whole work (`hides_a_copy`: any copy `label_hider` hides -> refused
-  whole, `WORK_HIDDEN`, nothing recorded, no per-copy words) -> copies
-  decided apart (not for confirm): ChoiceModal naming them
-  (`copy_conflict_line`), `a` all / `c` cancel (the TUI's
+  whole, `WORK_HIDDEN`, nothing recorded, no per-copy words;
+  `refuses_a_hidden_work`) -> copies decided apart (confirm too):
+  ChoiceModal naming them (`copy_conflict_line`), `a` all (for C:
+  "confirm each copy's own verdict") / `c` cancel (the TUI's
   `--all-copies`) -> tags once (T/d; common tags ticked) -> whose
   question once -> ONE reason (`LineModal`, `WORK_REASON`) only when a
   decided copy's verdict changes -> `batch_reasoned(..., decisions=)` ->
@@ -1622,8 +1628,9 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   collapsed row (Enter; J/K go by rows, `show_beside` -> `paper_screen
   (row)`) is the work's (maintainer, review of PR #747):
   `AbstractScreen(copies=work_copies(row))`, a line `WORK_SCREEN_LINE`,
-  s/T/d/C dismiss it and run `app.decide_work(copies, choice)`, `r`
-  refused. An expanded copy's screen decides it alone. e/p/B open no
+  s/T/d/C refuse a hidden work on the screen, else dismiss it and run
+  `app.decide_work(copies, choice)` (its questions open over the list;
+  a cancel leaves the reviewer there), `r` refused. An expanded copy's screen decides it alone. e/p/B open no
   paper screen and act on the shown copy.
 - Blind: a collapsed row is hidden (B, no machine mark, no "decided
   apart") when any copy is `label_hider`-hidden (`row_hidden`); an
@@ -1634,7 +1641,10 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   counts a hidden decision's whole thread too, not only
   `same_work_as_any`: a rename whose title changed is joined by the
   threads but not by titles, and `;` named such a copy's LLM verdict
-  ("needs a reason", review of PR #747). Picks in blind mode
+  ("needs a reason", review of PR #747). Errs on the side of hiding: a
+  question about a pending copy asks first (`paper_hidden`), but
+  `copies_of` (`surely_same_work`) does not unblind a thread-only copy,
+  whose verdict then stays blind. Picks in blind mode
   (`pick_targets`: t, alt+t, P, ctrl+t, and the row's `*`/`+`) take only
   the viewed copies, so `;` never decides a record outside the sample.
 - Limit: atoms per copy; a work's row is shown when any viewed copy
