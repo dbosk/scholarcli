@@ -122,7 +122,8 @@ Guard tests compare the last dotted part of `__module__` with
 stand-ins (`B` in the review TUI, `open_pdf`, `click.edit` with
 `EDITOR=true`) in a subprocess (`BROWSER=true`, `-rE`) and expects an
 `ERROR` line for each (not the closing count, which a warning
-changes), naming the DOI's page, the file and the editor's file. Found with a logging browser:
+changes), naming the DOI's page, the file and the editor's file.
+Found with a logging browser:
 `BROWSER="log.sh %s"`, the script appending `$PYTEST_CURRENT_TEST` and
 its argument to a file.
 
