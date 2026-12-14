@@ -75,6 +75,28 @@ identity of every outgoing request:
   `awkward_doi` (`10.5555/a#b?c%d e<f>g`), and request lines pinned to
   what the code before #304 sent (`TestDoiInRequestPaths`).
 
+**No browser or viewer in a test** (#752, cache.nw
+`sec:no-browser-in-a-test`). `block_network` sees only the test's own
+sockets; a browser or a PDF viewer is another program. The autouse
+`block_viewers` fixture replaces `webbrowser.get`, `open`, `open_new`,
+`open_new_tab` and `scholar.pdf.open_pdf` with stand-ins that note the
+URL or file and answer `False` (a browser that did not start; no
+raise, which a Textual action or the TUI's PDF thread would lose), and
+fails the test at teardown naming them. Textual's `App.open_url` goes
+through `webbrowser.open` (driver.py, 8.2.8), so it is covered. A test
+that needs a browser puts its own stand-in in place in the test
+(tui.nw's `browser(monkeypatch)`, `pdf_seams`); it runs after the
+autouse fixture and wins (`test_a_tests_own_stand_in_comes_first`).
+Not covered: a binding of the real `open_pdf` made before the fixture
+(tui.py's top-level import, unused; test_pdf.py's star import, whose
+tests replace `subprocess.run`). Integration tests are not exempt.
+`test_a_test_that_opens_something_fails` runs two tests without
+stand-ins (`B` in the review TUI, `open_pdf`) in a subprocess
+(`BROWSER=true`) and expects both to error at teardown, naming the
+DOI's page and the file. Found with a logging browser:
+`BROWSER="log.sh %s"`, the script appending `$PYTEST_CURRENT_TEST` and
+its argument to a file.
+
 ## Caching
 
 Search results are cached to avoid redundant API calls:
