@@ -322,7 +322,9 @@ NAME]` (`PaperReviewApp(..., blind=True)`) starts blind mode in
 (else notice, off) and `app.reviewer` (`--by`, else
 `ReviewerNameModal`; empty/Escape → off; empty `--by` exits 2 before
 loading). Key `b` toggles during a run, only from the paper list
-(`len(screen_stack) > 1` → refused); switching on mid-run (or off and
+(`len(screen_stack) > 1` → refused); `b` asks the name first and starts
+blind mode only once named (`switch_blind_on`; Escape changes nothing:
+filter, limit, picks kept; PR #761 review); switching on mid-run (or off and
 on) sets `blind_unbroken` False for the run: screenings then get
 `blind: False, blind_basis: None` (still `via: "tui"`), status bar
 "Blind (verdicts were shown earlier in this run): NAME" instead of
@@ -374,7 +376,7 @@ carried tags (#746, `discard_dialog`: themes and a discarded paper's
 motivations) come only from decisions `label_hider()` does not hide, so
 a hidden keep's themes are neither offered nor ticked
 (pinned by tui `TestThePicks.test_blind_review`). Picks outside the
-sample made before `b` are dropped as blind mode starts, with a notice
+sample made before `b` are dropped as blind mode starts (once named), with a notice
 naming how many (`drop_picks_outside_the_sample`, #758; picks in the
 sample stay, also those the limit hides), so `;` in blind mode never
 decides a record outside the sample (review-sessions.md, "Picks"). `blind_verdict(d, status,
