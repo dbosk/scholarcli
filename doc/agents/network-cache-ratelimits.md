@@ -75,6 +75,40 @@ identity of every outgoing request:
   `awkward_doi` (`10.5555/a#b?c%d e<f>g`), and request lines pinned to
   what the code before #304 sent (`TestDoiInRequestPaths`).
 
+**No browser or viewer in a test** (#752, cache.nw
+`sec:no-browser-in-a-test`). `block_network` sees only the test's own
+sockets; a browser or a PDF viewer is another program. The autouse
+`block_viewers` fixture replaces `webbrowser.get`, `open`, `open_new`,
+`open_new_tab` and `scholar.pdf.open_pdf` with stand-ins that note the
+URL or file and answer `False` (a browser that did not start; no
+raise, which a Textual action or the TUI's PDF thread would lose), and
+fails the test at teardown naming them. Textual's `App.open_url` goes
+through `webbrowser.open` (driver.py, 8.2.8), so it is covered. A test
+that needs a browser puts its own stand-in in place in the test
+(tui.nw's `browser(monkeypatch)`, `pdf_seams`); it runs after the
+autouse fixture and wins (`test_a_tests_own_stand_in_comes_first`).
+A binding of the real `open_pdf` made before the fixture (tui.py's
+top-level import, unused; test_pdf.py's star import) is caught one
+level down: the fixture also replaces `scholar.pdf.subprocess` (used
+only by `open_pdf`) with a namespace whose `run` notes the command and
+raises `OSError` (so `open_pdf` answers False), the rest delegating to
+`subprocess`; a test's `patch("scholar.pdf.subprocess.run")` lands on
+the namespace and wins (TestOpenPDF,
+`test_a_binding_made_before_the_guard_is_caught`). Not covered:
+Windows's `os.startfile` branch; a TUI PDF thread (`open_paper_pdf`,
+a daemon thread that imports `open_pdf` when it gets there) that runs
+after its test ended; a hand-built `webbrowser` controller; editors
+started by `click.edit`/`typer.edit`. Integration tests are not exempt.
+Guard tests compare the last dotted part of `__module__` with
+`conftest` (`tests.conftest` under `--import-mode=importlib`).
+`test_a_test_that_opens_something_fails` runs two tests without
+stand-ins (`B` in the review TUI, `open_pdf`) in a subprocess
+(`BROWSER=true`, `-rE`) and expects an `ERROR` line for each (not the
+closing count, which a warning changes), naming the DOI's page and the
+file. Found with a logging browser:
+`BROWSER="log.sh %s"`, the script appending `$PYTEST_CURRENT_TEST` and
+its argument to a file.
+
 ## Caching
 
 Search results are cached to avoid redundant API calls:
