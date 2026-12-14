@@ -386,7 +386,29 @@ status, tags)` (None = refused: notification, timeout
 whether a decided record's status or category changed, machine's or
 human's, which opens the prompt; a human's decision decided again with
 the same status and category keeps `human_reason` unless
-`decided_by_another`) or `confirm_as_human(d, reason=None)` (refused on
+`decided_by_another`; since #734 a decision a human made or reviewed
+becomes the deciding human's own through `review.take_as_the_humans_own(d,
+changed)`, called by the TUI (so also `;` batches) and by `sessions
+decide`'s human branch alike: source → `human`, and a reviewed machine
+decision whose verdict changes turns `is_example` over (a changed
+confirmation now differs from the machine's call: True; a changed
+correction: False, since the machine's own call is not stored); a
+human's own: flag kept, so the flag freezes after the first take-over.
+Maintainer's decision (PR #745 review): a decided `llm_reviewed` /
+`agent_reviewed` decision decided again **unchanged** (same status and
+category) keeps its reviewed source and flag: bob re-affirming alice's
+confirmation of m-1 reads as bob confirming m-1 (the human record names
+bob, it stays in the report's LLM confirmed / LLM changed rows); this
+changed `sessions decide --source human`, which used to make every such
+decision `human`; a pending one still becomes `human`; `is_confirmed` (#593) reads the source only, so the example pool
+is the same either way, the flag only ranks corrections first;
+pinned by tui `test_the_tui_and_the_cli_leave_the_same_decision`
+(a change and an unchanged keep, flag clear and set; the reset records'
+`human` compared without `human_decided_at`) and review
+`test_a_human_takes_a_reviewed_decision_as_their_own`; before,
+bob's discard over alice's confirmation of m-1's keep stayed
+`llm_reviewed`, flag clear, and read as a confirmation) or
+`confirm_as_human(d, reason=None)` (refused on
 a stored misfit pair or two categories: it would become the human's;
 otherwise exactly as before, pinned field by field). Key `r`
 (both screens) → `ask_reason` → `ReasonModal`: the machine's reason
@@ -1498,7 +1520,7 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   "Picked: N" when N > 0.
 - `P`/`ctrl+t` take the limit's patterns (`Limit`, refusals "Nothing
   picked: ..."), over the papers shown (mutt: non-hidden); blind mode
-  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay.
+  refuses decision atoms (`refuses_a_decision_limit(refused=)`). A pick or unpick by a pattern with decision atoms sets `picked_by_decision`; `b` on then drops ALL picks with a notice (`drop_picks_of_the_decision`, beside `drop_a_decision_limit` in `<<drop what reads the decision as blind mode starts>>`): else P "~s kept", b, l "~T" told the hidden sample's verdicts. Picks by `t` or by own-field patterns stay, unless a decision pattern changed the picks since blind mode last started (then all go: picks are not told apart); every start clears the flag, dropped or not, so a `t` pick after the drop stays (#740, `test_a_pick_by_hand_after_the_drop_stays`; the clearing was already in the code, only untested).
 - `;`: `ChoiceModal` of the decisions with the app's keys as the
   keymap left them (`batch_keys`: `_merge_bindings().copy()` +
   `apply_keymap(app._keymap)`, ids keep / keep-with-themes / discard /
@@ -1528,12 +1550,13 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   for a batch with findings; `-f json` `batches` lists it (what "human
   decisions", batch id, rows); with a reason it is also a stored run of
   one reason ("human NAME, TIME (N human decisions)"). `sessions reset
-  --batch` selects it but REFUSES it (exit 2, "N selected decision(s)
-  were made or confirmed by a human ...", nothing saved): reset's rule
-  for human/reviewed decisions, no `--force`; a human changes them in
-  the TUI or with `sessions decide --source human`. Pinned by
-  `test_the_batch_is_stored_once`; changing reset's rule is the
-  maintainer's call. Decided papers leave the picks; refused stay picked. One
+  --batch ID --by NAME` resets it when NAME is the reviewer who decided
+  it (#739, maintainer 2026-12-13; `human_by`, stripped); without
+  `--by`, with another name, or for a TUI run without a name it is
+  refused (exit 2, "N selected decision(s) were made or confirmed by a
+  human ...", nothing saved). The verdicts taken back leave agreement
+  (`taken_back`, session-corrections.md). Pinned by
+  `test_the_batch_is_stored_once` (all three). Decided papers leave the picks; refused stay picked. One
   notice names the batch id. Saved once at the end of the run, as
   every key.
 - Tests: tui `TestThePicks` (run_for_real): `t`, patterns, `;` with
