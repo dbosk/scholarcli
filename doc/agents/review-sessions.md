@@ -1358,7 +1358,13 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   the pane is anchored with a NEGATIVE `scroll_y` (the compositor's
   `set_reactive`, unvalidated), so `scroll_y >= max_scroll_y` was false
   and PgDn released the anchor; `page_text` now calls `scroll_end`
-  whenever `max_scroll_y <= 0`, for either key. Tests:
+  on an anchored column (`is_anchored`) whenever `max_scroll_y <= 0`,
+  for either key. Anchored only (second review of #755): a paper screen
+  redrawn (`refresh(recompose=True)`) has a new column with
+  `max_scroll_y` 0 until its layout, and the lazy `scroll_end` sent a
+  long paper to its end on PgUp/`-` (also on PgDn/Space at the end
+  branch); `TestPaging.test_the_paper_screen` presses `-`, PgUp and
+  Space in the step that asks for the redraw (`drawn_with`). Tests:
   `TestPaging.test_the_pane_pages_by_half_its_log` and
   `..._of_decide_i_...` (run_for_real, distance vs the log's height),
   and the two end tests in `TestModelInTheTUI`, on `run_for_real` since
