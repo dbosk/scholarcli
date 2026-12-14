@@ -360,8 +360,12 @@ Themes/Motivations heading; `f` refused in blind mode
 example filter selects by decision; PR B's conflict filter `x` is in the
 same dialog, so refused too, tested), `F` (year, venue, citations, OA,
 pub type: `SearchFilters.matches` on the paper only) allowed; status
-bar counts via `status_counts()` leave hidden papers out and add
-"Hidden: N"; every tag dialog (normal and blind, both screens) takes
+bar counts via `status_counts()` leave out every decision `label_hider()`
+hides (since #748: the hidden papers and an unreviewed machine decision
+on a copy of a hidden paper's work, its whole thread included; before,
+a copy's machine discard showed as "Discarded: 1") and count them all in
+"Hidden: N" (so Hidden may exceed the B rows; the counts still add up to
+the total); every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
 before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
