@@ -639,11 +639,13 @@ class AbstractScreen(PagedScreen):
         <<pager keys of a paper screen>>
     ]
     
-    def __init__(self, decision: ReviewDecision, session: ReviewSession, review_mode: bool = True) -> None:
+    def __init__(self, decision: ReviewDecision, session: ReviewSession,
+                 review_mode: bool = True, copies=None) -> None:
         super().__init__()
         self.decision = decision
         self.session = session
         self.review_mode = review_mode
+        self.copies = tuple(copies or ())
         self.pdf_status: str = ""
     
     def compose(self) -> ComposeResult:
@@ -658,6 +660,9 @@ class AbstractScreen(PagedScreen):
             yield Static(
                 f"[dim]Provider: {escape(self.decision.provider or '')}[/dim]"
             )
+            if len(self.copies) > 1:
+                yield Static(Text(WORK_SCREEN_LINE.format(
+                    count=len(self.copies)), style="cyan"), id="work-copies")
             yield Static("")
             
             authors = ", ".join(paper.authors) if paper.authors else "Unknown"
@@ -969,6 +974,8 @@ class AbstractScreen(PagedScreen):
         if not self.review_mode:
             self.notify("Keep/discard disabled in notes mode", severity="warning")
             return
+        if self.decides_the_work("keep"):
+            return
         if self.app.blind_verdict(self.decision, DecisionStatus.KEPT,
                                   ask_tags=False, done=self._after_blind):
             return
@@ -979,6 +986,8 @@ class AbstractScreen(PagedScreen):
         """Keep with themes---open theme selection modal."""
         if not self.review_mode:
             self.notify("Keep/discard disabled in notes mode", severity="warning")
+            return
+        if self.decides_the_work("keep-with-themes"):
             return
         if self.app.blind_verdict(self.decision, DecisionStatus.KEPT,
                                   ask_tags=True, done=self._after_blind):
@@ -1004,6 +1013,8 @@ class AbstractScreen(PagedScreen):
         if not self.review_mode:
             self.notify("Keep/discard disabled in notes mode", severity="warning")
             return
+        if self.decides_the_work("discard"):
+            return
         if self.app.blind_verdict(self.decision, DecisionStatus.DISCARDED,
                                   ask_tags=True, done=self._after_blind):
             return
@@ -1028,6 +1039,8 @@ class AbstractScreen(PagedScreen):
         if not self.review_mode:
             self.notify("Keep/discard disabled in notes mode", severity="warning")
             return
+        if self.decides_the_work("confirm"):
+            return
         if not self.decision.source.is_unreviewed:
             self.notify("Not an unreviewed LLM or agent decision",
                         severity="warning")
@@ -1041,6 +1054,10 @@ class AbstractScreen(PagedScreen):
         """Give the human's reason for this paper's decision."""
         if not self.review_mode:
             self.notify("Keep/discard disabled in notes mode", severity="warning")
+            return
+        if len(self.copies) > 1:
+            self.notify(WORK_REASON_ALONE.format(key=self.app.list_key(
+                "collapse-work")), severity="warning", markup=False)
             return
         self.app.ask_reason(
             self.decision, done=lambda: self.refresh(recompose=True)
@@ -1064,6 +1081,15 @@ class AbstractScreen(PagedScreen):
     def _after_blind(self) -> None:
         """Show the paper again, its verdict revealed."""
         self.refresh(recompose=True)
+
+    def decides_the_work(self, choice: str) -> bool:
+        """Leave and give `choice` to every copy of the work, when the
+        screen is a collapsed work's; whether it is."""
+        if len(self.copies) < 2:
+            return False
+        self.dismiss(None)
+        self.app.decide_work(list(self.copies), choice)
+        return True
 
     <<abstract screen actions for the model>>
     <<abstract screen actions for the next paper>>
@@ -4140,19 +4166,17 @@ class PaperReviewApp(App):
         held = ({get_paper_id(d.paper) for d in self.session.decisions}
                 if papers_with_notes else set())
 
-        self.works = None
         filtered = self.list_rows()
         queue = self.blind_queue()
         hider = self.label_hider()
         for i, row in enumerate(filtered):
             decision = row.decision
-            paper_has_note = bool(papers_with_notes) and not (
-                papers_with_notes.isdisjoint(
-                    paper_keys(decision.paper, former=former, held=held)
-                )
-            )
+            paper_has_note = bool(papers_with_notes) and any(
+                not papers_with_notes.isdisjoint(
+                    paper_keys(copy.paper, former=former, held=held))
+                for copy in row.copies)
             hidden = self.row_hidden(row, queue, hider)
-            picks = [id(d) in self.picked for d in row.copies]
+            picks = [id(d) in self.picked for d in self.pick_targets(row)]
             list_view.append(
                 PaperListItem(decision, i, self.review_mode, paper_has_note,
                               hidden, all(picks), row=row,
@@ -4239,13 +4263,17 @@ class PaperReviewApp(App):
         self.action_view_abstract()
     
     def action_view_abstract(self) -> None:
-        """Show the abstract screen for current paper."""
-        decision = self.get_current_decision()
-        if decision:
-            self.push_screen(
-                AbstractScreen(decision, self.session, self.review_mode), 
-                self._on_abstract_closed
-            )
+        """Show the abstract screen for the row under the cursor."""
+        row = self.get_current_row()
+        if row:
+            self.push_screen(self.paper_screen(row),
+                             self._on_abstract_closed)
+
+    def paper_screen(self, row: "ListRow") -> "AbstractScreen":
+        """The paper screen of `row`: its shown copy's, and its copies'
+        when a decision on it goes to the whole work (`work_copies`)."""
+        return AbstractScreen(row.decision, self.session, self.review_mode,
+                              copies=self.work_copies(row))
     
     def _on_abstract_closed(self, result: None) -> None:
         """Called when abstract screen is closed."""
@@ -4847,22 +4875,21 @@ the same callback.
 def show_beside(self, screen: "AbstractScreen", step: int) -> None:
     """Replace the paper screen `screen` with that of the paper `step`
     places from its paper in the list."""
-    filtered = self.get_filtered_decisions()
-    index = next((i for i, d in enumerate(filtered)
-                  if d is screen.decision), None)
+    rows = self.list_rows()
+    index = next((i for i, row in enumerate(rows)
+                  if row.decision is screen.decision), None)
     if index is None:
         self.notify("This paper is not in the list as it is shown.",
                     severity="warning")
         return
     target = index + step
-    if not 0 <= target < len(filtered):
+    if not 0 <= target < len(rows):
         self.notify("This is the " + ("last" if step > 0 else "first")
                     + " paper of the list.")
         return
     self.current_index = target
     screen.dismiss(None)
-    self.push_screen(AbstractScreen(filtered[target], self.session,
-                                    self.review_mode),
+    self.push_screen(self.paper_screen(rows[target]),
                      self._on_abstract_closed)
 @
 
@@ -6126,7 +6153,7 @@ def action_toggle_pick(self, whole_work: bool = False) -> None:
         self.notify("No paper is chosen in the list.")
         return
     decision = row.decision
-    ids = {id(d) for d in (row.work if whole_work else row.copies)}
+    ids = {id(d) for d in self.pick_targets(row, whole_work)}
     self.picked = self.picked - ids if ids <= self.picked \
         else self.picked | ids
     shown = self.get_filtered_decisions()
@@ -6162,7 +6189,7 @@ def take_pick_pattern(self, text: str | None, pick: bool) -> None:
     matched = {id(d) for row in self.list_rows()
                if any(limit.matches(c, picked=id(c) in self.picked)
                       for c in row.shown)
-               for d in row.copies}
+               for d in self.pick_targets(row)}
     before = set(self.picked)
     self.picked = before | matched if pick else before - matched
     changed = len(self.picked ^ before)
@@ -6408,7 +6435,7 @@ def batch_reasoned(self, choice: str, tags: list[str] | None,
     from scholar.review import MAX_AGENT_REASON_CHARS
 
     if words is None:
-        self.notify("Nothing recorded: the batch was cancelled.")
+        self.notify(how.get("cancelled", BATCH_CANCELLED))
         return
     reason = words.strip() or None
     if reason and len(reason) > MAX_AGENT_REASON_CHARS:
@@ -6422,9 +6449,11 @@ def batch_reasoned(self, choice: str, tags: list[str] | None,
 def check_then_apply(self, choice: str, tags: list[str] | None,
                      reason: str | None, decisions: list,
                      what: str = "picked papers", name=None,
-                     nouns: tuple[str, str] = ("paper", "papers")) -> None:
+                     nouns: tuple[str, str] = ("paper", "papers"),
+                     cancelled: str = None) -> None:
     """Check each of `decisions` (`what` they are, each called by
-    `name(d)`); ask about the refused, or apply."""
+    `name(d)`); ask about the refused, or apply; say `cancelled` when
+    the reviewer cancels."""
     name = name or (lambda d: d.paper.title_preview(60))
     hides = self.label_hider()
     refused = [(d, why) for d in decisions
@@ -6445,7 +6474,7 @@ def check_then_apply(self, choice: str, tags: list[str] | None,
         if key == "a":
             self.apply_batch(choice, tags, reason, others, nouns)
         else:
-            self.notify("Nothing recorded: the batch was cancelled.")
+            self.notify(cancelled or BATCH_CANCELLED)
     self.push_screen(ChoiceModal(lines, keys, escape="c"), answered)
 @
 
@@ -6479,6 +6508,9 @@ class PickedBatch:
     batch_id: str
     at: str
     reason: str | None
+
+
+BATCH_CANCELLED = "Nothing recorded: the batch was cancelled."
 
 
 def picked_batch_id(at: str, number: int) -> str:
@@ -7007,7 +7039,14 @@ hash id and for a DOI-less copy, the DOIs for two records with DOIs,
 and a namesake shares none of the four links with the work.  A chain
 of links cannot reach it either, since every link in the chain has its
 guard: a DOI-less namesake of 2008 is no DOI copy of the 2021 work,
-and no other record links it.
+and no other record links it.  A chain does reach beyond the guard of
+one link, though: a DOI-less copy of 2020 and its DOI copy of 2021 are
+within a year, the 2021 record's version link names a record of 2022,
+and the three are one work, though 2020 and 2022 alone would not be.
+Each step is a link the session made, so the thread follows it; the
+load's unions of copies under one id do not chain this way, since
+[[copy_unions]] compares a copy with the union so far, its earliest
+copy.
 
 The links are joined with a union--find, in one pass over each kind,
 so that a work of three copies (a preprint, its published version, and
@@ -7124,18 +7163,18 @@ work, and the copies of its work the limit lets through.  A paper
 without a copy is a row of one, as before.  A collapsed work is one
 row whose keys act on every copy; an expanded work is a row for each
 of its copies the limit lets through, one after another, each acting
-on its copy alone.  An expanded copy's title has the branch of mutt's
-thread tree, in the letters mutt draws it with when [[$ascii_chars]] is
-set ([[|->]] and, for the last, [[`->]]), and its second line says
-which copy of how many it is; a collapsed row says how many copies its
-work has.
+on its copy alone.  An expanded copy's title has a branch of a thread
+tree drawn in plain ASCII ([[|->]] and, for the last, [[`->]]), so that
+any terminal and font shows it, and its second line says which copy of
+how many it is; a collapsed row says how many copies its work has.
 
 <<tui data structures>>=
 @dataclass(frozen=True, eq=False)
 class ListRow:
     """One row of the paper list: the decision shown, the decisions a
-    key on the row acts on, every copy of its work, and the copies of
-    the work the limit lets through."""
+    key on the row acts on, every copy of its work, the copies the row
+    stands for that the limit lets through (`shown`), and those of the
+    whole work (`viewed`, the same on every row of the work)."""
 
     decision: ReviewDecision
     copies: tuple
@@ -7143,6 +7182,7 @@ class ListRow:
     shown: tuple
     branch: str = ""
     number: int = 0
+    viewed: tuple = ()
 
     @property
     def collapsed(self) -> bool:
@@ -7161,21 +7201,39 @@ as it ordered papers.  [[get_filtered_decisions]] gives the decisions
 the rows show, one per row, which is what the moves, the search and the
 paper screen's [[J]] and [[K]] go through.
 
-The works are computed when the list is drawn ([[_refresh_list]]) and
-kept until it is drawn again, since a key asks for the rows several
-times and the session does not change between: a work of a large
-session is found once per key, not once per question.
+The works are kept with a key of what [[work_threads]] reads, and
+found again only when the key changes: a decision added or removed, a
+paper replaced (an enrichment replaces it) or changed in its id, year,
+first author or version links, a rename or a fold recorded.  A key
+asks for the rows several times, and blind mode asks for the works of
+the hidden copies too, so a large session would find its works many
+times per key: [[work_threads]] took 0.37 seconds on a session of
+10,000 decisions, the key a small part of that.  The key holds the
+identities of the decisions and the papers, which cannot be reused
+while the works kept hold the decisions.
 
+<<tui data structures>>=
+def thread_key(session: ReviewSession) -> tuple:
+    """What `work_threads` reads of `session`, to tell when its works
+    must be found again."""
+    return (
+        tuple((id(d), id(d.paper), d.paper.id, d.paper.year,
+               tuple((d.paper.authors or [])[:1]),
+               len(d.paper.preprint_versions or ()),
+               len(d.paper.published_versions or ()))
+              for d in session.decisions),
+        tuple(session.renamed.items()), tuple(session.folded.items()))
 <<app state for the threads>>=
-self.works: dict[int, tuple] | None = None
+self.works: tuple | None = None
 self.expanded: set[int] = set()
 <<app methods for the list's keys>>=
 def threads(self) -> dict[int, tuple]:
-    """The works of the session's decisions (`work_threads`), as the
-    list was last drawn."""
-    if self.works is None:
-        self.works = work_threads(self.session)
-    return self.works
+    """The works of the session's decisions (`work_threads`), found
+    again only when what they are made of changed (`thread_key`)."""
+    key = thread_key(self.session)
+    if self.works is None or self.works[0] != key:
+        self.works = (key, work_threads(self.session))
+    return self.works[1]
 
 def list_rows(self) -> list[ListRow]:
     """The rows of the list: one per paper, one per collapsed work, one
@@ -7188,7 +7246,7 @@ def list_rows(self) -> list[ListRow]:
     for decision in view:
         work = threads.get(id(decision), (decision,))
         if len(work) == 1:
-            rows.append(ListRow(decision, work, work, work))
+            rows.append(ListRow(decision, work, work, work, viewed=work))
             continue
         if id(work) in met:
             continue
@@ -7200,9 +7258,10 @@ def list_rows(self) -> list[ListRow]:
                 rows.append(ListRow(
                     copy, (copy,), work, (copy,),
                     THREAD_END if place == len(shown) - 1
-                    else THREAD_BRANCH, order.index(copy) + 1))
+                    else THREAD_BRANCH, order.index(copy) + 1,
+                    viewed=shown))
         else:
-            rows.append(ListRow(shown[0], work, work, shown))
+            rows.append(ListRow(shown[0], work, work, shown, viewed=shown))
     return rows
 
 def get_filtered_decisions(self) -> list[ReviewDecision]:
@@ -7420,27 +7479,44 @@ The copies are then decided as one batch ([[apply_batch]]): one id,
 one time and the reason on every copy, so that the session shows they
 were decided in one act, as a batch of picks does.  [[r]] on a work's
 row gives no reason: a reason belongs to one decision, and the notice
-says how to show the copies.  The other keys of a row (Enter, [[e]],
-[[p]], [[B]]) act on the copy the row shows, and the paper screen they
-open is that copy's, whose keys decide it alone, as an expanded copy's
-row does.
+says how to show the copies.
+
+The paper screen opened from a work's row (Enter, or [[J]] and [[K]]
+from a neighbour's screen) shows the copy the row shows, and is the
+work's as the row is, as the maintainer decided on the pull request's
+review: its [[s]], [[T]], [[d]] and [[C]] leave the screen and decide
+every copy by the procedure above, its [[r]] is refused as the row's
+is, and a line under the provider says so.  A screen that decided the
+shown copy alone would decide differently from the row it came from,
+with the same keys.  The screen of an expanded copy's row decides that
+copy alone.  [[e]], [[p]] and [[B]] open no paper screen: they act on
+the shown copy (its note, its PDF, its page).
 
 <<app methods for the list's keys>>=
 <<app methods for a work's copies>>
 <<app methods for a work's copies>>=
+def work_copies(self, row: ListRow | None) -> list | None:
+    """The copies a decision on `row` gives one verdict as a work, or
+    None when it decides the one decision the row shows."""
+    if row is None or not row.collapsed:
+        return None
+    if self.blind and len(row.shown) == 1 \
+            and self.blind_state(row.shown[0]) == "hidden":
+        return None
+    return list(row.copies)
+
 def decides_the_work(self, choice: str) -> bool:
     """Start `choice` on every copy if the row under the cursor is a
-    collapsed work's; whether it is."""
-    row = self.get_current_row()
-    if row is None or not row.collapsed:
+    collapsed work's (`work_copies`); whether it is."""
+    copies = self.work_copies(self.get_current_row())
+    if copies is None:
         return False
-    self.decide_work(list(row.copies), choice)
+    self.decide_work(copies, choice)
     return True
 
 def refuses_a_work_reason(self) -> bool:
     """Refuse `r` on a collapsed work's row; whether it was one."""
-    row = self.get_current_row()
-    if row is None or not row.collapsed:
+    if self.work_copies(self.get_current_row()) is None:
         return False
     self.notify(WORK_REASON_ALONE.format(key=self.list_key(
         "collapse-work")), severity="warning", markup=False)
@@ -7470,7 +7546,7 @@ def decide_work(self, copies: list, choice: str) -> None:
         if key == "a":
             self.work_agreed(copies, choice)
         else:
-            self.notify("Nothing recorded: the copies stay as they are.")
+            self.notify(WORK_CANCELLED)
     self.push_screen(ChoiceModal(
         lines, {"a": f"give all {count} copies this decision",
                 "c": "cancel"}, escape="c"), answered)
@@ -7506,7 +7582,8 @@ def work_tagged(self, copies: list, choice: str,
         return
     how = dict(decisions=copies, what="copies of this work",
                name=lambda d: f"{d.paper.id} ({d.provider})",
-               nouns=("copy of the work", "copies of the work"))
+               nouns=("copy of the work", "copies of the work"),
+               cancelled=WORK_CANCELLED)
     if choice == "confirm" or not any(
             d.is_decided
             and changes_the_verdict(d, *self.batch_verdict(d, choice, tags))
@@ -7531,6 +7608,10 @@ WORK_REASON = ("One reason for the {count} copies of this work, on every "
 WORK_REASON_ALONE = ("A reason belongs to the decision of one copy: {key} "
                      "shows the copies of this work, to give one its "
                      "reason.")
+WORK_CANCELLED = "Nothing recorded: the copies stay as they are."
+WORK_SCREEN_LINE = ("One of the {count} copies of this work: a decision "
+                    "here goes to every copy (expand the work in the list "
+                    "to decide one alone).")
 WORK_HIDDEN = ("Nothing recorded: blind mode hides a decision on a copy of "
                "this work. {key} shows its copies; give your own verdict "
                "on a hidden one alone (s, T or d).")
@@ -7566,6 +7647,14 @@ def hides_a_copy(self, copies) -> bool:
     return any(hider(d) for d in copies)
 @
 
+A copy of a hidden paper's work is any decision that
+[[same_work_as_any]] counts as one (titles, ids, version links), and
+since the threads also any decision of a hidden paper's thread
+([[copy_of_hidden]]): the threads join records the test of titles does
+not, a rename that changed the title for one, and the rows, the
+dialogs, the model's refusals and [[batch_refusal]] must agree on what
+is hidden.
+
 A decision on a work's row with such a copy is refused as a whole, with
 the same words whatever is hidden, and records nothing.  Checking it
 copy by copy would tell what is hidden: the refusal of a copy whose
@@ -7573,7 +7662,11 @@ machine decision the chosen verdict changes, \enquote{needs a reason},
 says what the machine decided.  A hidden copy is decided alone, by a
 blind verdict that reveals it after (\cref{sec:tui-blind-review}), on
 the row of its copy once the work is expanded; once no copy is hidden,
-the work's row decides every copy.  A batch of picks may hold such a
+the work's row decides every copy.  When the row shows one copy only,
+and that copy is hidden, its keys give that copy the blind verdict, as
+the copy's own row would ([[work_copies]]): the copies outside the
+sample are not the reviewer's to decide in blind mode, and a refusal
+would only send the reviewer to expand a work of one row.  A batch of picks may hold such a
 copy too, picked with its work's row, so [[batch_refusal]] refuses a
 machine decision on a copy of a hidden paper's work with the words of
 the model's refusals ([[HIDDEN_VERDICT_WORDS]]), before any check that
@@ -7610,8 +7703,24 @@ by rows the same way: a collapsed row that the pattern matches picks
 every copy.  [[;]] decides the picked records, as before: every copy
 of a work picked with its row.
 
+In blind mode a pick takes only the copies the list shows.  The list
+shows the sample, and a work's copies outside it are records the
+reviewer does not see: picked with the row, [[;]] would decide them,
+and its dialog would name why one of them cannot take the decision,
+which may tell the machine's verdict on it.  The review of the pull
+request found that leak in a work whose rename changed its title.
+
 <<tui paper list widget>>=
 PARTLY_PICKED_MARK = "[magenta]+[/magenta]"
+<<app methods for the list's keys>>=
+def pick_targets(self, row: ListRow, whole_work: bool = False) -> tuple:
+    """The decisions a pick on `row` takes: those it acts on, or every
+    copy of its work; in blind mode only those the list shows."""
+    targets = row.work if whole_work else row.copies
+    if not self.blind:
+        return targets
+    viewed = {id(d) for d in row.viewed}
+    return tuple(d for d in targets if id(d) in viewed)
 @
 
 \paragraph{Testing the threads.}  The session is made by the session
@@ -7634,7 +7743,7 @@ class TestThreads:
   <<threads test methods>>
 <<threads test methods>>=
 @staticmethod
-def session(name="threads"):
+def session(name="threads", order=("openalex", "arxiv", "dblp")):
   from scholar.review import create_review_session, load_session
   from scholar.review import save_session
 
@@ -7647,18 +7756,22 @@ def session(name="threads"):
                          papers=papers).deduplicate()
     save_session(create_review_session([found], query, session_name=name))
 
-  search("openalex", "recursion", [
-    paper("Tracing recursion", 2021, "10.5555/threads-trace", "ICER"),
-    paper("Tracing recursion", 2020, "10.48550/arXiv.2001.00001",
-          "arXiv"),
-    paper("Stacks of frames", 2022, "10.5555/threads-stacks", "SIGCSE"),
-    paper("Queues in the small", 2023, "10.5555/threads-queues", "ITiCSE")])
-  search("arxiv", "recursion arxiv", [
-    paper("Tracing recursion", 2020, "10.48550/arXiv.2001.00001",
-          "arXiv")])
-  search("dblp", "recursion dblp", [
-    paper("Tracing recursion", 2021), paper("Stacks of frames", 2009),
-    paper("Queues in the small", None)])
+  searches = {
+    "openalex": ("recursion", [
+      paper("Tracing recursion", 2021, "10.5555/threads-trace", "ICER"),
+      paper("Tracing recursion", 2020, "10.48550/arXiv.2001.00001",
+            "arXiv"),
+      paper("Stacks of frames", 2022, "10.5555/threads-stacks", "SIGCSE"),
+      paper("Queues in the small", 2023, "10.5555/threads-queues",
+            "ITiCSE")]),
+    "arxiv": ("recursion arxiv", [
+      paper("Tracing recursion", 2020, "10.48550/arXiv.2001.00001",
+            "arXiv")]),
+    "dblp": ("recursion dblp", [
+      paper("Tracing recursion", 2021), paper("Stacks of frames", 2009),
+      paper("Queues in the small", None)])}
+  for provider in order:
+    search(provider, *searches[provider])
   return load_session(name)
 
 @staticmethod
@@ -7696,7 +7809,10 @@ def test_a_work_is_what_the_session_links(self):
 
 Copies under one id are one work when the load makes them one paper:
 two copies under a DOI always, two under a hash id when their years
-allow it, and not two works years apart under one hash id.
+allow it, and not two works years apart under one hash id.  Two copies
+under one DOI and a copy without it are one work of three: the DOI-less
+copy's DOI copy is looked for among one paper per id, so the two DOI
+copies do not make it ambiguous.
 
 <<threads test methods>>=
 def test_copies_under_one_id(self):
@@ -7719,6 +7835,8 @@ def test_copies_under_one_id(self):
     == [2, 2]
   assert saved(paper(2014), paper(2015, author="A. Lovelace")) == [2, 2]
   assert saved(paper(2008), paper(2021, author="A. Lovelace")) == [1, 1]
+  assert saved(paper(2014, "10.5555/s"), paper(2014, "10.5555/s"),
+               paper(2014)) == [3, 3, 3]
 @
 
 A paper brought back under the id an adoption renamed away is a copy
@@ -7834,7 +7952,9 @@ def test_an_expanded_copy_is_decided_alone(self):
 A copy that cannot take the decision is named in the dialog of a batch:
 the discard changes the LLM's keep and the reviewer gives no reason, so
 the preprint is refused, and the other two are discarded when the
-reviewer applies it to them; cancelling records nothing.
+reviewer applies it to them; cancelling records nothing, and the
+notice says that the copies stay as they are, not that a batch was
+cancelled.
 
 <<threads test methods>>=
 def test_a_refused_copy_and_the_others(self):
@@ -7845,7 +7965,7 @@ def test_a_refused_copy_and_the_others(self):
     preprint.status, preprint.tags = DecisionStatus.KEPT, ["recursion"]
     preprint.source = ReviewSource.LLM_UNREVIEWED
     said = []
-    TestTheLimit.run(
+    app = TestTheLimit.run(
       ["d", tags(new=["off-topic"]), line(""),
        TestDecideInTheTUI.needs("the refusals", lambda app: isinstance(
          app.screen, ChoiceModal))(lambda app, pilot: said.append(
@@ -7861,6 +7981,8 @@ def test_a_refused_copy_and_the_others(self):
        DecisionStatus.DISCARDED] if answer == "a"
       else [DecisionStatus.PENDING, DecisionStatus.KEPT,
             DecisionStatus.PENDING]), answer
+    assert any(n == WORK_CANCELLED for n, _ in app.notices) \
+      == (answer == "c")
 @
 
 Copies decided apart are named before anything is asked, and the
@@ -7900,9 +8022,10 @@ revealed, and the preprint is hidden.  The work's row shows the
 published copy, but hides its marks, since the preprint is hidden; a
 decision on the row is refused whole, with nothing recorded and no
 copy's verdict named.  Expanded, the preprint's row takes a blind
-verdict.  Picked with the row and decided with [[;]], the hidden
-preprint and the revealed copy of its work are refused with the words
-that name nothing.
+verdict.  Picked with the row, only the two copies the sample shows
+are picked, not DBLP's copy outside it, and [[;]] refuses the hidden
+preprint and the revealed copy of its work with the words that name
+nothing.
 
 <<threads test methods>>=
 @classmethod
@@ -7966,7 +8089,7 @@ def test_blind_picks_of_a_work(self):
          TestBlindReview.text(app))),
      TestThePicks.on(ChoiceModal, "c")],
     session=session, reviewer="alice", blind=True)
-  assert "2 of the 3 picked papers cannot take this decision" in said[0]
+  assert "2 of the 2 picked papers cannot take this decision" in said[0]
   assert said[0].count("blind mode hides") == 2
   assert "LLM" not in said[0] and "kept" not in said[0], said[0]
   assert (published.status, preprint.status) \
@@ -13602,14 +13725,19 @@ def paper_hidden(self, decision: ReviewDecision) -> bool:
 
 def copy_of_hidden(self):
     """A function of a decision: whether it is a copy of the work of a
-    decision blind mode hides."""
+    decision blind mode hides, by `same_work_as_any` or by the list's
+    threads (`work_threads`)."""
     from scholar.llm_review import same_work_as_any
 
     if not self.blind:
         return lambda decision: False
     queue = self.blind_queue()
-    return same_work_as_any([d for d in self.session.decisions
-                             if self.blind_state(d, queue) == "hidden"])
+    hidden = [d for d in self.session.decisions
+              if self.blind_state(d, queue) == "hidden"]
+    same = same_work_as_any(hidden)
+    threads = self.threads()
+    copies = {id(d) for h in hidden for d in threads.get(id(h), (h,))}
+    return lambda decision: id(decision) in copies or same(decision)
 
 def ask_model(self, chat: PaperChat, kind: str, question: str = "") -> None:
     """Start a turn of `kind` on `chat`'s paper, if the rules allow it;
@@ -25854,4 +25982,196 @@ def test_a_fault_in_the_review_keeps_the_session_beside_it(
     statuses = [d["status"]
                 for d in json.loads(path.read_text())["decisions"]]
     assert statuses.count("kept") == kept_before + 1, statuses
+@
+
+The row shows the published copy whichever search found the work
+first: here DBLP's copy without a DOI comes first in the session, then
+arXiv's preprint, then the published paper; the row shows the
+published one, and the work opens in the order published, preprint,
+DOI-less.
+
+<<threads test methods>>=
+def test_the_row_shows_the_published_copy(self):
+  seen = {}
+  TestTheLimit.run([self.note(seen, "row"), "alt+v",
+                    self.note(seen, "copies")],
+                   session=self.session("threads-order",
+                                        order=("dblp", "arxiv", "openalex")))
+  [row] = [r for r in seen["row"][0] if "3 copies" in r]
+  assert "openalex" in row and "ICER" not in row, row
+  copies = [r for r in seen["copies"][0] if " of 3" in r]
+  assert [next(p for p in ("openalex", "arxiv", "dblp") if p in r)
+          for r in copies] == ["openalex", "arxiv", "dblp"], copies
+@
+
+A decision that changes no verdict asks for no reason: [[s]] on a work
+whose copies are all pending keeps them at once, and [[s]] again, on
+copies an LLM kept, makes the LLM's keeps reviewed, also at once.  Were
+the reason asked, the run would end with its prompt open and nothing
+recorded.
+
+<<threads test methods>>=
+def test_a_decision_that_changes_nothing_asks_no_reason(self):
+  session = self.session("threads-same")
+  work = work_threads(session)[id(session.decisions[0])]
+  TestTheLimit.run(["s"], session=session)
+  assert [d.status for d in work] == [DecisionStatus.KEPT] * 3
+  assert len({d.human_batch for d in work}) == 1
+  for decision in work:
+    decision.source, decision.llm_model = ReviewSource.LLM_UNREVIEWED, "m-1"
+  TestTheLimit.run(["s"], session=session)
+  assert [d.source for d in work] == [ReviewSource.LLM_REVIEWED] * 3
+@
+
+The paper screen opened from a collapsed row is the work's, as the row
+is: [[s]] there keeps every copy, as one batch, and leaves the screen.
+From an expanded copy's row the screen decides that copy alone.
+
+<<threads test methods>>=
+def test_the_paper_screen_of_a_work_decides_every_copy(self):
+  session = self.session("threads-screen")
+  work = work_threads(session)[id(session.decisions[0])]
+  TestTheLimit.run(["enter", TestDecideInTheTUI.key_needing(
+    "s", "the paper screen",
+    lambda app: isinstance(app.screen, AbstractScreen)), "escape"],
+    session=session)
+  assert [d.status for d in work] == [DecisionStatus.KEPT] * 3
+  assert len({d.human_batch for d in work}) == 1
+  session = self.session("threads-screen-one")
+  work = work_threads(session)[id(session.decisions[0])]
+  TestTheLimit.run(["alt+v", "down", "enter", TestDecideInTheTUI.key_needing(
+    "s", "the paper screen",
+    lambda app: isinstance(app.screen, AbstractScreen)), "escape"],
+    session=session)
+  assert [d.status for d in work] == [
+    DecisionStatus.PENDING, DecisionStatus.KEPT, DecisionStatus.PENDING]
+@
+
+A rename may change a paper's title: here DBLP's copy without a DOI,
+\enquote{Tracing recursion}, was adopted as its arXiv preprint under
+another title, and a later search of HAL brought the DOI-less copy back
+under the old id.  The session's record of the rename makes the two
+one work, though the test of a copy of a hidden paper's work by titles
+([[same_work_as_any]]) does not: blind mode must count the thread's
+copies as hidden too.  The sample holds the preprint, an LLM's keep;
+the DOI-less copy is an LLM's discard outside the sample.
+
+<<threads test methods>>=
+@staticmethod
+def renamed_blind_session(name="threads-renamed-blind"):
+  from scholar.review import LLMSample, create_review_session
+  from scholar.review import record_rename, save_session
+
+  def found(provider, query, paper):
+    return create_review_session([SearchResult(
+      query=query, provider=provider, timestamp="t", papers=[paper])],
+      query, session_name=name)
+
+  session = found("dblp", "q", Paper(
+    title="Tracing recursion", authors=["Ada Lovelace"], year=2020))
+  [target] = session.decisions
+  old = target.paper.id
+  target.paper = Paper(title="Recursion traced: a preprint",
+                       authors=["Ada Lovelace"], year=2020,
+                       doi="10.48550/arXiv.2003.00003", venue="arXiv",
+                       abstract="About tracing recursion.")
+  record_rename(session, old, target.paper.id)
+  save_session(session)
+  session = found("hal", "q2", Paper(
+    title="Tracing recursion", authors=["Ada Lovelace"], year=2020))
+  target = next(d for d in session.decisions if d.paper.doi)
+  copy = next(d for d in session.decisions if not d.paper.doi)
+  for decision, status, tag in ((target, DecisionStatus.KEPT, "recursion"),
+                                (copy, DecisionStatus.DISCARDED, "loops")):
+    decision.status, decision.tags = status, [tag]
+    decision.source, decision.llm_model = ReviewSource.LLM_UNREVIEWED, "m-1"
+    decision.llm_confidence = 0.8
+  session.llm_samples = [LLMSample(
+    sample_id="s-1", seed=1, drawn_at="2026-12-12T00:00:00+00:00",
+    criteria={"statuses": ["kept"], "population_sources": ["llm"]},
+    sessions=[name], population=1, population_digest="d", size=1,
+    papers=[{"paper_id": target.paper.id, "status": "kept",
+             "source": "llm", "confidence": 0.8}])]
+  return session, target, copy
+@
+
+The copy outside the sample is hidden with the sampled preprint, and a
+pick of the work's row takes only the copy the list shows: [[;]] then
+refuses the hidden preprint alone, with words that name no machine
+verdict, and the dialog does not mention the DOI-less copy's LLM
+discard.
+
+<<threads test methods>>=
+def test_blind_picks_take_only_the_copies_shown(self):
+  line, said = TestDecideInTheTUI.line, []
+  session, target, copy = self.renamed_blind_session()
+  assert len(work_threads(session)[id(target)]) == 2
+  app = TestTheLimit.run(
+    ["t", "semicolon", TestThePicks.on(ChoiceModal, "s"), line(""),
+     TestDecideInTheTUI.needs("the refusals", lambda app: isinstance(
+       app.screen, ChoiceModal))(lambda app, pilot: said.append(
+         TestBlindReview.text(app))),
+     TestThePicks.on(ChoiceModal, "c")],
+    session=session, reviewer="alice", blind=True)
+  assert "1 of the 1 picked papers cannot take this decision" in said[0]
+  assert "LLM" not in said[0] and "reason" not in said[0], said[0]
+  assert app.picked_decisions() == [target]
+  assert app.label_hider()(copy) and app.paper_hidden(copy)
+  assert (target.status, copy.status) \
+    == (DecisionStatus.KEPT, DecisionStatus.DISCARDED)
+@
+
+When the row of a work shows one copy only, and blind mode hides it,
+the row's decision keys give that copy the reviewer's blind verdict,
+as its own row would, instead of refusing the work: the copies outside
+the sample are not the reviewer's to decide here.
+
+<<threads test methods>>=
+def test_a_lone_hidden_copy_takes_the_blind_verdict(self):
+  session, target, copy = self.renamed_blind_session(
+    "threads-renamed-verdict")
+  app = TestTheLimit.run(["s"], session=session, reviewer="alice",
+                         blind=True)
+  assert [(s["name"], s["status"]) for s in target.screenings
+          if s["kind"] == "human"] == [("alice", "kept")]
+  assert not copy.screenings and copy.status == DecisionStatus.DISCARDED
+  assert not [n for n, _ in app.notices if n.startswith("Nothing")]
+@
+
+A note on any copy marks the work's row: here the note is on the
+preprint, a decision of its own, which the published copy's own mark
+does not count (\cref{sec:notes-paper-keys} in the notes chapter).
+
+<<threads test methods>>=
+def test_a_note_on_any_copy_marks_the_row(self, tmp_path, monkeypatch):
+  import scholar.notes as notes
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  notes.invalidate_notes_cache()
+  session = self.session("threads-note")
+  preprint = next(d for d in session.decisions if d.provider == "arxiv")
+  notes.save_note(preprint.paper, "Read the preprint.")
+  marks = []
+  TestTheLimit.run([lambda app, pilot: marks.extend(
+    (item.decision.paper.title, item._paper_has_note)
+    for item in app.screen_stack[0].query(PaperListItem))],
+    session=session)
+  assert ("Tracing recursion", True) in marks
+  assert ("Stacks of frames", False) in marks
+@
+
+The works are kept while the session is the same, and found again when
+it changes: the second question gets the same works, and a copy taken
+out of the session leaves the work with two.
+
+<<threads test methods>>=
+def test_the_works_are_found_again_when_the_session_changes(self):
+  session = self.session("threads-cache")
+  app = PaperReviewApp(session)
+  works = app.threads()
+  assert app.threads() is works
+  copy = next(d for d in session.decisions
+              if d.provider == "dblp" and d.paper.year == 2021)
+  session.decisions.remove(copy)
+  assert len(app.threads()[id(session.decisions[0])]) == 2
 @

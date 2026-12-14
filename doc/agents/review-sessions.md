@@ -1543,7 +1543,10 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `version_link_dois` (preprint/published links) naming another
   decision's id (`newer_versions` left out); (4) `renamed_copy_pairs` +
   `folded_then_renamed_pairs`. Namesakes join nothing (each link has its
-  guard). No guessed links (no `audit_work_key`).
+  guard). No guessed links (no `audit_work_key`). A chain may join
+  beyond one link's year guard (DOI-less 2020 ~ DOI 2021 ~ version link
+  2022); `copy_unions` under one id does not chain (it compares with the
+  union's earliest copy).
 - Shown copy (`shown_first`): published with DOI, then preprint DOI
   (`utils.is_preprint_paper`), then DOI-less, session order within;
   among the copies the limit lets through. Rationale: the copy a fold
@@ -1552,13 +1555,18 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   filter, search filters, pattern, per decision) -> `list_rows()`: a
   work at its first viewed copy's place; collapsed = one row, `copies`
   = every copy of the work (also those outside the limit), `shown` =
-  copies in view; expanded = one row per viewed copy (`branch` `|-> ` /
-  last `` `-> ``, mutt's ascii_chars tree; "copy i of N"). Collapsed
+  copies in view, `viewed` = the work's copies in view (same on every
+  row of the work); expanded = one row per viewed copy (`branch` `|-> ` /
+  last `` `-> ``, plain ASCII; "copy i of N"). Collapsed
   row's 2nd line "N copies" (+ ", decided apart" when two decided
   copies' `decision_verdict` differ, not in blind mode when hidden).
   `get_filtered_decisions()` = the rows' decisions (moves, search, J/K
   on the paper screen); `get_current_row()`. Works are cached in
-  `app.works`, reset at each `_refresh_list`. Default: collapsed.
+  `app.works` = (`thread_key(session)`, works), found again when the key
+  changes (ids of decisions and papers, paper id, year, first author,
+  version-link counts, `renamed`, `folded`); `work_threads` takes 0.37 s
+  on 10,000 decisions. Default: collapsed. The note mark of a collapsed
+  row: a note on ANY of its copies.
   `app.expanded` = ids of decisions of expanded works. Status bar
   "Works with copies: N" when N > 0; the kept/discarded/pending counts
   stay counts of records; the limit's "(n)" counts rows.
@@ -1570,7 +1578,10 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   2.13. No wrap ("This is the last/first work of the list."); a paper
   without a copy: "This paper has no other copy in the session."
 - A decision on a collapsed row (`decides_the_work` in `action_keep`,
-  `_keep_with_themes`, `_discard`, `_confirm_llm`): blind check for the
+  `_keep_with_themes`, `_discard`, `_confirm_llm`; the copies are
+  `work_copies(row)`, None for an expanded/single row and, in blind mode,
+  for a row whose ONE viewed copy is hidden: that copy takes the blind
+  verdict as on its own row): blind check for the
   whole work (`hides_a_copy`: any copy `label_hider` hides -> refused
   whole, `WORK_HIDDEN`, nothing recorded, no per-copy words) -> copies
   decided apart (not for confirm): ChoiceModal naming them
@@ -1582,13 +1593,27 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   reason), refused copies named "id (provider): why", `a` apply to the
   others / `c` -> `apply_batch`: one batch id/time/reason on every copy
   ("Discard: 3 copies of the work as batch tui-..."). `r` on a collapsed
-  row refused (`WORK_REASON_ALONE`). Enter/e/p/B act on the shown copy;
-  the paper screen decides that copy alone.
+  row refused (`WORK_REASON_ALONE`); a cancel says `WORK_CANCELLED`
+  ("Nothing recorded: the copies stay as they are."), not the batch's
+  words (`check_then_apply(..., cancelled=)`). The paper screen of a
+  collapsed row (Enter; J/K go by rows, `show_beside` -> `paper_screen
+  (row)`) is the work's (maintainer, review of PR #747):
+  `AbstractScreen(copies=work_copies(row))`, a line `WORK_SCREEN_LINE`,
+  s/T/d/C dismiss it and run `app.decide_work(copies, choice)`, `r`
+  refused. An expanded copy's screen decides it alone. e/p/B open no
+  paper screen and act on the shown copy.
 - Blind: a collapsed row is hidden (B, no machine mark, no "decided
   apart") when any copy is `label_hider`-hidden (`row_hidden`); an
   expanded copy's row is judged alone, as before threads. In blind mode
   the view is the sample, so only sampled copies make rows; the copies
-  outside it are still in `copies` (decided, picked) of a collapsed row.
+  outside it are still in `copies` (decided) of a collapsed row.
+  `PaperReviewApp.copy_of_hidden` (so `label_hider`, `paper_hidden`)
+  counts a hidden decision's whole thread too, not only
+  `same_work_as_any`: a rename whose title changed is joined by the
+  threads but not by titles, and `;` named such a copy's LLM verdict
+  ("needs a reason", review of PR #747). Picks in blind mode
+  (`pick_targets`: t, alt+t, P, ctrl+t, and the row's `*`/`+`) take only
+  the viewed copies, so `;` never decides a record outside the sample.
 - Limit: atoms per copy; a work's row is shown when any viewed copy
   matches, showing a matching copy. `~T` true when a viewed copy is
   picked. `t` on a collapsed row (and `alt+t` on any) toggles every copy
@@ -1603,4 +1628,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   run_for_real for the keys, a decision on the row and on an expanded
   copy, a refused copy with both answers, copies decided apart, blind
   row / refusal / blind verdict on an expanded copy / `;` of a picked
-  work, the limit and picks).
+  work, the limit and picks; since the review: the shown copy whatever
+  search came first, no reason when nothing changes, two copies under
+  one DOI + a DOI-less one = one work of 3, the paper screen of a work,
+  a renamed copy with a new title in blind mode (picks, `;`, the lone
+  hidden copy's blind verdict), a note on any copy).
