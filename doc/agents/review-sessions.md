@@ -940,7 +940,8 @@ Space/`-` a page, F1 the keys' panel; the footer shows them; PgUp/PgDn page, uns
 `sec:tui-paging`, #619: bound on the screen, so they work after a
 classification redraws it and the scrolled column loses the focus; the
 paper screen `AbstractScreen` and the model pane are `PagedScreen`s
-too (the pane pages half its log, #750, "The TUI's keys"); `PagedScreen.recompose` refocuses the column when the screen's own
+too (the pane pages half its log, #750, "The TUI's keys");
+`PagedScreen.recompose` refocuses the column when the screen's own
 focus is None, so End/Home/arrows scroll again after a redraw;
 `ContextScreen` pages by its focused `VerticalScroll` and is never
 redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
@@ -1327,11 +1328,22 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `scroll_to(release_anchor=True)` like `scroll_page_down`, so up
   releases, a half page down reaching the end re-anchors
   (`_check_anchor` from `watch_scroll_y`), and the at-end check
-  (`scroll_end`) comes before the half-page branch. Tests:
+  (`scroll_end`) comes before the half-page branch. Review of PR #755:
+  (1) `#chat-log` is `VerticalScroll(..., can_focus=False)`: a focusable
+  log (Tab, a click) ran its own `pageup`/`pagedown` bindings first, a
+  whole page, and at the end released the anchor (#626 again); a click
+  on the log now leaves the focus in the Input. (2) A log shorter than
+  the pane is anchored with a NEGATIVE `scroll_y` (the compositor's
+  `set_reactive`, unvalidated), so `scroll_y >= max_scroll_y` was false
+  and PgDn released the anchor; `page_text` now calls `scroll_end`
+  whenever `max_scroll_y <= 0`, for either key. Tests:
   `TestPaging.test_the_pane_pages_by_half_its_log` and
   `..._of_decide_i_...` (run_for_real, distance vs the log's height),
   and the two end tests in `TestModelInTheTUI`, on `run_for_real` since
-  #750 (no fixed pauses).
+  #750 (no fixed pauses); since #755 also
+  `test_tab_and_a_click_leave_the_pane_paging_by_half`,
+  `test_a_page_up_and_back_down_during_a_turn_follows_again` and
+  `test_paging_a_short_log_during_a_turn_keeps_following`.
 - Every dialog: `ctrl+g` = Escape (`<<cancel on ctrl+g>>`, id `abort`,
   unshown; `ChoiceModal` in `on_key`). Tag dialog checklist and decide
   -i's `ChecklistModal` take `j`/`k` (`VimSelectionList`), and so does
