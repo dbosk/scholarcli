@@ -165,7 +165,12 @@ accepted, now refused as `--discard` without `--tag` is; `C` confirms a
 machine's discard as it stands) (`TagSelectionModal(accepts=...)`;
 refusal `DISCARD_EACH_REQUIRED` for several, `DISCARD_AGAIN_REQUIRED`
 for one discarded paper, `DISCARD_THEMES_REQUIRED` for a kept one with
-themes). A tag one picked
+themes; help line `DISCARD_NEW_NOTE` via the modal's `help_note` when
+the ticked carried tags hold a motivation or a paper in sight is
+discarded, PR #766 review). Gap, on purpose: the list TUI cannot record
+"I agree with another human's discard as it stands" (`C` confirms only
+unreviewed machine decisions, `source.is_unreviewed`); use
+`sessions decide --discard --tag <held>` or `sessions decide -i`. A tag one picked
 paper holds (theme or motivation) cannot be given to the others in the
 same batch. Before the PR #761 review the batch ticked the tags every
 picked paper shared and carried only themes, so a discarded paper's own
