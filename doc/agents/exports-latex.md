@@ -608,7 +608,27 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   tags; otherwise the last category tag (`audit_category`), with the
   confidence for unreviewed LLM or agent rows; notes are appended in
   parentheses, note-only rows are "other". An LLM's or an agent's keep
-  is a candidate, not a citation. That is the rule *without*
+  is a candidate, not a citation. A label names a theme only when
+  `--theme` named it (#765, review.nw `sec:audit-unnamed-themes`): the
+  three labels that read a keep (cited by the screening, cited by the
+  text, kept but not cited; `audit_keep_reading`) name, without
+  `--theme`, no theme: "cited: <category>" or "cited" alone, with
+  every unnamed tag as a note ("cited:
+  qualifies or contradicts the claim (new-technique;
+  no-comparison-between-models)"; "cited (ml)", "kept, not cited in
+  the text (0.70) (ml)"), as stray tags are notes with `--theme`.
+  Reason: the glossary (`label_meanings`, `dict[str, str]`) records no
+  kind, so the table cannot tell a theme from a criterion or motivation
+  (in #765 an exclusion criterion of other discards was shown as a
+  cited paper's theme). `audit_note_tags(..., cited=, cited_word=)`
+  returns those notes too, so other copies lend them; a tag equal to
+  "cited" is not repeated on a cited row. Which rows are cited, their
+  order and the caption counts are unchanged (an unnamed tag still
+  makes a human keep cited). Rows that read a category (uncited keep
+  with a category, unreviewed keeps) still drop unnamed tags without
+  `--theme`; #765's workaround (`--theme` for a tag no row carries)
+  gives the rows it gave before, equal to no `--theme` on keep rows.
+  That is the rule *without*
   `--cited-from FILE.bib` (repeatable, `-f table` only, else exit 2;
   #218, review.nw `sec:audit-cited-from`/`sec:audit-cited-entries`).
   With it, *cited* = the text cites the work, whoever decided: the CLI
@@ -648,7 +668,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (None = old rule). Copies are still ranked on the screening's order
   (`audit_reason(cited=None)`), so the citation never changes which
   copy gives the row. Kept/pending + cited → order 0 (`\emph{cited}` +
-  theme/category, machine confidence kept; pending: ", pending,
+  named theme/category, machine confidence kept; pending: ", pending,
   unclassified"); discarded + cited → own reason + note "cited in the
   text"; a keep not cited (any source) → category order, else "kept,
   not cited in the text" (`audit_uncited_keep`, `AuditRow.uncited`;
