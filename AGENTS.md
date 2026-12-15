@@ -55,7 +55,7 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/ratelimit.nw` | Literate source for rate-limit tracking |
 | `src/scholar/network.py` | Proxy route and User-Agent for every request |
 | `src/scholar/network.nw` | Literate source for the network settings |
-| `src/scholar/config.py` | Configuration file and setting lookup (#638) |
+| `src/scholar/config.py` | The configuration file for typerconf and the owners of the settings (#638) |
 | `src/scholar/config.nw` | Literate source for the configuration |
 | `src/scholar/agreement.py` | Agreement and conflicts between screeners (#253) |
 | `src/scholar/agreement.nw` | Literate source for agreement and conflicts |
@@ -150,7 +150,7 @@ In `doc/agents/`.
 | `exports-latex.md` | `bibtex+prov` and `scholar prov`, `search -f csv`, `--spreadsheet-safe`, the LaTeX escapers, cite keys, `.bib` field values, the report, the audit table and `--cited-from` | Provenance Round-Trip; `search -f csv` rows (#300); Spreadsheet-safe CSV (`--spreadsheet-safe`, #285); LaTeX Output: Standalone, Fragment, Audit Table |
 | `llm-screening.md` | `llm_review.nw`: the prompt and its pinned version, `llmtools.nw` (a model that reads a paper with tools, `llm ask`; `llm classify` reads with tools by default, `--no-tools`, #580; the prompt cache and its share in the token counts, #581; a question told the stored decision, `llm ask --by`, `--without-decision`, #582; `llm classify --confirmed-examples-only`, #593; `SCHOLAR_MAX_READ` and a classification proposed in the conversation, `ctrl+t`, #624), vocabulary and categories, the retry and run tally, provider refusals (halving, `llm_refusal`, `--retry-refused`), the audit fields, `llm sample`, second screens, unknown models | Classifier Vocabulary; LLM Screening Record and Review Samples (Samples, Second screen, First tier); A model that reads one paper with tools (#564), with Tools by default (#580), A question about a decided paper (#582), Prompt cache (#581), The reading budget as a setting and A classification proposed in the conversation (#624) |
 | `cli-and-documentation.md` | `cli.nw`'s lazy `snowball`/`tuxedo` loading, `scholar tutorial` and its lessons, the part "The methods behind the defaults" and `doc/bibliography.bib` | Snowball and Tuxedo Subcommands (lazy); Interactive Tutorials (`scholar tutorial`); The methods part of the documentation (#310, #311) |
-| `configuration.md` | `config.nw` and `scholar config`: the configuration file, which variables have a setting (the variable wins), how it is written, why API keys stay env-only, the TUI's keymap (`tui.keys.<id>`, `config --keys`), test isolation | The file; Precedence; Names, values, keys; The TUI's keys; Tests |
+| `configuration.md` | `config.nw` and `scholar config`: the configuration file, which variables have a setting (the variable wins), how it is written, why API keys stay env-only, the TUI's keymap (`tui.keys.<id>`, `config tui.keys --settings`), test isolation | The file; Declared settings (the owners); Precedence and reading; The command; The TUI's keys; Tests |
 | `text-search.md` | `textsearch.nw` and `sessions grep`: the query (escapes, refusals), normalisation, tokens and word boundaries, when a full text may say "absent", verdicts, passages, `--json`, the workflow of refining a full-text search locally | Local text search: `scholar sessions grep` (#446, part A); Refining a full-text search locally (#520) |
 
 ## Testing
