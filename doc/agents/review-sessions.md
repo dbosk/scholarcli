@@ -1616,6 +1616,17 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   `HIDDEN_VERDICT_WORDS`, before any check that reads it. The refusal
   dialog is `check_then_apply(choice, tags, reason, decisions, what,
   name, nouns)`, shared with a work's row; `apply_batch(..., nouns)`.
+  Before any of that, `;` in blind mode refuses a batch whose every
+  pick `label_hider` hides (`refuses_a_hidden_batch` in
+  `action_apply_to_picked`, before the choice dialog; notice
+  `BATCH_HIDDEN`, the words of `refuses_a_hidden_work`'s `WORK_HIDDEN`;
+  picks kept, nothing recorded; #768: before, the reviewer chose a
+  decision, answered the tag dialog and the reason prompt, then saw
+  every paper refused; tui `TestBlindReview.
+  test_an_all_hidden_batch_is_refused_at_once`). A batch with one pick
+  in sight goes on, its hidden picks refused per paper (tests
+  `TestThePicks.test_blind_review` and `TestThreads.
+  test_blind_picks_of_a_work` add a revealed sampled paper for that).
 - Applied via `decide_as_human(batch=)` / `confirm_as_human(batch=)`
   with a `PickedBatch(batch_id, at, reason)`: every decision gets
   `human_batch` = `picked_batch_id(at, n)` =
