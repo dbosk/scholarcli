@@ -1039,11 +1039,37 @@ call").
   answer stay the only screening. TUI/decide-i: `blind=False`, new key
   `shown="call"` (`SCREENING_SHOWN`, saved when set). `sessions decide`:
   `blind=None`, new via `"decide"`. Evidence: the TUI's `consulted`;
+  decide -i's `asked_about(paper_id)` (#769: the latest conversation
+  about the paper holding a question, with the model's id, passed by
+  `record_now` through `decide_answer_on(evidence=)` and cli
+  `record_verdicts(evidence=)`; before, a question with the call shown,
+  `--show-machine`, left no evidence; `shown` stays "call", the
+  evidence's `questions` say the model was asked, and so does
+  `answer_record_words`: "... the machine's verdict is shown, and you
+  asked the model about the paper. Its call is kept.", the screen's
+  paper part drawn again when a question turn ends, `redraw_asked` in
+  DecisionApp's `finish_turn`; before, the line kept its words from
+  when the paper was asked, also after a question ending a blind
+  screening; tui
+  `test_a_question_with_the_call_shown_is_the_reviews_evidence`);
   else, for a proposal's call (`proposed_in_conversation`), the
-  decision's `llm_evidence`, so `screened_on_proposal` marks it and
-  the machine pairs leave it out as they leave out the proposal. A
-  human over a human records no screening (#726 path). The reason the
-  TUI asks after a change is the decision's, not the screening's.
+  decision's `llm_evidence`. A proposal answered in decide -i now takes
+  the conversation (it holds the `PROPOSAL_TOOL` call), so
+  `screened_on_proposal` still marks it and the machine pairs leave it
+  out as they leave out the proposal (`TestModelInTheTUI.kept_call`
+  checks `pair_verdicts` is None). The review TUI does not track a
+  question with the call shown (only `unblinded`). A human over a human
+  records no screening (#726 path). The reason the TUI asks after a
+  change (`ReasonModal`) reaches the screening too (#769):
+  `set_human_reason` also sets it on `review_screening_of(decision)`
+  (review.nw: a review screening, `is_review_screening`, of the same
+  `human_by`, `at == human_decided_at`, and the decision's status and
+  tags, the last telling a re-decision in the same second apart), so a
+  later re-decision by the same reviewer leaves the screening's reason
+  (review.nw `test_words_added_afterwards_reach_the_screening`, tui
+  `test_the_reason_after_a_change_is_the_reviews_too`,
+  `test_a_batchs_reason_stays_on_the_review`). `r` later on the
+  decision of the review updates both too.
 - **Pairing (option B via the screening)**: `in_double_screen` is
   unchanged (screenings or `opening_marks`); the pair is the screening
   against the call. One verdict each: the call is held by the
