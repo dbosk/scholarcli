@@ -638,29 +638,51 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   Every table exported without `--cited-from` changes: the word in
   the rows and the caption ("21 kept (2 of them supporting ...)", sv
   "21 behållna (varav ...)", singular "behållen"; `n_kept*` strings,
-  chosen by `top_word`), confirmed keeps with only a category move
-  from order 1-4 to 0 (so `--bearing-only` also lists a human's
-  adjacent or off-topic keep, as it listed one under a theme), and
-  confirmed machine keeps under a theme show their confidence.
+  chosen by `top_word`), confirmed keeps with only a supporting or
+  qualifying category move from order 1-2 to 0, and confirmed machine
+  keeps under a theme show their confidence. *Bearing* (maintainer
+  2026-12-15): a keep that supports or qualifies, is under a theme or
+  is untagged. A confirmed keep as `adjacent-subtopic` or
+  `off-topic-false-hit` reads "kept: adjacent subtopic" (sv
+  "behållen: angränsande delämne") but keeps its category's order (3/4;
+  `<<label a kept row by whether it bears on the claim>>`), so it is
+  not in `--bearing-only`, is counted in the caption under its
+  category ("2 adjacent", not under "kept"; counts are by order, so they
+  still add up to the unique hits), and `sessions check` files it as
+  adjacent / other topic (`check_bucket` reads the order). Its category
+  outweighs a named theme: label "kept: adjacent subtopic (machine
+  learning; ...)", the theme as first note
+  (`test_the_category_outweighs_a_named_theme_that_does_not_bear`).
   `--theme` never changes which rows are kept, their order or the
   counts (`TestAuditThemeOnlyNames`: one session, no `--theme` / one
   naming a tag the rows hold / one naming another tag: same rows,
   order, status, kept works and both captions). Copy ranking
-  (`audit_copy_rank`) unchanged; a keep's order no longer depends on
-  names, so the winner is the no-names winner
-  (`test_the_theme_list_does_not_change_which_copy_wins`); every
-  confirmed keep (order 0) now beats a confirmed discard of the same
-  work (before, a keep as off-topic, 4, lost to a discard as adjacent,
-  3), and two confirmed keeps go to the first in the session.
+  (`audit_copy_rank`) is (tier, order, discard, unreviewed): the
+  third part (#773) makes a keep beat a discard of equal tier and
+  order (`test_on_equal_order_a_confirmed_keep_beats_a_discard`:
+  adjacent keep vs adjacent discard, either session order); it never
+  touches order 0 (no discard has it) or the last tier (pending copies
+  are order 5, record discards never are). Otherwise the order decides
+  between confirmed copies: an off-topic keep (4) loses to an adjacent
+  discard (3) (`test_a_keep_off_topic_loses_to_a_discard_as_adjacent`),
+  as before #773. A keep's order no longer depends on names, so the
+  winner is the no-names winner
+  (`test_the_theme_list_does_not_change_which_copy_wins`); two
+  confirmed kept rows of order 0 go to the first in the session.
   `--theme` still reaches the ranking and the criterion counts through
   `audit_exclusion_criterion`, which skips named themes (#678; left).
-  `sessions check` (`check_bucket`: order 0 = bearing) now counts a
-  human's adjacent keep as bearing
-  (`test_a_human_keep_of_an_adjacent_work_is_bearing`); `sessions
-  decide`'s line on a replaced human keep is `no_longer_kept_note`
-  ("no longer counts it as kept by the review[, and --bearing-only
-  leaves it out]; with --cited-from it is still cited if the main
-  prose cites it"). Otherwise the last category tag (`audit_category`),
+  `sessions check` (`check_bucket`: order 0 = bearing) counts a human's
+  supporting keep as bearing and an adjacent / off-topic keep as
+  adjacent / other topic
+  (`test_a_human_keep_of_an_adjacent_work_is_not_bearing`); `sessions
+  decide`'s line on a replaced human keep is `no_longer_kept_note`,
+  from `audit_place` (order, and kept per `audit_keep_reading`, since
+  a kept row need not be order 0): "no longer counts it as kept by the
+  review[, and --bearing-only leaves it out]; with --cited-from it is
+  still cited if the main prose cites it", the bearing-only part only
+  when the row was listed before (not for an adjacent keep,
+  `test_a_kept_adjacent_work_is_no_longer_kept_but_was_not_bearing`).
+  Otherwise the last category tag (`audit_category`),
   with the confidence for unreviewed LLM or agent rows; notes are
   appended in parentheses, note-only rows are "other". An LLM's or an
   agent's keep is a candidate, not a decision of the review. A label
