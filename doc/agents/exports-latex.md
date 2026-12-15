@@ -744,6 +744,19 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `audit_joined_list` putting "and"/"och" before the last ("the A
   adjacent hits, the B false hits, 2 unclassified and 1 ..."); the
   `extra_*` strings have no leading comma (the full caption adds ", ").
+  Cited rows by category (#765, review.nw `sec:audit-cited-counts`):
+  when a cited row (order 0) holds `supports-claim` or
+  `qualifies-claim` (`AuditRow.category`, the category of the copy
+  that gives the row), both captions divide the cited count and say
+  "more" for the two category counts: "21 cited (2 of them supporting
+  the claim and 19 qualifying or contradicting it), 0 more supporting
+  the claim, 0 more qualifying ..." (sv "21 citerade (varav 2 stöder
+  påståendet och 19 kvalificerar eller motsäger det), ytterligare 0
+  ..."; `n_cited_split`, sv `n_cited_split_one`, `n_more`). Before,
+  "21 cited, 0 supporting and 0 qualifying" read as if nothing
+  supported the claim. Counts still add up to the unique hits; "of
+  them" because a cited row may have no or a non-bearing category.
+  Without such a cited row the caption is byte-identical (no division).
   `all` stays csv + latex.
 - Double screen (#253 E): the report's screening section ends with a
   "Double screening" paragraph, the `llm synthesize` summary gets a row
