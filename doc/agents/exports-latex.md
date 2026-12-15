@@ -542,7 +542,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   but the notes of every copy
   are united, #196: `collect_audit_rows` passes the other copies'
   `audit_note_tags` (what each copy's own row shows as notes: note
-  tags, plus stray tags under `--theme`; pending copies included, after
+  tags, plus every tag that is not a category, the mark or a named
+  theme, with or without `--theme` (#773); pending copies included, after
   the pending label; none for criterion discards, whose other tags are
   earlier criteria), one list per copy, to
   `audit_reason(..., also_notes=)`; the row's own notes first, then the
@@ -571,7 +572,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `no-abstract`/`dataset-record` left 216 rows in six sessions
   (hpc-cli 107, cli-efficiency 85, unix-lineage 19,
   help-answers-terminal 2, insecure-code 2, newer-models 1));
-  themes are not united; a
+  named themes are not united (unnamed tags are notes and are lent,
+  #773: `test_named_themes_and_criteria_of_other_copies_do_not_travel`); a
   lent version note makes the row a version row for the caption). The
   per-decision CSV is unaffected. The *last* category tag
   is the decision (`decide -t` appends while the status stays the
@@ -631,11 +633,22 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   returns those notes too, so other copies lend them; a tag equal to
   "cited" is not repeated on a cited row. Which rows are cited, their
   order and the caption counts are unchanged (an unnamed tag still
-  makes a human keep cited). Rows that read a category (uncited keep
-  with a category, unreviewed keeps) still drop unnamed tags without
-  `--theme`; #765's workaround (`--theme` for a tag no row carries)
-  gives the rows it gave before; with `--cited-from` they equal the
-  rows of no `--theme` on keep rows. Without `--cited-from` any
+  makes a human keep cited). Since #773 every row (a discard under an
+  exclusion criterion excepted, which shows its criterion alone) shows
+  its unnamed tags as notes, with or without `--theme`; the mark
+  `bears-on-claim` is never a note. Tables exported without `--theme`
+  change on: unreviewed keeps with a category ("supports the claim
+  (0.90) (ml)", was "... (0.90)"), uncited keeps with a category,
+  discards with a category (excluded or not), pending rows ("pending,
+  unclassified (ml)"), note rows of a discard with a topical criterion
+  ("judged on title, no abstract available; not-literate-programming",
+  was without the criterion), machine rows of several unnamed tags
+  ("ml; security (0.80)", was "ml (0.80)"), and rows a pending or
+  category copy lends an unnamed tag to; under any `--theme` these
+  rows already read so (`test_every_row_shows_its_unnamed_tags`).
+  #765's workaround (`--theme` for a tag no row carries) now gives the
+  notes of no `--theme` on every row; which rows are cited is the
+  next point. Without `--cited-from` any
   `--theme` still changes which human keeps are cited (the list is an
   allowlist for the cited rule: SafeJIT's tags read "cited: qualifies
   ..." order 0 without names, "qualifies ... (...)" order 2 under the
