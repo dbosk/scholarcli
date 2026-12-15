@@ -1048,11 +1048,14 @@ call").
   `record_verdicts` dedupes (`_snapshot_key`); the human's decision
   after it is `informed_decision` (same second and name). A review
   screening informs only its own reviewer's decisions
-  (`counted_verdicts`' `informing`, PR #767 review MUST 1): bob
+  (`informing_screens`, read by `counted_verdicts` and by
+  `opens_the_conflict`, PR #767 reviews): bob
   reviews, alice decides over bob, and alice is the second person of
   #726, so the record pairs (llm, bob), (llm, alice) and (alice, bob);
   before, bob's screening made alice's decision informed and two
-  people never paired over a model's call (cli
+  people never paired over a model's call; alice's decision opens the
+  double screen and resolves neither conflict (it resolved both until
+  the second review) (cli
   `test_a_second_person_after_a_review_is_compared`). Tests:
   agreement.nw `TestReviewedCallsCompared` (incl. blind screening plus
   review counted once), tui `test_every_key_keeps_the_machines_call`,
@@ -1067,13 +1070,15 @@ call").
   report's screener sentence: "a review of the model's call decided in
   Scholar, blindness not recorded" (via decide) or "a review of the
   model's call shown in Scholar, not blind" ("agent's" for agents).
-  `AgreementTable.reviews`/`.blind` (`made_how`), JSON
+  `AgreementTable.reviews`/`.blind` (`made_how`; a review counts only
+  in a pair with a machine screener, so alice vs bob has no review
+  note and JSON `reviews` 0), JSON
   `reviews`/`blind_screenings`; the pair note "K of the N records with a
   human's review of a machine's call, not an independent verdict; B
   with a blind screening" (`pair_reviews_note`, `pair_notes`), caption
-  `screening_pair_reviews` en/sv; `screening_limits` en/sv: records
-  with a screening or two people's decisions are compared, a review
-  through the screening recorded with it; only a change in an earlier
+  `screening_pair_reviews` en/sv; `screening_limits` en/sv: "Only
+  records holding a screening (every review of a machine's call
+  records one) or two people's decisions are compared"; only a change in an earlier
   version of Scholar leaves no machine verdict; a review screening
   leaves out only its reviewer's later decisions. Swedish keeps
   "granskning" for screening and says "bedömning" for a review.
