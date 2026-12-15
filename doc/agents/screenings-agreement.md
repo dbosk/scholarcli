@@ -378,10 +378,13 @@ carried tags (#746, `discard_dialog`: themes and a discarded paper's
 motivations) come only from decisions `label_hider()` does not hide, so
 a hidden keep's themes are neither offered nor ticked
 (pinned by tui `TestThePicks.test_blind_review`). Its requirement
-(a given tag, `DiscardTags.given`, #762) needs no paper in sight: a
-batch of only hidden papers gets an empty dialog that Enter alone
-cannot pass (#763; before, `all()` over the papers in sight accepted
-it and asked for a reason; `TestBlindReview.test_an_all_hidden_batch_needs_a_motivation`). Picks outside the
+(a given tag, `DiscardTags.given`, #762) needs no paper in sight
+(#763: before, `all()` over the papers in sight accepted an empty
+dialog). Since #768 a batch of only hidden papers never reaches the
+dialog: `;` refuses it at once (`refuses_a_hidden_batch`, notice
+`BATCH_HIDDEN`, no choice, tag or reason dialog;
+`TestBlindReview.test_an_all_hidden_batch_is_refused_at_once`, which
+replaced #763's `test_an_all_hidden_batch_needs_a_motivation`). Picks outside the
 sample made before `b` are dropped as blind mode starts (once named), with a notice
 naming how many (`drop_picks_outside_the_sample`, #758; picks in the
 sample stay, also those the limit hides), so `;` in blind mode never
