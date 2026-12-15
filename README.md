@@ -117,10 +117,10 @@ so that they need not be exported in every shell:
 ```bash
 scholar config email -s you@example.org
 scholar config proxy -s socks5h://127.0.0.1:1081
-scholar config                  # what the file holds
-scholar config email -s ""      # remove a setting
-scholar config --settings       # what applies, and where it comes from
-scholar config --keys           # the review TUI's keys and their ids
+scholar config                       # what the file holds
+scholar config email -u              # remove a setting
+scholar config --settings            # what applies, and where it comes from
+scholar config tui.keys --settings   # the review TUI's keys and their ids
 ```
 
 | Setting | Variable | What it does |
@@ -130,29 +130,35 @@ scholar config --keys           # the review TUI's keys and their ids
 | `user_agent` | `SCHOLAR_USER_AGENT` | User-Agent of every request |
 | `max_read` | `SCHOLAR_MAX_READ` | characters of a paper a model may read in a turn |
 | `scopus.view` | `SCOPUS_VIEW` | Scopus view: `auto`, `complete` or `standard` |
+| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `on` or `off`: whether readers of full texts fetch a missing PDF |
+| `pdf.order` | `SCHOLAR_PDF_ORDER` | the routes a fetch by DOI asks, in order: `s2`, `publisher`, `unpaywall` |
 | `tui.keys.<binding id>` | none | keys of the review TUI (see below) |
 
 The environment variable wins over the file, so scripts that set a
 variable keep working. The file is `config.json` in the platform's
 configuration directory (`~/.config/scholar` on Linux), or in the
-directory `SCHOLAR_CONFIG_DIR` names; Scholar creates it readable by
+directory `SCHOLAR_CONFIG_DIR` names; Scholar writes it readable by
 you only.
-`scholar config` refuses names Scholar does not read. API keys stay in
+`scholar config` is the `config` command of
+[typerconf](https://github.com/dbosk/typerconf), as in the maintainer's
+other tools. It refuses names Scholar does not read and values a
+setting cannot use (exit 2), before it stores them. API keys stay in
 the environment (the provider table above names the variables): the
 file is meant to be shown and copied, and keys should not travel with
-it. For the same reason a proxy with a user name or password stays in
-`SCHOLAR_PROXY`. A command keeps the proxy it started with, even if the
-file changes while it runs. `tui.keys.<binding id>` gives a binding of the review TUI other
-keys, several separated by commas (`scholar config tui.keys.keep -s
-s,x`); the keys given replace all of the binding's keys.
-`scholar config --keys` lists the ids (`keep`, `discard`, `notes`,
-`down`, `cancel`, ...), one line each, with the keys that apply now,
-what they do and where, a stored key marked `(from the file)`. A
-setting that would take a key from another binding, or that names no
-binding, is refused by `scholar config` (exit 2), with the id of the
-binding that holds the key; one written into the file by hand is left
-out, and the TUI says so when it starts. `-s ""` removes a key and is
-never refused; it warns when that leaves another stored key out.
+it. A proxy may hold a user name and password in the file; Scholar
+never shows them. A command keeps the proxy it started with, even if
+the file changes while it runs.
+
+`tui.keys.<binding id>` gives a binding of the review TUI other keys,
+several separated by commas (`scholar config tui.keys.keep -s s,x`);
+the keys given replace all of the binding's keys.
+`scholar config tui.keys --settings` lists the ids (`keep`, `discard`,
+`notes`, `down`, `abort`, ...) with the keys that apply now and what
+they do where. A key that would take a key from another binding, or an
+id no binding has, is refused (exit 2), with the id of the binding that
+holds the key. One written into the file by hand is left out, and the
+TUI says so when it starts. A key stored or removed that leaves another
+stored key out is kept, with a warning that names it and why.
 
 ## Sessions
 

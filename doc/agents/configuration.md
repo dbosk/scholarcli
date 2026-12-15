@@ -1,7 +1,10 @@
 # Configuration file (`scholar config`, #638)
 
-`config.py` (`config.nw`, chapter `ch:config`) owns scholar's
-configuration file; `scholar config` is in cli.nw `sec:config-command`.
+`config.py` (`config.nw`, chapter `ch:config`) wires scholar to
+typerconf 3 (>= 3.0.1); each setting is declared with typerconf in the
+module that reads it. `scholar config` is typerconf's command
+(`typerconf.add_config_cmd(app, strict=True)`, cli.nw
+`sec:config-command`).
 
 ## The file
 
@@ -10,131 +13,85 @@ configuration file; `scholar config` is in cli.nw `sec:config-command`.
   points at a scratch directory, as for the cache and data dirs.
 - `config.json` in `platformdirs.user_config_dir("scholar")`
   (`~/.config/scholar` on Linux), or in the directory
-  `SCHOLAR_CONFIG_DIR` names. `config_path()` computes it at each call
-  and never creates the directory by reading.
-- typerconf's format (JSON nested by dotted names), read and navigated
-  with `typerconf.Config` (`get`/`set`/`paths`); typerconf 2.13 is a
-  dependency. The file is read with `json` by `load_config` (not
-  typerconf's `read_config`) so that every unusable file is one
-  `ConfigError` naming the file (missing or blank = empty; JSON that
-  raises `ValueError` beyond `JSONDecodeError`, e.g. an int of over 4300
-  digits, or `RecursionError`, e.g. 100000 nested lists, is "not valid
-  JSON" too, #684).
-- Written only by `config.store(name, value)` (`None` removes, and prunes the groups it empties): under
-  `utils.file_lock(path, required=True)` (lock `.config.json.lock`
-  beside it; a refusal says "is locked by another scholar process" or
-  "cannot be locked (...; check its permissions)", as notes do), by `utils.atomic_write_text`, and created mode 600 in a
-  directory made 700 (`create_private` first, since
-  `atomic_write_text` keeps the replaced file's mode; a user's own
-  chmod is kept). The lock file is **left** after each store (empty,
-  same inode next time: `test_the_lock_file_is_left_and_reused`; the
-  mutant that unlinks it after use failed it): removing the file
-  after the release is unsafe (a waiter takes the lock between release
-  and unlink, passes filelock 4.2.12's `st_nlink` check, and is left
-  holding a nameless inode while a third process locks a new file;
-  removal while held is caught by that check, `_unix.py`
-  `_finalize_locked_fd`), and the directory is private (700). `test_writers_at_once_lose_nothing` runs three
-  writer processes of 100 stores each that start together (ready files
-  and a start file); the no-lock mutant failed it 10 of 10 runs.
+  `SCHOLAR_CONFIG_DIR` names: `config_path()`, given to typerconf by
+  `typerconf.set_conf_file(lambda: str(config_path()))`, so it is
+  resolved at each read. `TYPERCONF_FILE` is ignored (a test checks it).
+  `set_app_name("scholar")`.
+- typerconf reads and writes it: JSON nested by dotted names; missing or
+  blank = empty; not an object, not JSON, or nesting deeper than 100
+  objects = an error naming the file. Written under the lock
+  `config.json.lock`, by an atomic replace into a file of mode 600 in a
+  directory of mode 700 (a user's chmod is not kept); a removal prunes
+  the groups it empties; writing the platform's real file while
+  `PYTEST_CURRENT_TEST` is set raises `RuntimeError`.
+- Write it in code with `typerconf.set(name, value)` (`None` removes);
+  there is no scholar writer.
 
-## Precedence (the variable wins)
+## Declared settings (the owners)
 
-`setting_source(name)` -> `(value, source)` or `None`: the variable
-when set and not blank (source = the variable's name), else the file
-(source = `"<name> in <path>"`), else `None`. `setting(name)` is the
-value. A CLI option wins over both where there is one (`--proxy`).
-The file is read at each call (no cache), and reading never raises: an
-unusable file or a value that is not a string is a WARNING once per
-message (`warn_once`, `WARNED`) and counts as unset, because the
-providers swallow errors. Only `Setting.numeric` settings (`max_read`)
-take a whole number written by hand (`300000` and `3e5` -> `"300000"`; `-s 3e5` and `SCHOLAR_MAX_READ=3e5` are still refused;
-`is_whole_number`); `true`, `null`, `2.5`, lists, objects and numbers
-elsewhere are refused ("must be a string,
-not true"; for `max_read`: "must be a whole number or a string"). `load_config` names JSON kinds (`null`, `a list`), never
-Python types.
+`config.nw` names the owners and their names
+(`typerconf.declared_in("scholar.utils", names=["email"])`, ...), so the
+command imports only the owner of a name it is asked about (llmtools
+imports `llm`, tui imports Textual). A test checks the list against the
+registry; typerconf raises if an owner declares more or fewer names.
 
-Read at each use: Crossref/Unpaywall address and the User-Agent (per
-request), `max_read` (per conversation). **Once per command**, not per
-use: the proxy (`network.pin_proxy()`, called by the CLI callback after
-validation; `set_proxy()` and `network.unpin_proxy()` unpin, the latter
-registered with `ctx.call_on_close` so the pin ends with the command, #657; the fixtures reset
-`network._proxy_pinned`), so a file edited mid-run cannot switch the
-route; `scopus.view` (`ScopusProvider.__init__` -> `view_mode`, at the
-import of `scholar.providers`, like `SCOPUS_VIEW` before; the provider's
-fallback state depends on it); and OpenAlex's email and User-Agent
-(`OpenAlexProvider.__init__` -> `pyalex.config`). A long-running
-command (the TUI) keeps the values it started with. `pdf.order`: once
-per run of many fetches (`fetch_pdfs`, `pdf fetch --missing`), passed
-down as `order=`; at each fetch for a single fetch (`get_pdf` without
-`order`: `pdf open`, a paper's PDF in the TUI). `--full-text` no longer
-uses it since #676 (known links + S2 batch: `reader_fetch`'s `by_doi`).
-
-| Setting | Variable | Reader |
-|---------|----------|--------|
-| `email` | `SCHOLAR_EMAIL` | `utils.contact_email` (after the overrides `OPENALEX_EMAIL`, `CROSSREF_MAILTO`, then `SCHOLAR_EMAIL`, then the file; config imported inside the function: config imports utils) |
-| `proxy` | `SCHOLAR_PROXY` | `network.configured_proxy` (`--proxy` first; the route report and the callback's usage error name the source) |
-| `user_agent` | `SCHOLAR_USER_AGENT` | `network.user_agent` |
-| `max_read` | `SCHOLAR_MAX_READ` | `llmtools.max_read_setting` -> `parse_max_read(value, source)`; the `SettingError` names the source |
-| `scopus.view` | `SCOPUS_VIEW` | `providers.scopus_view_mode` (an explicit `value` argument still wins; the warning names the source) |
-| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.reader_fetch` (`on` default, `off`; `--no-fetch` wins; bad value warns once, counts as on; `check_setting_value` refuses others). Readers: `sessions grep`, `llm classify` (tools, `--grep`, `--full-text`), `llm ask`, `rq --full-text`, `sessions decide -i` (passages, model pane), each with `--no-fetch` since #676 |
-| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.pdf_order` (routes of every fetch by DOI since #675: `doi_pdf_candidates` (`get_pdf`, `pdf open/quote`, `pdf fetch` with sources, the TUI's `p`/`o`) and `pdf fetch --missing`: `s2`, `publisher`, `unpaywall`; a cached Unpaywall link comes first whatever the order; default `publisher,s2,unpaywall` with a proxy, `s2,unpaywall,publisher` without; bad value warns once, takes the default; the just-in-time readers (#692) ask Semantic Scholar unless it leaves `s2` out: `reader_fetch` -> `KnownLinkFetch(by_doi=...)`; since #676 so do `--full-text` (`record_pdf`) and `decide -i`) |
-| `tui.keys.<binding id>` | none | `config.tui_keymap()` -> `PaperReviewApp.__init__` `set_keymap` (tui.nw `sec:tui-keymap`) |
-
-The variable names live in `SETTINGS` (config.nw) only: network.nw's
-`PROXY_VAR`/`USER_AGENT_VAR` were unused after #638 and are removed
-(network cannot import the table: config is imported by network, #649).
+| Setting | Variable | Owner and reader |
+|---------|----------|------------------|
+| `email` | `SCHOLAR_EMAIL` | `utils.EMAIL`; `utils.contact_email` (after `OPENALEX_EMAIL`, `CROSSREF_MAILTO`) |
+| `proxy` | `SCHOLAR_PROXY` | `network.PROXY` (validate `validate_proxy`, redact `redact_proxy`); `--proxy` is `PROXY.override(url, "--proxy")` via `set_proxy`; `configured_proxy()` raises `ProxyConfigError` naming the source for an unusable one |
+| `user_agent` | `SCHOLAR_USER_AGENT` | `network.USER_AGENT` (default `default_user_agent`); `network.user_agent` |
+| `max_read` | `SCHOLAR_MAX_READ` | `llmtools.MAX_READ_SETTING` (type `reading_budget`: a whole number above 0, as text or a number written by hand; `3e5` refused as text, taken as a number); `max_read_setting()` raises `SettingError` |
+| `scopus.view` | `SCOPUS_VIEW` | `providers.SCOPUS_VIEW_SETTING` (`auto`/`complete`/`standard`, lowered); `scopus_view_mode(value)` (an explicit value wins; bad = warning, `auto`) |
+| `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.PDF_FETCH` (`on`/`off`, lowered, default `on`); `reader_fetch` (`--no-fetch` wins; bad = warning, on). Readers: `sessions grep`, `llm classify`, `llm ask`, `rq --full-text`, `sessions decide -i` |
+| `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.PDF_ORDER` (type `pdf_order_text`: routes `s2`, `publisher`, `unpaywall`, each once, stored as `a,b`; default by `proxy_configured()`: `publisher,s2,unpaywall` with a proxy, an unusable one included, `s2,unpaywall,publisher` without); `pdf_order()` (bad = warning, the default) |
+| `tui.keys.<binding id>` | none | `tui.TUI_KEYS`, a family (`sec:tui-keys-setting`); `stored_keymap()` -> `usable_keymap` -> `set_keymap` |
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
 (the cache compares its directory at every use; tests isolate by the
-variables), the per-service email overrides, and every API key/token.
+variables), the per-service email overrides, and every API key/token
+(`protect_credentials`: a credential's name is refused by `-s` with
+scholar's `CREDENTIAL_REFUSAL`, and one written by hand is shown as
+`(hidden: keys belong in the environment)`; argued in config.nw
+`sec:config-keys`). A proxy may hold a user name and password in the
+file (maintainer's decision, 2026-12-14); it is shown redacted
+everywhere.
 
-## Names, values, keys
+## Precedence and reading
 
-- `check_name` accepts `SETTINGS` and `tui.keys.<id>` (exactly three
-  parts) and refuses the rest with the list of names. A name with a word that is
-  `key(s)`/`apikey(s)` or ends in `token|secret|password` (plural too:
-  `clientsecret` counts; no suffix rule for `key`: `monkey`, `turkey`;
-  words split at `.`, `_`, `-`, digits and camelCase;
-  `is_credential_name`; `tui.keys` and everything below it never counts,
-  `tui.keys_secret` does, #657)) gets
-  `CREDENTIAL_REFUSAL`: API keys stay env-only (file is meant to be
-  shown and copied; the mode does not travel with a copy; every key
-  already has its variable). Decision argued in config.nw
-  `sec:config-keys`.
-- `scholar config NAME -s VALUE` checks the value with the reader's own
-  rule before storing (`check_setting_value` in cli.nw:
-  `network.validate_proxy`, `llmtools.parse_max_read`,
-  `SCOPUS_VIEW_MODES`, the TUI's keymap check for `tui.keys.<id>`, see
-  "The TUI's keys"); a proxy with a user name or password is refused
-  (it stays in `SCHOLAR_PROXY`); refused name/value/several `-s`/a value
-  of spaces only/`--settings` with NAME or `-s` = exit 2; file errors =
-  exit 1. `-s ""` removes. Says when the variable is set and wins.
-  The argument's metavar is `NAME`.
-- Show: `scholar config [NAME]` prints `name = value` leaves (typerconf's
-  form); a missing name exits 1 (like `git config`). A proxy is shown
-  via `redact_proxy` everywhere (show, `--settings`). A leaf whose name
-  is a credential's (`is_credential_name`), which only a hand edit
-  can put there, shows `(hidden: keys belong in the environment)`.
-- `--settings`: the file's path, then each setting's value and source
-  (proxy from `configured_proxy`, so `--proxy` shows), or its default
-  (`SETTING_DEFAULTS` in cli.nw: `max_read = 200000 (default)`, the
-  default User-Agent, `scopus.view = auto (default)`; imports llmtools
-  for `MAX_READ`), or "is not set" for email and proxy, which have no
-  default; then stored TUI keys.
-- The callback skips the stored-proxy validation for `scholar config`
-  (`ctx.invoked_subcommand`), so `scholar config proxy -s ""` can
-  remove a bad proxy.
-- Why not `typerconf.add_config_cmd`: it reads the file when added (at
-  `scholar.cli` import) and keeps it in memory; its completion
-  (`complete_path_callback` -> `typerconf.get()`) reads the default
-  file of `sys.argv[0]`, not `conf_path`; `write_config` is
-  `open(path, "w")` (umask mode, unlocked, not atomic); it stores any
-  name. The command keeps its form (`NAME`, `-s`, empty = remove).
-  Also noted in typerconf 2.13: the `-s` help says values are "treated
-  as JSON if possible", but `config_cmd` stores the strings as given.
-- Completion (`complete_setting_name`): settings with their summaries,
-  `tui.keys.`, and stored TUI keys; reads the file through the module,
-  so it follows `SCHOLAR_CONFIG_DIR`.
+The variable when set and not blank, else the file, else the default;
+`--proxy` over all three. Values are text (`config.text`: strips, blank =
+unset, `true`/numbers/lists refused) except where the type says.
+Readers deep in requests use `S.get_or_default()`, which never raises
+(typerconf >= 3.0.1: a file that cannot be read too): a value or file
+that cannot be used is one WARNING per message (`typerconf.warn_once`,
+`typerconf.WARNED`) and the default applies. `S.get()` raises
+`typerconf.SettingError` (a `ValueError`): `"<VARIABLE>: <why>"` or
+`"<name> in <path>: <why>"`.
+
+Read at each use: the email and the User-Agent (per request),
+`max_read` (per conversation). **Once per command**: the proxy
+(`network.pin_proxy()` in the CLI callback, which raises
+`ProxyConfigError` -> `typer.BadParameter` for an unusable one; skipped
+for `scholar config`, so `config proxy -u` can remove a bad proxy;
+`unpin_proxy` via `ctx.call_on_close`, #657); `scopus.view`
+(`ScopusProvider.__init__`), and OpenAlex's email and User-Agent
+(`OpenAlexProvider.__init__` -> `pyalex.config`). The TUI keeps the
+values it started with. `pdf.order`: once per run of many fetches
+(`fetch_pdfs`, `pdf fetch --missing`, passed as `order=`), at each fetch
+for a single one (`get_pdf` without `order`).
+
+## The command
+
+typerconf's: `scholar config [NAME]` shows `name = value` leaves;
+`NAME -s VALUE` stores after the setting's type and check; `NAME -u`
+removes (`-s ""` is refused as no value); `--settings [NAME]` lists
+values and sources (`(default)`, `(from SCOPUS_VIEW)`,
+`(from max_read in <path>)`, `email is not set (...)`). Silent on
+success; notes on stderr that a set variable wins. Refused name, value,
+or option combination = exit 2 ("no setting emial (did you mean
+email?)"); a missing name, a file that cannot be read or written = 1.
+Completion: stored paths, then the declared names (`tui.keys.` for the
+family, its ids once typed).
 
 ## The TUI's keys
 
@@ -156,77 +113,59 @@ chain holds, puts two meanings on one key, gives a priority binding a
 key without Ctrl or Alt, names a key no terminal sends under that name
 (`esc`, `ctrl+G`), keeps no key for terminals with (or without) the
 kitty keyboard protocol (`ctrl+i` alone), or names no id is left out,
-with a
-notification when the TUI starts. Values are read and handed on as
-Textual normalises them (`App._normalize_keymap`: `/` is `slash`). Actions keep their guards, so a
-rebinding cannot weaken blind review. Each key is stripped of spaces
-(`config.key_list`: by `tui_keymap` and by `config -s`, so `"s, K"` is
-stored and shown as `s,K`; Textual's `_normalize_key_list` strips too,
-so the TUI always read it right, #686). `scholar config tui.keys.<id>
--s` asks the TUI's own check before it stores (`check_tui_keys` in
-cli.nw -> tui's `keymap_refusals(keymap)` -> `(usable, refused with
-why)`, which `usable_keymap` words as warnings; importing `scholar.tui`
-starts no app): with the stored keys and the new value in place, it
-refuses (exit 2, file unchanged) an unknown id (`NO_SUCH_ID`, with
-`difflib` close matches: "kep is the id of no key of the TUI; did you
-mean keep?"), a value the check leaves out ("... cannot be used: j is
-Down (tui.keys.down) in the list of papers": every clash names the
-holder's id, `binding_words`; Textual's own unmovable bindings have
-none; "two meanings" lists both), and a value that would leave out a
-stored setting the check used ("... would leave out tui.keys.down =
-x,j,down: x is Next match (tui.keys.search-next) ..."; `tui_keys_lost`);
-a stored setting already left out does not refuse it. A swap takes
-three stores: move the id the refusal names first (keep=e is refused
-naming tui.keys.notes, so notes -> free key, keep -> e, notes -> s).
-`-s ""` is never refused (the way out), but warns on stderr for each
-stored setting it leaves out ("Warning: tui.keys.keep = e will now be
-left out: ..."). A removal prunes the groups it empties along its name
-(`config.prune_empty_groups`; no `{"tui": {"keys": {}}}` left; other
-empty groups stay). The TUI still checks at start (the file may be
-edited by hand).
-`scholar config --keys` (#717; cli.nw "The TUI's keys", `tui_key_lines`;
-tui.nw `binding_listing`) lists every id, sorted, one line: `tui.keys.<id>
-= <keys>: <meaning> in <places>`, `; `-joined when the keys differ by
-place (back: `escape,q,i` paper screen, `escape` model's pane); keys
-after `apply_keymap` of the usable stored keymap, so in Textual's merge
-order (`pagedown,z`, not the source's `z,pagedown`); a used stored id
-ends `(from the file)` (as `--settings`), a refused one shows the default
-with "(default; the file's j is left out: ...)", an unknown id comes last
-"(from the file, left out: it names no key of the TUI)". Refuses NAME,
-`-s`, `--settings` with it (exit 2). Every `-s` refusal of a TUI key ends
-"(scholar config --keys lists the TUI's keys)" (`KEYS_LISTED`).
-Unnamed holders show their class name (SortModal, FilterModal: not in
-`holder_words`).
+with a notification when the TUI starts. Values are read and handed on
+as Textual normalises them (`App._normalize_keymap`: `/` is `slash`).
+Actions keep their guards, so a rebinding cannot weaken blind review.
+
+The family `tui.TUI_KEYS` (tui.nw `sec:tui-keys-setting`):
+- type `key_list`: keys separated by commas, each stripped (`"s, K"` is
+  stored as `s,K`, #686); a list written by hand is joined.
+- validate `check_keys(name, keys, conf)`: `keymap_refusals` with the
+  keys stored in `conf` and the new ones in place; refuses an id no
+  binding has (`NO_SUCH_ID`, with `difflib` matches: "kep is the id of
+  no key of the TUI; did you mean keep?") and keys the check leaves out
+  ("j cannot be used: j is Down (tui.keys.down) in the list of papers");
+  both end "(scholar config tui.keys --settings lists the TUI's keys)"
+  (`KEYS_LISTED`). typerconf runs it on `-s` (exit 2, file unchanged),
+  and on `--settings`, where a stored key left out shows
+  "tui.keys.X cannot be used: ...".
+- names `binding_ids()`; defaults `default_keys()` (only ids whose keys
+  are the same wherever they are bound); member help `key_meanings()`
+  ("Keep in the paper screen, the list of papers, ..."; keys per place
+  for the others: back is `escape,q,i` on the paper screen, `escape` in
+  the model's pane), from `binding_listing({})`.
+- Keys stored or removed that leave out another stored key are kept;
+  typerconf warns on stderr ("config: warning: tui.keys.keep can no
+  longer be used: ..."). The first version refused such a store.
+- A swap takes three stores: move the id the refusal names first (keep=e
+  is refused naming tui.keys.notes, so notes -> free key, keep -> e,
+  notes -> s).
+- The TUI reads `stored_keymap()` (types only, no validation per key:
+  `usable_keymap` checks them all at once and notifies), so a key
+  written by hand that is left out is said when the TUI starts.
 `test_keys_from_the_configuration` proves the plumbing with a test
 subclass that has an id'd binding;
-`test_a_clashing_setting_is_said_and_the_keys_stay` the check.
+`test_a_clashing_setting_is_said_and_the_keys_stay` the check; cli.nw's
+`TestConfigCommand` the command's side.
 
 ## Tests
 
 `tests/conftest.py` (cache.nw) sets `SCHOLAR_CONFIG_DIR` to the
 per-process temp dir at import (the providers read settings at
 collection) and the `isolate_cache` fixture to
-`tmp_path/"scholar_config"` per test (not created). Tests write
-settings with `config.store` (the real writer).
+`tmp_path/"scholar_config"` per test (not created); it also clears
+`--proxy` (`network.PROXY.override(None)`) and `typerconf.WARNED`.
+Tests write settings with `typerconf.set` (the real writer).
 `test_a_test_run_leaves_the_real_directories_alone` puts a scholar
 configuration in the fake `XDG_CONFIG_HOME` and runs
 `test_a_test_reads_no_developers_configuration` inside, which checks
-the file's values read at collection (`stored_value`, not `setting`:
-a developer's `SCHOLAR_EMAIL` is still set while pytest collects) and
-in a test. Its first check needs the conftest's import-time setting;
-its second holds under either setting. The fixture's per-test directory
-is what keeps tests apart (the mutant without it failed 23 of the
-116 configuration-related tests run against it).
+the file read at collection (`typerconf.get()` == `{}`) and in a test.
 
 The tests of `config.nw` do not depend on the conftest for their
-isolation (#693: a run without it wrote the maintainer's real file).
-Their own autouse fixture `configuration_of_its_own` sets
-`SCHOLAR_CONFIG_DIR` to a directory of the test, and `store()` calls
-`refuse_the_real_file_under_pytest`: while `PYTEST_CURRENT_TEST` is set
-it raises `RuntimeError` (not `ConfigError`, which callers catch) for the
-platform's own file, so a test elsewhere that reaches `store` without a
-directory fails loudly. `test_the_tests_of_this_module_leave_the_real_file_alone`
-runs a copy of `test_config.py` in a directory with no conftest, in a
-child with a fake `HOME`/`XDG_CONFIG_HOME` and a minimal environment,
-and checks that the fake directory is unchanged. Removing the fixture
-or the guard turns it red (mutation-checked, 2026-12-12).
+isolation (#693): their autouse fixture `configuration_of_its_own` sets
+`SCHOLAR_CONFIG_DIR` to a directory of the test, and typerconf refuses
+to write the platform's file under pytest.
+`test_the_tests_of_this_module_leave_the_real_file_alone` runs a copy of
+`test_config.py` in a directory with no conftest, in a child with a fake
+`HOME`/`XDG_CONFIG_HOME`, and checks that the fake directory is
+unchanged.

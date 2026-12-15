@@ -1679,8 +1679,10 @@ advised `llm ask --by NAME` or `--without-decision` for a blind read).
 `sec:llmtools-limits` "The budget as a setting", cli.nw
 `sec:llm-tools-commands`).** `SCHOLAR_MAX_READ` (`MAX_READ_VAR`), else
 `max_read` in the configuration file (#638, `configuration.md`), is read
-at use by `max_read_setting()` (via `parse_max_read(value, source)`; a
-refusal names the variable or `max_read in <file>`): unset or blank =
+at use by `max_read_setting()` (`MAX_READ_SETTING.get()`, a typerconf
+setting of type `reading_budget`; a refusal names the variable or
+`max_read in <file>`, `SettingError` is typerconf's, re-exported by
+llmtools): unset or blank =
 `MAX_READ` (200,000);
 not a whole number or <= 0 = `SettingError` (a `ValueError`) in the
 setting's words ("... must be a whole number of characters above 0,
