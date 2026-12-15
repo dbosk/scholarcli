@@ -579,7 +579,14 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   shown for unreviewed and human-confirmed LLM or agent rows, not for
   changed ones, and
   such a row without one shows `AUDIT_STRINGS[lang]["no_confidence"]`
-  (`n/a`, `saknas`) because the caption promises a confidence. Whose
+  (`n/a`, `saknas`) because the caption promises a confidence. A
+  machine row with only notes (#773, `<<label a machine's row by its
+  notes>>`) shows its own notes, then the confidence, then lent notes
+  in parentheses: an unreviewed agent keep [ml] (0.80) reads "ml
+  (0.80)" with and without `--theme other=...` (before: "ml" under
+  `--theme`, which also dropped the caption's agent-confidence
+  sentence); a human's or a changed (`is_example`) row keeps the old
+  form, notes joined by "; ". Whose
   confidence (#262): `audit_reason_and_confidence` also returns the
   origin when the label shows one (`audit_confidence_origin`: agent
   sources → `agent`, LLM and unknown sources → `llm`; `audit_reason`
