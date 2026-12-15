@@ -627,7 +627,14 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   makes a human keep cited). Rows that read a category (uncited keep
   with a category, unreviewed keeps) still drop unnamed tags without
   `--theme`; #765's workaround (`--theme` for a tag no row carries)
-  gives the rows it gave before, equal to no `--theme` on keep rows.
+  gives the rows it gave before; with `--cited-from` they equal the
+  rows of no `--theme` on keep rows. Without `--cited-from` any
+  `--theme` still changes which human keeps are cited (the list is an
+  allowlist for the cited rule: SafeJIT's tags read "cited: qualifies
+  ..." order 0 without names, "qualifies ... (...)" order 2 under the
+  workaround; [ml] reads "cited (ml)" vs "ml" order 6), deliberately
+  (`test_theme_list_is_an_allowlist`,
+  `test_a_human_note_only_keep_beats_an_untagged_machine_keep`).
   That is the rule *without*
   `--cited-from FILE.bib` (repeatable, `-f table` only, else exit 2;
   #218, review.nw `sec:audit-cited-from`/`sec:audit-cited-entries`).
@@ -752,7 +759,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   the claim and 19 qualifying or contradicting it), 0 more supporting
   the claim, 0 more qualifying ..." (sv "21 citerade (varav 2 stöder
   påståendet och 19 kvalificerar eller motsäger det), ytterligare 0
-  ..."; `n_cited_split`, sv `n_cited_split_one`, `n_more`). Before,
+  ..."; `n_cited_split`, `n_cited_split_one` (en without "of them":
+  "1 cited (1 supporting the claim and 0 ..."), `n_more`; only KEPT
+  rows are divided, a cited pending record is not). Before,
   "21 cited, 0 supporting and 0 qualifying" read as if nothing
   supported the claim. Counts still add up to the unique hits; "of
   them" because a cited row may have no or a non-bearing category.
