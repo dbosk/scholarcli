@@ -1957,3 +1957,26 @@ refused call's tokens were lost everywhere. Tests:
 plugin's own `set_usage`/`raise_if_refused` in `caching_claude`, step
 `REFUSED`, recorded usages); `test_a_failed_paper_is_counted_and_the_run_goes_on`
 pins `model_calls == 2` (a usage-less failure is no model call).
+
+## Samples and reviewed calls (#764)
+
+A human's review of a machine's call keeps the call as a reset record
+(`REVIEWED_NOTE`, screenings-agreement.md "A human's review of a
+machine's call (#764)") and records the human's screening. The sample
+report is unchanged: `reset_since_draw` and `first_record_since_draw`
+read `set_back_records(decision)` (llm_review.nw), which skips that
+record, so `reviewed`, agreement/accuracy and `replaced_since_draw` are
+what they were. Tested: cli.nw `TestLLMSampleReportAfterReviews` (the
+report, its text and `sessions agreement --sample`'s bands without
+pairs are identical with and without the records and the review
+screenings; only the pairs differ).
+
+**Side effect on `verdict_by`:** the kept call is a verdict of the
+model, so `verdict_by(d, MODEL, screenings=False, kind="llm")` is now
+true on a paper whose call a human reviewed (before, the review had
+written over the call and only an earlier snapshot let the model be
+found). So `llm classify --second-screen` announces such a paper as
+"Same model as the first screen", `sessions screen --as llm --by
+MODEL` refuses it and the sheet's `--undecided-by MODEL` leaves it
+out. Test: review.nw `test_the_model_gave_a_verdict_of_a_reviewed_call`.
+

@@ -226,11 +226,14 @@ that cleared verdict stays its screener's verdict in agreement
 `sessions reset --by` names (stripped; empty refused, exit 2), and a
 screener who decided a paper, in a cleared decision too, may not
 `sessions screen` it (`verdict_by`; their own screening may be
-recorded again). A human's change of a machine
-call through `mark_as_reviewed` (TUI, decide, file row) overwrites the
-machine's status and tags without a reset, so agreement keeps the
-machine's verdict only if a screening snapshotted it before; the
-decision (status, report, audit table) stays the human's. `decide
+recorded again). A human's review of a machine
+call (TUI, decide, decide -i, file row) still writes the human's
+status and tags into the decision (`mark_as_reviewed`), but since #764
+the call is kept in `resets` (`REVIEWED_NOTE`) and the human's verdict
+is recorded as a screening too (`record_review_screening`), so
+agreement pairs the two (screenings-agreement.md "A human's review of a
+machine's call (#764)"); the decision (status, report, audit table)
+stays the human's. `decide
 --source agent --reason TEXT [--by NAME]` gives every selected record
 that reason, `--by` (None if not given, never guessed) and one
 `utc_now_iso()` per run. `--reasons-file F` (lines
@@ -1157,7 +1160,9 @@ empty question, a turn failed at its first call or one stopped before
 it was sent keep it blind. `m` on a hidden paper (one with a hidden copy, #636) or a decided one is
 refused before anything is sent; on a pending paper the classification
 is stored unreviewed, revealed (`classified` hook) and saved, and the
-answer reviews it (`mark_as_reviewed`), no screening. `ctrl+t` in the pane
+answer reviews it (`mark_as_reviewed`), keeping the call and recording
+a screening that is not blind (`shown="call"`, #764). The paper screen
+ends with how the answer will be recorded (`answer_record_words`). `ctrl+t` in the pane
 (#624, llm-screening.md "A classification proposed in the
 conversation") gives the model `propose_classification` where `m` is
 allowed; leaving the pane with a proposal asks `r`/`e`/`l`, and the
