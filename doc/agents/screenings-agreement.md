@@ -83,11 +83,13 @@ name only) and `llm classify --second-screen`'s same-model check
 as it stands (`verdict_screener`) and missed a first screener's
 verdict cleared by an override. "Human takes precedence" = the decision
 (review status, report, audit table) is the human's when a human
-made/confirmed/changed it; nothing here writes a decision. Limits
-(stated in review.nw and agreement.nw): a human's TUI change of a
-machine call (`mark_as_reviewed`, no reset) overwrites the machine's
-status/tags, so the machine's verdict survives only in a snapshot taken
-before; a machine `decide` replacing another screener's unreviewed
+made/confirmed/changed it; nothing here writes a decision. A human's
+review of a machine call (TUI s/T/d/C/`;`/`r`/`e`, `decide --source
+human`, `decide -i`) wrote the human's status/tags over the call
+(`mark_as_reviewed`) until #764; now it keeps both (see "A human's
+review of a machine's call (#764)" below). Sessions reviewed before
+#764 still lack the call: nothing can give it back (no migration). A
+machine `decide` replacing another screener's unreviewed
 decision without a reset keeps the earlier verdict as a reset since
 #682 (review.nw "A machine decision over another's": `reset_record`,
 `replaced_verdict` before the change, `keep_replaced_verdict` after it
@@ -322,7 +324,9 @@ NAME]` (`PaperReviewApp(..., blind=True)`) starts blind mode in
 (else notice, off) and `app.reviewer` (`--by`, else
 `ReviewerNameModal`; empty/Escape → off; empty `--by` exits 2 before
 loading). Key `b` toggles during a run, only from the paper list
-(`len(screen_stack) > 1` → refused); switching on mid-run (or off and
+(`len(screen_stack) > 1` → refused); `b` asks the name first and starts
+blind mode only once named (`switch_blind_on`; Escape changes nothing:
+filter, limit, picks kept; PR #761 review); switching on mid-run (or off and
 on) sets `blind_unbroken` False for the run: screenings then get
 `blind: False, blind_basis: None` (still `via: "tui"`), status bar
 "Blind (verdicts were shown earlier in this run): NAME" instead of
@@ -360,12 +364,28 @@ Themes/Motivations heading; `f` refused in blind mode
 example filter selects by decision; PR B's conflict filter `x` is in the
 same dialog, so refused too, tested), `F` (year, venue, citations, OA,
 pub type: `SearchFilters.matches` on the paper only) allowed; status
-bar counts via `status_counts()` leave hidden papers out and add
-"Hidden: N"; every tag dialog (normal and blind, both screens) takes
+bar counts via `status_counts()` leave out every decision `label_hider()`
+hides (since #748: the hidden papers and an unreviewed machine decision
+on a copy of a hidden paper's work, its whole thread included; before,
+a copy's machine discard showed as "Discarded: 1") and count them all in
+"Hidden: N" (so Hidden may exceed the B rows; the counts still add up to
+the total); every tag dialog (normal and blind, both screens) takes
 `tag_choices(keep)`: outside blind mode the session's
 `all_themes/theme_counts` or `all_motivations/motivation_counts` as
 before, in blind mode the tags of that status of the decisions `label_hider()` does not hide (the hidden ones and an unreviewed machine decision on a copy of a hidden one's work, as the context screen withholds; PR #611 review);
-the blind dialog preselects nothing. `blind_verdict(d, status,
+the blind dialog preselects nothing. The discard dialog's ticked
+carried tags (#746, `discard_dialog`: themes and a discarded paper's
+motivations) come only from decisions `label_hider()` does not hide, so
+a hidden keep's themes are neither offered nor ticked
+(pinned by tui `TestThePicks.test_blind_review`). Its requirement
+(a given tag, `DiscardTags.given`, #762) needs no paper in sight: a
+batch of only hidden papers gets an empty dialog that Enter alone
+cannot pass (#763; before, `all()` over the papers in sight accepted
+it and asked for a reason; `TestBlindReview.test_an_all_hidden_batch_needs_a_motivation`). Picks outside the
+sample made before `b` are dropped as blind mode starts (once named), with a notice
+naming how many (`drop_picks_outside_the_sample`, #758; picks in the
+sample stay, also those the limit hides), so `;` in blind mode never
+decides a record outside the sample (review-sessions.md, "Picks"). `blind_verdict(d, status,
 ask_tags, done)` runs first in s/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
 blind=blind_unbroken and not asked, blind_basis="tui" if blind else
@@ -975,3 +995,119 @@ screeners)} over records screened twice, `screen_sample` (the one
   (reset with --by stripped and an empty --by refused, decide, screen,
   show -f json with three pairs; the refusal and the sheet agree for
   each screener, through the CLI).
+
+## A human's review of a machine's call (#764)
+
+The maintainer: "When I review something that a model has already
+reviewed, I want the model's kept as a separate decision from mine.
+Whenever the reviewer differs, it should not overwrite any such data."
+and "I want my such screening to be recorded in addition to the
+model's previous one so that we can compare later." Built on
+feat-human-d (review.nw `sec:reviewed-call` and "A human's review of a
+machine's call as a screening"; agreement.nw "A review of a shown
+call").
+
+- **The call** (review.nw): every human writer takes
+  `verdict_a_human_replaces(decision, at, by)` before the change and
+  `keep_replaced_verdict` after it: `reviewed_call` (an unreviewed
+  decided machine call) else `replaced_human_verdict` (#726). The
+  record is a `reset_record` with `note = REVIEWED_NOTE` ("a machine's
+  call that a human reviewed"), `is_reviewed_call`; kept on confirmation
+  too. Writers: cli `record_verdicts` (decide, decide -i's
+  `decide_answer_on`, so also decide -i's proposals), tui
+  `decide_as_human` (s/T/d, edit, `;`, `edit_proposal`) and
+  `confirm_as_human` (C, `;`, `r`).
+- **Readers that mean "set back" skip it** via
+  `resets_and_replacements(decision)`: `counted_screenings`,
+  `ConcurrentHistory`, `mark_redo` (never marks one; the CLI's
+  mark-redo count skips it), `relabel_after_reset`, decide's "kept N
+  replaced verdict(s)" line, `screenings_summary` (says "N machine
+  call(s) a human reviewed, compared as their screeners'"), and the
+  samples (`set_back_records` in llm_review.nw, llm-screening.md).
+  `record_verdicts` reads it as any cleared verdict (the call's kind,
+  name, status, tags, confidence, reason, time, prompt version).
+  `sessions show` marks the paper "(reviewed a kept decision by llm)".
+- **The human's screening**: `record_review_screening(session,
+  decision, status, tags, *, name, at, via, reason, evidence)` records
+  the human's verdict as a screening at the decision's time, before the
+  change, only on an unreviewed machine call and only when `name` has
+  no screening of it since the call (`screened_since_the_call`:
+  `counted_screenings`), so the TUI blind verdict and decide -i's blind
+  answer stay the only screening. TUI/decide-i: `blind=False`, new key
+  `shown="call"` (`SCREENING_SHOWN`, saved when set). `sessions decide`:
+  `blind=None`, new via `"decide"`. Evidence: the TUI's `consulted`;
+  else, for a proposal's call (`proposed_in_conversation`), the
+  decision's `llm_evidence`, so `screened_on_proposal` marks it and
+  the machine pairs leave it out as they leave out the proposal. A
+  human over a human records no screening (#726 path). The reason the
+  TUI asks after a change is the decision's, not the screening's.
+- **Pairing (option B via the screening)**: `in_double_screen` is
+  unchanged (screenings or `opening_marks`); the pair is the screening
+  against the call. One verdict each: the call is held by the
+  screening's snapshot and by the REVIEWED_NOTE record, which
+  `record_verdicts` dedupes (`_snapshot_key`); the human's decision
+  after it is `informed_decision` (same second and name). A review
+  screening informs only its own reviewer's decisions
+  (`informing_screens`, read by `counted_verdicts` and by
+  `opens_the_conflict`, PR #767 reviews): bob
+  reviews, alice decides over bob, and alice is the second person of
+  #726, so the record pairs (llm, bob), (llm, alice) and (alice, bob);
+  before, bob's screening made alice's decision informed and two
+  people never paired over a model's call; alice's decision opens the
+  double screen and resolves neither conflict (it resolved both until
+  the second review) (cli
+  `test_a_second_person_after_a_review_is_compared`). Tests:
+  agreement.nw `TestReviewedCallsCompared` (incl. blind screening plus
+  review counted once), tui `test_every_key_keeps_the_machines_call`,
+  `test_a_batch_keeps_the_machines_calls`, the proposal tests
+  (`TestModelInTheTUI.kept_call` checks one verdict each). A
+  REVIEWED_NOTE record without a screening (sessions of the
+  pre-screening build, or a writer bypassing the helper) is not
+  paired; `sessions show` and `record_verdicts` still list its call.
+- **Texts**: `screener_verdicts` marks a review screening
+  (`is_review_screening`: `shown == "call"` or via `decide`) with
+  `REVIEW_MARK` = the reviewed machine's kind (`reviewed_kind`). The
+  report's screener sentence: "a review of the model's call decided in
+  Scholar, blindness not recorded" (via decide) or "a review of the
+  model's call shown in Scholar, not blind" ("agent's" for agents).
+  `AgreementTable.reviews`/`.blind` (`made_how`; a review counts only
+  in a pair with a machine screener, so alice vs bob has no review
+  note and JSON `reviews` 0), JSON
+  `reviews`/`blind_screenings`; the pair note "K of the N records with a
+  human's review of a machine's call, not an independent verdict; B
+  with a blind screening" (`pair_reviews_note`, `pair_notes`), caption
+  `screening_pair_reviews` en/sv; `screening_limits` en/sv: "Only
+  records holding a screening (every review of a machine's call
+  records one) or two people's decisions are compared"; only a change in an earlier
+  version of Scholar leaves no machine verdict; a review screening
+  leaves out only its reviewer's later decisions. Swedish keeps
+  "granskning" for screening and says "bedömning" for a review.
+  The resolution bar stays "the latest screening".
+- **decide -i paper screen** ends with `answer_record_words`: a blind
+  screening; a screening not blind (asked the model / machine's verdict
+  shown, its call kept); "Your screening is recorded; ... the decision
+  only"; or a decision only, "the earlier human verdict is kept in the
+  paper's history" when the answer keeps it (`earlier_verdict_kept`,
+  the rule of `keep_replaced_verdict`: open double screen or another
+  person's verdict; "... unless you say it was yours" over an unnamed
+  human's verdict until `same_person` is answered; nothing for the
+  reviewer's own or unnamed over unnamed). The maintainer's 12
+  `--show-machine` answers, 5 on human-decided papers, could not tell.
+- **Hiding after a review** (cli.nw `screenings_ending_the_hiding`,
+  read by `machine_hidden_from` and by the TUI blind mode's
+  `reviewer_screening`): a review screening ends the hiding of the call
+  it reviewed only (it must still be in `counted_screenings`); a new
+  call after a reset or a forced machine decision is hidden from the
+  reviewer again (PR #767 review SHOULD 1; cli
+  `test_a_new_call_after_a_review_is_hidden_again`, tui
+  `test_a_review_screening_ends_the_hiding_of_its_call_only`). A blind
+  screening keeps the #682 rule (`screenings_since_redo`).
+- **Tests of the skips** (PR #767 review SHOULD 2): review.nw
+  `test_a_screening_saved_meanwhile_stays_counted` (`ConcurrentHistory`,
+  both save orders), cli `test_a_relabel_before_the_review_is_shown`
+  ("(relabelled from llm to agent, now agent_reviewed) (reviewed a kept
+  decision by agent)"), cli `test_mark_redo_does_not_count_a_review`.
+- **Side effect**: `verdict_by` finds the model on a reviewed call
+  (review.nw `test_the_model_gave_a_verdict_of_a_reviewed_call`); see
+  llm-screening.md.
+
