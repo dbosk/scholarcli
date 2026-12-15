@@ -207,7 +207,10 @@ united by `unite_screenings` in `merge_concurrent_changes` and in the
 fold (`<<fold [[absorbed]] into [[survivor]]>>`), which drops a second
 snapshot of a verdict already held under another id. `add_screening`
 dedups by `id`; two versions of one id become `merged_screening` (the
-later `relabelled_at`'s, with the earliest `set_aside_at` of either).
+later `relabelled_at`'s, with the earliest `set_aside_at` of either,
+and `reason`/`reason_at` from the later `reason_at`: PR #775's review
+found that a stale save of another paper put a review screening back
+without the reason `set_human_reason` had written).
 `is_unscreened` requires no screenings. Not in `MACHINE_AUDIT_FIELDS`.
 `relabel_source` (via `correct_relabelled_snapshots`) replaces the
 screener fields of every counted snapshot of the old verdict with the
@@ -378,10 +381,13 @@ carried tags (#746, `discard_dialog`: themes and a discarded paper's
 motivations) come only from decisions `label_hider()` does not hide, so
 a hidden keep's themes are neither offered nor ticked
 (pinned by tui `TestThePicks.test_blind_review`). Its requirement
-(a given tag, `DiscardTags.given`, #762) needs no paper in sight: a
-batch of only hidden papers gets an empty dialog that Enter alone
-cannot pass (#763; before, `all()` over the papers in sight accepted
-it and asked for a reason; `TestBlindReview.test_an_all_hidden_batch_needs_a_motivation`). Picks outside the
+(a given tag, `DiscardTags.given`, #762) needs no paper in sight
+(#763: before, `all()` over the papers in sight accepted an empty
+dialog). Since #768 a batch of only hidden papers never reaches the
+dialog: `;` refuses it at once (`refuses_a_hidden_batch`, notice
+`BATCH_HIDDEN`, no choice, tag or reason dialog;
+`TestBlindReview.test_an_all_hidden_batch_is_refused_at_once`, which
+replaced #763's `test_an_all_hidden_batch_needs_a_motivation`). Picks outside the
 sample made before `b` are dropped as blind mode starts (once named), with a notice
 naming how many (`drop_picks_outside_the_sample`, #758; picks in the
 sample stay, also those the limit hides), so `;` in blind mode never
@@ -1035,12 +1041,53 @@ call").
   `counted_screenings`), so the TUI blind verdict and decide -i's blind
   answer stay the only screening. TUI/decide-i: `blind=False`, new key
   `shown="call"` (`SCREENING_SHOWN`, saved when set). `sessions decide`:
-  `blind=None`, new via `"decide"`. Evidence: the TUI's `consulted`;
-  else, for a proposal's call (`proposed_in_conversation`), the
-  decision's `llm_evidence`, so `screened_on_proposal` marks it and
-  the machine pairs leave it out as they leave out the proposal. A
-  human over a human records no screening (#726 path). The reason the
-  TUI asks after a change is the decision's, not the screening's.
+  `blind=None`, new via `"decide"`. Evidence: the TUI's `consulted`,
+  else `asked_about(paper_id)` (a `PaperReviewApp` method, so the
+  review list and decide -i share it; #769, the list since PR #775's
+  review: the latest conversation about the paper holding a question
+  the model was sent, `kind == "question" and model_calls`, so neither
+  an `m` classification nor a question failing before any model call
+  counts; found by the paper id of the decision the chat was opened
+  on, so on a work's row only the asked copy gets it; tui
+  `test_a_question_in_the_list_is_the_reviews_evidence`,
+  `test_a_classification_is_no_question`,
+  `test_a_failed_question_is_no_evidence`). In decide -i it is passed by
+  `record_now` through `decide_answer_on(evidence=)` and cli
+  `record_verdicts(evidence=)`; before, a question with the call shown,
+  `--show-machine`, left no evidence; `shown` stays "call", the
+  evidence's `questions` say the model was asked, and so does
+  `answer_record_words`: "... the machine's verdict is shown, and you
+  asked the model about the paper. Its call is kept.", the screen's
+  paper part drawn again when a question turn ends, `redraw_asked` in
+  DecisionApp's `finish_turn`; before, the line kept its words from
+  when the paper was asked, also after a question ending a blind
+  screening; tui
+  `test_a_question_with_the_call_shown_is_the_reviews_evidence`;
+  cli `record_verdicts` stores a `dict(evidence)` per copy).
+  For a proposal's call (`proposed_in_conversation`) the decision's
+  `llm_evidence` replaces any evidence that does not show the proposal
+  (`proposal_in_evidence`), so a proposal stored in one run and
+  reviewed after a new question in a later run keeps its mark (review
+  `test_a_proposal_reviewed_after_a_new_question_keeps_its_mark`). A
+  proposal answered in decide -i now takes
+  the conversation (it holds the `PROPOSAL_TOOL` call), so
+  `screened_on_proposal` still marks it and the machine pairs leave it
+  out as they leave out the proposal (`TestModelInTheTUI.kept_call`
+  checks `pair_verdicts` is None). A human over a human
+  records no screening (#726 path). The reason the TUI asks after a
+  change (`ReasonModal`) reaches the screening too (#769):
+  `set_human_reason` also sets it on `review_screening_of(decision)`
+  (review.nw: a review screening, `is_review_screening`, of the same
+  `human_by`, `at == human_decided_at`, and the decision's status and
+  tags, the last telling a re-decision in the same second apart), and
+  stamps `reason_at` (the merge takes the later stamp's reason, review
+  `test_a_stale_save_keeps_the_screenings_reason`, both save orders),
+  so a later re-decision by the same reviewer leaves the screening's
+  reason (review.nw `test_words_added_afterwards_reach_the_screening`,
+  each clause killed alone, tui
+  `test_the_reason_after_a_change_is_the_reviews_too`,
+  `test_a_batchs_reason_stays_on_the_review`). `r` later on the
+  decision of the review updates both too.
 - **Pairing (option B via the screening)**: `in_double_screen` is
   unchanged (screenings or `opening_marks`); the pair is the screening
   against the call. One verdict each: the call is held by the
