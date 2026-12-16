@@ -2005,10 +2005,20 @@ one saved meanwhile (session-integrity.md), so `edit_research_context`
 takes `session_lock`, re-reads the file's context
 (`read_session_file(use_registry=False, record_baseline=False)`) and
 refuses (status 1) when it differs from the context the editor opened
-with; else it saves under the same (reentrant) lock. Others' decisions
-saved meanwhile are merged in as usual. When the edit is not saved
-(conflict, lock refused, any error) the text is kept beside the
-session file in `<name>.json.context-<random>.md` (`tempfile.mkstemp`;
-printed if no file can be written) and the command names it. Tests:
+with (`None` and `""` count as one); else it saves under the same
+(reentrant) lock. Others' decisions saved meanwhile are merged in as
+usual. A raw JSON read of the context alone was rejected: it would
+repeat the codec's field name and checks, and `save_session` reads the
+whole file right after anyway. A session file deleted or renamed during
+the edit (`SessionFileError`) ends with the error and status 1, never a
+recreated session. When the edit is not saved (conflict, lock refused,
+any error) the text is kept beside the session file in
+`<name>.json.context-<random>.md` (`tempfile.mkstemp`; printed if no
+file can be written) and the command names it with the line that sets
+it, `scholar llm context S -- "$(cat FILE)"` (the `--` lets a context
+beginning with `-`, a Markdown list, through Click). Tests:
 `TestLLMContextEdit` (cli.nw), with `click.edit` stood in for and the
-other process played by a second loaded session.
+other process played by a second loaded session;
+`test_compare_and_save_under_one_hold` probes the lock with a second
+`FileLock` at the read and at the save (a subprocess race test was left
+out as timing-dependent).
