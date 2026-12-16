@@ -1982,3 +1982,33 @@ found). So `llm classify --second-screen` announces such a paper as
 MODEL` refuses it and the sheet's `--undecided-by MODEL` leaves it
 out. Test: review.nw `test_the_model_gave_a_verdict_of_a_reviewed_call`.
 
+
+## The research context: `llm context` and `--edit` (#778)
+
+cli.nw `sec:llm-context`. `scholar llm context S` shows the context,
+`llm context S TEXT` replaces it, and `llm context S ""` clears it
+(stores `""`; the only way to clear). `--edit`/`-e` opens the current
+context (empty if none) with `click.edit(..., extension=".md")`
+($VISUAL, else $EDITOR; the context is Markdown in the report and the
+prompt). The text is kept as written, `#` lines included (Markdown
+headings); only trailing whitespace is stripped, since `click.edit`
+adds a final newline and the prompt version hashes the context
+verbatim (`classification_prompt_version`). `None` (editor quit
+without saving) or a text equal to the old one after `rstrip` prints
+that nothing changed, status 0, no write. An empty edit is refused
+(status 1, with the `""` command as hint): `llm classify` refuses a
+session without context, and the `.bak` keeps the old one only until
+the next save. TEXT with `--edit`: status 2 before the session is read.
+
+A long edit: `save_session`'s merge lets our changed context win over
+one saved meanwhile (session-integrity.md), so `edit_research_context`
+takes `session_lock`, re-reads the file's context
+(`read_session_file(use_registry=False, record_baseline=False)`) and
+refuses (status 1) when it differs from the context the editor opened
+with; else it saves under the same (reentrant) lock. Others' decisions
+saved meanwhile are merged in as usual. When the edit is not saved
+(conflict, lock refused, any error) the text is kept beside the
+session file in `<name>.json.context-<random>.md` (`tempfile.mkstemp`;
+printed if no file can be written) and the command names it. Tests:
+`TestLLMContextEdit` (cli.nw), with `click.edit` stood in for and the
+other process played by a second loaded session.
