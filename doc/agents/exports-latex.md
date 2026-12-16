@@ -938,9 +938,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `n_cited_split`, `n_cited_split_one` (en without "of them":
   "1 cited (1 supporting the claim and 0 ..."), `n_more_kept[_split]`
   (orders 1-2, the keeps the text does not cite that bear),
-  `cited_and_kept`, slot `{bearing}` of both templates; "and 0 more
-  kept" when none; only KEPT rows are divided, a cited pending record
-  is not, "1 cited and 0 more kept"). Before #765, "21 cited, 0
+  `cited_and_kept`, slot `{bearing}` of both templates; when no
+  uncited keep bears, the cited count stands alone, "21 cited (...), 1
+  adjacent", sv likewise (review of PR #785; it read "and 0 more kept",
+  "och ytterligare 0 behållna"); only KEPT rows are divided, a cited
+  pending record is not, "1 cited, 0 adjacent"). Before #765, "21 cited, 0
   supporting and 0 qualifying" read as if nothing supported the claim;
   before #782 the two counts were "N more supporting the claim, M more
   qualifying ..." (`n_more`, removed). Counts still add up to the
