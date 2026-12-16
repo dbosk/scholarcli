@@ -410,9 +410,10 @@ refusal sets `last_error` (else it would read as 0 works).
   `title` on every title key, #152). A title match is dropped
   (`_plausibly_same_work`) when both papers have different DOIs not
   joined by a version link, or both years are more than 1 apart.
-  Buckets per decision: bearing = cited by the audit rule
-  (`audit_reason` order `AUDIT_ORDER_CITED`: human keep with theme
-  tags or no tags) or supports/qualifies; adjacent; other topic;
+  Buckets per decision: bearing = kept by the audit rule
+  (`audit_reason` order `AUDIT_ORDER_CITED`: a keep a human made or
+  confirmed that holds more than notes and no adjacent or off-topic
+  category, #773) or supports/qualifies; adjacent; other topic;
   excluded (discarded with a bearing or no category: status wins, #89);
   unclassified (no category, pending or LLM keep included). Across
   sessions the most relevant wins (`CHECK_BUCKETS` order: bearing >

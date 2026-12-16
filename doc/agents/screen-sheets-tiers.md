@@ -188,14 +188,15 @@ Part of the documents of a double screen (screenings-agreement.md,
   with a version note (`AUDIT_VERSION_NOTES`) or a record criterion
   as its reason (`audit_record_reason`: its criterion in
   `AUDIT_RECORD_CRITERIA`, or for a note row without a category its
-  latest tag that is not a note, named theme or the mark if that is a
-  record criterion, else no-abstract-title-only if it holds it; #678
+  latest tag that is not a note or the mark if that is a record
+  criterion, else no-abstract-title-only if it holds it; named themes
+  are read like any tag since #773, maintainer 2026-12-16; #678
   added dataset-record and no-abstract-title-only) is EXCLUDED (counted by reason, out of the
   denominator `judged`); any other discard does not bear; in a session
   using categories (any tag in `AUDIT_CATEGORIES`) a keep bears iff its
   category is of bearing order, a keep without one is UNDETERMINED
   (rate withheld); without categories every keep bears, whoever kept
-  it. NOT the audit table's cited rule (`check_bucket`), which ignored
+  it. NOT the audit table's kept rule (`check_bucket`), which ignores
   unreviewed keeps (review of #318: 0 of 60 vs 5 of 60). Deciders =
   `decision_source_items` over the screened drawn decisions, zero rows
   dropped at the call (JSON too; the function is unchanged), named in
