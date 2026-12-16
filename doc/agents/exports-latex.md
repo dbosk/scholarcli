@@ -492,9 +492,25 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   ones, marked "Agent: "/"Model: " (sv "Agenten: "/"Modellen: ",
   `reason_by`); none for a correction, a human-source decision (machine
   fields are kept as the record of the call), an unknown source, a
-  stale human reason under a machine source; whitespace collapsed,
-  `escape_latex`, cut at `AUDIT_REASON_LENGTH` (500) with
-  `shorten_title` (22 lines of the column). Verdict words: a decision
+  stale human reason under a machine source (`audit_given_reason`
+  picks the text); whitespace collapsed, `escape_latex`. Long reasons
+  (maintainer 2026-12-16, opt-in cut, review.nw
+  `sec:audit-long-reasons`): printed whole by default, and the export
+  warns (logger, stderr) for each *listed* row whose reason exceeds
+  `AUDIT_REASON_LENGTH` (500): "audit table for S: the reason of ID has
+  N characters, and its row may run off the page; --truncate-reasons
+  cuts reasons at 500 characters" (`AuditRow.paper_id`,
+  `AuditRow.reason_length`, counted before escaping). With
+  `--truncate-reasons` (a flag, no length: the warning's limit, like
+  `--truncate-titles`) the reasons are cut with `shorten_title` (500
+  characters set in 22 lines of the column), each cut row is logged
+  ("... (N characters) is cut at 500 characters (--truncate-reasons)"),
+  and the caption adds, before the cited rule and the databases,
+  "Reasons longer than 500 characters are shortened." / "Skäl längre
+  än 500 tecken är förkortade." (`reasons_cut`) when a listed row was
+  cut. `--truncate-reasons` with `-f all|csv|latex` exits 2 ("applies
+  to the audit table only"), like `--cited-from`; the other table
+  options are still ignored there. Verdict words: a decision
   not `is_unreviewed` reads `\emph{kept}`/`\emph{discarded}`
   (`strings[status.value]`, sv behållen/utesluten) + ": category";
   a bearing discard "\emph{discarded}: supports the claim" / "...:
@@ -502,20 +518,39 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   discard "\emph{discarded}" alone. Unreviewed calls keep "category
   (conf)" / "..., excluded" / "bears on the claim, excluded (conf)";
   without a category "kept, unreviewed (conf)" / "discarded, unreviewed
-  (conf)" (`unreviewed_kept`/`unreviewed_discarded`). Note rows keep
+  (conf)" (`unreviewed_kept`/`unreviewed_discarded`). A *decided*
+  record without any tag (`<<label a decided record without tags>>`;
+  review of PR #776 MUST b) reads its verdict too, "\emph{discarded}",
+  "kept, unreviewed (0.80)", with the reason and the confidence (which
+  the caption's confidence sentence then counts), where it read
+  "pending, unclassified. Not about ..."; it keeps
+  `AUDIT_ORDER_PENDING`, so no row moves and no count changes (whether
+  it should is #777); a pending record still reads "pending,
+  unclassified". Note rows keep
   their notes; only Scholar's notes are notes (`audit_note_tags`) and
   only they are lent. Themes (`audit_theme_tags`: not a category, note
-  or the mark; criteria included; `audit_themes_cell`): union of the
-  copies' themes, a record criterion (`AUDIT_RECORD_CRITERIA`) only from
-  the copy that gives the row; `--theme`-named first in option order
+  or the mark; criteria included; `reason_tags` is defined through it;
+  `audit_themes_cell`): the themes of the copy that gives the row plus
+  those of the copies in `REVIEWED_BY_A_HUMAN` whose status equals the
+  row's (maintainer 2026-12-16; the first version's union of every copy
+  showed a human discard's and an unreviewed agent discard's tags on a
+  kept row: probe keep [supports, ml] + human discard [not-about-code]
+  + agent discard [wrong-field] gives "ml",
+  `test_only_confirmed_copies_decided_alike_give_themes`); an unreviewed
+  copy only when it gives the row; a record criterion
+  (`AUDIT_RECORD_CRITERIA`) only from the row's copy; `--theme`-named
+  first in option order
   under their names, the rest alphabetical (casefold); joined ", ".
   `--theme` changes no row, order, count or reason, only this column and
   the name of a named criterion in the caption's count
   (`TestAuditThemeOnlyNames`, `TestAuditThemesColumn`). Caption: "The
   Reason column gives the decision on each hit and the reason given for
-  it{confidence}. The Themes column gives the themes the review tagged
-  each work with." (sv "Kolumnen Skäl ger beslutet om varje träff och
-  skälet som angavs för det{confidence}. Kolumnen Teman ...").
+  it{confidence}. The Themes column gives the themes of the decision
+  shown and of the work's other records that a reviewer decided on
+  alike." (sv "Kolumnen Skäl ger beslutet om varje träff och skälet som
+  angavs för det{confidence}. Kolumnen Teman ger temana för det visade
+  beslutet och för verkets andra poster som en granskare beslutade
+  likadant om.").
   Every exported table changes with this: the fifth column, the
   verdict words, the reason text, and no theme or unnamed tag in the
   reason.
@@ -690,7 +725,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   "21 behållna (varav ...)", singular "behållen"; `n_kept*` strings,
   chosen by `top_word`), confirmed keeps with only a supporting or
   qualifying category move from order 1-2 to 0, and confirmed machine
-  keeps under a theme show their confidence. *Bearing* (maintainer
+  keeps show their confidence. *Bearing* (maintainer
   2026-12-15): a keep that supports or qualifies, is under a theme or
   is untagged. A confirmed keep as `adjacent-subtopic` or
   `off-topic-false-hit` reads "kept: adjacent subtopic" (sv
