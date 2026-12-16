@@ -751,12 +751,15 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   order, status, kept works and both captions, but for a named
   criterion's name). Copy ranking (`audit_copy_rank`) is (tier, order,
   within-kept, discard, unreviewed): the within-kept part (review of
-  PR #776) sorts order-0 keeps as they sorted before #773, a keep under
-  a theme or untagged, then supports, then qualifies
-  (`AUDIT_CATEGORIES[category]` unless the keep holds a theme), so a
-  human's qualifying and a model's supporting keep give the supporting
-  row in either session order, with and without `--cited-from`
-  (`test_between_kept_rows_the_category_decides`); the discard part
+  PR #776, changed in the review of PR #785) is `audit_kept_rank`, the
+  rank the rows sort by: supports, qualifies, then a keep under a theme
+  or untagged (a theme beside a category no longer counts as no
+  category), so a human's qualifying and a model's supporting keep
+  give the supporting row in either session order, with and without
+  `--cited-from` (`test_between_kept_rows_the_category_decides`), and a
+  supporting keep beats a theme-only one, whose themes the row still
+  shows when it is confirmed
+  (`test_a_supporting_keep_beats_a_keep_under_a_theme`); the discard part
   (#773) makes a keep beat a discard of equal tier and
   order (`test_on_equal_order_a_confirmed_keep_beats_a_discard`:
   adjacent keep vs adjacent discard, either session order); it never
@@ -954,9 +957,13 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   machines screened alone). `TestAuditCaptionKeptCategories`
   (`test_the_keeps_of_machines_alone_are_kept`); the caption never says
   "cited". Kept rows sort by category within order 0
-  (`audit_row_sort_key`, review.nw `sec:audit-row-order`): theme or
-  untagged, supports, qualifies, then title; a human's check never moves
-  a row or changes a count (`test_a_humans_check_never_moves_a_row`).
+  (`audit_row_sort_key`, review.nw `sec:audit-row-order`) by
+  `audit_kept_rank`: supports, qualifies, then theme or untagged (since
+  the review of PR #785; before, those led), then, only with
+  `--cited-from`, cited keeps as adjacent or off topic; then title. The
+  same rank chooses the copy (`audit_copy_rank`). A human's check never
+  moves a row or changes a count (`test_a_humans_check_never_moves_a_row`,
+  `test_kept_rows_sort_by_category_whoever_decided`).
   Machine checks (#782, review.nw `sec:audit-machine-checks`,
   `audit_machine_checks`, `AuditRow.checked` from `audit_checked_by`:
   machine = unreviewed incl. unknown, confirmed = reviewed machine not
@@ -1009,9 +1016,13 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   latest cut; never inside braces. The counts parenthesis is the first
   sentence and with many criteria longer than the limit, so the head
   may end with a "(" still open (harmless in LaTeX); before this a
-  caption collapsed to its title; `\caption[short]{...}` then gives the list of tables the
-  text up to the first " (". A caption within the limit is unchanged,
-  so a reader of the lines looks for `\caption`, not `\caption{`. Every
+  caption collapsed to its title. Every caption, split or not, is
+  `\caption[{short}]{...}`, the short form (`short_audit_caption`) the
+  text up to the first " (" for the list of tables (review of PR #785:
+  a caption within the limit had no short form, and a LoT listed all
+  1,430 characters of one; `test_the_list_of_tables_gets_the_short_caption`
+  pins the emitted line, en and sv). A reader of the lines looks for
+  `\caption`, not `\caption{`. Every
   count phrase has a plural form and, where they differ, a `_one` form
   chosen by `audit_counted` (en "1 false hit", sv "1 utesluten enligt
   kriteriet"); 0 and 2 take the plural.
