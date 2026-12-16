@@ -41,7 +41,9 @@ context (#107). `review.save_session` now:
 - **merges**: it re-reads the file and does a three-way merge against
   `session._baseline` (`SessionBaseline`, recorded by `read_session_file`
   and after each save). Decision fields and `research_context` this
-  process did not change take the on-disk value. Papers, search records
+  process did not change take the on-disk value (a changed one wins, so
+  `llm context --edit` compares the file's context under the lock
+  before it saves, #778, llm-screening.md). Papers, search records
   and snowball rounds that only the file has are added; known studies
   merge three ways per entry, so a removal is not undone (#375,
   `SessionBaseline.known_studies`, see Known studies in
