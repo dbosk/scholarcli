@@ -391,7 +391,8 @@ scholar sessions export my-review -f csv --spreadsheet-safe -o decisions
 
 `-f all` writes a CSV with one row per decision and a LaTeX report with
 its BibTeX file. `-f table` writes an audit table, a LaTeX fragment
-with one row per work and the reason it was kept or excluded; with
+with one row per work, the decision on it, the reason given for it and
+its themes; with
 `--cited-from` a row counts as cited when the text's `.bib` cites the
 work. `--spreadsheet-safe` puts a `'` in front of every CSV cell that
 begins with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed,

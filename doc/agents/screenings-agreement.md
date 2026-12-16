@@ -117,11 +117,14 @@ recorded)", "(SOURCE, no review record); the verdict stays"; dry run
 records the run added (compared with the records before the run,
 `resets_before`, not by time: one-second resolution re-announced an
 earlier run's replacement, PR #725's review), plus, when the audit
-placed the human's decision as cited (`cli.audit_order` =
-`audit_reason`'s order with no `--cited-from`, before and after), "The
-audit table no longer counts it as cited[ unless a --cited-from text
-cites it (a keep only)][, and --bearing-only leaves it out (new order >
-AUDIT_ORDER_BEARING)]." (`no_longer_cited_note`; a machine keep with a
+read the human's decision as kept (`cli.audit_place` = `audit_reason`'s
+order and `audit_keep_reading` == kept, no `--cited-from`, before and
+after; a kept row as adjacent/off topic has order 3/4, #773), "The
+audit table no longer counts it as kept by the review[, and
+--bearing-only leaves it out (old order <= AUDIT_ORDER_BEARING < new
+order)][; with
+--cited-from it is still cited if the main prose cites it (a keep
+only)]." (`no_longer_kept_note`; "cited" until #773; a machine keep with a
 bearing category keeps its bearing row; test
 `test_the_line_says_what_the_audit_no_longer_counts` checks the
 exported `-f table --bearing-only`); samples (PR #725's review MUST 1):

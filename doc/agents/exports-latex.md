@@ -477,6 +477,89 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `prov import/export`
   match entries by `Paper.id`, never by key, so old `.bib` files still
   round-trip.
+- Columns (#773, maintainer 2026-12-16: "We give a free text reason
+  for discarding (or keeping). That is the reason we should give for a
+  discard or keep. Not the themes."; "We can include a separate column
+  containing the themes of the paper."): Title | Year | Database |
+  Reason | Themes (sv Titel | År | Databas | Skäl | Teman), widths
+  0.26/c/0.10/0.30/0.13 \textwidth (0.09 for Database overran by
+  3.3 pt in English; `test_five_columns_set_without_an_overfull_box`,
+  latex marker, A4 article en/sv, fails on any Overfull). Reason =
+  verdict (`audit_verdict`) + `audit_reason_text`: ". " + text, the
+  human's `human_reason` on a source in `REVIEWED_BY_A_HUMAN`, else the
+  machine's whose call is the verdict (unreviewed, or reviewed and not
+  `is_example`): `agent_reason` for agent sources, `llm_reason` for LLM
+  ones, marked "Agent: "/"Model: " (sv "Agenten: "/"Modellen: ",
+  `reason_by`); none for a correction, a human-source decision (machine
+  fields are kept as the record of the call), an unknown source, a
+  stale human reason under a machine source (`audit_given_reason`
+  picks the text); whitespace collapsed, `escape_latex`. Long reasons
+  (maintainer 2026-12-16, opt-in cut, review.nw
+  `sec:audit-long-reasons`): printed whole by default, and the export
+  warns (logger, stderr) for each *listed* row whose reason exceeds
+  `AUDIT_REASON_LENGTH` (500): "audit table for S: the reason of ID has
+  N characters, and its row may run off the page; --truncate-reasons
+  cuts reasons at 500 characters" (`AuditRow.paper_id`,
+  `AuditRow.reason_length`, counted before escaping). With
+  `--truncate-reasons` (a flag, no length: the warning's limit, like
+  `--truncate-titles`) the reasons are cut with `shorten_title` (500
+  characters set in 22 lines of the column), each cut row is logged
+  ("... (N characters) is cut at 500 characters (--truncate-reasons)"),
+  and the caption adds, before the cited rule and the databases,
+  "Reasons longer than 500 characters are shortened." / "Skäl längre
+  än 500 tecken är förkortade." (`reasons_cut`) when a listed row was
+  cut. `--truncate-reasons` with `-f all|csv|latex` exits 2 ("applies
+  to the audit table only"), like `--cited-from`; the other table
+  options are still ignored there. Verdict words: a decision
+  not `is_unreviewed` reads `\emph{kept}`/`\emph{discarded}`
+  (`strings[status.value]`, sv behållen/utesluten) + ": category";
+  a bearing discard "\emph{discarded}: supports the claim" / "...:
+  bears on the claim" (`bears`), was "..., excluded"; a criterion
+  discard "\emph{discarded}" alone. Unreviewed calls keep "category
+  (conf)" / "..., excluded" / "bears on the claim, excluded (conf)";
+  without a category "kept, unreviewed (conf)" / "discarded, unreviewed
+  (conf)" (`unreviewed_kept`/`unreviewed_discarded`). A *decided*
+  record without any tag (`<<label a decided record without tags>>`;
+  review of PR #776 MUST b) reads its verdict too, "\emph{discarded}",
+  "kept, unreviewed (0.80)", with the reason and the confidence (which
+  the caption's confidence sentence then counts), where it read
+  "pending, unclassified. Not about ..."; it keeps
+  `AUDIT_ORDER_PENDING`, so no row moves and no count changes (whether
+  it should is #777); a pending record still reads "pending,
+  unclassified". Note rows keep
+  their notes; only Scholar's notes are notes (`audit_note_tags`) and
+  only they are lent. Themes (`audit_theme_tags`: not a category, note
+  or the mark; criteria included; `reason_tags` is defined through it;
+  `audit_themes_cell`): the themes of the copy that gives the row plus
+  those of the copies in `REVIEWED_BY_A_HUMAN` whose status equals the
+  row's (maintainer 2026-12-16; the first version's union of every copy
+  showed a human discard's and an unreviewed agent discard's tags on a
+  kept row: probe keep [supports, ml] + human discard [not-about-code]
+  + agent discard [wrong-field] gives "ml",
+  `test_only_confirmed_copies_decided_alike_give_themes`); an unreviewed
+  copy only when it gives the row; a record criterion
+  (`AUDIT_RECORD_CRITERIA`) only from the row's copy; `--theme`-named
+  first in option order
+  under their names, the rest alphabetical (casefold); joined ", ".
+  `--theme` changes no row, order, count or reason, only this column and
+  the name of a named criterion in the caption's count
+  (`TestAuditThemeOnlyNames`, `TestAuditThemesColumn`). Caption: "The
+  Reason column gives the decision on each hit and the reason given for
+  it{confidence}. The Themes column gives the themes of the decision
+  shown and of the work's other records that a reviewer decided on
+  alike." (sv "Kolumnen Skäl ger beslutet om varje träff och skälet som
+  angavs för det{confidence}. Kolumnen Teman ger temana för det visade
+  beslutet och för verkets andra poster som en granskare beslutade
+  likadant om.").
+  Every exported table changes with this: the fifth column, the
+  verdict words, the reason text, and no theme or unnamed tag in the
+  reason.
+  `sessions decide` (and `decide -i`, `decide_answer_on`'s warnings)
+  warns of a keep a human made or confirmed left with an adjacent or
+  off-topic category (`keeps_not_bearing_lines`, cli.nw): "...: kept with
+  the category adjacent-subtopic, which does not bear on the claim ...
+  decide it again with --untag adjacent-subtopic and --tag
+  supports-claim or --tag qualifies-claim."
 - `scholar sessions export -f table --lang en|sv --label L --track T
   --theme TAG=NAME -o base` writes `base.tex`, always a fragment: one
   row per *work* (`audit_work_key`: title and first-author surname
@@ -487,7 +570,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   deduplicated, keeping only the names `decision_provider_evidence`
   supports (#191, see Data Models); the best copy gives the row its reason,
   category, confidence, status, order and year (#204, one sort key
-  `audit_copy_rank` = (tier, order, unreviewed): tier 0 = a keep or
+  `audit_copy_rank` = (tier, order, within-kept, discard,
+  unreviewed): tier 0 = a keep or
   discard of the *work* by a confirmed source, i.e. not
   `is_unreviewed`, topical criterion discards included; tier 1 = such a
   keep or discard by an unreviewed/unknown source (#664); tier 2 =
@@ -496,11 +580,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `AUDIT_RECORD_CRITERIA` = `no-abstract`, `insufficient-information`,
   `dataset-record`, `no-abstract-title-only` (the last two since #678,
   maintainer's option (a) 2026-12-12), found by `audit_record_reason`:
-  the discard's criterion (which skips named `--theme`s), or, for a
-  discard with neither category nor criterion that holds a note (a
-  note row; a discard whose tags are all named themes is not one, so a
-  criterion named as a theme stays a theme), its latest tag that is not
-  a note, a named theme or the mark, if that is a record criterion, and
+  the discard's criterion (every tag is read, `--theme` or not:
+  maintainer 2026-12-16, #773 reversed #678's skip of named themes),
+  or, for a discard with neither category nor criterion that holds a
+  note (a note row), its latest tag that is not a note or the mark, if
+  that is a record criterion, and
   with no such tag `no-abstract-title-only` if held (review-727 SHOULD
   1: the first version took the first record criterion anywhere and so
   overrode a later topical criterion); so `[no-abstract-title-only]`
@@ -526,10 +610,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   order a confirmed copy wins, not the machine's copy and its
   confidence; a human "qualifies, excluded" discard thus beats an
   unreviewed "supports" keep and stays out of `--bearing-only`; an
-  unreviewed theme keep "ml (0.80)" beats even a human
+  unreviewed theme keep "kept, unreviewed (0.80)" beats even a human
   `duplicate-record-of-cited-source` discard at equal order 6, whose
   note then shows as another copy's, and a human `no-abstract` discard,
-  on purpose: the row reads "kept | ml (0.80) | order 6", the criterion
+  on purpose: the row reads "kept | kept, unreviewed (0.80) | order
+  6", the criterion
   leaves no trace in the row (criterion discards lend nothing) and the
   caption's "excluded for lack of an abstract" count drops by one,
   since a record criterion says nothing about the work (pinned by
@@ -541,10 +626,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   without year)),
   but the notes of every copy
   are united, #196: `collect_audit_rows` passes the other copies'
-  `audit_note_tags` (what each copy's own row shows as notes: note
-  tags, plus stray tags under `--theme`; pending copies included, after
-  the pending label; none for criterion discards, whose other tags are
-  earlier criteria), one list per copy, to
+  `audit_note_tags` (what each copy's own row shows as notes: its
+  tags among Scholar's notes, nothing else since #773; pending copies
+  included, after the pending label), one list per copy, to
   `audit_reason(..., also_notes=)`; the row's own notes first, then the
   lent ones in decision order, each once, after
   `AUDIT_STRINGS[lang]["other_copy"]` "another copy: {notes}" /
@@ -560,7 +644,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `dataset-record` is no longer lent at all: the DevGPT row read
   "supports the claim (0.90) (another copy: dataset-record)" under
   `--theme` and now reads "supports the claim (0.90)"
-  (`test_a_data_set_record_lends_nothing`); the marking tests use a
+  (`test_a_data_set_record_lends_no_note`); the marking tests use a
   review tag Scholar does not know, `replication-package`. Measured on
   copies of 39 of the maintainer's 198 sessions (those where
   `doc/eval/record-criteria/prefilter.py` found a decision #678 could
@@ -571,7 +655,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `no-abstract`/`dataset-record` left 216 rows in six sessions
   (hpc-cli 107, cli-efficiency 85, unix-lineage 19,
   help-answers-terminal 2, insecure-code 2, newer-models 1));
-  themes are not united; a
+  themes are not lent as notes but reach the Themes column (#773:
+  `test_themes_and_criteria_go_to_the_themes_column`); a
   lent version note makes the row a version row for the caption). The
   per-decision CSV is unaffected. The *last* category tag
   is the decision (`decide -t` appends while the status stays the
@@ -579,7 +664,15 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   shown for unreviewed and human-confirmed LLM or agent rows, not for
   changed ones, and
   such a row without one shows `AUDIT_STRINGS[lang]["no_confidence"]`
-  (`n/a`, `saknas`) because the caption promises a confidence. Whose
+  (`n/a`, `saknas`) because the caption promises a confidence. A
+  machine row with only notes (#773, `<<label a machine's row by its
+  notes>>`) shows its own notes, then the confidence, then lent notes
+  in parentheses ("recorded, not cited (0.70)"); an unreviewed agent
+  keep [ml] (0.80) read "ml (0.80)" (before that "ml" under `--theme`,
+  which also dropped the caption's agent-confidence sentence) and since
+  the Themes column reads "kept, unreviewed (0.80)"; a human's or a
+  changed (`is_example`) row keeps the old form, notes joined by "; ".
+  Whose
   confidence (#262): `audit_reason_and_confidence` also returns the
   origin when the label shows one (`audit_confidence_origin`: agent
   sources → `agent`, LLM and unknown sources → `llm`; `audit_reason`
@@ -602,43 +695,98 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   warning. The CSV's last column is `paper_id` for `decide --paper-id`. Tags split three ways: category tags (`supports-claim` …),
   note tags (`AUDIT_STRINGS[lang]["notes"]`: `recorded-not-cited`,
   `duplicate-record-of-cited-source`, `extended-tech-report`, …) and
-  theme tags (the rest; with `--theme` given, only the listed tags).
-  *Cited* = kept by a decision that is not `is_unreviewed` (source
-  `human`, `llm_reviewed` or `agent_reviewed`) with a theme tag or no
-  tags; otherwise the last category tag (`audit_category`), with the
-  confidence for unreviewed LLM or agent rows; notes are appended in
-  parentheses, note-only rows are "other". An LLM's or an agent's keep
-  is a candidate, not a citation. A label names a theme only when
-  `--theme` named it (#765, review.nw `sec:audit-unnamed-themes`): the
-  three labels that read a keep (cited by the screening, cited by the
-  text, kept but not cited; `audit_keep_reading`) name, without
-  `--theme`, no theme: "cited: <category>" or "cited" alone, with
-  every unnamed tag as a note ("cited:
-  qualifies or contradicts the claim (new-technique;
-  no-comparison-between-models)"; "cited (ml)", "kept, not cited in
-  the text (0.70) (ml)"), as stray tags are notes with `--theme`.
-  Reason: the glossary (`label_meanings`, `dict[str, str]`) records no
-  kind, so the table cannot tell a theme from a criterion or motivation
-  (in #765 an exclusion criterion of other discards was shown as a
-  cited paper's theme). `audit_note_tags(..., cited=, cited_word=)`
-  returns those notes too, so other copies lend them; a tag equal to
-  "cited" is not repeated on a cited row. Which rows are cited, their
-  order and the caption counts are unchanged (an unnamed tag still
-  makes a human keep cited). Rows that read a category (uncited keep
-  with a category, unreviewed keeps) still drop unnamed tags without
-  `--theme`; #765's workaround (`--theme` for a tag no row carries)
-  gives the rows it gave before; with `--cited-from` they equal the
-  rows of no `--theme` on keep rows. Without `--cited-from` any
-  `--theme` still changes which human keeps are cited (the list is an
-  allowlist for the cited rule: SafeJIT's tags read "cited: qualifies
-  ..." order 0 without names, "qualifies ... (...)" order 2 under the
-  workaround; [ml] reads "cited (ml)" vs "ml" order 6), deliberately
-  (`test_theme_list_is_an_allowlist`,
-  `test_a_human_note_only_keep_beats_an_untagged_machine_keep`).
+  theme tags (the rest, the mark `bears-on-claim` excepted; the Themes
+  column).
+  Vocabulary (#773, maintainer 2026-12-15): *cited* means the main
+  prose of the paper the table backs cites the work, which only
+  `--cited-from` can tell (Scholar does not read the prose); *kept* /
+  *discarded* are the review's decisions. Without `--cited-from` the
+  table never says "cited" (only the reviewer's own notes do,
+  "recorded, not cited", "... of a cited source": the reviewer knows
+  the prose). Until #773 a human keep under a theme or without tags
+  was "cited" (a guess that changed with the tags and, the theme list
+  being an allowlist, with `--theme`: SafeJIT's tags read "cited:
+  qualifies ..." order 0 without names, "qualifies ... (...)" order 2
+  under the workaround; a keep with only a category read "supports
+  the claim", order 1). *Kept* (order 0, `AUDIT_ORDER_CITED`, which
+  holds the cited rows with `--cited-from`) = a keep by a decision
+  that is not `is_unreviewed` (`human`, `llm_reviewed`,
+  `agent_reviewed`) with no tags or any tag that is not a note
+  (`audit_keep_reading` -> `AUDIT_READS_KEPT`; it does not take
+  `--theme`), label `\emph{kept}` (sv `\emph{behållen}`;
+  `audit_keep_label(strings, category, word="kept")`) + ": category",
+  then the machine confidence (confirmed LLM/agent rows not
+  `is_example`; the old cited label dropped it), then notes and the
+  reason in words: "kept: supports the claim (0.93)", "kept". A keep
+  with only notes stays an "other" row ("recorded, not cited"): a
+  kept row would count a duplicate twice or contradict the note.
+  Every table exported without `--cited-from` changes: the word in
+  the rows and the caption ("21 kept (2 of them supporting ...)", sv
+  "21 behållna (varav ...)", singular "behållen"; `n_kept*` strings,
+  chosen by `top_word`), confirmed keeps with only a supporting or
+  qualifying category move from order 1-2 to 0, and confirmed machine
+  keeps show their confidence. *Bearing* (maintainer
+  2026-12-15): a keep that supports or qualifies, is under a theme or
+  is untagged. A confirmed keep as `adjacent-subtopic` or
+  `off-topic-false-hit` reads "kept: adjacent subtopic" (sv
+  "behållen: angränsande delämne") but keeps its category's order (3/4;
+  `<<label a kept row by whether it bears on the claim>>`), so it is
+  not in `--bearing-only`, is counted in the caption under its
+  category ("2 adjacent", not under "kept"; counts are by order, so they
+  still add up to the unique hits), and `sessions check` files it as
+  adjacent / other topic (`check_bucket` reads the order). Its category
+  decides also when it holds a theme (`test_the_category_outweighs_a_theme`).
+  `--theme` never changes which rows are kept, their order or the
+  counts (`TestAuditThemeOnlyNames`: one session, no `--theme` / one
+  naming a tag the rows hold / one naming another tag: same rows,
+  order, status, kept works and both captions, but for a named
+  criterion's name). Copy ranking (`audit_copy_rank`) is (tier, order,
+  within-kept, discard, unreviewed): the within-kept part (review of
+  PR #776) sorts order-0 keeps as they sorted before #773, a keep under
+  a theme or untagged, then supports, then qualifies
+  (`AUDIT_CATEGORIES[category]` unless the keep holds a theme), so a
+  human's qualifying and a model's supporting keep give the supporting
+  row in either session order, with and without `--cited-from`
+  (`test_between_kept_rows_the_category_decides`); the discard part
+  (#773) makes a keep beat a discard of equal tier and
+  order (`test_on_equal_order_a_confirmed_keep_beats_a_discard`:
+  adjacent keep vs adjacent discard, either session order); it never
+  touches order 0 (no discard has it) or the last tier (pending copies
+  are order 5, record discards never are). Otherwise the order decides
+  between confirmed copies: an off-topic keep (4) loses to an adjacent
+  discard (3) (`test_a_keep_off_topic_loses_to_a_discard_as_adjacent`),
+  as before #773. A keep's order no longer depends on names, so the
+  winner is the no-names winner
+  (`test_the_theme_list_does_not_change_which_copy_wins`).
+  `--theme` reaches neither the ranking nor the counts: since the
+  maintainer's decision of 2026-12-16 `audit_exclusion_criterion`,
+  `audit_record_reason` and `audit_copy_rank` take no theme names.
+  `sessions check` (`check_bucket`: order 0 = bearing) counts a human's
+  supporting keep as bearing and an adjacent / off-topic keep as
+  adjacent / other topic
+  (`test_a_human_keep_of_an_adjacent_work_is_not_bearing`); `sessions
+  decide`'s line on a replaced human keep is `no_longer_kept_note`,
+  from `audit_place` (order, and kept per `audit_keep_reading`, since
+  a kept row need not be order 0): "no longer counts it as kept by the
+  review[, and --bearing-only leaves it out]; with --cited-from it is
+  still cited if the main prose cites it", the bearing-only part only
+  when the row was listed before (not for an adjacent keep,
+  `test_a_kept_adjacent_work_is_no_longer_kept_but_was_not_bearing`).
+  Otherwise the last category tag (`audit_category`),
+  with the confidence for unreviewed LLM or agent rows; notes are
+  appended in parentheses, note-only rows are "other". An LLM's or an
+  agent's keep is a candidate, not a decision of the review. No label
+  names a theme (#773; before: a named theme on kept/cited/uncited
+  keeps, #765, and unnamed tags as notes, which hid a named one on the
+  other rows, review of PR #776); the themes are in the Themes column
+  (review.nw `sec:audit-themes-column`), the reason in words after the
+  verdict (`sec:audit-reason-text`).
   That is the rule *without*
   `--cited-from FILE.bib` (repeatable, `-f table` only, else exit 2;
   #218, review.nw `sec:audit-cited-from`/`sec:audit-cited-entries`).
-  With it, *cited* = the text cites the work, whoever decided: the CLI
+  With it, *cited* = the main prose cites the work (the .bib holds the
+  works the main prose cites; help "a .bib of the works the main prose
+  cites"), whoever decided: the CLI
   reads the files with bibtexparser 2 (`_cited_bib_papers`, NOT `prov
   import`'s line reader, which misses wrapped fields and bare years:
   322 of 529 titles in intropy's `ltnotes.bib`; `LatexDecodingMiddleware`
@@ -672,13 +820,13 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `audit_work_key` and `sessions check` deliberately unchanged)
   → `CitedEntry.works` (work keys) → `collect_audit_rows(...,
   cited_works=)` → `audit_reason(..., cited=True/False)` per copy
-  (None = old rule). Copies are still ranked on the screening's order
+  (None = the kept rule). Copies are still ranked on the screening's order
   (`audit_reason(cited=None)`), so the citation never changes which
   copy gives the row. Kept/pending + cited → order 0 (`\emph{cited}` +
-  named theme/category, machine confidence kept; pending: ", pending,
+  category, machine confidence kept; pending: ", pending,
   unclassified"); discarded + cited → own reason + note "cited in the
-  text"; a keep not cited (any source) → category order, else "kept,
-  not cited in the text" (`audit_uncited_keep`, `AuditRow.uncited`;
+  text"; a keep not cited (any source) → category order (a review
+  keep "\emph{kept}: category"), else "kept, not cited in the text" (`audit_uncited_keep`, `AuditRow.uncited`;
   own caption count `extra_uncited`, ahead of duplicates). Caption
   gets `cited_rule` before the databases (en/sv), also when nothing
   matched. stderr: match counts (DOI / title / [title without
@@ -687,35 +835,39 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (nothing extra when all match as before), then
   `cited_text_disagreements` lists the excluded (any matched row
   discarded) and the not-held entries (key: short title); not in the
-  caption. Without the option the output is byte-identical (checked on
-  real-session copies). Order: cited (0), `supports-claim` (1),
+  caption. Order: cited (0), `supports-claim` (1),
   `qualifies-claim` (2), `adjacent-subtopic` (3),
   `off-topic-false-hit` (4), pending (5), other (6). The status wins
   over the category (#89): a *discarded* row whose category is
   `supports-claim`/`qualifies-claim` (`audit_excluded`) is never in
-  orders 0-2; it sorts as other (6) with reason "<category>, excluded"
-  and the caption counts it apart (`extra_excluded`), so
+  orders 0-2; it sorts as other (6) with reason "\emph{discarded}:
+  <category>" (unreviewed: "<category>, excluded") and the caption
+  counts it apart (`extra_excluded`), so
   `--bearing-only` never lists a rejected hit. Since #399 a discard
   without a category marked `bears-on-claim` (beside its criterion) is
   the same kind: one predicate, `excluded_although_bearing(status,
-  tags)` (`audit_excluded(decision)` calls it), row "bears on the
-  claim, excluded: <criterion>" ("relevant för påståendet, utesluten:
-  ..."), order 6, `excluded=True`, so counted in `extra_excluded` (one
+  tags)` (`audit_excluded(decision)` calls it), row
+  "\emph{discarded}: bears on the claim" (unreviewed "bears on the
+  claim, excluded (conf)", sv "relevant för påståendet, utesluten";
+  the criterion is a theme since #773), order 6, `excluded=True`, so counted in `extra_excluded` (one
   number for both kinds, worded "{n} excluded although judged to bear
   on the claim" / "uteslutna trots att de bedömts som relevanta för
   påståendet"; before: "classified as bearing" / "klassats som
   relevanta") and never under "excluded by the criterion".
   `audit_exclusion_criterion` skips the mark. A hand-written discard
   holding the mark AND a bearing category is labelled by the category
-  ("supports the claim, excluded"). The mark is refused beside
+  ("\emph{discarded}: supports the claim"). The mark is refused beside
   no-abstract/insufficient-information/version notes, so it never
   meets the record-only discards (review-sessions.md). The other rows (6) are
   counted by kind (#169): rows with a version note
-  (`AUDIT_VERSION_NOTES`) as "duplicates or other versions of cited
-  sources", discards under an exclusion criterion
-  (`audit_exclusion_criterion`: a discard with no category and no note
-  tag, its last tag that is not a `--theme`, which the row shows too; e.g. `no-abstract`) per
-  criterion as "excluded by the criterion <tag>" (`no-abstract`:
+  (`AUDIT_VERSION_NOTES`) as "duplicates or other versions of kept
+  sources" (`extra_other_kept`; with `--cited-from` "... of cited
+  sources", `extra_other`; review of PR #776), discards under an
+  exclusion criterion (`audit_exclusion_criterion`: a discard with no
+  category and no note tag, its last tag that is not the mark, named
+  by `--theme` or not; the row shows it in Themes; e.g. `no-abstract`)
+  per criterion as "excluded by the criterion <tag or its --theme
+  name>" (`no-abstract`:
   "excluded for lack of an abstract", `AUDIT_STRINGS[lang]["criteria"]`),
   the rest as "other hits" (all localised). Criteria are the review's own labels, so
   there is no fixed list. The caption never
@@ -766,6 +918,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   supported the claim. Counts still add up to the unique hits; "of
   them" because a cited row may have no or a non-bearing category.
   Without such a cited row the caption is byte-identical (no division).
+  Without `--cited-from` (#773) the same division is of the kept rows:
+  "6 kept (2 of them supporting the claim and 3 qualifying ...), 1 more
+  supporting the claim, ..." (`TestAuditCaptionKeptCategories`), and
+  the caption never says "cited".
   `all` stays csv + latex.
 - Double screen (#253 E): the report's screening section ends with a
   "Double screening" paragraph, the `llm synthesize` summary gets a row
