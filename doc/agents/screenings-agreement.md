@@ -124,8 +124,9 @@ audit table no longer counts it as kept by the review[, and
 --bearing-only leaves it out (old order <= AUDIT_ORDER_BEARING < new
 order)][; with
 --cited-from it is still cited if the main prose cites it (a keep
-only)]." (`no_longer_kept_note`; "cited" until #773; a machine keep with a
-bearing category keeps its bearing row; test
+only)]." (`no_longer_kept_note`; "cited" until #773; since #782 a
+machine's keep is kept too, so the line comes only for a discard or a
+keep of only notes; test
 `test_the_line_says_what_the_audit_no_longer_counts` checks the
 exported `-f table --bearing-only`); samples (PR #725's review MUST 1):
 the earliest record since a sample's draw that keeps a human's review

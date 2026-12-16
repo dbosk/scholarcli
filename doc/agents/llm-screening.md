@@ -658,7 +658,26 @@ before `paper_id`, #544): empty when unset,
   by `TestScreeningSectionWithBands`; a census says "A census of all
   N ..." without seed or interval)
   (other pooled sessions are loaded read-only). Nothing when the
-  session has no LLM decisions and no samples.
+  session has no LLM decisions and no samples. The pooled loading and
+  the own-sample filter are `session_sample_sentences(session, style=,
+  load=)`, shared with the audit caption (#782, exports-latex.md
+  "Machine checks").
+- **Sample sentences in Swedish** (#782, llm_review.nw
+  `sec:llm-sample-sentences-style`): every sentence function
+  (`sample_sentence`, `census_sentence`, `stratified_sample_sentence`,
+  `sample_report_sentence`, `uncounted_text`, `gone_since_draw_text`,
+  `describe_sample_criteria`, `confidence_criteria_text`, `band_label`,
+  `StratifiedReport.withheld_reason`) takes an optional `SampleStyle`
+  (`sample_style(lang, latex=False)`; words in `SAMPLE_WORDS` en/sv).
+  The default `SAMPLE_STYLE` is plain English, byte-identical to before
+  (report, `llm sample --report`, JSON `estimate_withheld`). Swedish:
+  "Ett slumpmässigt urval om 4 av de 40 ogranskade uteslutningarna
+  från LLM ... drogs 2026-11-18 (frö 5) för mänsklig granskning; av de
+  2 som hittills granskats ändrade granskaren 1 (50,0 %; 95 %
+  modifierat Wilsonintervall ...)", NBSP before "%"; `latex=True` takes
+  `audit_number` and writes "\%" / "\,\%". Each Swedish template keeps
+  the English numbers' order (`TestSampleSentencesInSwedish`
+  compares number for number).
 
 ### Evidence of a text search (#544)
 
