@@ -930,14 +930,32 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `sec:audit-cited-counts`): *cited* = the text cites the work (in the
   `.bib`), independent of the screening (maintainer, #773); the
   parentheses say what the screening made of the cited works. With
-  `--cited-from` the cited count (order 0, kept or pending; a cited
-  discard keeps its own place and is no part) is ALWAYS divided into
-  parts that add up to it, in the order of the rows (#787,
-  `<<divide the cited count by what the screening made of the works>>`):
-  supporting the claim, qualifying or contradicting it (these two given
-  together, a zero too, when either is not 0), kept without a category,
-  judged adjacent, judged off topic, not yet screened (pending); other
-  parts of 0 are left out. "28 cited (3 of them supporting the claim,
+  `--cited-from` the cited count is of EVERY work the text cites: the
+  rows at order 0 (kept or pending) plus the cited discards
+  (`AuditRow.cited` and DISCARDED; review of PR #789: a caption said
+  "3 cited" above six cited works, "0 cited" when all were discarded).
+  A cited discard's row keeps its own place, reason and "(cited in the
+  text)"; only the count moves: adjacent, false hits and the extras
+  (criteria, excluded, other) are counted over the rows that are not
+  cited discards (`<<set the cited discards apart from the other
+  counts>>`, `counted`), and the unique hits are both together. It is
+  ALWAYS divided into parts that add up to it, in the order of the rows
+  (#787, `<<divide the cited count by what the screening made of the
+  works>>`): supporting the claim, qualifying or contradicting it
+  (these two given together, a zero too, when either is not 0), kept
+  without a category, judged adjacent, judged off topic, not yet
+  screened (pending), discarded (one part whatever the category or
+  criterion: the row says why; sv "uteslutna"/"utesluten"); other parts
+  of 0 are left out. "6 cited (1 of them supporting the claim, 1
+  qualifying or contradicting it, 1 not yet screened and 3 discarded)
+  and 1 more kept (...), 0 adjacent, 1 false hit"; `--bearing-only`
+  does not list the cited discards and names them among the unlisted:
+  "the 3 discarded works the text cites are not listed" (sv "de 3
+  uteslutna verk som texten citerar listas inte", singular "det 1
+  uteslutna verk ..."; `unlisted_cited_discarded[_one]`). The stderr
+  warning "the text cites N works that the session excludes" counts
+  bib entries, the caption works: equal when each entry finds one
+  work. "28 cited (3 of them supporting the claim,
   16 qualifying or contradicting it and 9 not yet screened)", "15 cited
   (8 of them ..., 6 ... and 1 judged adjacent)", "21 cited (21 of them
   kept without a category)", "1 cited (1 not yet screened)" (before
@@ -950,15 +968,16 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `n_cited_parts[_one]`, `cited_of_them[_one]` (en "of them" on the
   first part, dropped for one cited row: "1 cited (1 supporting the
   claim and 0 ..."), `cited_supports`, `cited_qualifies`, `cited_none`,
-  `cited_adjacent`, `cited_offtopic`, `cited_pending` (`n_cited_split`
-  removed). No part says "cited". The uncited keeps that bear follow
+  `cited_adjacent`, `cited_offtopic`, `cited_pending`,
+  `cited_discarded` (`n_cited_split` removed). No part says "cited". The uncited keeps that bear follow
   as "and 280 more kept (238 supporting the claim and 42 qualifying or
   contradicting it)" (`n_more_kept[_split]`, orders 1-2,
   `cited_and_kept`, slot `{bearing}` of both templates); when no
   uncited keep bears, the cited count stands alone, "21 cited (...), 1
   adjacent", sv likewise (review of PR #785; it read "and 0 more kept",
   "och ytterligare 0 behållna"). `TestAuditCaptionCitedParts` checks
-  every combination of the six kinds adds up. Before #765, "21 cited, 0
+  every combination of the nine kinds (with three discard kinds) adds
+  up and no cited discard is counted again as adjacent or false hit. Before #765, "21 cited, 0
   supporting and 0 qualifying" read as if nothing supported the claim;
   before #782 the two counts were "N more supporting the claim, M more
   qualifying ..." (`n_more`, removed). Counts still add up to the
