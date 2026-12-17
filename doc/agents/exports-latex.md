@@ -517,19 +517,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   decided row, whoever decided, reads `\emph{kept}`/`\emph{discarded}`
   (`strings[status.value]`, sv behållen/utesluten) + ": category" where
   one; a bearing discard "\emph{discarded}: supports the claim" / "...:
-  bears on the claim" (`bears`); a criterion discard names its
-  criterion in the caption's words (re-review of PR #789; until then
-  "\emph{discarded}" alone, and a cited one's criterion was named
-  nowhere once the cited discards joined the cited count):
-  "\emph{discarded}: lack of an abstract" (sv "\emph{utesluten}: brist
-  på sammanfattning", `criteria_reason`), another criterion
-  "\emph{discarded}: the criterion <its --theme name, else its tag>"
-  (sv "kriteriet ...", `criterion_reason`; `audit_criterion_words`;
-  `theme_names` passed to `audit_reason[_and_confidence]` and
-  `audit_verdict`), cited or not, in every table with such a discard;
-  the criterion stays in Themes (#773), and since a theme that is a
-  discard's last tag is its criterion, such a theme now shows in the
-  Reason as "the criterion ml"; a note row "\emph{discarded} (recorded, not cited)" (verdict
+  bears on the claim" (`bears`); a criterion discard "\emph{discarded}"
+  alone; a note row "\emph{discarded} (recorded, not cited)" (verdict
   before the notes: #780's first part; its second part, a theme moving
   a note-only keep, is open). A machine's decision then names its maker
   and confidence (`audit_maker`): "(model, 0.90)" / "(agent, 0.85)" (sv
