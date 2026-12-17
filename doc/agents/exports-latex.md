@@ -856,7 +856,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (nothing extra when all match as before), then
   `cited_text_disagreements` lists the excluded WORKS (a matched row
   discarded; one group per work with the entries citing it, line
-  "keys: short title", e.g. "dahl2019, dahltitle: Human discarded";
+  "keys: short title" with the WORK's title as its row shows it (the
+  first copy's; `CitedWorkGroup(title, entries)`; it was the first
+  entry's, wrong for an entry citing two works), e.g. "dahl2019,
+  dahltitle: Human discarded";
   re-review of PR #789: it counted entries) and the not-held entries
   (key: short title); the excluded are also in the caption's cited
   count as "discarded", the not-held are not (no row). Order: cited (0), `supports-claim` (1),
