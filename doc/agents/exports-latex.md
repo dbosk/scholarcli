@@ -926,23 +926,39 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `audit_joined_list` putting "and"/"och" before the last ("the A
   adjacent hits, the B false hits, 2 unclassified and 1 ..."); the
   `extra_*` strings have no leading comma (the full caption adds ", ").
-  Cited rows by category (#765, review.nw `sec:audit-cited-counts`):
-  when a cited row (order 0) holds `supports-claim` or
-  `qualifies-claim` (`AuditRow.category`, the category of the copy
-  that gives the row), both captions divide the cited count and say
-  "more" for the two category counts: "21 cited (2 of them supporting
-  the claim and 19 qualifying or contradicting it) and 280 more kept
-  (238 supporting the claim and 42 qualifying or contradicting it)"
-  (sv "21 citerade (varav 2 stöder påståendet och 19 kvalificerar
-  eller motsäger det) och ytterligare 280 behållna (varav ...)";
-  `n_cited_split`, `n_cited_split_one` (en without "of them":
-  "1 cited (1 supporting the claim and 0 ..."), `n_more_kept[_split]`
-  (orders 1-2, the keeps the text does not cite that bear),
-  `cited_and_kept`, slot `{bearing}` of both templates; when no
+  Cited rows by category (#765, #787, review.nw
+  `sec:audit-cited-counts`): *cited* = the text cites the work (in the
+  `.bib`), independent of the screening (maintainer, #773); the
+  parentheses say what the screening made of the cited works. With
+  `--cited-from` the cited count (order 0, kept or pending; a cited
+  discard keeps its own place and is no part) is ALWAYS divided into
+  parts that add up to it, in the order of the rows (#787,
+  `<<divide the cited count by what the screening made of the works>>`):
+  supporting the claim, qualifying or contradicting it (these two given
+  together, a zero too, when either is not 0), kept without a category,
+  judged adjacent, judged off topic, not yet screened (pending); other
+  parts of 0 are left out. "28 cited (3 of them supporting the claim,
+  16 qualifying or contradicting it and 9 not yet screened)", "15 cited
+  (8 of them ..., 6 ... and 1 judged adjacent)", "21 cited (21 of them
+  kept without a category)", "1 cited (1 not yet screened)" (before
+  #787: "1 cited", "21 cited", and the 9 and the 1 left out). sv
+  "28 citerade (varav 3 stöder påståendet, 16 kvalificerar eller
+  motsäger det och 9 ännu inte granskade)"; sv parts agree in number
+  with their own count ("1 bedömd som angränsande" / "2 bedömda som
+  angränsande", "behållen/behållna utan kategori", "bedömd som felträff
+  / bedömda som felträffar", "ännu inte granskad/granskade"). Keys
+  `n_cited_parts[_one]`, `cited_of_them[_one]` (en "of them" on the
+  first part, dropped for one cited row: "1 cited (1 supporting the
+  claim and 0 ..."), `cited_supports`, `cited_qualifies`, `cited_none`,
+  `cited_adjacent`, `cited_offtopic`, `cited_pending` (`n_cited_split`
+  removed). No part says "cited". The uncited keeps that bear follow
+  as "and 280 more kept (238 supporting the claim and 42 qualifying or
+  contradicting it)" (`n_more_kept[_split]`, orders 1-2,
+  `cited_and_kept`, slot `{bearing}` of both templates); when no
   uncited keep bears, the cited count stands alone, "21 cited (...), 1
   adjacent", sv likewise (review of PR #785; it read "and 0 more kept",
-  "och ytterligare 0 behållna"); only KEPT rows are divided, a cited
-  pending record is not, "1 cited, 0 adjacent"). Before #765, "21 cited, 0
+  "och ytterligare 0 behållna"). `TestAuditCaptionCitedParts` checks
+  every combination of the six kinds adds up. Before #765, "21 cited, 0
   supporting and 0 qualifying" read as if nothing supported the claim;
   before #782 the two counts were "N more supporting the claim, M more
   qualifying ..." (`n_more`, removed). Counts still add up to the
