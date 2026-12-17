@@ -865,9 +865,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   edition or chapter number, only when > 0] / not in session), the
   loosened entries (key: bib -> session title) and the ambiguous ones
   (nothing extra when all match as before), then
-  `cited_text_disagreements` lists the excluded (any matched row
-  discarded) and the not-held entries (key: short title); not in the
-  caption. Order: cited (0), `supports-claim` (1),
+  `cited_text_disagreements` lists the excluded WORKS (a matched row
+  discarded; one group per work with the entries citing it, line
+  "keys: short title", e.g. "dahl2019, dahltitle: Human discarded";
+  re-review of PR #789: it counted entries) and the not-held entries
+  (key: short title); the excluded are also in the caption's cited
+  count as "discarded", the not-held are not (no row). Order: cited (0), `supports-claim` (1),
   `qualifies-claim` (2), `adjacent-subtopic` (3),
   `off-topic-false-hit` (4), pending (5), other (6). The status wins
   over the category (#89): a *discarded* row whose category is
@@ -965,8 +968,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   uteslutna verk som texten citerar listas inte", singular "det 1
   uteslutna verk ..."; `unlisted_cited_discarded[_one]`). The stderr
   warning "the text cites N works that the session excludes" counts
-  bib entries, the caption works: equal when each entry finds one
-  work. "28 cited (3 of them supporting the claim,
+  works too, so it equals the "N discarded" part (an entry that finds
+  two discarded works is in both groups). "28 cited (3 of them supporting the claim,
   16 qualifying or contradicting it and 9 not yet screened)", "15 cited
   (8 of them ..., 6 ... and 1 judged adjacent)", "21 cited (21 of them
   kept without a category)", "1 cited (1 not yet screened)" (before
