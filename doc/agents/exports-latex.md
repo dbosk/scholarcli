@@ -966,7 +966,15 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   does not list the cited discards and names them among the unlisted:
   "the 3 discarded works the text cites are not listed" (sv "de 3
   uteslutna verk som texten citerar listas inte", singular "det 1
-  uteslutna verk ..."; `unlisted_cited_discarded[_one]`). The stderr
+  uteslutna verk ..."; `unlisted_cited_discarded[_one]`). That
+  unlisted list (the form with items, used once an extra, a cited
+  discard or a count of 1 is in it) leaves out the groups of 0
+  (re-review of PR #789: "the 0 adjacent hits, the 0 false hits and
+  ..."), and its verb is `not_listed[_one]` ("is not listed" when the
+  groups hold one row in all; sv "listas inte" always), counted from
+  `extra_counts`, which `add_extra` keeps beside `extras`; the pair
+  "the 0 adjacent and 0 false hits are not listed" keeps its zeros
+  (`TestAuditUnlistedGroups.test_a_group_of_none_is_left_out`). The stderr
   warning "the text cites N works that the session excludes" counts
   works too, so it equals the "N discarded" part (an entry that finds
   two discarded works is in both groups). "28 cited (3 of them supporting the claim,
