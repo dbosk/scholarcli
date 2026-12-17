@@ -854,9 +854,15 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   edition or chapter number, only when > 0] / not in session), the
   loosened entries (key: bib -> session title) and the ambiguous ones
   (nothing extra when all match as before), then
-  `cited_text_disagreements` lists the excluded (any matched row
-  discarded) and the not-held entries (key: short title); not in the
-  caption. Order: cited (0), `supports-claim` (1),
+  `cited_text_disagreements` lists the excluded WORKS (a matched row
+  discarded; one group per work with the entries citing it, line
+  "keys: short title" with the WORK's title as its row shows it (the
+  first copy's; `CitedWorkGroup(title, entries)`; it was the first
+  entry's, wrong for an entry citing two works), e.g. "dahl2019,
+  dahltitle: Human discarded";
+  re-review of PR #789: it counted entries) and the not-held entries
+  (key: short title); the excluded are also in the caption's cited
+  count as "discarded", the not-held are not (no row). Order: cited (0), `supports-claim` (1),
   `qualifies-claim` (2), `adjacent-subtopic` (3),
   `off-topic-false-hit` (4), pending (5), other (6). The status wins
   over the category (#89): a *discarded* row whose category is
@@ -926,23 +932,71 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `audit_joined_list` putting "and"/"och" before the last ("the A
   adjacent hits, the B false hits, 2 unclassified and 1 ..."); the
   `extra_*` strings have no leading comma (the full caption adds ", ").
-  Cited rows by category (#765, review.nw `sec:audit-cited-counts`):
-  when a cited row (order 0) holds `supports-claim` or
-  `qualifies-claim` (`AuditRow.category`, the category of the copy
-  that gives the row), both captions divide the cited count and say
-  "more" for the two category counts: "21 cited (2 of them supporting
-  the claim and 19 qualifying or contradicting it) and 280 more kept
-  (238 supporting the claim and 42 qualifying or contradicting it)"
-  (sv "21 citerade (varav 2 stöder påståendet och 19 kvalificerar
-  eller motsäger det) och ytterligare 280 behållna (varav ...)";
-  `n_cited_split`, `n_cited_split_one` (en without "of them":
-  "1 cited (1 supporting the claim and 0 ..."), `n_more_kept[_split]`
-  (orders 1-2, the keeps the text does not cite that bear),
-  `cited_and_kept`, slot `{bearing}` of both templates; when no
+  Cited rows by category (#765, #787, review.nw
+  `sec:audit-cited-counts`): *cited* = the text cites the work (in the
+  `.bib`), independent of the screening (maintainer, #773); the
+  parentheses say what the screening made of the cited works. With
+  `--cited-from` the cited count is of EVERY work the text cites: the
+  rows at order 0 (kept or pending) plus the cited discards
+  (`AuditRow.cited` and DISCARDED; review of PR #789: a caption said
+  "3 cited" above six cited works, "0 cited" when all were discarded).
+  A cited discard's row keeps its own place, reason and "(cited in the
+  text)"; only the count moves: adjacent, false hits and the extras
+  (criteria, excluded, other) are counted over the rows that are not
+  cited discards (`<<set the cited discards apart from the other
+  counts>>`, `counted`), and the unique hits are both together. It is
+  ALWAYS divided into parts that add up to it, in the order of the rows
+  (#787, `<<divide the cited count by what the screening made of the
+  works>>`): supporting the claim, qualifying or contradicting it
+  (these two given together, a zero too, when either is not 0), kept
+  without a category, judged adjacent, judged off topic, not yet
+  screened (pending), discarded (one part whatever the category or
+  criterion: the row gives the free-text reason (if any) and its Themes column
+  the criterion (#773: the Reason column holds the reason, not the
+  themes; the review of PR #789 put the criterion back into the Reason
+  and was reverted); no caption sentence counts the cited discards by
+  criterion, "N discarded" is all (maintainer, 2026-12-17);
+  sv "uteslutna"/"utesluten"); other parts
+  of 0 are left out. "6 cited (1 of them supporting the claim, 1
+  qualifying or contradicting it, 1 not yet screened and 3 discarded)
+  and 1 more kept (...), 0 adjacent, 1 false hit"; `--bearing-only`
+  does not list the cited discards and names them among the unlisted:
+  "the 3 discarded works the text cites are not listed" (sv "de 3
+  uteslutna verk som texten citerar listas inte", singular "det 1
+  uteslutna verk ..."; `unlisted_cited_discarded[_one]`). That
+  unlisted list (the form with items, used once an extra, a cited
+  discard or a count of 1 is in it) leaves out the groups of 0
+  (re-review of PR #789: "the 0 adjacent hits, the 0 false hits and
+  ..."), and its verb is `not_listed[_one]` ("is not listed" when the
+  groups hold one row in all; sv "listas inte" always), counted from
+  `extra_counts`, which `add_extra` keeps beside `extras`; the pair
+  "the 0 adjacent and 0 false hits are not listed" keeps its zeros
+  (`TestAuditUnlistedGroups.test_a_group_of_none_is_left_out`). The stderr
+  warning "the text cites N works that the session excludes" counts
+  works too, so it equals the "N discarded" part (an entry that finds
+  two discarded works is in both groups). "28 cited (3 of them supporting the claim,
+  16 qualifying or contradicting it and 9 not yet screened)", "15 cited
+  (8 of them ..., 6 ... and 1 judged adjacent)", "21 cited (21 of them
+  kept without a category)", "1 cited (1 not yet screened)" (before
+  #787: "1 cited", "21 cited", and the 9 and the 1 left out). sv
+  "28 citerade (varav 3 stöder påståendet, 16 kvalificerar eller
+  motsäger det och 9 ännu inte granskade)"; sv parts agree in number
+  with their own count ("1 bedömd som angränsande" / "2 bedömda som
+  angränsande", "behållen/behållna utan kategori", "bedömd som felträff
+  / bedömda som felträffar", "ännu inte granskad/granskade"). Keys
+  `n_cited_parts[_one]`, `cited_of_them[_one]` (en "of them" on the
+  first part, dropped for one cited row: "1 cited (1 supporting the
+  claim and 0 ..."), `cited_supports`, `cited_qualifies`, `cited_none`,
+  `cited_adjacent`, `cited_offtopic`, `cited_pending`,
+  `cited_discarded` (`n_cited_split` removed). No part says "cited". The uncited keeps that bear follow
+  as "and 280 more kept (238 supporting the claim and 42 qualifying or
+  contradicting it)" (`n_more_kept[_split]`, orders 1-2,
+  `cited_and_kept`, slot `{bearing}` of both templates); when no
   uncited keep bears, the cited count stands alone, "21 cited (...), 1
   adjacent", sv likewise (review of PR #785; it read "and 0 more kept",
-  "och ytterligare 0 behållna"); only KEPT rows are divided, a cited
-  pending record is not, "1 cited, 0 adjacent"). Before #765, "21 cited, 0
+  "och ytterligare 0 behållna"). `TestAuditCaptionCitedParts` checks
+  every combination of the nine kinds (with three discard kinds) adds
+  up and no cited discard is counted again as adjacent or false hit. Before #765, "21 cited, 0
   supporting and 0 qualifying" read as if nothing supported the claim;
   before #782 the two counts were "N more supporting the claim, M more
   qualifying ..." (`n_more`, removed). Counts still add up to the
@@ -962,8 +1016,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (`audit_row_sort_key`, review.nw `sec:audit-row-order`) by
   `audit_kept_rank`: supports, qualifies, then theme or untagged (since
   the review of PR #785; before, those led), then, only with
-  `--cited-from`, cited keeps as adjacent or off topic; then title. The
-  same rank chooses the copy (`audit_copy_rank`). A human's check never
+  `--cited-from`, cited keeps as adjacent or off topic, then cited
+  records without a decision ("\emph{cited}, pending, unclassified",
+  `AUDIT_RANK_UNDECIDED`, after every kept rank; #787: they had rank 0
+  and led the table); then title. The
+  same rank chooses the copy (`audit_copy_rank`; a pending copy's
+  screening order is 5, so it never meets `AUDIT_RANK_UNDECIDED`). A human's check never
   moves a row or changes a count (`test_a_humans_check_never_moves_a_row`,
   `test_kept_rows_sort_by_category_whoever_decided`).
   Machine checks (#782, review.nw `sec:audit-machine-checks`,
@@ -976,7 +1034,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   tabellens 4 beslut fattade en modell eller en agent 2, varav en
   mänsklig granskare bekräftade 1, och en mänsklig granskare fattade
   2."; counts of the *listed* rows, so `--bearing-only` counts its
-  rows), then one sentence per sample in `session.llm_samples` (the
+  rows; pending rows are no decision, and with `--cited-from` the
+  cited ones are named, #787: "Of the table's 226 decisions (9 cited
+  works have no decision yet), ..." / sv "Av tabellens 226 beslut (9
+  citerade verk saknar ännu beslut) fattade ...", `checks_undecided`
+  [`_one`]; uncited pending rows get no clause, the counts call them
+  "unclassified"), then one sentence per sample in `session.llm_samples` (the
   report's: `llm_review.session_sample_sentences`, pooled sessions
   loaded read-only, `build_audit_table_latex(load=)`, written by
   `sample_style(lang, latex=True)`: `audit_number` numbers, "\%" /
@@ -1019,8 +1082,14 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   sentence and with many criteria longer than the limit, so the head
   may end with a "(" still open (harmless in LaTeX); before this a
   caption collapsed to its title. Every caption, split or not, is
-  `\caption[{short}]{...}`, the short form (`short_audit_caption`) the
-  text up to the first " (" for the list of tables (review of PR #785:
+  `\caption[{short}]{...}`, the short form (`short_audit_caption(caption,
+  named)`) the title and track for the list of tables, handed over by
+  `build_audit_table_latex` (`audit_caption_name(template, track)`: the
+  template's literal text up to the field `{track}`, read with
+  `string.Formatter().parse` so "{{" is one brace, plus the track; None
+  when another field comes first, and then the entry is the split
+  head; review of PR #789), or the split head when that is shorter (#787: it scanned for
+  the first " (", so a track "Search (2026)" cut the entry; review of PR #785:
   a caption within the limit had no short form, and a LoT listed all
   1,430 characters of one; `test_the_list_of_tables_gets_the_short_caption`
   pins the emitted line, en and sv). A reader of the lines looks for
