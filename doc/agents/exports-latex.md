@@ -996,7 +996,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   tabellens 4 beslut fattade en modell eller en agent 2, varav en
   mänsklig granskare bekräftade 1, och en mänsklig granskare fattade
   2."; counts of the *listed* rows, so `--bearing-only` counts its
-  rows), then one sentence per sample in `session.llm_samples` (the
+  rows; pending rows are no decision, and with `--cited-from` the
+  cited ones are named, #787: "Of the table's 226 decisions (9 cited
+  works have no decision yet), ..." / sv "Av tabellens 226 beslut (9
+  citerade verk saknar ännu beslut) fattade ...", `checks_undecided`
+  [`_one`]; uncited pending rows get no clause, the counts call them
+  "unclassified"), then one sentence per sample in `session.llm_samples` (the
   report's: `llm_review.session_sample_sentences`, pooled sessions
   loaded read-only, `build_audit_table_latex(load=)`, written by
   `sample_style(lang, latex=True)`: `audit_number` numbers, "\%" /
