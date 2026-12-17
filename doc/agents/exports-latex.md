@@ -948,7 +948,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (these two given together, a zero too, when either is not 0), kept
   without a category, judged adjacent, judged off topic, not yet
   screened (pending), discarded (one part whatever the category or
-  criterion: the row says why; sv "uteslutna"/"utesluten"); other parts
+  criterion: the row gives the free-text reason (if any) and its Themes column
+  the criterion (#773: the Reason column holds the reason, not the
+  themes; the review of PR #789 put the criterion back into the Reason
+  and was reverted); no caption sentence counts the cited discards by
+  criterion, "N discarded" is all (maintainer, 2026-12-17);
+  sv "uteslutna"/"utesluten"); other parts
   of 0 are left out. "6 cited (1 of them supporting the claim, 1
   qualifying or contradicting it, 1 not yet screened and 3 discarded)
   and 1 more kept (...), 0 adjacent, 1 false hit"; `--bearing-only`
