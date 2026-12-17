@@ -1023,8 +1023,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   sentence and with many criteria longer than the limit, so the head
   may end with a "(" still open (harmless in LaTeX); before this a
   caption collapsed to its title. Every caption, split or not, is
-  `\caption[{short}]{...}`, the short form (`short_audit_caption`) the
-  text up to the first " (" for the list of tables (review of PR #785:
+  `\caption[{short}]{...}`, the short form (`short_audit_caption(caption,
+  named)`) the title and track for the list of tables, handed over by
+  `build_audit_table_latex` (the template up to `{track}` plus the
+  track), or the split head when that is shorter (#787: it scanned for
+  the first " (", so a track "Search (2026)" cut the entry; review of PR #785:
   a caption within the limit had no short form, and a LoT listed all
   1,430 characters of one; `test_the_list_of_tables_gets_the_short_caption`
   pins the emitted line, en and sv). A reader of the lines looks for
