@@ -1065,8 +1065,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   caption collapsed to its title. Every caption, split or not, is
   `\caption[{short}]{...}`, the short form (`short_audit_caption(caption,
   named)`) the title and track for the list of tables, handed over by
-  `build_audit_table_latex` (the template up to `{track}` plus the
-  track), or the split head when that is shorter (#787: it scanned for
+  `build_audit_table_latex` (`audit_caption_name(template, track)`: the
+  template's literal text up to the field `{track}`, read with
+  `string.Formatter().parse` so "{{" is one brace, plus the track; None
+  when another field comes first, and then the entry is the split
+  head; review of PR #789), or the split head when that is shorter (#787: it scanned for
   the first " (", so a track "Search (2026)" cut the entry; review of PR #785:
   a caption within the limit had no short form, and a LoT listed all
   1,430 characters of one; `test_the_list_of_tables_gets_the_short_caption`
