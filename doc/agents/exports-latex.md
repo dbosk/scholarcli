@@ -962,8 +962,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (`audit_row_sort_key`, review.nw `sec:audit-row-order`) by
   `audit_kept_rank`: supports, qualifies, then theme or untagged (since
   the review of PR #785; before, those led), then, only with
-  `--cited-from`, cited keeps as adjacent or off topic; then title. The
-  same rank chooses the copy (`audit_copy_rank`). A human's check never
+  `--cited-from`, cited keeps as adjacent or off topic, then cited
+  records without a decision ("\emph{cited}, pending, unclassified",
+  `AUDIT_RANK_UNDECIDED`, after every kept rank; #787: they had rank 0
+  and led the table); then title. The
+  same rank chooses the copy (`audit_copy_rank`; a pending copy's
+  screening order is 5, so it never meets `AUDIT_RANK_UNDECIDED`). A human's check never
   moves a row or changes a count (`test_a_humans_check_never_moves_a_row`,
   `test_kept_rows_sort_by_category_whoever_decided`).
   Machine checks (#782, review.nw `sec:audit-machine-checks`,
