@@ -344,13 +344,23 @@ llm_review.nw `sec:classifier-label-kinds`, `sec:classifier-kind-rules`,
   offered: keep a data set record under computable-data when the
   results can or may be computed from it (uncertain -> kept for a
   second look), else discard under the exclusion label that says why;
-  a data set record says nothing on the article's work.
+  a data set record says nothing on the article's work. It names
+  `dataset-record` by its declared kind (`DATA_SET_LABEL_NOUNS`) and asks
+  for it (`DATA_SET_LABEL_ASKED`; on a discard only when declared
+  exclusion), since #678's ranking of copies reads it and a rescreen
+  clears it; `apply_llm_decisions` gives it back to a decision whose
+  last reset was a rescreen that cleared it
+  (`review.rescreen_record_labels`; not when the session dropped it, nor
+on a keep when it is declared exclusion).
 - **Checks.** `_check_one_category` now only refuses several
   categories (no category is fine: a review's own label may decide).
   `<<check the answer against the rules of the kinds>>` runs in every
-  session with `label_kinds` (not only with categories), except for an
-  answer whose every tag fell outside the vocabulary ("no tag left
-  inside the vocabulary" is its reason). `STATUS_CATEGORIES` is derived
+  session with `label_kinds` (not only with categories), also for an
+  answer whose every tag fell outside the labels offered (PR #802
+  review: unchecked, a retry again outside, or a lone note tag such as
+  `bears-on-claim` under `--allow-new-tags`, was written as a keep with
+  no label); `_unusable_reason` then says "every tag it gave was
+  outside the labels offered" before the rule. `STATUS_CATEGORIES` is derived
   from the default kinds: kept {supports, qualifies}, discarded
   {adjacent, off-topic} (fixes #798 review S1: the retry reminder told
   a keep it may take adjacent-subtopic, which the check refused, so
@@ -365,7 +375,9 @@ llm_review.nw `sec:classifier-label-kinds`, `sec:classifier-kind-rules`,
 - **Closing example**: kept under the first inclusion label, discarded
   under the first exclusion label (defaults: `supports-claim`,
   `adjacent-subtopic`), `theme1` only when a theme or other label is
-  offered or new tags are allowed; no motivation placeholder; no "Use
+  offered or new tags are allowed, the default theme `dataset-record`
+  (`AUDIT_RECORD_THEMES`) not counting (PR #802 review: it nudged kept
+  articles toward a theme); no motivation placeholder; no "Use
   existing themes/motivations" line with labels.
 - **Refusal** (`label_kinds_refusal`, `missing_label_kinds`): a session
   without an inclusion or an exclusion label is refused by
@@ -379,8 +391,8 @@ llm_review.nw `sec:classifier-label-kinds`, `sec:classifier-kind-rules`,
   (labels break the kinds' rules)". Undeclared labels make no example
   until declared.
 - **Pins moved**: `TestPromptVersionPinned` 25ec9f7d3ecd6575 ->
-  55f4b8c84e3cbb3d; text-search pin 8b986474d2e3db73 -> e484016d2e59f0a1;
-  tools 4d20b351a6cd31e8 -> 224871614e17c895; proposal 2a4e9d3aeb565edf
+  b20705c58497ab13; text-search pin 8b986474d2e3db73 -> b3ce9bd3e911e2ae;
+  tools 4d20b351a6cd31e8 -> b93a057f86ca096c; proposal 2a4e9d3aeb565edf
   -> d07fc50890eb9704. The probe offers `PROBE_LABELS` (one placeholder
   per kind plus `computable-data`/`dataset-record`), so the rules and
   the data set rule are in every version.
@@ -398,7 +410,18 @@ llm_review.nw `sec:classifier-label-kinds`, `sec:classifier-kind-rules`,
   $ / papers / $2e-6; (per-paper $ - input) / $1e-5), low = cheapest
   sample, high = dearest, mean weighted by papers; dollars only for
   `EVALUATED_MODEL` (anthropic/claude-sonnet-5-5, $2/$10) or given
-  prices; no cache. Used by `sessions rescreen`.
+  prices; no cache. Used by `sessions rescreen`. The evaluation ran
+  `--no-examples`, so `example_tokens` (`example_block_tokens(session)`:
+  the characters the session's `get_example_decisions` add to
+  `build_classification_prompt`, over `CHARACTERS_PER_TOKEN` = 7425/2739
+  from the first call of tests/data/anthropic/cache_usage-2026-12-09.json,
+  a lower bound since the tool definition is in the tokens only, so the
+  tokens are an upper bound) is added per paper: with tools times the
+  sample's calls bound (input per paper / smallest first call, the
+  sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), without tools
+  over `DEFAULT_BATCH_SIZE` (arm B was measured one paper a request,
+  another upper bound). PR #802 review: costs per paper are rounded to
+  a hundredth of a cent (not a tenth).
 - **`llm sample --rescreened`** (`sec:llm-sample-rescreened`): only
   decisions a rescreen changed (`review.rescreen_changed`), criterion
   `rescreened: true`; not with `--bands`.

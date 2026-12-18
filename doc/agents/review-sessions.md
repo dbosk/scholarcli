@@ -820,9 +820,13 @@ undeclared labels, and `classification_estimate` (llm-screening.md)
 for `-m` as given or `llm.get_default_model()` (not `llm.get_model`,
 which loads every plugin and gpt4all goes to the network; an alias is
 not resolved, so it gets dollars only with `--prices`);
-`--ids-out` writes `redo.ids` (machine) and `screen.ids` (a human's);
+each report holds `example_tokens` (the session's example block,
+llm-screening.md), the total their paper-weighted mean;
+`--ids-out` writes `redo.ids` (machine) and `screen.ids` (a human's),
+its line on stderr so `-f json` prints JSON alone;
 `--mark` (one session, needs `--ids-out`; exit 2 otherwise) refuses
-(exit 2, nothing written) while the set has undeclared labels or
+(exit 2, nothing written, the ids included: checked before they are
+written) while the set has undeclared labels or
 `label_kinds_refusal` applies, else `keep_copy_before_run(...,
 "pre-rescreen")`, `reset_decision(..., RESCREEN_NOTE, by, redo=True,
 marks={RESCREEN_MARK: reasons})` for the machine's, saves, and prints
@@ -830,7 +834,13 @@ the `llm classify --ids`, `--second-screen --ids` and `llm sample
 --rescreened` commands. `reset_decision` gained `marks` (extra keys of
 the reset record). `rescreen_changed(decision)`: decided again since
 its last `RESCREEN_MARK` reset and status or casefolded tag set
-differs.
+differs. `rescreen_record_labels(decision, tags, session)` (called by
+`apply_llm_decisions`) gives `dataset-record` back to a decision whose
+last reset, a rescreen, cleared it (the #678 ranking reads it), unless
+the answer holds it, it has no kind (dropped), or it is declared
+exclusion and the answer keeps. Not to be confused with
+`llm classify --second-screen --rescreen` (a model screening again what
+it screened); both help texts say so.
 
 **A meaning whatever the case (#609**, review.nw
 `sec:label-meaning-case`): every meaning read goes through
