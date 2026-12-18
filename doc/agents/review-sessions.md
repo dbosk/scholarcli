@@ -725,7 +725,43 @@ a proposal, blind `decide -i`) and `sessions screen` (every verdict,
 every `--as`: `verdicts_breaking_label_rules(given, session)`,
 `LABEL_RULES_LINE`). The advice after a refusal adds "A stored
 exclusion label stays on a keep unless --untag removes it." when a keep
-would keep a stored exclusion label. **A keep drops a discard's
+would keep a stored exclusion label, and "A stored category stays
+unless --untag removes it." only when the stored category is what
+breaks a rule (`stored_category_breaks(kinds, status, tags, stored)`:
+one of two categories, a keep's exclusion category by
+`deciding_labels`, or beside `bears-on-claim` on a discard; #800: a
+discard under `supports-claim` alone, decided again so, no longer gets
+it). **Labels in use without a kind on a refusal (#799)**:
+`undeclared_in_breach(kinds, status, tags)` (cli.nw, the labels
+`label_rule_problem` names as undeclared: a rule broken other than
+keep-with-exclusion alone, not two categories) fills
+`DecisionRefused.undeclared` in `category_refusal`; `decide -i` asks
+their kinds (above, "Deciding a paper yourself") and so does the review
+TUI's `decide_as_human` through `kinds_asked(status, tags, refusal,
+retry)` on the paths with a `retry` (`s`, `T`, `d` on the list and the
+paper screen): one `ChoiceModal` per label (`kind_question`,
+`kind_keys`), answered -> `apply_label_kinds(session, given)` then
+`retry()` (saved at the end of the run); escape -> nothing declared,
+the refusal notified. Not asked (no retry): `;`, `C`, the review TUI's
+blind verdict, `ctrl+t` edit of a proposal. Never a guessed kind
+(`suggested_label_kind` is not used). **A keep over a discard keeps an
+undeclared label silently no more (#800)**: `undeclared_kept_lines(
+decisions, verdict_of, untag, session)` -> one line per record turned
+from discarded to kept that keeps labels without a kind from the
+discard (not those the decision names itself): "ID: the keep keeps X
+from the discard it overturns, and X has no declared kind: declared an
+exclusion label, it breaks the rules on a keep. Declare the kind
+(scholar sessions labels S kind X KIND) or remove it (--untag X)."
+Printed by `decide` on stderr before recording (also `--dry-run`,
+`<<warn of undeclared labels a keep takes over from a discard>>`) and
+added to `decide_answer_on`'s warnings (decide -i); recorded all the
+same (exit 0). `TestSessionsCheckRules.test_an_old_session_loads_and_
+saves_byte_for_byte` reads `tests/data/sessions/old-rules-scholarcli-
+1.30.json`, written by scholarcli 1.30's `save_session` (no
+`label_kinds`), and checks it saves byte for byte and check-rules reads
+it; `test_the_keep_dialog_ticks_what_the_keep_stores` (tui.nw) drives
+`T` on a discard on the list and the paper screen (ticks =
+`keep_ticked`, Enter stores them). **A keep drops a discard's
 exclusion labels** as it drops a category (`unfit_on_keep(kinds,
 status, tags)` -> the stored exclusion labels when the verdict is kept;
 `decision_tags(..., unfit=)`/`tags_after_decision(..., unfit=)` drop
@@ -1247,7 +1283,14 @@ exclusion, t theme, a keep not offered e; escape leaves the answer: "X
 is new and needs a kind."), stored with the answer
 (`DecisionAnswer.kinds`, `storable_kinds`, applied by
 `apply_label_kinds` after the meanings, also on the blind record), and
-read by the rules for this answer (`answer_kinds`)), reason. On a
+read by the rules for this answer (`answer_kinds`)), reason. A label IN
+USE without a kind is not asked there; when decide's refusal names
+such labels (`DecisionRefused.undeclared`, #799) `record` and
+`record_blind` ask each (`declare_in_use`, `ask_kind(label, status,
+why)` with the refusal above, `kind_question`), add the answers to
+`answer.kinds` and try once more; escape declares nothing and shows the
+refusal as before; a model's proposal recorded through decide does not
+ask (it is stored first; the paper asked again does). On a
 hidden paper: confirm the blind verdict (`y` record, `e` edit, still
 blind), `record_blind` (`record_human_screening(..., via="decide-i",
 blind=id(d) not in unblinded, evidence=consulted(d) when not blind)` on
