@@ -618,12 +618,13 @@ sorts (#793, maintainer 2026-12-17):
   a default" mark.
 - The **mark** `bears-on-claim` ("Mark: the paper bears on the claim, but
   the exclusion criterion beside it keeps it out."; no kind).
-**Phase 2 reads the kinds** (below, "Rules of the kinds"); the audit
-table, the ranking and `bears_tag_problem` still read
+**Phase 2 reads the kinds** (below, "Rules of the kinds");
+`bears_tag_problem` still reads
 `insufficient-information`/`dataset-record` as record criteria
-(`AUDIT_RECORD_CRITERIA`, phase 4's), so a stored discard tagged only
-`dataset-record` is still counted as excluded by it; `sessions
-check-rules` lists it and phase 3 rescreens. **What phase 1 changed
+(`AUDIT_RECORD_CRITERIA`); the audit table and its ranking read the
+kinds since phase 4 (exports-latex.md), so there a stored discard
+tagged only `dataset-record` has no criterion; `sessions check-rules`
+lists it and phase 3 rescreens. **What phase 1 changed
 elsewhere** (every reader of a meaning reads the new built-ins; review.nw
 `sec:label-meanings`): `labels_outside_glossary` (decide `--source
 agent|llm`, `screen`, `--strict`) accepts
@@ -682,15 +683,20 @@ theme, only on discards → exclusion, on both → theme + flag.
 Phase 3: the classifier's prompt (inclusion/exclusion apart from
 themes, refuses without one of each) and the rescreen of former-default,
 `dataset-record`-only, old `insufficient-information` and "kept:
-adjacent" decisions (from `decisions_breaking_label_rules`); phase 4:
-the audit table's criteria column.
+adjacent" decisions (from `decisions_breaking_label_rules`); phase 4
+(built): the audit table's Decision column, whose rule-break count is
+`label_rule_breaches` with the guess (below, "Rules of the kinds").
 
 **Rules of the kinds** (#793 phase 2; review.nw `sec:label-kind-rules`,
 `sec:label-rule-check`): a keep carries >= 1 inclusion label and no
 exclusion label; a discard >= 1 exclusion label and may carry inclusion
 labels ("discarded: supports-claim, no-abstract-nor-fulltext" valid;
 "discarded: supports-claim" alone and "kept: adjacent-subtopic" not).
-Themes, notes, the mark count for neither. A label WITHOUT a kind (old
+Themes, notes, the mark count for neither. Of the categories only the
+deciding (last) one read as inclusion or exclusion counts
+(`deciding_labels(kinds, tags)`; stored keeps hold two after a change of
+mind, `[adjacent-subtopic, supports-claim]` keeps the rules; a category
+declared a theme replaces nothing). A label WITHOUT a kind (old
 sessions, undeclared, dropped default) counts as no criterion: a keep
 with `supports-claim` + undeclared `loops` passes, a discard resting on
 undeclared `ec-pop` is refused and told to declare it (neither the
@@ -772,7 +778,11 @@ checked (the model is offered no inclusion label until phase 3); the
 proposal check of llmtools passes `session.label_kinds` too.
 **Stored decisions are never refused or rewritten**:
 `decisions_breaking_label_rules(session)` -> `LabelRuleBreach(decision,
-breaches, undeclared)`, `label_rule_breach_counts(found)`;
+breaches, undeclared)`, `label_rule_breach_counts(found)`, read by
+`stored_decision_kinds(kinds)` (a dropped default keeps its default's
+kind for stored decisions, as the audit table reads it; a NEW decision
+may not rest on one); the audit table's warning counts the same rows
+less the guessed discards (`audit_rule_breaches`, exports-latex.md);
 `scholar sessions check-rules S [-f json]` (cli.nw
 `sec:sessions-check-rules`, read-only, exit 0; exit 2 bad `-f`, 1 no
 session): "N of M decided record(s) break the rules ...", counts per

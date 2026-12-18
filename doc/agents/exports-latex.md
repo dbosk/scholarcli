@@ -477,14 +477,124 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `prov import/export`
   match entries by `Paper.id`, never by key, so old `.bib` files still
   round-trip.
+- **Columns and criteria from the label kinds (#793 phase 4,
+  maintainer 2026-12-17; review.nw `sec:audit-decision-column`,
+  `sec:audit-columns-width`).** Supersedes the column, verdict,
+  criterion and caption-sentence details of the #773/#782 bullets
+  below where they differ. Columns: Title | Year | Database | Decision,
+  then Reason only when a *listed* row (after `--bearing-only`) has a
+  reason in words (`AuditRow.reason_text`, `audit_reason_text`, no
+  ". " prefix any more), then Themes only with `--themes` or a
+  `--theme` (sv Titel | År | Databas | Beslut | Skäl | Teman).
+  Widths per set (`AUDIT_COLUMN_WIDTHS`, `audit_column_spec`):
+  4 columns 0.45/c/0.10/0.28; +Reason 0.25/0.10/0.17/0.27; +Themes
+  0.36/0.10/0.20/0.13; all six 0.19/0.10/0.15/0.19/0.13;
+  `test_every_set_of_columns_sets_without_an_overfull_box` (latex
+  marker, A4 article, en/sv x 4 sets, fails on any Overfull). The
+  Decision cell (`audit_decision_words`): verdict, ": " + criteria of
+  its own kind (keep: inclusion labels; discard: exclusion labels, or
+  the guessed criterion), then the labels of the other kind in
+  parentheses (or, for a discard without inclusion labels holding the
+  mark, "(bears on the claim)"), then maker/confidence, then notes:
+  "\emph{kept}: supports the claim", "\emph{discarded}: no abstract nor
+  full text", "\emph{discarded}: no full text (supports the claim)",
+  "\emph{discarded}: new-scheme (bears on the claim)". Of the four
+  categories only the deciding (last) one is shown; other labels of a
+  kind all, in tag order, once. Words (`AUDIT_STRINGS[lang]["labels"]`,
+  `audit_label_words`): no-fulltext "no full text"/"fulltext saknas",
+  no-abstract-nor-fulltext "no abstract nor full text"/"varken
+  sammanfattning eller fulltext", insufficient-information "too
+  unclear to judge"/"för oklar för att bedömas" (true under its old
+  and new meaning), dataset-record "data set record"/"datamängdspost",
+  no-abstract "no abstract"/"sammanfattning saknas", computable-data
+  (phase 2's default inclusion label)
+  "data from which the results may be computed"/"data som resultaten
+  kan beräknas från"; a review's own
+  label by its NAME (escaped, `\_\allowbreak{}` after each underscore,
+  since an underscored name ran 57pt out of a six-column cell), not
+  its meaning (a screener's sentence, too long; the name is what the
+  caption counts), never by a `--theme` name. A parenthetical inside
+  the parentheses becomes a clause (`audit_words_in_parentheses`):
+  "\emph{kept} (other topic, false hit)". Kinds: `AuditLabels(kinds)`
+  from `audit_labels(session)`; `audit_label_kind` = declared kind, and
+  a dropped default keeps its default's kind. A declared theme is never
+  a criterion: #789's rejected case (`--theme ml="machine learning"` on
+  a discard [ec-pop, ml], ml declared a theme) reads "\emph{discarded}:
+  ec-pop" (`TestAuditDecisionColumn`). Names change nothing (the 12-16
+  rule, upheld by the maintainer 2026-12-18): undeclared, ml is guessed
+  as the criterion whatever `--theme` says, until its kind is declared.
+  Undeclared labels: `audit_guessed_criterion` = the old rule (last tag
+  of a discard without category, note or declared exclusion label) over
+  labels WITHOUT a kind, skipping the mark; the export warns once:
+  "audit table for S: N label(s) have no declared kind and are taken as
+  exclusion criteria: a, b; declare each with `scholar sessions labels
+  S kind LABEL KIND`, or, for a label without a meaning, `scholar
+  sessions labels S define LABEL "MEANING" --kind KIND`" (`kind` is
+  refused for a label without a meaning, as most old own tags are).
+  `audit_exclusion_criterion(..., labels=)`: a declared exclusion label
+  (the last) even beside a note, else the guess. Rule breaks (since
+  phase 2 merged): `AuditRow.rule_breaches` = `audit_rule_breaches`
+  = phase 2's `label_rule_breaches` by `stored_decision_kinds` (a
+  dropped default keeps its default's kind, as `audit_label_kind`),
+  only the deciding category (`deciding_labels`), minus
+  `discard-without-exclusion` when the table guesses a criterion (the
+  only audit-specific step). So on a session of one record per work
+  the warning's rows = `sessions check-rules`' records less the guessed
+  discards (`test_the_warning_agrees_with_the_listing`); elsewhere a
+  row is a work read by its shown decision. Counted: keeps with an
+  exclusion label ("\emph{kept} (adjacent subtopic)"), keeps without an
+  inclusion label (also untagged keeps: the row reads "kept" with no
+  ground, which the rule forbids), discards without an exclusion
+  criterion (theme-only, `[dataset-record]`-only, untagged, note-only).
+  One warning: "N row(s) break the rules of the label kinds and are
+  shown as their labels stand: K kept with an exclusion label, B kept
+  without an inclusion label, D discarded without an exclusion
+  criterion; `scholar sessions check-rules S` lists the records" (zero
+  counts left out). The caption is narrower, `audit_rule_break` (read
+  off `audit_rule_breaches`): `AUDIT_BREAKS_KEPT` for a keep with an
+  exclusion label, `AUDIT_BREAKS_DISCARDED` for a discard that holds a
+  label of some kind and no note; untagged discards stay unclassified
+  (#777/#780), note rows are read by their note. Orders and caption
+  places unchanged. A `--theme` for
+  a label declared inclusion or exclusion warns ("--theme names N
+  label(s) the session declares an inclusion or exclusion label, not a
+  theme, so the Themes column leaves them out: ..."). Caption:
+  one sentence per column present, `columns_decision` (with the
+  confidence), `columns_reason`, `columns_themes` (`{columns}` slot of
+  both templates); new criteria phrases "excluded for lack of a full
+  text", "... of both an abstract and a full text", "excluded as too
+  unclear to judge" (sv with `_one`); discards with a rule break and no
+  criterion are counted apart as "N discarded without an exclusion
+  criterion" (`extra_no_criterion`), not among "other hits"; a
+  criterion is named by its label, never a theme's name. Record
+  criteria (`audit_record_criteria(labels)` over `AUDIT_RECORD_REASONS`
+  = `AUDIT_RECORD_CRITERIA` + no-fulltext, no-abstract-nor-fulltext,
+  keeping those of kind exclusion or none, plus `AUDIT_RECORD_THEMES`
+  = {dataset-record} unless declared inclusion): dataset-record is a
+  theme (shown only in Themes, never a criterion, never counted as
+  one; alone it counts among the discards without an exclusion
+  criterion) but still about the record (maintainer 2026-12-18, #678 holds):
+  a discard of a data set's record never outranks the article's
+  decision, in the ranking of copies or the tier sample
+  (`audit_record_reason` finds it where it finds a note, when no tag
+  judges the work; `test_a_data_set_record_says_nothing_on_the_work`).
+  `AUDIT_RECORD_CRITERIA` itself is unchanged (read by
+  `bears_tag_problem`; `label_fit` and `categories_offered` read the
+  kinds since phase 2). The tier sample
+  (`tier_sample_verdict(..., labels)`, `tier_sample_counts`) reads the
+  session's kinds. The Themes column leaves out labels declared
+  inclusion or exclusion and the row's criterion, guessed too (one kind
+  per label). CLI: `sessions export -f table --themes` (refused with
+  another format, exit 2, like `--cited-from`); `--theme` adds the
+  column.
 - Columns (#773, maintainer 2026-12-16: "We give a free text reason
   for discarding (or keeping). That is the reason we should give for a
   discard or keep. Not the themes."; "We can include a separate column
   containing the themes of the paper."): Title | Year | Database |
   Reason | Themes (sv Titel | År | Databas | Skäl | Teman), widths
   0.26/c/0.10/0.30/0.13 \textwidth (0.09 for Database overran by
-  3.3 pt in English; `test_five_columns_set_without_an_overfull_box`,
-  latex marker, A4 article en/sv, fails on any Overfull). Reason =
+  3.3 pt in English; widths per set of columns since #793 phase 4,
+  above). Reason =
   verdict (`audit_verdict`) + `audit_reason_text`: ". " + text, the
   human's `human_reason` on a source in `REVIEWED_BY_A_HUMAN`, else the
   machine's whose call is the verdict (unreviewed, or reviewed and not
@@ -562,12 +672,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   Every exported table changes with this: the fifth column, the
   verdict words, the reason text, and no theme or unnamed tag in the
   reason.
-  `sessions decide` (and `decide -i`, `decide_answer_on`'s warnings)
-  warns of a keep a human made or confirmed left with an adjacent or
-  off-topic category (`keeps_not_bearing_lines`, cli.nw): "...: kept with
-  the category adjacent-subtopic, which does not bear on the claim ...
-  decide it again with --untag adjacent-subtopic and --tag
-  supports-claim or --tag qualifies-claim."
+  `sessions decide` used to warn of a keep left with an adjacent or
+  off-topic category (`keeps_not_bearing_lines`, #773); since #793
+  phase 2 the rules of the kinds refuse such a keep instead
+  (review-sessions.md, "Rules of the kinds").
 - `scholar sessions export -f table --lang en|sv --label L --track T
   --theme TAG=NAME -o base` writes `base.tex`, always a fragment: one
   row per *work* (`audit_work_key`: title and first-author surname
@@ -603,9 +711,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   dataset-record or not (the maintainer keeps this; follow-up #728).
   `dataset-record` means a data set, replication package or other copy
   OF an article's work (built-in meaning narrowed 2026-12-13; since
-  #793 a default label of kind theme, which gives no verdict, while the
-  audit still reads it as a record criterion until #793's later phases,
-  see review-sessions.md "Glossary"). OPEN GAP (#728, behaviour not changed):
+  #793 a default label of kind theme, which gives no verdict, and since
+  #793 phase 4 no record criterion of the audit, see the first bullet
+  and review-sessions.md "Glossary"). OPEN GAP (#728, behaviour not changed):
   a data set record discarded under a category still represents its
   work; hpc-cli holds 445 such discards (299 adjacent, 86 off-topic,
   32 supports, 28 qualifies), which give 437 rows without `--theme`,
@@ -724,7 +832,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `agent_reviewed`) with no tags or any tag that is not a note
   (`audit_keep_reading` -> `AUDIT_READS_KEPT`; it does not take
   `--theme`), label `\emph{kept}` (sv `\emph{behållen}`;
-  `audit_keep_label(strings, category, word="kept")`) + ": category",
+  `audit_keep_label` removed in #793 phase 4) + ": category",
   then the maker and confidence (`audit_maker`), then notes and the
   reason in words: "kept: supports the claim (model, 0.93)", "kept". A keep
   with only notes stays an "other" row ("recorded, not cited"): a
