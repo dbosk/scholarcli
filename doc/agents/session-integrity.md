@@ -67,7 +67,13 @@ context (#107). `review.save_session` now:
   raised for that (`SESSION_FORMAT` stays 2: a raise would stop the
   previous version saving any session this one saved). A drop and a
   kind of one label live in the one field so a merge yields one state
-  (the later save), never "dropped and declared".
+  (the later save), never "dropped and declared". A merge can leave a
+  kind without a meaning (one side undefines, the other changes the
+  kind), as it can a meaning without a kind; harmless, nothing reads
+  kinds in phase 1 and the listing shows "no meaning recorded". A kept
+  baseline written by this version has the `label_kinds` field, so the
+  version before refuses it (`baseline_from_data` wants exactly its own
+  fields), as for every field added later.
   The models' `label_proposals` and `model_notes` (#583,
   review-sessions.md "Labels and notes models propose") are merged by
   the same function per key against `SessionBaseline.label_proposals`
