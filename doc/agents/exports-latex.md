@@ -535,17 +535,19 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (the last) even beside a note, else the guess. Rule breaks
   (`audit_rule_break`), exactly two counted: a keep with an exclusion
   label ("\emph{kept} (adjacent subtopic)", was "kept: adjacent
-  subtopic"), and a discard with an inclusion label, no note and no
-  criterion declared or guessed ("\emph{discarded} (supports the
-  claim)", was "...: supports the claim"); untagged, note-only,
-  note-holding and theme-only discards are not counted (#777/#780; a
-  theme must not change the count), so `[dataset-record]` alone reads
-  "\emph{discarded}" and is an "other hit". Phase 2's
-  `label_rule_breaches` checks more and will replace this after both
-  merge. Shown as they stand, orders and caption places unchanged, one
-  warning: "N row(s) break the rules of the label kinds and are shown
-  as their labels stand: K kept with an exclusion label, D discarded
-  with an inclusion label and no exclusion criterion". A `--theme` for
+  subtopic"), and a discard that holds a label of some kind, no note
+  and no criterion declared or guessed ("\emph{discarded} (supports
+  the claim)", was "...: supports the claim"; theme-only and
+  `[dataset-record]`-only discards too, as phase 2's
+  `label_rule_breaches` counts them and phase 3 rescreens them; the
+  statement names no criterion, so a theme is still never one);
+  untagged discards (counted as unclassified, #777/#780) and note rows
+  (a theme beside a note included) are not counted. Phase 2's function
+  checks more and will replace this after both merge. Shown as they
+  stand, orders and caption places unchanged, one warning: "N row(s)
+  break the rules of the label kinds and are shown as their labels
+  stand: K kept with an exclusion label, D discarded without an
+  exclusion criterion (note rows aside)". A `--theme` for
   a label declared inclusion or exclusion warns ("--theme names N
   label(s) the session declares an inclusion or exclusion label, not a
   theme, so the Themes column leaves them out: ..."). Caption:
@@ -562,7 +564,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   keeping those of kind exclusion or none, plus `AUDIT_RECORD_THEMES`
   = {dataset-record} unless declared inclusion): dataset-record is a
   theme (shown only in Themes, never a criterion, never counted as
-  one) but still about the record (maintainer 2026-12-18, #678 holds):
+  one; alone it counts among the discards without an exclusion
+  criterion) but still about the record (maintainer 2026-12-18, #678 holds):
   a discard of a data set's record never outranks the article's
   decision, in the ranking of copies or the tier sample
   (`audit_record_reason` finds it where it finds a note, when no tag
