@@ -729,8 +729,9 @@ would keep a stored exclusion label, and "A stored category stays
 unless --untag removes it." only when the stored category is what
 breaks a rule (`stored_category_breaks(kinds, status, tags, stored)`:
 one of two categories, a keep's exclusion category by
-`deciding_labels`, or beside `bears-on-claim` on a discard; #800: a
-discard under `supports-claim` alone, decided again so, no longer gets
+`deciding_labels`, or beside `bears-on-claim` on a discard that keeps
+the rules otherwise; #800: a discard under `supports-claim` alone,
+decided again so or with `--tag bears-on-claim`, no longer gets
 it). **Labels in use without a kind on a refusal (#799)**:
 `undeclared_in_breach(kinds, status, tags)` (cli.nw, the labels
 `label_rule_problem` names as undeclared: a rule broken other than
@@ -741,27 +742,42 @@ TUI's `decide_as_human` through `kinds_asked(status, tags, refusal,
 retry)` on the paths with a `retry` (`s`, `T`, `d` on the list and the
 paper screen): one `ChoiceModal` per label (`kind_question`,
 `kind_keys`), answered -> `apply_label_kinds(session, given)` then
-`retry()` (saved at the end of the run); escape -> nothing declared,
-the refusal notified. Not asked (no retry): `;`, `C`, the review TUI's
+`retry()` (saved at the end of the run). Both stop asking once the
+kinds given let the decision pass (decide -i: `rules_refuse` =
+`category_refusal` with `answer_kinds`; review TUI: `decision_refusal`
+with the kinds given), and Escape skips one label keeping earlier
+answers; no kind given -> nothing declared, the refusal shown (PR #803
+review). Not asked (no retry): `;`, `C`, the review TUI's
 blind verdict, `ctrl+t` edit of a proposal. Never a guessed kind
 (`suggested_label_kind` is not used). **A keep over a discard keeps an
 undeclared label silently no more (#800)**: `undeclared_kept_lines(
 decisions, verdict_of, untag, session)` -> one line per record turned
 from discarded to kept that keeps labels without a kind from the
-discard (not those the decision names itself): "ID: the keep keeps X
-from the discard it overturns, and X has no declared kind: declared an
-exclusion label, it breaks the rules on a keep. Declare the kind
-(scholar sessions labels S kind X KIND) or remove it (--untag X)."
-Printed by `decide` on stderr before recording (also `--dry-run`,
-`<<warn of undeclared labels a keep takes over from a discard>>`) and
-added to `decide_answer_on`'s warnings (decide -i); recorded all the
-same (exit 0). `TestSessionsCheckRules.test_an_old_session_loads_and_
+discard (not those the decision names itself), ONE LINE PER LABEL
+(papers named up to `MAX_PAPERS_NAMED` = 3, else counted): "X has no
+declared kind and stays on ID, which a keep turns from discarded: if X
+is declared an exclusion label, the keep would break the rule that a
+keep carries none. Declare its kind (scholar sessions labels S kind X
+KIND) or remove it (--untag X)." `kinds=` (default the session's):
+`decide_answer_on` passes `answer_kinds(session, answer)`, so a kind
+just declared in decide -i is not called undeclared. Printed by
+`decide` on stderr before recording (also `--dry-run`, `<<warn of
+undeclared labels a keep takes over from a discard>>`) and added to
+`decide_answer_on`'s warnings (decide -i); recorded all the same (exit
+0). `TestSessionsCheckRules.test_an_old_session_loads_and_
 saves_byte_for_byte` reads `tests/data/sessions/old-rules-scholarcli-
 1.30.json`, written by scholarcli 1.30's `save_session` (no
-`label_kinds`), and checks it saves byte for byte and check-rules reads
+`label_kinds`) through `doc/eval/label-rules/write_old_session.py`
+(refuses to run without `SCHOLAR_DATA_DIR`), and checks it saves byte for byte and check-rules reads
 it; `test_the_keep_dialog_ticks_what_the_keep_stores` (tui.nw) drives
-`T` on a discard on the list and the paper screen (ticks =
-`keep_ticked`, Enter stores them). **A keep drops a discard's
+`T` on a discard on the list and the paper screen with no other keep
+(ticks = `keep_ticked`, Enter stores them). `T`'s four dialogs list
+the record's own labels (a batch's/work's shared ones) beside
+`tag_choices(True)`, so no tick is dropped (PR #803 review: a
+discard's `loops` was neither listed nor ticked when no keep held it).
+`TagSelectionModal` itself still drops a tick on a label it is not
+offered: decide -i's `ask_answer` relies on it to untick a refused
+category on the re-ask (listing every tick looped that refusal). **A keep drops a discard's
 exclusion labels** as it drops a category (`unfit_on_keep(kinds,
 status, tags)` -> the stored exclusion labels when the verdict is kept;
 `decision_tags(..., unfit=)`/`tags_after_decision(..., unfit=)` drop
@@ -790,8 +806,9 @@ fixtures (cli.nw) declare the kinds of their own labels
 declare theirs (`KINDS` of `TestDecideInTheTUI`,
 `TestHumanDecisionInTheTUI`, `TestBlindReview`, `TestTheListsKeys`,
 `TestThreads`, `TestAgentDecisionsInTheTUI`) and keep with `T` and an
-inclusion label typed (`KEEP`; without the Tab when the review has no
-kept paper, since the dialog then opens on its field).
+inclusion label typed (`KEEP`, with the Tab: the dialog lists the
+record's own labels, so it opens on its list; `KEEP_IN_THE_FIELD` is
+gone).
 `STATUS_CATEGORIES` stays the classifier's rule only (its prompt
 states it; changing it changes the pinned prompt, phase 3):
 `unfitting_category`, `fitting_categories`, `fitting_category_rule(whose)`
