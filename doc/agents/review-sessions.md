@@ -604,7 +604,10 @@ sorts (#793, maintainer 2026-12-17):
 - **Former defaults** `review.FORMER_DEFAULT_LABELS`: `no-abstract`,
   `no-abstract-title-only` (covered by the new exclusion labels; meanings
   kept so the decisions holding them still read, until phase 3's rescreen
-  migrates them; no kind; listed "No longer defaults" / marked).
+  migrates them; no kind). `no-abstract` is listed under "No longer
+  defaults"; `no-abstract-title-only` is one of Scholar's notes, so it
+  is listed under "Notes and marks (no kind)", with the same "No longer
+  a default" mark.
 - The **mark** `bears-on-claim` ("Mark: the paper bears on the claim, but
   the exclusion criterion beside it keeps it out."; no kind).
 **Phase 1 changes no rule:** the audit table, the ranking, `bears_tag_problem`
@@ -613,7 +616,19 @@ record criteria (`AUDIT_RECORD_CRITERIA`), so a discard tagged only
 `dataset-record` is still counted as excluded by it (contradicting its
 theme meaning), and `adjacent-subtopic` still fits a keep
 (`STATUS_CATEGORIES`); phase 2 writes the rules from the kinds, phase 3
-rescreens. `label_fit` words the fit of a category from `STATUS_CATEGORIES`
+rescreens. **What phase 1 does change elsewhere** (every reader of a
+meaning reads the new built-ins; review.nw `sec:label-meanings`):
+`labels_outside_glossary` (decide `--source agent|llm`, `screen`,
+`--strict`) accepts `no-fulltext`/`no-abstract-nor-fulltext` without a
+definition, and `decide -i` asks no meaning for them; llmtools'
+`label_examples`/`told_meaning` tell the model the new meanings
+(dataset-record "Theme: ... gives no verdict" while the rules still take
+it for a criterion); `define_label` refuses a proposal of either name.
+Display only: `label_entry` gives no fit beside a label whose kind is a
+theme (so dataset-record shows no "For a discarded paper"), in the
+listing and in `decide -i`'s glossary; `decide -i` still offers
+dataset-record among a discard's criteria (`categories_offered`) until
+phase 2. `label_fit` words the fit of a category from `STATUS_CATEGORIES`
 ("Fits a kept or discarded paper."), of a record criterion from
 `record_criteria_that_exclude()` (= the criteria minus the English notes;
 `no-abstract-title-only` "For a kept or discarded paper; ..."), of the
@@ -647,6 +662,10 @@ label, a dropped default, and Scholar's notes and the mark
 record or qualify a criterion, never a verdict, so no kind can be
 declared for them. A kind equal to the default's is not stored
 (`changed_label_kinds`), so a changed default reaches every session. A
+stored kind in another case than the glossary's (hand edit, merge of
+two spellings) is read under the glossary's spelling, own names first,
+then defaults, built-in names folded too (`folded_label_kinds`, on
+load); a name held in both spellings keeps both. A
 dropped default keeps its meaning (decisions still read) but leaves
 `declared_label_kinds`; giving it a kind restores it. At least one
 inclusion and one exclusion label must remain (`missing_label_kinds`,
@@ -730,7 +749,16 @@ with `define` or `--from` only (gives every label of the file the kind).
 `undefine` is refused, exit 1, when the session has no own meaning (a
 built-in one cannot be removed; reopens a model's proposal the meaning
 closed, see below), and takes the own kind of a non-default label too
-("X has no kind now."); a default keeps its kind. Refusals, nothing
+("X has no kind now."); a default keeps its kind (pinned, PR #794
+review M01). `kind LABEL --clear` takes the review's own kind off any
+label, also one whose meaning is only built in (a former default, which
+`undefine` refuses): a default gets its default kind back ("X has its
+default kind again, ..."), a dropped default is restored; refused when
+the review holds no kind of it. Kept apart from `undefine` because
+meaning and kind change apart everywhere else. `kind` on a dropped
+default says "Restored the default label X, now K."; `drop`/`restore`/
+`kind` in another case name the glossary's spelling ("The glossary
+holds X as y: `drop y`."). Refusals, nothing
 saved: exit 2 for a kind not inclusion/exclusion/theme, `--kind`
 elsewhere, wrong word count; exit 1 for a kind of a note or the mark, a
 `kind` for a second spelling ("The glossary holds X as y: `kind y
