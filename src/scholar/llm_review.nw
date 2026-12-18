@@ -1960,6 +1960,7 @@ def parse_llm_response(
     allowed_tags: set[str] | None = None,
     excluded_tags: set[str] | frozenset[str] = frozenset(),
     category_tags: set[str] | None = None,
+    label_kinds: dict[str, str] | None = None,
 ) -> list[LLMDecision]:
     """
     Parse JSON response from LLM into decisions.
@@ -1975,6 +1976,9 @@ def parse_llm_response(
         category_tags: When given, every paper must end up with exactly
             one of these; a paper that does not gets
             `LLMDecision.category_problem`
+        label_kinds: With `category_tags`, the session's stored kinds of
+            its labels: an answer whose labels break the rules of their
+            kinds gets `LLMDecision.category_problem` too
 
     Returns:
         List of LLMDecision objects
@@ -2030,6 +2034,7 @@ def parse_llm_response(
             )
         tags, problem = _check_one_category(tags, category_tags)
         <<check that the category fits the decision>>
+        <<check the answer against the rules of the kinds>>
         if problem:
             logger.warning("Paper %d: %s", paper_index, problem)
         if status == "discarded" and not tags:
@@ -2700,7 +2705,7 @@ def classify_papers_with_llm(
         return parse_llm_response(
             text, papers_shown, allowed_tags=allowed_now(),
             excluded_tags=NOTE_TAGS | excluded_folded,
-            category_tags=categories,
+            category_tags=categories, label_kinds=session.label_kinds,
         )
 
     <<ask about the batch, halving what the model refuses>>
@@ -5024,7 +5029,9 @@ else:
 Let's check the three shapes from the issue in one batch. The session
 uses three categories, a theme and a note, and [[vocabulary]] seeds the
 fourth category (which the classifier would offer anyway). The model first answers with a theme only, with two
-categories, and with a category plus a copied note tag; asked again
+categories, and with a category plus a copied note tag (a discard, since
+a keep under [[adjacent-subtopic]] breaks the rules of the kinds,
+\cref{sec:classifier-kind-rules}); asked again
 about the first two in one request, it fixes the first paper but not
 the second, and the third is not asked again. The note is never offered,
 not even on an example's tag line; it is dropped from the third paper,
@@ -5108,10 +5115,13 @@ def test_three_bad_shapes(self, monkeypatch):
         return {"decision": "kept", "tags": list(tags), "confidence": 0.8,
                 "reasoning": "r"}
 
+    def discarded(*tags):
+        return {**kept(*tags), "decision": "discarded"}
+
     fake_model = TitleAnsweringModel({
         "New 0": [kept("generality"), kept("supports-claim", "generality")],
         "New 1": [kept("supports-claim", "qualifies-claim")],
-        "New 2": [kept("Adjacent-Subtopic", note)],
+        "New 2": [discarded("Adjacent-Subtopic", note)],
     }).install(monkeypatch)
     session = self._session()
     result = classify_papers_with_llm(
@@ -5519,6 +5529,136 @@ class TestCategoryFitsStatus:
     assert len(model.prompts) == 1 and result.withheld == []
     assert [(d.status, d.tags) for d in result.decisions] \
       == [("kept", ["supports-claim"])]
+@
+
+\paragraph{The rules of the kinds.}
+\label{sec:classifier-kind-rules}
+Since \url{https://github.com/dbosk/scholarcli/issues/793} a decision
+keeps the rules of the kinds of its labels: a keep carries an
+inclusion label and no exclusion label, a discard an exclusion label
+(\cref{sec:label-kind-rules} in the review module).  The classifier's
+answers are checked against them when they are written, as a human's
+decision is when it is made, so that no call of the model is recorded
+as a decision that [[sessions decide]] would refuse.  The check is
+this phase's; telling the model the rules, in a prompt that lists the
+inclusion and exclusion labels apart from the themes, is the third
+phase's, which changes the pinned prompt version.
+
+An answer that breaks a rule is handled as a category that does not
+fit: it gets [[category_problem]], the retry asks about the paper
+again, and a paper the retry does not mend is withheld and stays
+pending for a human, with the problem named in the run's list of
+withheld papers.  The check runs where the category rule
+runs, in a session whose answers carry categories, and only after it,
+so that each answer has one problem the model can fix.  There every
+rule is within the model's reach: it is offered the four categories,
+an inclusion label or an exclusion label each, so a keep under
+[[supports-claim]] or [[qualifies-claim]] and a discard under
+[[adjacent-subtopic]] or [[off-topic-false-hit]] keep the rules.  What
+changes is the keep under [[adjacent-subtopic]], which the prompt
+still allows and the rules refuse.  The retry does not tell the model
+why: its reminder is the prompt's category rule
+([[_category_status_rule]], from [[STATUS_CATEGORIES]]), which still
+lets a keep take [[adjacent-subtopic]], and the prompt is the third
+phase's to change, with its pinned version.  Until then such a keep
+may well come back on the retry and be withheld, which costs a request
+and leaves the paper to a human, but stores nothing the rules refuse. 
+In a session
+without categories the model is offered no inclusion label, so every
+keep would break a rule it cannot know of and be withheld; there the
+answers are written as before until the third phase offers the
+labels, and [[sessions check-rules]] lists those that break the rules.
+
+<<check the answer against the rules of the kinds>>=
+if not problem and category_tags and label_kinds is not None \
+        and status in ("kept", "discarded"):
+    problem = label_rule_problem(label_kinds, status, tags) or ""
+<<llm review imports>>=
+from scholar.review import label_rule_problem
+@
+
+Let's check a keep under [[adjacent-subtopic]] that the retry mends,
+one it does not, and the answers that keep the rules beside them; and
+that a session without categories writes a keep with a theme only.
+
+<<test functions>>=
+class TestClassifierKindRules:
+  """The classifier's answers keep the rules of the kinds (#793)."""
+
+  @staticmethod
+  def _answer(decision, tags):
+    return {"decision": decision, "tags": tags, "confidence": 0.8,
+            "reasoning": "r"}
+
+  def _classify(self, monkeypatch, answers, vocabulary):
+    from scholar.notes import get_paper_id
+
+    fake_model = TitleAnsweringModel(answers).install(monkeypatch)
+    session = ReviewSession(
+      query="q", providers=["p"], timestamp=datetime.now(),
+      research_context="Does the claim hold?",
+    )
+    session.decisions = [
+      ReviewDecision(paper=Paper(title=title, authors=["B"],
+                                 abstract="b"), provider="p")
+      for title in answers
+    ]
+    result = classify_papers_with_llm(
+      session, model_id="fake", enrich_missing=False,
+      require_examples=False, vocabulary=vocabulary,
+    )
+    title_of = {get_paper_id(d.paper): d.paper.title
+                for d in session.decisions}
+    return result, title_of, fake_model
+
+  def test_a_keep_under_an_exclusion_label_is_asked_again(self,
+                                                          monkeypatch):
+    answer = self._answer
+    result, title_of, model = self._classify(monkeypatch, {
+      "Mended": [answer("kept", ["adjacent-subtopic"]),
+                 answer("discarded", ["adjacent-subtopic"])],
+      "Kept": [answer("kept", ["adjacent-subtopic", "ml"])],
+      "Fine": [answer("kept", ["qualifies-claim"])],
+    }, set(AUDIT_CATEGORIES) | {"ml"})
+    assert len(model.prompts) == 2
+    assert "Title: Kept" in model.prompts[1]
+    assert "Title: Fine" not in model.prompts[1]
+    assert sorted((title_of[d.paper_id], d.status, d.tags)
+                  for d in result.decisions) == [
+      ("Fine", "kept", ["qualifies-claim"]),
+      ("Mended", "discarded", ["adjacent-subtopic"]),
+    ]
+    [withheld] = result.withheld
+    assert title_of[withheld.paper_id] == "Kept"
+    assert withheld.category_problem.startswith(
+      "A kept paper carries no exclusion label, but this one would carry "
+      "adjacent-subtopic")
+
+  def test_without_categories_the_answers_are_written(self, monkeypatch):
+    result, title_of, model = self._classify(monkeypatch, {
+      "Themed": [self._answer("kept", ["ml"])],
+    }, {"ml"})
+    assert len(model.prompts) == 1 and result.withheld == []
+    assert [(d.status, d.tags) for d in result.decisions] \
+      == [("kept", ["ml"])]
+
+  def test_the_parser_reads_the_kinds_given(self):
+    papers = [ReviewDecision(paper=Paper(title="P", authors=["A"],
+                                         doi="10.5555/kinds-0"),
+                             provider="p")]
+    text = json.dumps({"classifications": [
+      {"paper_index": 0, **self._answer("discarded",
+                                        ["supports-claim"])}]})
+    [parsed] = parse_llm_response(text, papers,
+                                  category_tags=set(AUDIT_CATEGORIES),
+                                  label_kinds={})
+    assert parsed.category_problem \
+      == "category supports-claim does not fit a discarded paper"
+    text = json.dumps({"classifications": [
+      {"paper_index": 0, **self._answer("discarded", ["ec-pop"])}]})
+    [parsed] = parse_llm_response(text, papers, category_tags=None,
+                                  label_kinds={})
+    assert parsed.category_problem == ""
 @
 
 \paragraph{The category in the closing instructions.}
@@ -11100,7 +11240,7 @@ def test_the_second_screen_keeps_what_came_meanwhile(self, tmp_path,
 
   model = self._model_deciding_meanwhile(monkeypatch, meanwhile)
   model.answers = {
-    title: [{"decision": "kept", "tags": ["adjacent-subtopic"],
+    title: [{"decision": "kept", "tags": ["qualifies-claim"],
              "confidence": 0.6, "reasoning": "Background only."}]
     for title in ("Compiler Course Design", "Recursion as Loops")}
   second_screen_with_llm(session, over="all", count=2,
@@ -18153,7 +18293,7 @@ def _fake(self, monkeypatch, model_id="model-b", answers=None):
 
   def answer(index, title):
     return {**answers.get(title, answers.get(index, {
-      "decision": "kept", "tags": ["adjacent-subtopic"],
+      "decision": "kept", "tags": ["qualifies-claim"],
       "confidence": 0.6, "reasoning": "Background only.",
     })), "paper_index": index}
 
@@ -18211,7 +18351,7 @@ def test_the_decisions_stay_and_the_answers_are_screenings(
   assert {k: v for k, v in screening.items() if k != "id"} == {
     "origin": "screen", "kind": "llm", "name": "model-b",
     "confirmed_from": None, "confirmed_name": None, "status": "kept",
-    "tags": ["adjacent-subtopic"], "confidence": 0.6,
+    "tags": ["qualifies-claim"], "confidence": 0.6,
     "reason": "Background only.", "at": result.batch.timestamp,
     "recorded_at": self.NOW,
     "prompt_version": result.batch.prompt_version,
