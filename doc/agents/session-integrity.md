@@ -55,6 +55,25 @@ context (#107). `review.save_session` now:
   when not empty (an old file saves byte for byte), carried over by an
   append (`create_review_session`), and in the kept file's baseline
   codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
+  The declared kinds `label_kinds` (#793, review-sessions.md "Kinds";
+  label → inclusion/exclusion/theme, or `"dropped"` for a dropped
+  default) are a field of their own, handled the same way in every
+  respect (same merge function, `SessionBaseline.label_kinds`, saved
+  only when not empty, carried, in the baseline codec); values that are
+  no kind and no drop are dropped on load. Own field, not a richer
+  glossary entry: the version before reads `label_meanings` values with
+  `str()`, so a dict entry would show as a meaning; it ignores
+  `label_kinds` and drops it on its next save, and the format is not
+  raised for that (`SESSION_FORMAT` stays 2: a raise would stop the
+  previous version saving any session this one saved). A drop and a
+  kind of one label live in the one field so a merge yields one state
+  (the later save), never "dropped and declared". A merge can leave a
+  kind without a meaning (one side undefines, the other changes the
+  kind), as it can a meaning without a kind; harmless, nothing reads
+  kinds in phase 1 and the listing shows "no meaning recorded". A kept
+  baseline written by this version has the `label_kinds` field, so the
+  version before refuses it (`baseline_from_data` wants exactly its own
+  fields), as for every field added later.
   The models' `label_proposals` and `model_notes` (#583,
   review-sessions.md "Labels and notes models propose") are merged by
   the same function per key against `SessionBaseline.label_proposals`

@@ -586,44 +586,104 @@ you meant; `scholar sessions labels S --undefined` exits 1 while a label
 in use has no meaning, `-f json` gives the vocabulary with meanings.
 
 **Glossary** (review.nw `sec:label-meanings`): `ReviewSession.label_meanings`
-(label → meaning). Built-in meanings for the four categories and the
-record criteria `no-abstract`, `insufficient-information`,
-`dataset-record` ("Exclusion criterion: the record is a data set,
-replication package or other copy of an article's work rather than the
-article, so the work itself was not judged by it. A data set usable as
-evidence in its own right is screened as a work and kept with its
-category, not tagged dataset-record.", #678; narrowed by the
-maintainer 2026-12-13, since a data set can bear on a claim in its own
-right; pinned by `test_a_data_set_record_is_a_copy_of_an_article`; no
-rule changed: a dataset-record discard with a category stays a verdict
-on the work, #728; a session's own meaning, as help-answers-terminal's,
-overrides),
-`no-abstract-title-only` ("Note: ... judged on its title alone; as the
-reason of a discard ...", #678; `label_fit` "For a kept or discarded
-paper; the reason of a discard without a category.", since it is also
-a note and fits a keep; the others "For a discarded paper, without a
-category.", `record_criteria_that_exclude()` = the criteria minus the
-English notes), and the mark
-`bears-on-claim` ("Mark: the paper bears on the claim, but the
-exclusion criterion beside it keeps it out."; `label_fit`: a discard
-without a category, beside a criterion that judges the work, per
-`bears_tag_problem`; completed with the criteria) are in ONE
-place, `review.BUILTIN_LABEL_MEANINGS` (never stored; a session's own
-meaning overrides; `label_meaning(session, label)`). An empty meaning
+(label → meaning). Built-in meanings, in ONE place
+(`review.BUILTIN_LABEL_MEANINGS`, derived; never stored; a session's
+own meaning overrides; `label_meaning(session, label)`), of three
+sorts (#793, maintainer 2026-12-17):
+- **Default labels** `review.DEFAULT_LABELS` (label → `DefaultLabel(kind,
+  meaning)`): inclusion `supports-claim`, `qualifies-claim`; exclusion
+  `adjacent-subtopic`, `off-topic-false-hit` (kept two: the caption
+  counts false hits = query noise apart from adjacent hits), `no-fulltext`
+  and `no-abstract-nor-fulltext` (new), `insufficient-information`
+  (redefined: the full text was at hand but is still too unclear to say
+  whether the work bears on the claim); theme `dataset-record` (was an
+  exclusion criterion, #678; a discarded data set needs a criterion of
+  its own). Each meaning says when it applies and which neighbour takes
+  what it does not cover; all pinned word for word
+  (`test_every_default_label_with_its_kind_and_meaning`).
+- **Former defaults** `review.FORMER_DEFAULT_LABELS`: `no-abstract`,
+  `no-abstract-title-only` (covered by the new exclusion labels; meanings
+  kept so the decisions holding them still read, until phase 3's rescreen
+  migrates them; no kind). `no-abstract` is listed under "No longer
+  defaults"; `no-abstract-title-only` is one of Scholar's notes, so it
+  is listed under "Notes and marks (no kind)", with the same "No longer
+  a default" mark.
+- The **mark** `bears-on-claim` ("Mark: the paper bears on the claim, but
+  the exclusion criterion beside it keeps it out."; no kind).
+**Phase 1 changes no rule:** the audit table, the ranking, `bears_tag_problem`
+and `label_fit` still read `insufficient-information`/`dataset-record` as
+record criteria (`AUDIT_RECORD_CRITERIA`), so a discard tagged only
+`dataset-record` is still counted as excluded by it (contradicting its
+theme meaning), and `adjacent-subtopic` still fits a keep
+(`STATUS_CATEGORIES`); phase 2 writes the rules from the kinds, phase 3
+rescreens. **What phase 1 does change elsewhere** (every reader of a
+meaning reads the new built-ins; review.nw `sec:label-meanings`):
+`labels_outside_glossary` (decide `--source agent|llm`, `screen`,
+`--strict`) accepts `no-fulltext`/`no-abstract-nor-fulltext` without a
+definition, and `decide -i` asks no meaning for them; llmtools'
+`label_examples`/`told_meaning` tell the model the new meanings
+(dataset-record "Theme: ... gives no verdict" while the rules still take
+it for a criterion); `define_label` refuses a proposal of either name.
+Display only: `label_entry` gives no fit beside a label whose kind is a
+theme (so dataset-record shows no "For a discarded paper"), in the
+listing and in `decide -i`'s glossary; `decide -i` still offers
+dataset-record among a discard's criteria (`categories_offered`) until
+phase 2. `label_fit` words the fit of a category from `STATUS_CATEGORIES`
+("Fits a kept or discarded paper."), of a record criterion from
+`record_criteria_that_exclude()` (= the criteria minus the English notes;
+`no-abstract-title-only` "For a kept or discarded paper; ..."), of the
+mark (a discard without a category beside a criterion that judges the
+work, per `bears_tag_problem`); the new exclusion labels have no fit
+yet. An empty meaning
 is refused by `sessions labels`/`decide -i` and dropped on load and
 by `read_label_vocabulary`; `glossary_meaning` reads the glossary
 first (no `or` fallback). An agent's or classifier's labels given to
 `decide`/`screen` are checked against it (`labels_outside_glossary`,
-#562, decision-checks.md "Glossary check"). The fit of a
-category is not in its text: `label_fit(label)` words it from
-`STATUS_CATEGORIES` ("Fits a kept or discarded paper."). Wherever a
+#562, decision-checks.md "Glossary check"; `no-fulltext` and
+`no-abstract-nor-fulltext` are known since #793 as built-ins). Wherever a
 built-in meaning is shown (`labels` listing, the `-i` glossary and
 category list) it is marked "(built-in; define this review's own with
 `scholar sessions labels S define TAG "..."`)", JSON `"builtin": true`;
 `--undefined` still counts a built-in meaning as a meaning.
-`label_uses(session)` counts decided decisions per kind: a category
+`label_uses(session)` counts decided decisions per kind of use: a category
 anywhere; any other tag a theme on a keep, a motivation on a discard
 (pending left out). Storage and merge: session-integrity.md.
+
+**Kinds** (#793 phase 1 of 4; review.nw `sec:label-kinds`): every label
+has one declared kind, `inclusion`, `exclusion` or `theme`
+(`DECLARED_LABEL_KINDS`); a concept that is both a theme and a reason to
+discard is two labels (`ml`, `ec-not-ml`). `label_kind(session, label)` /
+`declared_kind(kinds, label)` → (kind, "session"|"default"): the
+session's own (`ReviewSession.label_kinds`, label → kind or `"dropped"`,
+`DROPPED_DEFAULT`), else the default's; found like a meaning
+(`meaning_key`, any case except built-in names); None for an undeclared
+label, a dropped default, and Scholar's notes and the mark
+(`outside_label_kinds`, casefolded, as `NOTE_TAGS`): they describe the
+record or qualify a criterion, never a verdict, so no kind can be
+declared for them. A kind equal to the default's is not stored
+(`changed_label_kinds`), so a changed default reaches every session. A
+stored kind in another case than the glossary's (hand edit, merge of
+two spellings) is read under the glossary's spelling, own names first,
+then defaults, built-in names folded too (`folded_label_kinds`, on
+load); a name held in both spellings keeps both. A
+dropped default keeps its meaning (decisions still read) but leaves
+`declared_label_kinds`; giving it a kind restores it. At least one
+inclusion and one exclusion label must remain (`missing_label_kinds`,
+`LABEL_KINDS_A_SCREEN_NEEDS`; the classifier needs both, phase 3
+enforces it there): `sessions labels` refuses a change that takes the
+last of either; a merge may still reach none (two concurrent drops),
+which the listing reports. `suggested_label_kind(uses)`: on keeps →
+theme, only on discards → exclusion, on both → theme + flag.
+**Nothing reads a kind yet**: decide, the TUI, the batch checks, `llm
+classify` and the audit table keep reading kinds from use (`label_uses`,
+`audit_exclusion_criterion`, `AUDIT_RECORD_CRITERIA`). Phase 2: decision
+rules from `label_kind` (keep: an inclusion label, no exclusion label;
+discard: an exclusion label; `decide -i` then asks a new label's kind,
+deliberately not in phase 1 since nothing would read it); phase 3: the
+classifier's prompt (inclusion/exclusion apart from themes, refuses
+without one of each) and the rescreen of former-default,
+`dataset-record`-only and old `insufficient-information` decisions;
+phase 4: the audit table's criteria column.
 
 **A meaning whatever the case (#609**, review.nw
 `sec:label-meaning-case`): every meaning read goes through
@@ -665,24 +725,61 @@ The classifier's prompt does not read the glossary, so no prompt text
 or version moves; only the tools' answers for such sessions change
 (their version hashes the procedure, not the session).
 
-**`sessions labels S`** (cli.nw `sec:sessions-labels`): listing by kind
-(categories, themes, motivations, then "Defined, not in use": a defined
-label no label in use takes its meaning from, any case), each
-`label (N): meaning (defined as NAME) fit (built-in; ...)` or "no
-meaning recorded" (`(defined as NAME)` when the glossary spells it
-otherwise, #609);
-`define LABEL MEANING`, `undefine LABEL` (positional words after S;
-refused, exit 1, when the session has no own meaning; a built-in one
-cannot be removed; reopens a model's proposal the meaning closed, see
-below), `--from FILE` (`LABEL<TAB>MEANING`, blank/# lines
-skipped, utf-8-sig; any bad line exit 2, nothing saved), one save per
-run (`store_label_meanings`, shared with `-i`). A label holds no comma,
-tab or line break (a verdicts file could not name it); a meaning is one
-non-empty line. JSON: `{"session", "labels": {kind: [{label, uses,
-meaning, meaning_from, builtin, fits, defined_as}]}, "undefined": [...],
-"proposals": [{label, kind, meaning, status, by, model, via,
-prompt_version, at, paper_id}], "notes": [{id, about, text, by, model,
-via, prompt_version, at, paper_id}]}`.
+**`sessions labels S`** (cli.nw `sec:sessions-labels`): listing by
+declared kind (#793; `kind_listing`, `kind_listing_lines`): "Inclusion
+criteria", "Exclusion criteria", "Themes", "Kind not declared" (with
+"Its use suggests: K." and, for a label on keeps and discards, "Used on
+keeps and discards: if it is also a reason to discard, give that reason
+a label of its own."), "Notes and marks (no kind)", "No longer
+defaults" (each former default marked "No longer a default:
+no-abstract-nor-fulltext and no-fulltext cover it."), "Dropped
+defaults"; the defaults always listed, unused labels "Not in use.", a
+default whose kind the review changed "(this review's kind; the default
+is K)"; in-use first (most used), then defaults, then own; a defined
+label is listed apart only when no label in use takes its meaning (any
+case); a missing kind: "No inclusion label: ... define one with `...
+define LABEL MEANING --kind inclusion`." Each line built on `label_line`
+(`label (N): meaning (defined as NAME) fit (built-in; ...)` or "no
+meaning recorded"). The listing by use (`label_listing`,
+`label_listing_lines`: categories, themes, motivations, "Defined, not in
+use") stays the `decide -i` glossary and the JSON's `labels`.
+`define LABEL MEANING [--kind K]`, `undefine LABEL`, `kind LABEL K`,
+`drop LABEL`, `restore LABEL` (positional words after S); `--kind` goes
+with `define` or `--from` only (gives every label of the file the kind).
+`undefine` is refused, exit 1, when the session has no own meaning (a
+built-in one cannot be removed; reopens a model's proposal the meaning
+closed, see below), and takes the own kind of a non-default label too
+("X has no kind now."); a default keeps its kind (pinned, PR #794
+review M01). `kind LABEL --clear` takes the review's own kind off any
+label, also one whose meaning is only built in (a former default, which
+`undefine` refuses): a default gets its default kind back ("X has its
+default kind again, ..."), a dropped default is restored; refused when
+the review holds no kind of it. Kept apart from `undefine` because
+meaning and kind change apart everywhere else. `kind` on a dropped
+default says "Restored the default label X, now K."; `drop`/`restore`/
+`kind` in another case name the glossary's spelling ("The glossary
+holds X as y: `drop y`."). Refusals, nothing
+saved: exit 2 for a kind not inclusion/exclusion/theme, `--kind`
+elsewhere, wrong word count; exit 1 for a kind of a note or the mark, a
+`kind` for a second spelling ("The glossary holds X as y: `kind y
+KIND`") or a label without a meaning ("`define X MEANING --kind K` gives
+it both"), `drop`/`restore` of a non-default, a dropped default or one
+not dropped, and any change leaving no inclusion or exclusion label
+("That would leave no K label, and a screen needs at least one
+inclusion and one exclusion label: define another first, ..."). `--from
+FILE` (`LABEL<TAB>MEANING`, blank/# lines skipped, utf-8-sig; any bad
+line exit 2, nothing saved), one save per run (`store_label_meanings`,
+shared with `-i`, which asks no kind). A label holds no comma, tab or
+line break (a verdicts file could not name it); a meaning is one
+non-empty line. JSON: `{"session", "labels": {use-kind: [{label, uses,
+meaning, meaning_from, builtin, fits, defined_as, kind, kind_from,
+default, dropped}]}, "undefined": [...], "kinds": {inclusion|exclusion|
+theme|undeclared|outside|former|dropped: [entry + former_default,
+suggested_kind, both_ways]}, "missing_kinds": [...], "proposals":
+[{label, kind, meaning, status, by, model, via, prompt_version, at,
+paper_id}], "notes": [{id, about, text, by, model, via, prompt_version,
+at, paper_id}]}` (a proposal's `kind` is the model's theme/motivation,
+not a declared kind). `--undefined` is unchanged (meanings only).
 
 **Labels and notes models propose** (#583; review.nw
 `sec:label-proposals`, cli.nw `sec:labels-proposals-answered`):
