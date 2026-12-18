@@ -281,21 +281,20 @@ exception is kept because the rule is about most rows, not all. It runs
 wherever flat does (file, each named batch, each stored batch), and the
 `-c` note `BATCH_CONFIDENCE_NOTE` of check-batches covers it too.
 With `labels=True` (#595), `exclusion-label-on-keep`
-(`keep_label_finding`): the kept rows whose tags hold one of
-`keep_excluding_labels()` = categories `STATUS_CATEGORIES` does not let
-a keep take (off-topic-false-hit) + `record_criteria_that_exclude()`
-(no-abstract, insufficient-information, dataset-record: the
-`AUDIT_RECORD_CRITERIA` that are not notes; no-abstract-title-only, a
-record criterion since #678, is a note and fits a keep) +
-`bears-on-claim`, read from
-the rules at call time; one finding, detail "N kept row(s) (lines a, b)
+(`keep_label_finding(rows, kinds)`): the kept rows whose tags hold one
+of `keep_excluding_labels(kinds)` = the exclusion labels by
+`declared_label_kinds(kinds)` (since #793 phase 2; decide and screen
+pass `kinds=session.label_kinds`) + the former default `no-abstract` +
+`bears-on-claim`; one finding, detail "N kept row(s) (lines a, b)
 carry a label that says why a record is not kept (label: n, ...); the
 verdict and the label contradict each other" (first
-`BATCH_LINES_SHOWN` = 5 lines). `adjacent-subtopic` is NOT one: it fits
-a keep (`STATUS_CATEGORIES`, a neighbouring work kept as context). In
-practice only the two criteria reach it from decide/screen: the
-category and the mark on a keep are refused earlier by
-`decision_refusal` (exit 2, every decider). `<<check the batch as a
+`BATCH_LINES_SHOWN` = 5 lines). Before #793 phase 2 it read
+`STATUS_CATEGORIES` and the record criteria (adjacent-subtopic allowed
+on a keep, dataset-record flagged). In practice only `no-abstract`
+reaches it from decide/screen: an exclusion label or the mark on a
+keep is refused earlier by `decision_refusal` (the rules of the kinds,
+exit 2, every decider, `--dry-run` included, review-sessions.md "Rules
+of the kinds"). `<<check the batch as a
 whole>>` passes `labels=True` for the file only (not per named batch:
 a fact about rows, not a pattern; it would repeat) and for a single
 `--reason` (`one_reason_rows(decisions, reason, status, tags)` now

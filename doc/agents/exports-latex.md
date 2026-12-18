@@ -507,7 +507,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   unclear to judge"/"för oklar för att bedömas" (true under its old
   and new meaning), dataset-record "data set record"/"datamängdspost",
   no-abstract "no abstract"/"sammanfattning saknas", computable-data
-  (phase 2's default inclusion label, keyed by name before it lands)
+  (phase 2's default inclusion label)
   "data from which the results may be computed"/"data som resultaten
   kan beräknas från"; a review's own
   label by its NAME (escaped, `\_\allowbreak{}` after each underscore,
@@ -532,22 +532,30 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   sessions labels S define LABEL "MEANING" --kind KIND`" (`kind` is
   refused for a label without a meaning, as most old own tags are).
   `audit_exclusion_criterion(..., labels=)`: a declared exclusion label
-  (the last) even beside a note, else the guess. Rule breaks
-  (`audit_rule_break`), exactly two counted: a keep with an exclusion
-  label ("\emph{kept} (adjacent subtopic)", was "kept: adjacent
-  subtopic"), and a discard that holds a label of some kind, no note
-  and no criterion declared or guessed ("\emph{discarded} (supports
-  the claim)", was "...: supports the claim"; theme-only and
-  `[dataset-record]`-only discards too, as phase 2's
-  `label_rule_breaches` counts them and phase 3 rescreens them; the
-  statement names no criterion, so a theme is still never one);
-  untagged discards (counted as unclassified, #777/#780) and note rows
-  (a theme beside a note included) are not counted. Phase 2's function
-  checks more and will replace this after both merge. Shown as they
-  stand, orders and caption places unchanged, one warning: "N row(s)
-  break the rules of the label kinds and are shown as their labels
-  stand: K kept with an exclusion label, D discarded without an
-  exclusion criterion (note rows aside)". A `--theme` for
+  (the last) even beside a note, else the guess. Rule breaks (since
+  phase 2 merged): `AuditRow.rule_breaches` = `audit_rule_breaches`
+  = phase 2's `label_rule_breaches` by `stored_decision_kinds` (a
+  dropped default keeps its default's kind, as `audit_label_kind`),
+  only the deciding category (`deciding_labels`), minus
+  `discard-without-exclusion` when the table guesses a criterion (the
+  only audit-specific step). So on a session of one record per work
+  the warning's rows = `sessions check-rules`' records less the guessed
+  discards (`test_the_warning_agrees_with_the_listing`); elsewhere a
+  row is a work read by its shown decision. Counted: keeps with an
+  exclusion label ("\emph{kept} (adjacent subtopic)"), keeps without an
+  inclusion label (also untagged keeps: the row reads "kept" with no
+  ground, which the rule forbids), discards without an exclusion
+  criterion (theme-only, `[dataset-record]`-only, untagged, note-only).
+  One warning: "N row(s) break the rules of the label kinds and are
+  shown as their labels stand: K kept with an exclusion label, B kept
+  without an inclusion label, D discarded without an exclusion
+  criterion; `scholar sessions check-rules S` lists the records" (zero
+  counts left out). The caption is narrower, `audit_rule_break` (read
+  off `audit_rule_breaches`): `AUDIT_BREAKS_KEPT` for a keep with an
+  exclusion label, `AUDIT_BREAKS_DISCARDED` for a discard that holds a
+  label of some kind and no note; untagged discards stay unclassified
+  (#777/#780), note rows are read by their note. Orders and caption
+  places unchanged. A `--theme` for
   a label declared inclusion or exclusion warns ("--theme names N
   label(s) the session declares an inclusion or exclusion label, not a
   theme, so the Themes column leaves them out: ..."). Caption:
@@ -570,8 +578,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   decision, in the ranking of copies or the tier sample
   (`audit_record_reason` finds it where it finds a note, when no tag
   judges the work; `test_a_data_set_record_says_nothing_on_the_work`).
-  `AUDIT_RECORD_CRITERIA` itself is unchanged (read by `label_fit`,
-  `bears_tag_problem`, `categories_offered`). The tier sample
+  `AUDIT_RECORD_CRITERIA` itself is unchanged (read by
+  `bears_tag_problem`; `label_fit` and `categories_offered` read the
+  kinds since phase 2). The tier sample
   (`tier_sample_verdict(..., labels)`, `tier_sample_counts`) reads the
   session's kinds. The Themes column leaves out labels declared
   inclusion or exclusion and the row's criterion, guessed too (one kind
@@ -663,12 +672,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   Every exported table changes with this: the fifth column, the
   verdict words, the reason text, and no theme or unnamed tag in the
   reason.
-  `sessions decide` (and `decide -i`, `decide_answer_on`'s warnings)
-  warns of a keep a human made or confirmed left with an adjacent or
-  off-topic category (`keeps_not_bearing_lines`, cli.nw): "...: kept with
-  the category adjacent-subtopic, which does not bear on the claim ...
-  decide it again with --untag adjacent-subtopic and --tag
-  supports-claim or --tag qualifies-claim."
+  `sessions decide` used to warn of a keep left with an adjacent or
+  off-topic category (`keeps_not_bearing_lines`, #773); since #793
+  phase 2 the rules of the kinds refuse such a keep instead
+  (review-sessions.md, "Rules of the kinds").
 - `scholar sessions export -f table --lang en|sv --label L --track T
   --theme TAG=NAME -o base` writes `base.tex`, always a fragment: one
   row per *work* (`audit_work_key`: title and first-author surname

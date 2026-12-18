@@ -69,8 +69,16 @@ context (#107). `review.save_session` now:
   kind of one label live in the one field so a merge yields one state
   (the later save), never "dropped and declared". A merge can leave a
   kind without a meaning (one side undefines, the other changes the
-  kind), as it can a meaning without a kind; harmless, nothing reads
-  kinds in phase 1 and the listing shows "no meaning recorded". A kept
+  kind), as it can a meaning without a kind: the listing shows "no
+  meaning recorded", the rules read the kind (#793 phase 2), and `kind
+  X --clear` takes it off. Phase 2 stores nothing new and keeps
+  `SESSION_FORMAT` 2 (review.nw `sec:label-kinds`): a version from
+  before the kinds still drops `label_kinds` on its save; afterwards a
+  decision resting on a lost kind is refused with the label named, and
+  `sessions check-rules` lists the stored ones; stored decisions are
+  never refused on load or rewritten. On load `folded_label_kinds`
+  keeps two stored spellings that disagree as written and drops a
+  default's own kind (folded or written). A kept
   baseline written by this version has the `label_kinds` field, so the
   version before refuses it (`baseline_from_data` wants exactly its own
   fields), as for every field added later.

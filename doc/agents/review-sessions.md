@@ -591,14 +591,22 @@ in use has no meaning, `-f json` gives the vocabulary with meanings.
 own meaning overrides; `label_meaning(session, label)`), of three
 sorts (#793, maintainer 2026-12-17):
 - **Default labels** `review.DEFAULT_LABELS` (label → `DefaultLabel(kind,
-  meaning)`): inclusion `supports-claim`, `qualifies-claim`; exclusion
+  meaning)`): inclusion `supports-claim`, `qualifies-claim`,
+  `computable-data` (maintainer 2026-12-18: a data set from which the
+  review's results can, or may, be computed; kept for a second look,
+  which adds supports-claim/qualifies-claim or turns it into a discard
+  under the criterion that says why; no category, not in the audit's
+  four; offered on a keep by `categories_offered`); exclusion
   `adjacent-subtopic`, `off-topic-false-hit` (kept two: the caption
   counts false hits = query noise apart from adjacent hits), `no-fulltext`
   and `no-abstract-nor-fulltext` (new), `insufficient-information`
   (redefined: the full text was at hand but is still too unclear to say
   whether the work bears on the claim); theme `dataset-record` (was an
   exclusion criterion, #678; a discarded data set needs a criterion of
-  its own). Each meaning says when it applies and which neighbour takes
+  its own; its meaning states the data-set rule: kept when the results
+  can be computed from it or when uncertain (computable-data), discarded
+  with the criterion that says why when they cannot; no exclusion label
+  of data sets). Each meaning says when it applies and which neighbour takes
   what it does not cover; all pinned word for word
   (`test_every_default_label_with_its_kind_and_meaning`).
 - **Former defaults** `review.FORMER_DEFAULT_LABELS`: `no-abstract`,
@@ -610,31 +618,29 @@ sorts (#793, maintainer 2026-12-17):
   a default" mark.
 - The **mark** `bears-on-claim` ("Mark: the paper bears on the claim, but
   the exclusion criterion beside it keeps it out."; no kind).
-**Phase 1 changes no rule:** `bears_tag_problem`
-and `label_fit` still read `insufficient-information`/`dataset-record` as
-record criteria (`AUDIT_RECORD_CRITERIA`; the audit table and its
-ranking read the kinds since phase 4, exports-latex.md, so there a
-discard tagged only `dataset-record` has no criterion), and `adjacent-subtopic` still fits a keep
-(`STATUS_CATEGORIES`); phase 2 writes the rules from the kinds, phase 3
-rescreens. **What phase 1 does change elsewhere** (every reader of a
-meaning reads the new built-ins; review.nw `sec:label-meanings`):
-`labels_outside_glossary` (decide `--source agent|llm`, `screen`,
-`--strict`) accepts `no-fulltext`/`no-abstract-nor-fulltext` without a
-definition, and `decide -i` asks no meaning for them; llmtools'
-`label_examples`/`told_meaning` tell the model the new meanings
-(dataset-record "Theme: ... gives no verdict" while the rules still take
-it for a criterion); `define_label` refuses a proposal of either name.
-Display only: `label_entry` gives no fit beside a label whose kind is a
-theme (so dataset-record shows no "For a discarded paper"), in the
-listing and in `decide -i`'s glossary; `decide -i` still offers
-dataset-record among a discard's criteria (`categories_offered`) until
-phase 2. `label_fit` words the fit of a category from `STATUS_CATEGORIES`
-("Fits a kept or discarded paper."), of a record criterion from
-`record_criteria_that_exclude()` (= the criteria minus the English notes;
-`no-abstract-title-only` "For a kept or discarded paper; ..."), of the
-mark (a discard without a category beside a criterion that judges the
-work, per `bears_tag_problem`); the new exclusion labels have no fit
-yet. An empty meaning
+**Phase 2 reads the kinds** (below, "Rules of the kinds");
+`bears_tag_problem` still reads
+`insufficient-information`/`dataset-record` as record criteria
+(`AUDIT_RECORD_CRITERIA`); the audit table and its ranking read the
+kinds since phase 4 (exports-latex.md), so there a stored discard
+tagged only `dataset-record` has no criterion; `sessions check-rules`
+lists it and phase 3 rescreens. **What phase 1 changed
+elsewhere** (every reader of a meaning reads the new built-ins; review.nw
+`sec:label-meanings`): `labels_outside_glossary` (decide `--source
+agent|llm`, `screen`, `--strict`) accepts
+`no-fulltext`/`no-abstract-nor-fulltext` without a definition, and
+`decide -i` asks no meaning for them; llmtools'
+`label_examples`/`told_meaning` tell the model the new meanings;
+`define_label` refuses a proposal of either name. `label_fit(label,
+kinds=None)` (phase 2) words the fit from the declared kind
+(`LABEL_KIND_FITS`: inclusion "An inclusion label: a kept paper needs
+one, and a discarded paper may carry one beside its exclusion label.",
+exclusion "An exclusion label: a discarded paper needs one, and a kept
+paper cannot carry one."), "" for a theme, a former default or an
+undeclared label, and the mark's own words (a discard without a
+category beside a criterion that judges the work); `label_entry` passes
+the session's kinds. Before phase 2 it read `STATUS_CATEGORIES` and the
+record criteria. An empty meaning
 is refused by `sessions labels`/`decide -i` and dropped on load and
 by `read_label_vocabulary`; `glossary_meaning` reads the glossary
 first (no `or` fallback). An agent's or classifier's labels given to
@@ -674,17 +680,120 @@ enforces it there): `sessions labels` refuses a change that takes the
 last of either; a merge may still reach none (two concurrent drops),
 which the listing reports. `suggested_label_kind(uses)`: on keeps →
 theme, only on discards → exclusion, on both → theme + flag.
-**Phase 1 read no kind**: decide, the TUI, the batch checks and `llm
-classify` keep reading kinds from use (`label_uses`,
-`AUDIT_RECORD_CRITERIA`); the audit table reads them since phase 4
-(exports-latex.md). Phase 2: decision
-rules from `label_kind` (keep: an inclusion label, no exclusion label;
-discard: an exclusion label; `decide -i` then asks a new label's kind,
-deliberately not in phase 1 since nothing would read it); phase 3: the
-classifier's prompt (inclusion/exclusion apart from themes, refuses
-without one of each) and the rescreen of former-default,
-`dataset-record`-only and old `insufficient-information` decisions;
-phase 4 (built): the audit table's Decision column.
+Phase 3: the classifier's prompt (inclusion/exclusion apart from
+themes, refuses without one of each) and the rescreen of former-default,
+`dataset-record`-only, old `insufficient-information` and "kept:
+adjacent" decisions (from `decisions_breaking_label_rules`); phase 4
+(built): the audit table's Decision column, whose rule-break count is
+`label_rule_breaches` with the guess (below, "Rules of the kinds").
+
+**Rules of the kinds** (#793 phase 2; review.nw `sec:label-kind-rules`,
+`sec:label-rule-check`): a keep carries >= 1 inclusion label and no
+exclusion label; a discard >= 1 exclusion label and may carry inclusion
+labels ("discarded: supports-claim, no-abstract-nor-fulltext" valid;
+"discarded: supports-claim" alone and "kept: adjacent-subtopic" not).
+Themes, notes, the mark count for neither. Of the categories only the
+deciding (last) one read as inclusion or exclusion counts
+(`deciding_labels(kinds, tags)`; stored keeps hold two after a change of
+mind, `[adjacent-subtopic, supports-claim]` keeps the rules; a category
+declared a theme replaces nothing). A label WITHOUT a kind (old
+sessions, undeclared, dropped default) counts as no criterion: a keep
+with `supports-claim` + undeclared `loops` passes, a discard resting on
+undeclared `ec-pop` is refused and told to declare it (neither the
+suggested kind, a guess, nor refusing every undeclared label).
+`label_rule_breaches(kinds, status, tags)` -> names from
+`LABEL_RULE_BREACHES` (`keep-with-exclusion`, `keep-without-inclusion`,
+`discard-without-exclusion`; kept-adjacent alone breaks both);
+`label_rule_problem(kinds, status, tags, session_name)` -> sentences
+saying what to add/remove, listing the session's labels of the kind,
+then (unless the only breach is keep-with-exclusion) "X has/have no
+declared kind; declare the kind of a label meant as one: scholar
+sessions labels S kind LABEL KIND."; `labels_of_kind`,
+`undeclared_labels`. `decision_refusal(status, tags, named_by, *,
+session, kinds=None)` (session REQUIRED since phase 2): two categories
+first, then the rules (the old `unfitting_category` step is gone from
+it), then `bears_tag_problem`. Enforced in `sessions decide` (every
+source, `--keep/--discard` and every verdicts-file row, on the record
+after the decision via `category_refusal(..., session=, kinds=)`; the
+verdicts file's own row check `<<refuse verdicts without a fitting
+category>>`, `batch_uses_categories`, `refused_category_rule` and
+`fitting_category_rule`'s `named`/`batch` forms are gone), `decide -i`
+(through `decide_answer_on`, kinds of the answer's new labels
+included), every TUI path (`decide_as_human`, confirm `C`, batch `;`,
+blind verdict, `r` on an unreviewed machine decision, `ctrl+t` edit of
+a proposal, blind `decide -i`) and `sessions screen` (every verdict,
+every `--as`: `verdicts_breaking_label_rules(given, session)`,
+`LABEL_RULES_LINE`). The advice after a refusal adds "A stored
+exclusion label stays on a keep unless --untag removes it." when a keep
+would keep a stored exclusion label. **A keep drops a discard's
+exclusion labels** as it drops a category (`unfit_on_keep(kinds,
+status, tags)` -> the stored exclusion labels when the verdict is kept;
+`decision_tags(..., unfit=)`/`tags_after_decision(..., unfit=)` drop
+them only on a status change; passed by `record_verdicts`,
+`category_refusal`, the TUI's `carried_over`/`tags_after_answer`/
+`carried_tags` with the session's kinds), so overturning a discard
+needs no `--untag`; a same-status keep keeps them (and is refused
+until `--untag`). Consequences: `decide --keep` with
+no inclusion label (e.g. the TUI's quick keep `s` of a pending paper
+or a discard, in the list, the paper screen, a batch `;` and blind
+mode alike; a keep with themes only) is refused, and the reviewer keeps
+with `T` and an inclusion label; `T`'s dialog ticks a non-kept record's
+tags without its exclusion labels (`keep_ticked`, tui.nw, for one
+paper, a batch and a work), so the label `decide --keep` would leave
+behind is not ticked; `--source llm --keep --tag
+adjacent-subtopic` (allowed by the classifier's fit) is refused.
+`keeps_not_bearing_lines` (#773's warning on a keep left with
+adjacent/off-topic) is removed: the rules refuse such a keep. The
+batch check's `exclusion-label-on-keep` (decision-checks.md) reads the
+session's kinds (`keep_excluding_labels(kinds)`, `batch_findings(...,
+kinds=)`, `answer_warnings(..., kinds=)`), so in practice it now finds
+only `no-abstract` (the former default, no kind) and the mark. Test
+fixtures (cli.nw) declare the kinds of their own labels
+(`TEST_LABEL_KINDS`, a copy per session: `ml`, `loops`... inclusion,
+`off-topic`, `no-abstract`... exclusion); the TUI's test classes each
+declare theirs (`KINDS` of `TestDecideInTheTUI`,
+`TestHumanDecisionInTheTUI`, `TestBlindReview`, `TestTheListsKeys`,
+`TestThreads`, `TestAgentDecisionsInTheTUI`) and keep with `T` and an
+inclusion label typed (`KEEP`; without the Tab when the review has no
+kept paper, since the dialog then opens on its field).
+`STATUS_CATEGORIES` stays the classifier's rule only (its prompt
+states it; changing it changes the pinned prompt, phase 3):
+`unfitting_category`, `fitting_categories`, `fitting_category_rule(whose)`
+and `verdicts_without_a_fitting_category(given)` now serve only a
+relayed classifier (`decide --source llm` pre-load checks) and `screen
+--as llm`; `category_misfit_message` is gone. `BEARING_EXCLUSION_ADVICE`
+unchanged. The mark `bears-on-claim` stays valid (stored and new),
+still refused beside a category (an inclusion category on a discard
+says which way it bears) and beside a not-judged tag; an inclusion
+label is not refused there (maintainer's example). The audit already
+counts both as excluded although bearing (`excluded_although_bearing`).
+The classifier's answers: `parse_llm_response(..., label_kinds=)`
+(`<<check the answer against the rules of the kinds>>`, llm_review.nw
+`sec:classifier-kind-rules`): in a session with categories a breach is
+a `category_problem` (retry, then withheld; the retry's reminder is the
+prompt's `_category_status_rule`, which still lets a keep take
+`adjacent-subtopic`, so such a keep is likely withheld until phase 3
+changes the prompt); without categories not
+checked (the model is offered no inclusion label until phase 3); the
+proposal check of llmtools passes `session.label_kinds` too.
+**Stored decisions are never refused or rewritten**:
+`decisions_breaking_label_rules(session)` -> `LabelRuleBreach(decision,
+breaches, undeclared)`, `label_rule_breach_counts(found)`, read by
+`stored_decision_kinds(kinds)` (a dropped default keeps its default's
+kind for stored decisions, as the audit table reads it; a NEW decision
+may not rest on one); the audit table's warning counts the same rows
+less the guessed discards (`audit_rule_breaches`, exports-latex.md);
+`scholar sessions check-rules S [-f json]` (cli.nw
+`sec:sessions-check-rules`, read-only, exit 0; exit 2 bad `-f`, 1 no
+session): "N of M decided record(s) break the rules ...", counts per
+breach, one line per record (`ID (title): status: tags -- breaches`),
+"Labels without a kind on them: x (n)", the rules and the `kind`
+command; JSON `{decided, breaking, counts, labels_without_kind,
+decisions: [{paper_id, title, status, tags, breaches, undeclared}]}`.
+`SESSION_FORMAT` stays 2 (argued in review.nw `sec:label-kinds`: phase
+2 stores nothing new; phase 1 reads/writes `label_kinds`; only a
+pre-kinds version drops them, and then a refusal names the label and
+check-rules lists the records).
 
 **A meaning whatever the case (#609**, review.nw
 `sec:label-meaning-case`): every meaning read goes through
@@ -759,7 +868,16 @@ the review holds no kind of it. Kept apart from `undefine` because
 meaning and kind change apart everywhere else. `kind` on a dropped
 default says "Restored the default label X, now K."; `drop`/`restore`/
 `kind` in another case name the glossary's spelling ("The glossary
-holds X as y: `drop y`."). Refusals, nothing
+holds X as y: `drop y`."; `kind X --clear` hints `kind y --clear`,
+PR #794 review N10; `drop`/`restore` of a label of the review's own in
+another case says "X is not a default label (...); `undefine y` ..."
+rather than hinting `drop y`). `kind X --clear` works on a kind left
+without a meaning by a merge (the "no meaning" refusal is for a kind
+given only; `test_a_kind_without_a_meaning_is_cleared`). On load
+(`folded_label_kinds`) two stored spellings of one label that disagree
+are both kept as written (the reader takes the sorted first, like
+meanings; agreeing ones fold), and a default's own kind, folded or
+written, is dropped (never stored). Refusals, nothing
 saved: exit 2 for a kind not inclusion/exclusion/theme, `--kind`
 elsewhere, wrong word count; exit 1 for a kind of a note or the mark, a
 `kind` for a second spelling ("The glossary holds X as y: `kind y
@@ -770,7 +888,7 @@ not dropped, and any change leaving no inclusion or exclusion label
 inclusion and one exclusion label: define another first, ..."). `--from
 FILE` (`LABEL<TAB>MEANING`, blank/# lines skipped, utf-8-sig; any bad
 line exit 2, nothing saved), one save per run (`store_label_meanings`,
-shared with `-i`, which asks no kind). A label holds no comma, tab or
+shared with `-i`). A label holds no comma, tab or
 line break (a verdicts file could not name it); a meaning is one
 non-empty line. JSON: `{"session", "labels": {use-kind: [{label, uses,
 meaning, meaning_from, builtin, fits, defined_as, kind, kind_from,
@@ -1110,13 +1228,26 @@ too (the pane pages half its log, #750, "The TUI's keys");
 `PagedScreen.recompose` refocuses the column when the screen's own
 focus is None, so End/Home/arrows scroll again after a redraw;
 `ContextScreen` pages by its focused `VerticalScroll` and is never
-redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status)`
-with meanings; a discard also offers the criteria and none, which then
-needs a motivation), `TagSelectionModal` (themes for keep, motivations
+redrawn; the paper list is left to #618). Then dialog boxes: `CategoryModal` (only `categories_offered(status,
+session.label_kinds)` with meanings: since #793 phase 2 a keep is
+offered the inclusion categories and computable-data, and always
+"none" (an own inclusion label, declared or typed new, follows; a keep
+left without one is refused and asked again), a discard the exclusion categories and the
+other default exclusion labels, then the inclusion categories it may
+carry beside one; a theme such as dataset-record is no longer offered
+among a discard's criteria), `TagSelectionModal` (themes for keep, motivations
 for discard, each "label (count): meaning" or "no meaning recorded",
 the highlighted one's whole meaning in a box under the list, #625;
-new labels typed; a category typed as a tag is refused; meanings asked
-in `LineModal`s and checked with `label_meaning_problem`), reason. On a
+new labels typed; a category typed as a tag is refused ("X is a
+category: give it as the category." or, when the verdict is not offered
+it, "... its kind does not fit it."); meanings asked in `LineModal`s and
+checked with `label_meaning_problem`; then each NEW label's kind asked
+(`ask_kind`, a `ChoiceModal` with `kind_keys(status)`: i inclusion, e
+exclusion, t theme, a keep not offered e; escape leaves the answer: "X
+is new and needs a kind."), stored with the answer
+(`DecisionAnswer.kinds`, `storable_kinds`, applied by
+`apply_label_kinds` after the meanings, also on the blind record), and
+read by the rules for this answer (`answer_kinds`)), reason. On a
 hidden paper: confirm the blind verdict (`y` record, `e` edit, still
 blind), `record_blind` (`record_human_screening(..., via="decide-i",
 blind=id(d) not in unblinded, evidence=consulted(d) when not blind)` on
