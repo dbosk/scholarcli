@@ -610,11 +610,11 @@ sorts (#793, maintainer 2026-12-17):
   a default" mark.
 - The **mark** `bears-on-claim` ("Mark: the paper bears on the claim, but
   the exclusion criterion beside it keeps it out."; no kind).
-**Phase 1 changes no rule:** the audit table, the ranking, `bears_tag_problem`
+**Phase 1 changes no rule:** `bears_tag_problem`
 and `label_fit` still read `insufficient-information`/`dataset-record` as
-record criteria (`AUDIT_RECORD_CRITERIA`), so a discard tagged only
-`dataset-record` is still counted as excluded by it (contradicting its
-theme meaning), and `adjacent-subtopic` still fits a keep
+record criteria (`AUDIT_RECORD_CRITERIA`; the audit table and its
+ranking read the kinds since phase 4, exports-latex.md, so there a
+discard tagged only `dataset-record` has no criterion), and `adjacent-subtopic` still fits a keep
 (`STATUS_CATEGORIES`); phase 2 writes the rules from the kinds, phase 3
 rescreens. **What phase 1 does change elsewhere** (every reader of a
 meaning reads the new built-ins; review.nw `sec:label-meanings`):
@@ -674,16 +674,17 @@ enforces it there): `sessions labels` refuses a change that takes the
 last of either; a merge may still reach none (two concurrent drops),
 which the listing reports. `suggested_label_kind(uses)`: on keeps →
 theme, only on discards → exclusion, on both → theme + flag.
-**Nothing reads a kind yet**: decide, the TUI, the batch checks, `llm
-classify` and the audit table keep reading kinds from use (`label_uses`,
-`audit_exclusion_criterion`, `AUDIT_RECORD_CRITERIA`). Phase 2: decision
+**Phase 1 read no kind**: decide, the TUI, the batch checks and `llm
+classify` keep reading kinds from use (`label_uses`,
+`AUDIT_RECORD_CRITERIA`); the audit table reads them since phase 4
+(exports-latex.md). Phase 2: decision
 rules from `label_kind` (keep: an inclusion label, no exclusion label;
 discard: an exclusion label; `decide -i` then asks a new label's kind,
 deliberately not in phase 1 since nothing would read it); phase 3: the
 classifier's prompt (inclusion/exclusion apart from themes, refuses
 without one of each) and the rescreen of former-default,
 `dataset-record`-only and old `insufficient-information` decisions;
-phase 4: the audit table's criteria column.
+phase 4 (built): the audit table's Decision column.
 
 **A meaning whatever the case (#609**, review.nw
 `sec:label-meaning-case`): every meaning read goes through

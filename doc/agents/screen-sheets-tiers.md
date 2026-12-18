@@ -187,7 +187,10 @@ Part of the documents of a double screen (screenings-agreement.md,
   (one function for counts, show, table, JSON, sentence): a discard
   with a version note (`AUDIT_VERSION_NOTES`) or a record criterion
   as its reason (`audit_record_reason`: its criterion in
-  `AUDIT_RECORD_CRITERIA`, or for a note row without a category its
+  `audit_record_criteria()` with the default kinds, i.e.
+  `AUDIT_RECORD_CRITERIA` plus no-fulltext and no-abstract-nor-fulltext
+  minus dataset-record, a theme since #793 phase 4, so a discard of
+  only dataset-record now counts as not bearing; or for a note row without a category its
   latest tag that is not a note or the mark if that is a record
   criterion, else no-abstract-title-only if it holds it; named themes
   are read like any tag since #773, maintainer 2026-12-16; #678
