@@ -235,8 +235,9 @@ model.
 Tag kinds: note tags (`NOTE_TAGS`, the union of every language's
 `AUDIT_STRINGS[lang]["notes"]`) are human-only, never offered (not even
 on examples' tag lines) and dropped if returned (`excluded_tags=`, also
-under `--allow-new-tags`). When the vocabulary holds any of
-`AUDIT_CATEGORIES`, the prompt lists them in a separate "Category
+under `--allow-new-tags`). **Until #793 phase 3** (next section, which
+replaces what follows on categories): when the vocabulary holds any of
+`AUDIT_CATEGORIES`, the prompt listed them in a separate "Category
 (exactly one per paper)" section and the theme lists become optional
 extras; `parse_llm_response(category_tags=…)` sets
 `LLMDecision.category_problem` unless exactly one category remains
@@ -312,6 +313,95 @@ pre-#195 record tagged `supports-claim, off-topic-false-hit` shows
 before. The prompt version does not move (it hashes a fixed probe,
 not the session's examples). `sessions show` does not list such
 records.
+
+### Labels by kind in the prompt (#793, phase 3)
+
+llm_review.nw `sec:classifier-label-kinds`, `sec:classifier-kind-rules`,
+`sec:category-fits-status`, `sec:category-in-closing`,
+`sec:retry-one-paper`, `sec:classifier-needs-kinds`; llmtools.nw
+`sec:llmtools-proposal`; cli.nw `sec:llm-classify-needs-kinds`.
+
+- **Offered by declared kind, in every session.** `offered_labels(session,
+  visible, excluded)` gives label -> (kind, meaning) for every label the
+  session declares a kind for (`declared_label_kinds`: defaults unless
+  dropped, plus the session's own), ordered inclusion, exclusion, theme;
+  categories first in audit order, then the other defaults in
+  `DEFAULT_LABELS` order, then casefold. A label's own kind wins over
+  its name: a session that declares `off-topic-false-hit` a theme gets
+  it under themes. Labels carried only by hidden (screened) decisions
+  and excluded tags (`--exclude-tag`) are left out. The prompt's
+  "## Labels" section states the rules (`_label_rules_text`: keep =
+  >=1 inclusion and no exclusion; discard = >=1 exclusion, may carry
+  inclusion; themes never a reason; keep what bears on the claim unless
+  an exclusion label applies; "at most one of" the offered categories),
+  then "### Inclusion labels" / "### Exclusion labels" / "### Themes"
+  with each label's meaning (`label_meaning`, "no meaning recorded"
+  when none). Labels in use without a kind are listed under "## Other
+  labels in use (no declared kind)" as never a reason.
+  `AnswerVocabulary.labels` carries the same dict.
+- **Data set rule** (`_data_set_rule`): stated under "## Data sets"
+  whenever `dataset-record` or an inclusion `computable-data` is
+  offered: keep a data set record under computable-data when the
+  results can or may be computed from it (uncertain -> kept for a
+  second look), else discard under the exclusion label that says why;
+  a data set record says nothing on the article's work.
+- **Checks.** `_check_one_category` now only refuses several
+  categories (no category is fine: a review's own label may decide).
+  `<<check the answer against the rules of the kinds>>` runs in every
+  session with `label_kinds` (not only with categories), except for an
+  answer whose every tag fell outside the vocabulary ("no tag left
+  inside the vocabulary" is its reason). `STATUS_CATEGORIES` is derived
+  from the default kinds: kept {supports, qualifies}, discarded
+  {adjacent, off-topic} (fixes #798 review S1: the retry reminder told
+  a keep it may take adjacent-subtopic, which the check refused, so
+  every such keep was withheld after a second request).
+  `_category_status_rule` and `_category_status_problem` are gone.
+- **Retry says why** (`_retry_reasons`, `_unusable_reason`): the retry
+  prompt ends with "Your first answer about these papers could not be
+  used:" and one line per paper (its index in the retry batch) with the
+  rule broken (label_rule_problem's text: labels to add or remove), the
+  answer problem, or "every tag it gave was outside the labels offered".
+  The reminder line is "IMPORTANT: " + `_label_rules_text`.
+- **Closing example**: kept under the first inclusion label, discarded
+  under the first exclusion label (defaults: `supports-claim`,
+  `adjacent-subtopic`), `theme1` only when a theme or other label is
+  offered or new tags are allowed; no motivation placeholder; no "Use
+  existing themes/motivations" line with labels.
+- **Refusal** (`label_kinds_refusal`, `missing_label_kinds`): a session
+  without an inclusion or an exclusion label is refused by
+  `classify_papers_with_llm` (ValueError) and `llm classify` (exit 1),
+  naming the kind and `sessions labels S define LABEL MEANING --kind K`
+  / `kind LABEL K`.
+- **Examples**: `category_contradicts_status(decision, kinds)` is now
+  "breaks the rules of the kinds" (`label_rule_breaches` by
+  `stored_decision_kinds`); log "Left out N examples whose labels break
+  the rules of their kinds"; `llm status` row "Confirmed, not examples
+  (labels break the kinds' rules)". Undeclared labels make no example
+  until declared.
+- **Pins moved**: `TestPromptVersionPinned` 25ec9f7d3ecd6575 ->
+  55f4b8c84e3cbb3d; text-search pin 8b986474d2e3db73 -> e484016d2e59f0a1;
+  tools 4d20b351a6cd31e8 -> 224871614e17c895; proposal 2a4e9d3aeb565edf
+  -> d07fc50890eb9704. The probe offers `PROBE_LABELS` (one placeholder
+  per kind plus `computable-data`/`dataset-record`), so the rules and
+  the data set rule are in every version.
+- **llmtools**: `told_meaning`/`glossary_text` word the fit by
+  `label_fit(label, session.label_kinds)`; `define_label` takes
+  inclusion/exclusion/theme (`DECLARED_LABEL_KINDS`; "motivation"
+  refused); `PROPOSAL_GRANTED` lists labels by kind with the rules, so
+  a classification proposed in the conversation (ctrl+t, #624) is
+  checked against the same rules; `sessions labels S accept` declares
+  the proposal's kind when the label has none (`proposed_label_kind`:
+  a legacy "motivation" proposal -> exclusion).
+- **Cost estimate before a run** (`sec:classifier-estimate`,
+  `classification_estimate`, `measured_paper_tokens`): tokens per paper
+  derived from doc/eval/classify-tools/README.md's cache table (input
+  $ / papers / $2e-6; (per-paper $ - input) / $1e-5), low = cheapest
+  sample, high = dearest, mean weighted by papers; dollars only for
+  `EVALUATED_MODEL` (anthropic/claude-sonnet-5-5, $2/$10) or given
+  prices; no cache. Used by `sessions rescreen`.
+- **`llm sample --rescreened`** (`sec:llm-sample-rescreened`): only
+  decisions a rescreen changed (`review.rescreen_changed`), criterion
+  `rescreened: true`; not with `--bands`.
 
 ## LLM Screening Record and Review Samples
 
