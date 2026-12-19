@@ -2372,7 +2372,14 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   papers without a theme last) and `typer.confirm` (default no; EOF or
   Ctrl-C there is no: catch `typer.Abort`, since Typer 0.29 vendors
   click and `click.exceptions.Abort` is another class) decides; yes
-  re-reads the session and saves (`synthesis_sections`); no proposal ->
+  re-reads the session and saves (`synthesis_sections`); if the
+  re-read grouping differs from the one the command started with
+  (another process saved one meanwhile), it is shown and asked about
+  again (`changed_meanwhile`, "Replace it with this proposal?",
+  default no), since the re-read makes it the merge's baseline and the
+  merge's two-groupings warning cannot fire; `--forget` likewise
+  ("Forget this grouping instead?"; a grouping removed meanwhile:
+  nothing to forget); no proposal ->
   "No grouping was proposed; nothing is saved." Reading has no budget
   by default (`ThemesMaxReadOption`, own help); `--max-tool-calls`
   keeps `llm ask`'s 40 guard. Session without themes -> exit 1.
