@@ -2103,7 +2103,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `unanswered`; methods `guarded`, `told_version` (identity),
   `start_turn`, `stop`, `end_turn`, `abandon`, `turn_over`,
   `leave_unanswered`, `before_call`, `after_call`, `read_left`,
-  `budget_spent`, `within_budget`). `PaperTools(TurnTools)` adds the
+  `budget_spent`, `within_budget`, `lines_within_budget(lines, cap)`).
+  `PaperTools(TurnTools)` adds the
   paper; its `start_turn` adds the write counts and `earlier_read`.
   The turn's spending is a `TurnBudget` (calls, read, cut_short,
   told_to_answer) that `PaperTools(..., budget=)` may share;
@@ -2113,34 +2114,64 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `tool_specs(names, owner=PaperTools)`, `search_arguments`,
   `passage_lines`, `text_fetchable`/`doi_looked_up`,
   `version_line(version, text=...)` and `FRAME_GUIDELINE` (the frame
-  paragraph, `TOOLS_GUIDELINE` built from it) were factored out with
-  the same results. The classify pin `b93a057f86ca096c`
+  paragraph; `TOOLS_GUIDELINE` and `SESSION_TOOLS_GUIDELINE` join it
+  with `+`, not `str.format`, so a brace stays a brace) were factored
+  out with the same results. The classify pin `b93a057f86ca096c`
   (`TestToolsVersionPinned`) did not move.
+- **No limit (maintainer, 2026-12-19, #810 comments)**:
+  `ToolLimits.max_read`/`max_calls` may be `None`. `read_left()` is then
+  `sys.maxsize` (every check passes, every slice whole, the budget is
+  never spent, never told to answer); `before_call` skips the call
+  check; `chain_limit` is `None` (llm 0.38 sets no chain limit then);
+  `out_of` (used by `line_watcher`) and `go_on` leave out an unset
+  limit. One call stays bounded (`READ_PER_CALL` and each tool's caps).
+  Classify, `llm ask` and the TUI keep their defaults; no CLI option
+  (that, and the context stop, are #810).
 - **`SessionTools(session, decisions=None, limits=None, *, themes=None,
   keys=None, frame_id, watcher, fetch)`**: scope = `decisions`
-  (default `session.kept_papers()`), first per paper id; `themes` =
-  `{label: [decisions]}` (default `session_themes`: labels of kind
-  theme via `labels_of_kind`, spelled as first met, case-folded); a
-  theme member outside the scope → `ValueError`. `keys` = `{paper id:
-  key}` (default `assign_cite_keys` over the scope in order; a missing
-  key → `ValueError`). Names: key, paper id (`doi:...`) or bare DOI,
-  any case; unknown → framed `ToolInputError` naming
-  `papers_by_theme`/`list_themes`. One `PaperTools` per paper, made at
+  (default `session.kept_papers()`), first per paper id (as
+  `_unique_by_paper_id`); `themes` = `{label: [decisions]}`, default
+  **the synthesis's own grouping** (`_group_kept_papers_by_theme(scope,
+  session.label_kinds)` from llm_review, i.e. `synthesis_themes`:
+  undeclared labels are themes, case variants are separate themes, a
+  dropped default keeps its kind, sorted). An entry named
+  `UNTHEMED_GROUP` (given or default) is never a theme: the papers
+  without one are `unthemed()`, named `""` by the tools (#814 will make
+  the group a sentinel in #809). A theme member outside the scope →
+  `ValueError`. `keys` = `{paper id: key}` (default `assign_cite_keys`
+  over the scope in order; a missing key → `ValueError`). Names (papers:
+  key, paper id `doi:...`, bare DOI; themes: labels) go through
+  `named_once`: exact match first, else a unique case-insensitive one,
+  else a framed `ToolInputError` listing the candidates; unknown →
+  `PAPER_NAMES`/`THEME_NAMES`. One `PaperTools` per paper, made at
   first use (`tools_of`), with the session's limits, frame, watcher,
   fetch and **shared `TurnBudget`**; `start_turn` restarts every
   made paper's tools (their spans become free per paper).
-- **Tools** (`SESSION_TOOL_NAMES`): `list_themes()`,
-  `papers_by_theme(theme)` (`""` = unthemed; line: key, title, first
+- **Tools** (`SESSION_TOOL_NAMES`): `list_themes(offset=0)`,
+  `papers_by_theme(theme, offset=0)` (`""` = unthemed; line: key, title, first
   author, year, venue, other themes, full text yes / "not downloaded
   yet" / no (reason)), `paper_info(paper)` (key, id, title, authors,
   year, venue, DOI, status, labels with `label_kind`, `example_decider`,
   `example_reason`, confidence, full text, the maintainer's note via
-  `notes.get_note(paper, session)`), `read_abstract(paper)` (whole,
-  charged, cut at the budget), `search_text(query, paper=None, fields,
+  `notes.get_note(paper, session)`), `read_abstract(paper)` (whole up
+  to `READ_PER_CALL`, charged, cut at the budget), `search_text(query, paper=None, fields,
   context)`, `outline(paper)`, `read_passage(paper, start, length)`,
   `read_section(paper, index)` (the paper's own methods via `on_paper`,
-  which applies that paper's `told_version`). The review-reading tools
-  (themes, paper_info) are not charged, like `label_examples`.
+  which applies that paper's `told_version`).
+- **Caps per call** (reasoned, not measured): the two lists page through
+  `listed_page` (`SESSION_LIST_PAGE` = 50 lines and `READ_PER_CALL`
+  characters, charged via `lines_within_budget`; last line
+  `(n more: papers_by_theme("t", offset=k))`, or `BUDGET_CUT_NOTE` when
+  the budget cut, then the turn is cut short); `paper_info` cuts the
+  reason and the note with `cut_reason` (`STORED_REASON_MAX`, 1,500,
+  "[cut at ...]"), lists `PAPER_INFO_AUTHORS` = 20 authors and the
+  count of the rest, and is charged (`within_budget`); a line of keys in
+  the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
+  keys and the count of the rest (`keys_line`, not charged).
+- **Version note once a paper**: `versions_told` (paper ids); the
+  session search adds the note only for a paper not told yet and marks
+  its tools; `on_paper` records what a paper's tools told; `tools_of`
+  makes a paper's tools already told when the search told it.
 - **Search of every paper** (`paper` None or `""`): `grep_decisions`
   over the scope with `text_at_hand` (the paper's tools' text if made,
   else `cached_full_text(pdf_sha256=False)` kept in `cached_texts`; no
@@ -2158,7 +2189,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned` (`f602d35fbe575720`).
+  `TestSessionToolsVersionPinned`: `28022c5b36409f58` since the review
+  fixes (first set `f602d35fbe575720`, never used by a conversation).
 - **Tests** (`SessionChat`: `ScriptedModel` + `tools_chain` +
   `ToolChainAnswer`; `kept_session`: 3 kept papers, two with real cached
   PDF+text in a tmp cache, one with none, one discarded): themes and
@@ -2166,15 +2198,25 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   whole abstract charged / cut, separate offsets per paper and per-paper
   free spans across turns, one budget across papers, unknown names
   framed, session-wide search with a fetchable uncached paper and
-  `recorded_hosts` (no request until the paper is read by name),
+  `recorded_hosts` (no request until the paper is read by name; after
+  the download its line says "Full text: yes" and the search covers it),
   one-paper search equals `PaperTools.search_text`, caps, ordering,
-  procedure and pin.
-- **Where #807 meets this**: pass #807's grouping as `themes=` (and the
-  kept decisions of the chosen themes as `decisions=`), and the
+  procedure and pin; the reviewer's session against
+  `_group_kept_papers_by_theme`; pages; first decision per paper id;
+  bounded details; a turn without a budget (>200k read, 43 calls, never
+  told to answer, one call cut at `READ_PER_CALL`); the version note
+  once, whichever tool tells it first.
+- **Where #807 meets this**: the default themes are #807's
+  (`_group_kept_papers_by_theme` over the scope with
+  `session.label_kinds`), so the tools and `llm synthesize` group alike
+  by construction (test `test_the_themes_are_the_synthesis_themes`).
+  #807's `groups` may be passed as `themes=` as they are: their
+  `UNTHEMED_GROUP` entry is read as the papers without a theme (`""`).
+  Pass the kept decisions of the chosen themes as `decisions=` and the
   synthesis's BibTeX keys as `keys=` (by paper id); the default keys
   equal `assign_cite_keys` over the scope in order, which is the
   synthesis key space when the scope is its included kept papers in
-  order.
+  order. The undeclared-kind warning stays the synthesis's.
 
 ## Samples and reviewed calls (#764)
 
