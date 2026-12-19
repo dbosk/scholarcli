@@ -2394,7 +2394,10 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
 - **`propose_grouping(sections: list[dict])`** (`GroupingTools(SessionTools)`,
   `GROUPING_TOOL_NAMES` = session tools + it; schema a plain array of
   objects, not a TypedDict, which llm 0.38 makes `$defs`/`$ref`).
-  Each section: `name`, `themes`, `position`, `why`. Refused back to
+  Each section: `name`, `themes`, `position`, `why`. The watcher's
+  line shows it as `[2. Name: theme, theme; 1. ...]` (`shown_argument`,
+  #826): `before_call` tells the watcher the arguments as sent, the
+  record keeps `stored_arguments` (a dict as its repr text). Refused back to
   the model (framed `ToolInputError`; the earlier proposal stays): not
   a non-empty list; a section not an object or missing a field; empty
   name; two names equal folded; a name equal to a theme the section
