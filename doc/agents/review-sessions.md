@@ -611,8 +611,9 @@ sorts (#793, maintainer 2026-12-17):
   (`test_every_default_label_with_its_kind_and_meaning`).
 - **Former defaults** `review.FORMER_DEFAULT_LABELS`: `no-abstract`,
   `no-abstract-title-only` (covered by the new exclusion labels; meanings
-  kept so the decisions holding them still read, until phase 3's rescreen
-  migrates them; no kind). `no-abstract` is listed under "No longer
+  kept so the decisions holding them still read, until a rescreen
+  (`sessions rescreen`, phase 3, reason `former-default`) migrates
+  them; no kind). `no-abstract` is listed under "No longer
   defaults"; `no-abstract-title-only` is one of Scholar's notes, so it
   is listed under "Notes and marks (no kind)", with the same "No longer
   a default" mark.
@@ -624,7 +625,8 @@ sorts (#793, maintainer 2026-12-17):
 (`AUDIT_RECORD_CRITERIA`); the audit table and its ranking read the
 kinds since phase 4 (exports-latex.md), so there a stored discard
 tagged only `dataset-record` has no criterion; `sessions check-rules`
-lists it and phase 3 rescreens. **What phase 1 changed
+lists it and `sessions rescreen` takes it up (reason
+`dataset-record`, below). **What phase 1 changed
 elsewhere** (every reader of a meaning reads the new built-ins; review.nw
 `sec:label-meanings`): `labels_outside_glossary` (decide `--source
 agent|llm`, `screen`, `--strict`) accepts
@@ -675,8 +677,9 @@ load); a name held in both spellings keeps both. A
 dropped default keeps its meaning (decisions still read) but leaves
 `declared_label_kinds`; giving it a kind restores it. At least one
 inclusion and one exclusion label must remain (`missing_label_kinds`,
-`LABEL_KINDS_A_SCREEN_NEEDS`; the classifier needs both, phase 3
-enforces it there): `sessions labels` refuses a change that takes the
+`LABEL_KINDS_A_SCREEN_NEEDS`; the classifier needs both and refuses
+to screen without them since phase 3, `label_kinds_refusal` in
+llm_review.nw): `sessions labels` refuses a change that takes the
 last of either; a merge may still reach none (two concurrent drops),
 which the listing reports. `suggested_label_kind(uses)`: on keeps →
 theme, only on discards → exclusion, on both → theme + flag.
@@ -775,6 +778,8 @@ it; `test_the_keep_dialog_ticks_what_the_keep_stores` (tui.nw) drives
 the record's own labels (a batch's/work's shared ones) beside
 `tag_choices(True)`, so no tick is dropped (PR #803 review: a
 discard's `loops` was neither listed nor ticked when no keep held it).
+`TestThePicks.test_the_batch_keep_dialog_lists_the_labels_it_ticks`
+covers the batch's (`;` then `T`); the work's has no test yet (#806).
 `TagSelectionModal` itself still drops a tick on a label it is not
 offered: decide -i's `ask_answer` relies on it to untick a refused
 category on the re-ask (listing every tick looped that refusal). **A keep drops a discard's
@@ -809,10 +814,14 @@ declare theirs (`KINDS` of `TestDecideInTheTUI`,
 inclusion label typed (`KEEP`, with the Tab: the dialog lists the
 record's own labels, so it opens on its list; `KEEP_IN_THE_FIELD` is
 gone).
-`STATUS_CATEGORIES` stays the classifier's rule only (its prompt
-states it; changing it changes the pinned prompt, phase 3):
-`unfitting_category`, `fitting_categories`, `fitting_category_rule(whose)`
-and `verdicts_without_a_fitting_category(given)` now serve only a
+`STATUS_CATEGORIES` is no longer a table of its own: since phase 3
+(#802) it is derived from the default kinds (a keep takes the default
+inclusion categories, a discard the default exclusion ones), and the
+prompt states the rules of the kinds (`_label_rules_text`, llm_review.nw)
+instead of a table of categories per verdict (`_category_status_rule`
+is gone). `unfitting_category`, `fitting_categories`,
+`fitting_category_rule(whose)` and
+`verdicts_without_a_fitting_category(given)` read it and serve only a
 relayed classifier (`decide --source llm` pre-load checks) and `screen
 --as llm`; `category_misfit_message` is gone. `BEARING_EXCLUSION_ADVICE`
 unchanged. The mark `bears-on-claim` stays valid (stored and new),

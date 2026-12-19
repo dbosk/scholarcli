@@ -4,7 +4,8 @@ Usage: SCHOLAR_DATA_DIR=SCRATCH python write_old_session.py
 
 Not run by the tests. It was run on 2026-12-18 (before the refusal
 below was added; checked again with it), with the Python
-of scholarcli 1.30 (the pipx installation, built from main at fd597e3,
+of scholarcli 1.30 (the pipx installation, built from main on
+2026-12-17 (version 1.30, before #798's kinds),
 whose session files have no `label_kinds`) and SCHOLAR_DATA_DIR and
 SCHOLAR_CACHE_DIR pointing at scratch directories; the file it wrote,
 SCRATCH/review_sessions/old-rules.json, is
