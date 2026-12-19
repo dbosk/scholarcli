@@ -396,8 +396,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `_generate_all_citation_keys` (keyed by paper id after
   `_unique_by_paper_id`) use it; the builders keep the `cite_key`
   resolver because the two look keys up by different identities.
-  Changing the scheme requires a `SYNTHESIS_CACHE_VERSION` bump (now
-  `v5`: cached prose cites keys literally). `search -f bibtex` and
+  Changing the scheme requires a `SYNTHESIS_CACHE_VERSION` bump
+  (cached prose cites keys literally; now `v6`, bumped for the theme
+  groups of #807, llm-screening.md "Synthesis themes"). `search -f bibtex` and
   `bibtex+prov` use it too (#122, `cli._keyed_papers`: keys assigned
   once over all results in output order); this changed their keys
   for comma-form names, apostrophes and clashes. Their title, author

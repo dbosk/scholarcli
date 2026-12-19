@@ -2115,6 +2115,63 @@ MODEL` refuses it and the sheet's `--undecided-by MODEL` leaves it
 out. Test: review.nw `test_the_model_gave_a_verdict_of_a_reviewed_call`.
 
 
+## Synthesis themes and the unthemed group (#807)
+
+llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
+"Theme selection" and `TestSynthesizeTheUnthemedGroup`;
+`TestSynthesisThemes` (llm_review.nw).
+
+- **Themes** of a kept paper: `synthesis_themes(kinds, tags)`, its
+  labels that `audit_label_kind` reads as kind theme or as no kind (a
+  dropped default keeps its default's kind, as in the audit table),
+  never a category (`AUDIT_CATEGORIES`, by name, as the audit Themes
+  column), a note or the mark (`outside_label_kinds`). So inclusion and
+  exclusion labels (`computable-data`, `supports-claim`, a session's
+  own) make no section; before, every tag did.
+- **Undeclared labels** are read as themes (old sessions), and
+  `generate_literature_synthesis` warns once (logger
+  `scholar.llm_review`, over every kept paper, before `--max-papers` or
+  the selection): "llm synthesize for S: N label(s) on kept papers have
+  no declared kind and are read as themes: ...; " +
+  `review.declare_kind_advice(S)`, the advice the audit table's
+  guessed-criteria warning now shares. `get_session_theme_counts`
+  (behind `-t`/`-i`) does not warn, so the command warns once.
+- **Unthemed group**: `_group_kept_papers_by_theme(kept, kinds)` returns
+  `(themes, groups)`, groups = sorted themes then `UNTHEMED_GROUP`
+  (`"unthemed"`) holding every kept paper without a theme, also beside
+  themes (before, such papers reached no prompt once any paper had a
+  tag). A label named `unthemed` is never a theme (`synthesis_themes`
+  drops it): a paper with it and no theme is in the group, one with it
+  beside a theme is not, and the warning never names it. Prompt theme `None`
+  (no heading, as before) only when no kept paper has a theme
+  (computed before the selection); otherwise the group is a section
+  headed `UNTHEMED_TITLE` ("Papers without a theme", `_group_title`;
+  also the conclusion prompt's label and the fallback title).
+- **Selection**: `-t unthemed` selects it; the theme counts hold it
+  (unique paper ids, as the synthesis; before, duplicates counted
+  twice); the `-i` checklist shows it last as "unthemed: papers without
+  a theme (N papers)", and a session with no theme gets the old
+  sentence (now with the count) instead of a checklist;
+  `_apply_theme_groupings` sends the model only the themes (returns
+  unchanged with fewer than 2) and keeps the unthemed count.
+- **Counts said**: provenance row "Kept papers without a theme: N, ..."
+  (`unthemed_note`: "no kept paper has a theme" / "synthesized in a
+  section of their own" / "left out by the theme selection"), Markdown
+  and LaTeX, only when N > 0; the dry run's first line always;
+  `SynthesisResult.unthemed_count`, printed as "Papers without a theme"
+  after `-o`.
+- **Prompt**: a paper's lines say `**Themes:**` (its themes) and
+  `**Other labels:**` (the rest); "Return your answer in five marked
+  blocks" (it said four and showed five; the test stand-ins dispatch on
+  that sentence). The theme cache key adds each paper's
+  `synthesis_themes` (`_theme_cache_key(label_kinds=)`), since the kinds
+  decide those lines: a kind declared between runs writes the section
+  anew. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
+  keys hash papers and tags only; key-stability rule unchanged,
+  exports-latex.md).
+- Not done here: `complete_theme_label` (cli.nw, `-t` completion) still
+  offers every non-category label in use on keeps and not `unthemed`.
+
 ## The research context: `llm context` and `--edit` (#778)
 
 cli.nw `sec:llm-context`. `scholar llm context S` shows the context,
