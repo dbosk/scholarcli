@@ -2143,7 +2143,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   key, paper id `doi:...`, bare DOI; themes: labels) go through
   `named_once`: exact match first, else a unique case-insensitive one,
   else a framed `ToolInputError` listing the candidates; unknown →
-  `PAPER_NAMES`/`THEME_NAMES`. One `PaperTools` per paper, made at
+  `PAPER_NAMES`/`THEME_NAMES`. Labels become case-insensitive at the
+  root in #815 (after #808; no label code changed here); the rule then
+  acts as a plain case-insensitive lookup for themes. One `PaperTools` per paper, made at
   first use (`tools_of`), with the session's limits, frame, watcher,
   fetch and **shared `TurnBudget`**; `start_turn` restarts every
   made paper's tools (their spans become free per paper).
@@ -2152,9 +2154,10 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   author, year, venue, other themes, full text yes / "not downloaded
   yet" / no (reason)), `paper_info(paper)` (key, id, title, authors,
   year, venue, DOI, status, labels with `label_kind`, `example_decider`,
-  `example_reason`, confidence, full text, the maintainer's note via
-  `notes.get_note(paper, session)`), `read_abstract(paper)` (whole up
-  to `READ_PER_CALL`, charged, cut at the budget), `search_text(query, paper=None, fields,
+  `example_reason`, confidence, full text, the start of the
+  maintainer's note via `notes.get_note(paper, session)`),
+  `read_abstract(paper)` (whole up to `READ_PER_CALL`, charged, cut at
+  the budget), `read_note(paper, offset=0)`, `search_text(query, paper=None, fields,
   context)`, `outline(paper)`, `read_passage(paper, start, length)`,
   `read_section(paper, index)` (the paper's own methods via `on_paper`,
   which applies that paper's `told_version`).
@@ -2164,10 +2167,26 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `(n more: papers_by_theme("t", offset=k))`, or `BUDGET_CUT_NOTE` when
   the budget cut, then the turn is cut short); `paper_info` cuts the
   reason and the note with `cut_reason` (`STORED_REASON_MAX`, 1,500,
-  "[cut at ...]"), lists `PAPER_INFO_AUTHORS` = 20 authors and the
+  "[cut at ...]"), shows the note's first `NOTE_START` (1,500)
+  characters and "(cut: read_note(KEY, offset=1500))", lists
+  `PAPER_INFO_AUTHORS` = 20 authors and the
   count of the rest, and is charged (`within_budget`); a line of keys in
   the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
   keys and the count of the rest (`keys_line`, not charged).
+- **Notes (maintainer, 2026-12-19)**: `read_note` pages the note
+  (`NOTE_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
+  to b of n of the note on KEY.", framed page, charged like a passage,
+  cut at the budget with `BUDGET_CUT_NOTE` and the turn cut short; last
+  line "(n more characters: read_note(KEY, offset=k))"). `search_text`
+  also searches notes (`search_notes`): with a paper its note, without
+  one every note in scope, each as the stored text of one field through
+  `grep_record` (same matcher), passages renamed `note`
+  (`[note, start S]`, S an offset for `read_note`), in a second frame
+  after the papers' frame (before any version line), headed "Notes of
+  the review's author searched: n; matched: m."; blocks fitted and
+  charged by `fitting_blocks` (shared with the full-text blocks) in the
+  search's room left and the budget; a note hit adds no version note.
+  Stored reasons are not paged (cut only).
 - **Version note once a paper**: `versions_told` (paper ids); the
   session search adds the note only for a paper not told yet and marks
   its tools; `on_paper` records what a paper's tools told; `tools_of`
@@ -2189,8 +2208,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `28022c5b36409f58` since the review
-  fixes (first set `f602d35fbe575720`, never used by a conversation).
+  `TestSessionToolsVersionPinned`: `6dfbee4d80785932` with `read_note`
+  and the note search (after the review `28022c5b36409f58`, first set
+  `f602d35fbe575720`; none used by a conversation).
 - **Tests** (`SessionChat`: `ScriptedModel` + `tools_chain` +
   `ToolChainAnswer`; `kept_session`: 3 kept papers, two with real cached
   PDF+text in a tmp cache, one with none, one discarded): themes and
@@ -2205,7 +2225,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `_group_kept_papers_by_theme`; pages; first decision per paper id;
   bounded details; a turn without a budget (>200k read, 43 calls, never
   told to answer, one call cut at `READ_PER_CALL`); the version note
-  once, whichever tool tells it first.
+  once, whichever tool tells it first (and none for a note's hit); a
+  long note paged to its end; a hit only in a note, per paper and
+  session-wide.
 - **Where #807 meets this**: the default themes are #807's
   (`_group_kept_papers_by_theme` over the scope with
   `session.label_kinds`), so the tools and `llm synthesize` group alike
