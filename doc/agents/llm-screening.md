@@ -1828,6 +1828,10 @@ the budget), and `llm ask` (`tool_limits(..., setting=True)`;
 classify`: its cost multiplies by its papers, and the budget is part
 of the prompt version, so one command would classify under two
 versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`).
+Not `llm themes` either (#809): it reads without a budget by default,
+by the maintainer's decision for the synthesis's reading, and only its
+own `--max-read` sets one; it does not read `SCHOLAR_MAX_READ` or
+`max_read`.
 `ToolLimits()` keeps the constant default, so the pinned versions
 (`TestToolsVersionPinned`, `TestPromptVersionPinned`) did not move.
 `tests/conftest.py` unsets it (`MODEL_SETTING_VARS`, cache.nw).
@@ -2345,14 +2349,25 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
 `sec:synthesis-sections` (storage and merge: session-integrity.md).
 
 - **`scholar llm themes S [-m MODEL] [--max-read N] [--max-tool-calls
-  N] [--no-fetch]`**: a conversation in turns (`ThemesConversation`,
+  N] [--no-fetch] [--forget]`**: a conversation in turns (`ThemesConversation`,
   `GroupingTools`). The model speaks first (`themes_opening`: research
   question, and the saved grouping framed if any). Every tool and
   model call is shown (`tools_watcher`; the running total says "this
   conversation so far", `so_far`). The author leaves with `quit`/`exit`
   (`THEMES_QUIT_WORDS`, any case), EOF or Ctrl-C (at the prompt or
   during a turn); an empty line is no turn; a failed model call prints
-  `retry_failure_reason` and the conversation goes on. On leaving, the
+  `turn_failure_text` (class and the provider's message, through
+  `redact_secrets`, one line, cut at `TURN_FAILURE_MAX` = 500; a
+  `requests` failure via `retry_failure_reason`), says that leaving
+  still offers the last valid grouping, and the conversation goes on.
+  Past `PAPER_INPUT_TOKENS_WARNING` (200,000) input tokens the
+  conversation warns once ("this conversation has used N input
+  tokens ..."), as a paper's does; a share of the context window is
+  left to #810's stop.
+  `--forget` (no model looked up): shows the saved grouping, asks
+  (default no; EOF/Ctrl-C no, `confirmed`), and saves an empty grouping
+  (the merge keeps the removal, the field leaves the file); nothing
+  saved -> "No grouping is saved in S; nothing to forget." On leaving, the
   last valid proposal is printed (sections, themes in no section, the
   papers without a theme last) and `typer.confirm` (default no; EOF or
   Ctrl-C there is no: catch `typer.Abort`, since Typer 0.29 vendors
@@ -2368,7 +2383,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   the model (framed `ToolInputError`; the earlier proposal stays): not
   a non-empty list; a section not an object or missing a field; empty
   name; two names equal folded; a name equal to a theme the section
-  does not take; themes not a non-empty list; `""` (the papers without
+  does not take, or to `UNTHEMED_TITLE` ("Papers without a theme",
+  folded); themes not a non-empty list; `""` (the papers without
   a theme); a label that is no theme (`no_theme_kind`: "a category",
   "one of Scholar's notes or the mark", "an inclusion label (a
   criterion)", "an exclusion label", else `THEME_NAMES`); a theme in
@@ -2383,7 +2399,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
 - **The synthesis uses the saved grouping by default**
   (`generate_literature_synthesis(sections=)`; `sectioned_groups`):
   each section, in order, gathers the selected themes' papers (unique
-  by paper id) under a `SynthesisSection` key; prompt focus
+  by paper id, each where it first appears, `setdefault`) under a
+  `SynthesisSection` key; prompt focus
   `section_focus` (name, themes, why); dry-run header "SECTION PROMPT:
   name"; heading = the accepted name (no title follow-up). Design
   decisions: a theme in no section gets a section of its own,
@@ -2394,9 +2411,12 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   out); `-t`/`-i` select themes first, and a section is written from its
   selected themes (none -> not written; the checklist names each
   theme's section); `--ignore-grouping` writes a section per theme for
-  one run; `-i --suggest-groups` merges are a one-run grouping and the
-  saved grouping is not used in that run (its help and a printed line,
-  `SUGGEST_GROUPS_NOTE`, point at `llm themes`; merges not saved).
+  one run; `-i --suggest-groups` merges are a one-run grouping: the
+  saved grouping is not used in a run where a merge was accepted, and
+  is used when none was (its help and a printed line,
+  `SUGGEST_GROUPS_NOTE`, point at `llm themes`; merges not saved). "No
+  matching themes" lists the labels and points at `--without-theme` for
+  the papers without a theme.
   `SynthesisResult.sections` lists the sections written; the command
   prints them.
 - **Cache**: the section's whole `SynthesisSection` (name, themes,
@@ -2407,8 +2427,12 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   `test_what_the_check_refuses`, `test_the_opening_names_the_kept_grouping`,
   `test_the_grouping_tools_add_to_the_session_tools`; cli.nw
   `TestLLMThemes` (revised and accepted; refused/EOF/no proposal store
-  nothing, file byte-identical; Ctrl-C leaves and a concurrent save is
-  kept; synthesize uses the grouping, `--ignore-grouping`);
+  nothing, file byte-identical; Ctrl-C at the prompt leaves and a
+  concurrent save is kept; Ctrl-C during a turn still asks; a failed
+  turn says why and goes on; synthesize uses the grouping,
+  `--ignore-grouping`; `-i --suggest-groups` without a merge keeps it;
+  `--forget`); llmtools `test_the_grouping_conversation_warns_of_its_tokens`;
+  llm_review `test_the_sections_keep_their_order_and_their_papers`;
   llm_review.nw `TestSynthesisSections`; `TestSynthesizeTheUnthemedGroup`
   (`--without-theme`, `-t unthemed` names the label).
 
