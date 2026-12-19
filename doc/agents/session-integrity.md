@@ -51,7 +51,19 @@ context (#107). `review.save_session` now:
   ways per label (#561, `merged_label_meanings(ours, theirs, base)`
   against `SessionBaseline.label_meanings`: ours as loaded takes the
   file's value, a removal included; ours changed stands, so the later
-  save wins; no baseline: union, ours over theirs). It is saved only
+  save wins; no baseline: union, ours over theirs). Labels are folded
+  (#815, review-sessions.md "One spelling per label"): the glossary,
+  kinds and proposals load folded, the decisions' tags and screenings
+  fold on load (`ReviewDecision.__setattr__`), a kept file's baseline
+  is folded the same way (`baseline_from_data`, `folded_baseline_state`:
+  the tags and each reset's tags, the resets found before the human
+  review record by `len(HUMAN_AUDIT_FIELDS)`; pinned by
+  `test_an_old_kept_baseline_is_read_folded`), and the merge's result
+  is folded again (`folded_label_entries`/`folded_label_kinds`), so
+  every side is compared folded: no old spelling comes back and no
+  change is taken for the other side's. Entries of one label that
+  disagree stay as written (a conflict) through loads, merges and
+  saves until `sessions labels` resolves them. It is saved only
   when not empty (an old file saves byte for byte), carried over by an
   append (`create_review_session`), and in the kept file's baseline
   codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
@@ -77,8 +89,10 @@ context (#107). `review.save_session` now:
   decision resting on a lost kind is refused with the label named, and
   `sessions check-rules` lists the stored ones; stored decisions are
   never refused on load or rewritten. On load `folded_label_kinds`
-  keeps two stored spellings that disagree as written and drops a
-  default's own kind (folded or written). A kept
+  keeps two stored spellings that disagree as written (found on the
+  raw entries first: `Supports-Claim` theme beside `supports-claim`
+  inclusion is a conflict, not a silent theme) and drops a default's
+  own kind only where the spellings agree (folded or written). A kept
   baseline written by this version has the `label_kinds` field, so the
   version before refuses it (`baseline_from_data` wants exactly its own
   fields), as for every field added later.

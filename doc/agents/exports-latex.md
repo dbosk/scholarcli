@@ -487,6 +487,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   reason in words (`AuditRow.reason_text`, `audit_reason_text`, no
   ". " prefix any more), then Themes only with `--themes` or a
   `--theme` (sv Titel | År | Databas | Beslut | Skäl | Teman).
+  `--theme TAG=NAME` strips and folds TAG (#815: tags are stored
+  folded, so `--theme ML=...` names `ml`;
+  `test_a_theme_named_in_another_case`).
   Widths per set (`AUDIT_COLUMN_WIDTHS`, `audit_column_spec`):
   4 columns 0.45/c/0.10/0.28; +Reason 0.25/0.10/0.17/0.27; +Themes
   0.36/0.10/0.20/0.13; all six 0.19/0.10/0.15/0.19/0.13;

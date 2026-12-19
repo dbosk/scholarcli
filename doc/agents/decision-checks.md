@@ -398,9 +398,8 @@ agent|llm`; `machine_screen`), every tag of every verdicts-file line
 (`labelled_rows`, by file line) and `--tag` goes through
 `review.labels_outside_glossary(session, tags)` (`glossary_labels`: the
 session's `label_meanings` plus `BUILTIN_LABEL_MEANINGS`; a label is
-known whatever its case, `Loops` when `loops` is defined, but a built-in
-name only as written, #609, review-sessions.md "A meaning whatever the
-case");
+folded first, so `Loops` is `loops` and `Supports-Claim` the built-in
+label, #815, review-sessions.md "One spelling per label");
 `print_glossary_problems` lists "verdicts-file line N, ID: labels" (first
 `QUOTE_PROBLEMS_SHOWN`), "Known labels: …" and "Define a label before a
 screener uses it: scholar sessions labels S define LABEL "MEANING"
