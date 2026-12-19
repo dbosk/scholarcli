@@ -1828,6 +1828,10 @@ the budget), and `llm ask` (`tool_limits(..., setting=True)`;
 classify`: its cost multiplies by its papers, and the budget is part
 of the prompt version, so one command would classify under two
 versions depending on the shell (`test_classify_leaves_the_budget_setting_aside`).
+Not `llm themes` either (#809): it reads without a budget by default,
+by the maintainer's decision for the synthesis's reading, and only its
+own `--max-read` sets one; it does not read `SCHOLAR_MAX_READ` or
+`max_read`.
 `ToolLimits()` keeps the constant default, so the pinned versions
 (`TestToolsVersionPinned`, `TestPromptVersionPinned`) did not move.
 `tests/conftest.py` unsets it (`MODEL_SETTING_VARS`, cache.nw).
@@ -2134,10 +2138,10 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   **the synthesis's own grouping** (`_group_kept_papers_by_theme(scope,
   session.label_kinds)` from llm_review, i.e. `synthesis_themes`:
   undeclared labels are themes, a dropped default keeps its kind,
-  labels folded so case variants are one theme since #815, sorted). An entry named
-  `UNTHEMED_GROUP` (given or default) is never a theme: the papers
-  without one are `unthemed()`, named `""` by the tools (#814 will make
-  the group a sentinel in #809). A theme member outside the scope →
+  labels folded so case variants are one theme since #815, sorted). An entry keyed
+  `WITHOUT_THEME` (given or default) is never a theme: the papers
+  without one are `unthemed()`, named `""` by the tools. A label
+  `unthemed` is a theme like any other since #814. A theme member outside the scope →
   `ValueError`. `keys` = `{paper id: key}` (default `assign_cite_keys`
   over the scope in order; a missing key → `ValueError`). Paper names
   (key, paper id `doi:...`, bare DOI) go through `named_once`: exact
@@ -2235,7 +2239,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `session.label_kinds`), so the tools and `llm synthesize` group alike
   by construction (test `test_the_themes_are_the_synthesis_themes`).
   #807's `groups` may be passed as `themes=` as they are: their
-  `UNTHEMED_GROUP` entry is read as the papers without a theme (`""`).
+  `WITHOUT_THEME` entry is read as the papers without a theme (`""`).
   Pass the kept decisions of the chosen themes as `decisions=` and the
   synthesis's BibTeX keys as `keys=` (by paper id); the default keys
   equal `assign_cite_keys` over the scope in order, which is the
@@ -2287,20 +2291,29 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   guessed-criteria warning now shares. `get_session_theme_counts`
   (behind `-t`/`-i`) does not warn, so the command warns once.
 - **Unthemed group**: `_group_kept_papers_by_theme(kept, kinds)` returns
-  `(themes, groups)`, groups = sorted themes then `UNTHEMED_GROUP`
-  (`"unthemed"`) holding every kept paper without a theme, also beside
-  themes (before, such papers reached no prompt once any paper had a
-  tag). A label named `unthemed` is never a theme (`synthesis_themes`
-  drops it): a paper with it and no theme is in the group, one with it
-  beside a theme is not, and the warning never names it. Prompt theme `None`
+  `(themes, groups)`, groups = sorted themes then `WITHOUT_THEME`
+  holding every kept paper without a theme, also beside themes (before,
+  such papers reached no prompt once any paper had a tag). Since #814
+  the key is `WITHOUT_THEME = WithoutTheme.GROUP`, a one-member `Enum`
+  defined in review.nw (llm_review re-exports it; a test reloads
+  llm_review, and a member defined there became a second object that
+  `SessionTools` no longer told from the themes) that equals no string (until then the word `"unthemed"`, and a label
+  of that name was dropped from the themes); a label `unthemed` is now
+  a theme by its kind like any other. The group becomes words only at
+  the edges: `_group_title` ("Papers without a theme"),
+  `WITHOUT_THEME_HEADER` in the dry run, `group_key_data` in cache keys
+  and cached entries (`{"without_theme": true}`), the checklist's
+  title. Prompt theme `None`
   (no heading, as before) only when no kept paper has a theme
   (computed before the selection); otherwise the group is a section
   headed `UNTHEMED_TITLE` ("Papers without a theme", `_group_title`;
   also the conclusion prompt's label and the fallback title).
-- **Selection**: `-t unthemed` selects it; the theme counts hold it
-  (unique paper ids, as the synthesis; before, duplicates counted
-  twice); the `-i` checklist shows it last as "unthemed: papers without
-  a theme (N papers)", and a session with no theme gets the old
+- **Selection**: `--without-theme` selects it (alone or with `-t`;
+  #814 replaced the unreleased `-t unthemed`, which now names the
+  label); the theme counts hold it (unique paper ids, as the synthesis;
+  before, duplicates counted twice); the `-i` checklist shows it last
+  as "papers without a theme (N papers)", and a session with no theme
+  gets the old
   sentence (now with the count) instead of a checklist;
   `_apply_theme_groupings` sends the model only the themes (returns
   unchanged with fewer than 2) and keeps the unthemed count.
@@ -2325,8 +2338,110 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   `theme_labels` and `UNTHEMED_GROUP` moved to review.nw, imported
   here as `synthesis_themes`).
 - `complete_theme_label` (cli.nw, `-t` completion) offers the themes by
-  this rule and `unthemed` (#812); `-t` values are folded
-  (`_resolve_themes`, #815).
+  this rule (#812; no longer the group's name, #814); `-t` values are
+  folded (`_resolve_themes`, #815). `NO_THEME_PHRASES` lost its
+  `unthemed` entry.
+
+## Grouping the themes: `llm themes` and the saved grouping (#809, #814)
+
+llmtools.nw `sec:llmtools-grouping`; cli.nw `sec:llm-themes`;
+llm_review.nw `sec:synthesis-sections-use`; review.nw
+`sec:synthesis-sections` (storage and merge: session-integrity.md).
+
+- **`scholar llm themes S [-m MODEL] [--max-read N] [--max-tool-calls
+  N] [--no-fetch] [--forget]`**: a conversation in turns (`ThemesConversation`,
+  `GroupingTools`). The model speaks first (`themes_opening`: research
+  question, and the saved grouping framed if any). Every tool and
+  model call is shown (`tools_watcher`; the running total says "this
+  conversation so far", `so_far`). The author leaves with `quit`/`exit`
+  (`THEMES_QUIT_WORDS`, any case), EOF or Ctrl-C (at the prompt or
+  during a turn); an empty line is no turn; a failed model call prints
+  `turn_failure_text` (class and the provider's message, through
+  `redact_secrets`, one line, cut at `TURN_FAILURE_MAX` = 500; a
+  `requests` failure via `retry_failure_reason`), says that leaving
+  still offers the last valid grouping, and the conversation goes on.
+  Past `PAPER_INPUT_TOKENS_WARNING` (200,000) input tokens the
+  conversation warns once ("this conversation has used N input
+  tokens ..."), as a paper's does; a share of the context window is
+  left to #810's stop.
+  `--forget` (no model looked up): shows the saved grouping, asks
+  (default no; EOF/Ctrl-C no, `confirmed`), and saves an empty grouping
+  (the merge keeps the removal, the field leaves the file); nothing
+  saved -> "No grouping is saved in S; nothing to forget." On leaving, the
+  last valid proposal is printed (sections, themes in no section, the
+  papers without a theme last) and `typer.confirm` (default no; EOF or
+  Ctrl-C there is no: catch `typer.Abort`, since Typer 0.29 vendors
+  click and `click.exceptions.Abort` is another class) decides; yes
+  re-reads the session and saves (`synthesis_sections`); if the
+  re-read grouping differs from the one the command started with
+  (another process saved one meanwhile), it is shown and asked about
+  again (`changed_meanwhile`, "Replace it with this proposal?",
+  default no), since the re-read makes it the merge's baseline and the
+  merge's two-groupings warning cannot fire; `--forget` likewise
+  ("Forget this grouping instead?"; a grouping removed meanwhile:
+  nothing to forget); no proposal ->
+  "No grouping was proposed; nothing is saved." Reading has no budget
+  by default (`ThemesMaxReadOption`, own help); `--max-tool-calls`
+  keeps `llm ask`'s 40 guard. Session without themes -> exit 1.
+- **`propose_grouping(sections: list[dict])`** (`GroupingTools(SessionTools)`,
+  `GROUPING_TOOL_NAMES` = session tools + it; schema a plain array of
+  objects, not a TypedDict, which llm 0.38 makes `$defs`/`$ref`).
+  Each section: `name`, `themes`, `position`, `why`. Refused back to
+  the model (framed `ToolInputError`; the earlier proposal stays): not
+  a non-empty list; a section not an object or missing a field; empty
+  name; two names equal folded; a name equal to a theme the section
+  does not take, or to `UNTHEMED_TITLE` ("Papers without a theme",
+  folded); themes not a non-empty list; `""` (the papers without
+  a theme); a label that is no theme (`no_theme_kind`: "a category",
+  "one of Scholar's notes or the mark", "an inclusion label (a
+  criterion)", "an exclusion label", else `THEME_NAMES`); a theme in
+  two sections; two sections at one position; empty `why`. A theme
+  named twice in one section is taken once; labels are folded to the
+  session's spelling. A theme in no section is allowed and named in the
+  tool's answer. Valid proposal -> `proposal` (list of
+  `SynthesisSection`, sorted by position); nothing stored.
+- **Pins**: `GroupingTools` is a tool set of its own (`as_dict` kind
+  `grouping-tools`), so `session_tools_version` (`6dfbee4d80785932`)
+  and the classify pin (`b93a057f86ca096c`) did not move.
+- **The synthesis uses the saved grouping by default**
+  (`generate_literature_synthesis(sections=)`; `sectioned_groups`):
+  each section, in order, gathers the selected themes' papers (unique
+  by paper id, each where it first appears, `setdefault`) under a
+  `SynthesisSection` key; prompt focus
+  `section_focus` (name, themes, why); dry-run header "SECTION PROMPT:
+  name"; heading = the accepted name (no title follow-up). Design
+  decisions: a theme in no section gets a section of its own,
+  alphabetical, after the grouping's sections, before the papers
+  without a theme (not left out: leaving papers out silently is worse);
+  it is named in the dry run's first lines and logged as a warning at
+  the start of a run, as is a saved label that is no theme now (left
+  out); `-t`/`-i` select themes first, and a section is written from its
+  selected themes (none -> not written; the checklist names each
+  theme's section); `--ignore-grouping` writes a section per theme for
+  one run; `-i --suggest-groups` merges are a one-run grouping: the
+  saved grouping is not used in a run where a merge was accepted, and
+  is used when none was (its help and a printed line,
+  `SUGGEST_GROUPS_NOTE`, point at `llm themes`; merges not saved). "No
+  matching themes" lists the labels and points at `--without-theme` for
+  the papers without a theme.
+  `SynthesisResult.sections` lists the sections written; the command
+  prints them.
+- **Cache**: the section's whole `SynthesisSection` (name, themes,
+  why: every field the prompt uses) is in the theme cache key and the
+  conclusion key (`group_key_data`); `SYNTHESIS_CACHE_VERSION` v7 ->
+  v8.
+- **Tests**: llmtools.nw `test_a_proposal_revised_in_a_second_turn`,
+  `test_what_the_check_refuses`, `test_the_opening_names_the_kept_grouping`,
+  `test_the_grouping_tools_add_to_the_session_tools`; cli.nw
+  `TestLLMThemes` (revised and accepted; refused/EOF/no proposal store
+  nothing, file byte-identical; Ctrl-C at the prompt leaves and a
+  concurrent save is kept; Ctrl-C during a turn still asks; a failed
+  turn says why and goes on; synthesize uses the grouping,
+  `--ignore-grouping`; `-i --suggest-groups` without a merge keeps it;
+  `--forget`); llmtools `test_the_grouping_conversation_warns_of_its_tokens`;
+  llm_review `test_the_sections_keep_their_order_and_their_papers`;
+  llm_review.nw `TestSynthesisSections`; `TestSynthesizeTheUnthemedGroup`
+  (`--without-theme`, `-t unthemed` names the label).
 
 ## The research context: `llm context` and `--edit` (#778)
 

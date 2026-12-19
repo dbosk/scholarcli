@@ -658,7 +658,8 @@ category list) it is marked "(built-in; define this review's own with
 (`LABEL_KINDS`: category, theme, criterion, motivation; tags folded): a
 category anywhere; on a keep a theme by the synthesis's rule
 (`theme_labels`: declared theme or no declared kind, never a category,
-note, mark or `UNTHEMED_GROUP`; #812), else a `criterion` (an
+note or mark; #812; a label `unthemed` is a label like any other since
+#814), else a `criterion` (an
 inclusion/exclusion label on a keep, before #812 counted as a theme);
 any other tag on a discard a motivation (pending left out). The same
 rule gives `ReviewSession.theme_counts` (so `sessions show` text and
@@ -666,15 +667,16 @@ JSON `themes`, `list_all_themes`, the sample's counts; a label whose
 kinds are in conflict is read there as undeclared,
 `without_label_conflicts`), `themes show` (`theme_papers_and_others`:
 a session's papers only where the label is a theme there; for each
-session whose kept papers hold it as a category, note, `unthemed` or
-an inclusion/exclusion label, one dim stderr line "In S, X is ..., not
+session whose kept papers hold it as a category, note or an
+inclusion/exclusion label, one dim stderr line "In S, X is ..., not
 a theme: its papers there are not listed."), the TUI keep
 dialog's order (`tag_choices`: themes first, then the other labels on
 keeps, so nothing offered before is lost) and `complete_theme_label`
-(`llm synthesize -t`, plus `unthemed`); `decide -i`'s keep checklist
-offers themes and criteria on keeps. `theme_labels` and
-`UNTHEMED_GROUP` live in review.nw; llm_review imports them
-(`synthesis_themes` is `theme_labels`). Storage and merge:
+(`llm synthesize -t`; the group without a theme is no label and is
+not offered since #814: `--without-theme`); `decide -i`'s keep
+checklist offers themes and criteria on keeps. `theme_labels` lives in
+review.nw; llm_review imports it (`synthesis_themes` is
+`theme_labels`). Storage and merge:
 session-integrity.md.
 
 **Kinds** (#793 phase 1 of 4; review.nw `sec:label-kinds`): every label
