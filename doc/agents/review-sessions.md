@@ -769,13 +769,12 @@ label is not refused there (maintainer's example). The audit already
 counts both as excluded although bearing (`excluded_although_bearing`).
 The classifier's answers: `parse_llm_response(..., label_kinds=)`
 (`<<check the answer against the rules of the kinds>>`, llm_review.nw
-`sec:classifier-kind-rules`): in a session with categories a breach is
-a `category_problem` (retry, then withheld; the retry's reminder is the
-prompt's `_category_status_rule`, which still lets a keep take
-`adjacent-subtopic`, so such a keep is likely withheld until phase 3
-changes the prompt); without categories not
-checked (the model is offered no inclusion label until phase 3); the
-proposal check of llmtools passes `session.label_kinds` too.
+`sec:classifier-kind-rules`): a breach is a `category_problem` (retry,
+then withheld). Since phase 3 in every session (the prompt offers the
+labels by kind and states the rules; `STATUS_CATEGORIES` follows the
+default kinds, so the table no longer lets a keep take
+`adjacent-subtopic`; llm-screening.md, "Labels by kind in the prompt");
+the proposal check of llmtools passes `session.label_kinds` too.
 **Stored decisions are never refused or rewritten**:
 `decisions_breaking_label_rules(session)` -> `LabelRuleBreach(decision,
 breaches, undeclared)`, `label_rule_breach_counts(found)`, read by
@@ -794,6 +793,54 @@ decisions: [{paper_id, title, status, tags, breaches, undeclared}]}`.
 2 stores nothing new; phase 1 reads/writes `label_kinds`; only a
 pre-kinds version drops them, and then a refusal names the label and
 check-rules lists the records).
+
+**The rescreen (#793 phase 3**, review.nw `sec:rescreen`, cli.nw
+`sec:sessions-rescreen`): `rescreen_set(session)` ->
+`RescreenEntry(decision, reasons, protected)`; `rescreen_reasons(decision,
+labels)` (works on any object with `status` (enum or value) and `tags`,
+so a file scan can use it), keys of `RESCREEN_REASONS` in order: the
+three breaches, `guessed-criterion` (`audit_guessed_criterion`),
+`dataset-record` (any decided record holding it), `former-default`
+(`no-abstract`, `no-abstract-title-only`), `changed-meaning`
+(`insufficient-information`). A discard by `no-abstract` alone has
+both `former-default` and `guessed-criterion` (the audit table guesses
+the former default); `dataset-record` reads the label in any case, but
+`Dataset-Record` is also listed without a kind (a built-in name in
+another case is its own label, `meaning_key`). `protected` = not
+`source.is_unreviewed` (human, llm_reviewed, agent_reviewed): never
+reset; their new verdict goes to a screening (`llm classify
+--second-screen --ids`), argued against a proposal in review.nw.
+`rescreen_counts`, `rescreen_undeclared(session, entries)` (labels
+without a kind on the set, former defaults left out, with
+`suggested_label_kind` and `both`; nothing is declared automatically).
+`scholar sessions rescreen S... [-f json] [-m MODEL] [--prices IN,OUT]
+[--no-tools] [--ids-out DIR [--mark [--by NAME]]]`: read-only by
+default, per session and total counts by reason, protected count,
+undeclared labels, and `classification_estimate` (llm-screening.md)
+for `-m` as given or `llm.get_default_model()` (not `llm.get_model`,
+which loads every plugin and gpt4all goes to the network; an alias is
+not resolved, so it gets dollars only with `--prices`);
+each report holds `example_tokens` (the session's example block,
+llm-screening.md), the total their paper-weighted mean;
+`--ids-out` writes `redo.ids` (machine) and `screen.ids` (a human's),
+its line on stderr so `-f json` prints JSON alone;
+`--mark` (one session, needs `--ids-out`; exit 2 otherwise) refuses
+(exit 2, nothing written, the ids included: checked before they are
+written) while the set has undeclared labels or
+`label_kinds_refusal` applies, else `keep_copy_before_run(...,
+"pre-rescreen")`, `reset_decision(..., RESCREEN_NOTE, by, redo=True,
+marks={RESCREEN_MARK: reasons})` for the machine's, saves, and prints
+the `llm classify --ids`, `--second-screen --ids` and `llm sample
+--rescreened` commands. `reset_decision` gained `marks` (extra keys of
+the reset record). `rescreen_changed(decision)`: decided again since
+its last `RESCREEN_MARK` reset and status or casefolded tag set
+differs. `rescreen_record_labels(decision, tags, session)` (called by
+`apply_llm_decisions`) gives `dataset-record` back to a decision whose
+last reset, a rescreen, cleared it (the #678 ranking reads it), unless
+the answer holds it, it has no kind (dropped), or it is declared
+exclusion and the answer keeps. Not to be confused with
+`llm classify --second-screen --rescreen` (a model screening again what
+it screened); both help texts say so.
 
 **A meaning whatever the case (#609**, review.nw
 `sec:label-meaning-case`): every meaning read goes through
