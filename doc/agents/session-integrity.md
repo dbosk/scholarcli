@@ -124,6 +124,23 @@ context (#107). `review.save_session` now:
   `defined_label`) stays in the file but is not open (`open_proposals`):
   a run may merge it in after the author defined the label (#583
   review F2); `undefine` opens it again (#594, review-sessions.md).
+  The saved grouping of the synthesis `synthesis_sections` (#809,
+  review.nw `sec:synthesis-sections`; a list of `SynthesisSection`:
+  name, theme labels folded, why) is saved only when not empty (an
+  old file saves byte for byte), read leniently (`sections_from_data`
+  drops what is no section), carried over by an append, and in the
+  kept baseline's codec (`BASELINE_FIELDS_ADDED_LATER`). It merges as
+  one value (`merged_synthesis_sections(ours, theirs, base)`, the
+  baseline `SessionBaseline.synthesis_sections` as `sections_state`):
+  ours unchanged since the baseline takes the file's (so a save that
+  never touched it keeps a grouping another process accepted
+  meanwhile); ours changed wins, also over a different change of the
+  file's (the later save wins), and the replaced grouping is named in
+  a warning ("another process saved a grouping of the synthesis
+  meanwhile, replaced by this one: ..."); a grouping removed stays
+  removed. Whole, not per section: a grouping is accepted as a whole,
+  and sections merged from two proposals could hold a theme twice.
+  Tested in review.nw `TestSynthesisSectionsStored`.
   Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
