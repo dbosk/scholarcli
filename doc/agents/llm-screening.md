@@ -2092,6 +2092,90 @@ plugin's own `set_usage`/`raise_if_refused` in `caching_claude`, step
 `REFUSED`, recorded usages); `test_a_failed_paper_is_counted_and_the_run_goes_on`
 pins `model_calls == 2` (a usage-less failure is no model call).
 
+## Tools that read a whole session (#808)
+
+llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
+`sec:llmtools-tools`). The first step of the tool-based synthesis
+(#807 → #808 → #809 → #810 → #811); `llm synthesize` is unchanged.
+
+- **The split** (generalisation, classify unchanged): `TurnTools` holds
+  what a turn shares (limits, frame, watcher, `budget`, calls, stop,
+  `unanswered`; methods `guarded`, `told_version` (identity),
+  `start_turn`, `stop`, `end_turn`, `abandon`, `turn_over`,
+  `leave_unanswered`, `before_call`, `after_call`, `read_left`,
+  `budget_spent`, `within_budget`). `PaperTools(TurnTools)` adds the
+  paper; its `start_turn` adds the write counts and `earlier_read`.
+  The turn's spending is a `TurnBudget` (calls, read, cut_short,
+  told_to_answer) that `PaperTools(..., budget=)` may share;
+  `turn_calls`/`turn_read`/`turn_cut_short`/`turn_told_to_answer` are
+  property views of it. `tools_chain(conversation, tools, text, system,
+  options)` starts a turn (used by `PaperConversation.prompt`).
+  `tool_specs(names, owner=PaperTools)`, `search_arguments`,
+  `passage_lines`, `text_fetchable`/`doi_looked_up`,
+  `version_line(version, text=...)` and `FRAME_GUIDELINE` (the frame
+  paragraph, `TOOLS_GUIDELINE` built from it) were factored out with
+  the same results. The classify pin `b93a057f86ca096c`
+  (`TestToolsVersionPinned`) did not move.
+- **`SessionTools(session, decisions=None, limits=None, *, themes=None,
+  keys=None, frame_id, watcher, fetch)`**: scope = `decisions`
+  (default `session.kept_papers()`), first per paper id; `themes` =
+  `{label: [decisions]}` (default `session_themes`: labels of kind
+  theme via `labels_of_kind`, spelled as first met, case-folded); a
+  theme member outside the scope → `ValueError`. `keys` = `{paper id:
+  key}` (default `assign_cite_keys` over the scope in order; a missing
+  key → `ValueError`). Names: key, paper id (`doi:...`) or bare DOI,
+  any case; unknown → framed `ToolInputError` naming
+  `papers_by_theme`/`list_themes`. One `PaperTools` per paper, made at
+  first use (`tools_of`), with the session's limits, frame, watcher,
+  fetch and **shared `TurnBudget`**; `start_turn` restarts every
+  made paper's tools (their spans become free per paper).
+- **Tools** (`SESSION_TOOL_NAMES`): `list_themes()`,
+  `papers_by_theme(theme)` (`""` = unthemed; line: key, title, first
+  author, year, venue, other themes, full text yes / "not downloaded
+  yet" / no (reason)), `paper_info(paper)` (key, id, title, authors,
+  year, venue, DOI, status, labels with `label_kind`, `example_decider`,
+  `example_reason`, confidence, full text, the maintainer's note via
+  `notes.get_note(paper, session)`), `read_abstract(paper)` (whole,
+  charged, cut at the budget), `search_text(query, paper=None, fields,
+  context)`, `outline(paper)`, `read_passage(paper, start, length)`,
+  `read_section(paper, index)` (the paper's own methods via `on_paper`,
+  which applies that paper's `told_version`). The review-reading tools
+  (themes, paper_info) are not charged, like `label_examples`.
+- **Search of every paper** (`paper` None or `""`): `grep_decisions`
+  over the scope with `text_at_hand` (the paper's tools' text if made,
+  else `cached_full_text(pdf_sha256=False)` kept in `cached_texts`; no
+  fetch, so no download in that call); per paper
+  `select_grep_passages(..., SESSION_SEARCH_PER_GROUP=1,
+  SESSION_SEARCH_PAPER_CHARS=1500)`; in all `SESSION_SEARCH_MAX_CHARS =
+  READ_PER_CALL` (20,000) and the budget; papers sorted by total
+  matches; a block whole or not at all, the rest named by key (the
+  budget's stop cuts the turn short, the cap's does not); "Full text
+  not searched (reason): keys" per reason; other-version notes after
+  the frame. The caps are reasoned, not measured (#811 measures).
+  Stretches shown kept in `SessionTools.searched` (per paper id).
+- **Guideline and version**: `SESSION_TOOLS_GUIDELINE` (tools, names,
+  `FRAME_GUIDELINE`, quote with the key); `session_tools_procedure(limits)`
+  / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
+  limits, read/search/session-search caps, outline headings);
+  `session_tools_version(limits)` pinned in
+  `TestSessionToolsVersionPinned` (`f602d35fbe575720`).
+- **Tests** (`SessionChat`: `ScriptedModel` + `tools_chain` +
+  `ToolChainAnswer`; `kept_session`: 3 kept papers, two with real cached
+  PDF+text in a tmp cache, one with none, one discarded): themes and
+  unthemed, caller's themes and keys, paper_info with a saved note,
+  whole abstract charged / cut, separate offsets per paper and per-paper
+  free spans across turns, one budget across papers, unknown names
+  framed, session-wide search with a fetchable uncached paper and
+  `recorded_hosts` (no request until the paper is read by name),
+  one-paper search equals `PaperTools.search_text`, caps, ordering,
+  procedure and pin.
+- **Where #807 meets this**: pass #807's grouping as `themes=` (and the
+  kept decisions of the chosen themes as `decisions=`), and the
+  synthesis's BibTeX keys as `keys=` (by paper id); the default keys
+  equal `assign_cite_keys` over the scope in order, which is the
+  synthesis key space when the scope is its included kept papers in
+  order.
+
 ## Samples and reviewed calls (#764)
 
 A human's review of a machine's call keeps the call as a reset record

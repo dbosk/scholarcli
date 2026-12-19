@@ -319,6 +319,17 @@ unchanged.
   with `passage_cuts` (otherwise only near windows); default off, the
   command's output unchanged. `llm classify --grep` uses it
   (llm-screening.md, "Evidence of a text search").
+- **The records one by one** (`grep_decisions`, #808; textsearch.nw
+  `sec:textsearch-each-record`): a generator yielding `(decision,
+  GrepRecord)` per decision as each is searched; `full_text(paper)` is
+  called only when "fulltext" is among the fields (default
+  `cached_full_text`, no download). `sessions grep`'s loop calls it
+  (with its `--extract`/`--json`/fetch text and the status filter as a
+  generator, so printing stays incremental and a closed pipe stops the
+  reading; its output is unchanged, its tests untouched), and so does
+  the model's search over a session (`SessionTools.search_text`
+  without a paper, llm-screening.md "Tools that read a whole session").
+  Test: `test_a_sessions_records_are_searched_one_by_one`.
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
   except after a lone capital (initials), blank lines, form feeds; cut at
