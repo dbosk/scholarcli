@@ -56,7 +56,10 @@ papers back to pending so a flawed screen can be redone in place
 searches. `--redo` (#665) declares that the criterion changed: each
 reset record gets `"redo": true` and agreement leaves out what was
 stored before it (screenings-agreement.md, "Declared redo"); never
-inferred from `--note`. **`scholar sessions mark-redo S (--by NAME
+inferred from `--note`. A rescreen (#793, `sessions rescreen --mark`, review-sessions.md "The
+rescreen") resets with `--redo` semantics and adds `"rescreen":
+[reasons]` to each reset record (`reset_decision(..., marks=)`).
+**`scholar sessions mark-redo S (--by NAME
 | --at TIME | both) [--dry-run]`** (cli.nw `sec:sessions-reset`,
 "Marking a reset already made") marks resets already made: selects
 reset records by `by` (exact, both sides stripped) and `at` (as a time, so `Z` =
