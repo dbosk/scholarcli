@@ -1186,13 +1186,13 @@ shows them marked) is left out before any count, and an open proposal
 made while reading such a paper is hidden with it (`proposal_shown`); never the paper itself or a copy, by one `same_work_keys` test (the paper's own id is among its keys; `llm ask` and `decide -i` ask about decided papers, which are in the pool); an unknown or unused label gets the same plain answer, "No decided
 paper carries X" (names from the pool, the glossary and the open
 proposals the reader may see); meanings from the session glossary,
-`review.label_meaning` + `label_fit`, one source, found whatever the
-case (a pool tag `LOOP-MODEL` has the glossary's `loop-model` meaning,
-#609; the label is named as asked when the pool, glossary, built-ins or
-a visible proposal spell it so, else the sorted first case match, and
-the meaning is `label_meaning` of that name, so `supports-claim` is the
-category though a theme `Supports-Claim` sorts first; built-in names
-exact; no prompt text or version moves), else an open
+`review.label_meaning` + `label_fit`, one source; the label is named by
+its folded name whatever case it is asked in (#815; before, as asked
+or the sorted first case match), so `Loop-Model` is `loop-model` with
+the glossary's meaning and `Supports-Claim` is the category; a label
+whose stored meanings disagree raises `LabelConflict` (a run refuses
+such a session before any model reads); no prompt text or version
+moves), else an open
 proposal's, marked "Meaning (proposed by a model, M, not yet accepted
 by the review's author)", without its paper (`meaning_text`); the
 whole answer, header too, is framed). **Meanings not told** (#712,
@@ -1204,8 +1204,7 @@ shown instead, the reviewer's own meaning of the run or None; empty
 by default; the TUI's `start_turn` sets it before each turn from
 `meanings_for_tools()` = `withheld_meaning_keys()` with
 `shown_meaning`, the module never imports the TUI). Such a name is
-left out of label_examples' names (spelled as asked unless a visible
-decision spells it), and its
+answered under its folded name, and its
 meaning is `told_meaning`: own meaning, else built-in
 (`glossary_meaning({}, label)`), else "none recorded."; never the
 review's own. Tests `test_a_withheld_meaning_is_not_told`,
@@ -1215,7 +1214,8 @@ test_tui.py `test_the_tools_do_not_tell_a_withheld_meaning`,
 `test_the_tools_tell_the_reviewers_meaning_of_a_typed_label`,
 `test_blind_mode_keeps_a_withheld_meaning_from_the_tools`.
 `define_label(label, kind, meaning)` and `add_note(about, text)` (#583,
-llmtools.nw `sec:llmtools-writes`) write for the author: kind theme or
+llmtools.nw `sec:llmtools-writes`) write for the author (the label
+folded first, #815, so a proposal is stored and answered folded): kind theme or
 motivation (categories are fixed), about paper or review; refused with
 the existing meaning (framed) when the glossary, a built-in or an open
 proposal holds the name (casefolded), as rejected when rejected, or
@@ -2133,19 +2133,21 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `_unique_by_paper_id`); `themes` = `{label: [decisions]}`, default
   **the synthesis's own grouping** (`_group_kept_papers_by_theme(scope,
   session.label_kinds)` from llm_review, i.e. `synthesis_themes`:
-  undeclared labels are themes, case variants are separate themes, a
-  dropped default keeps its kind, sorted). An entry named
+  undeclared labels are themes, a dropped default keeps its kind,
+  labels folded so case variants are one theme since #815, sorted). An entry named
   `UNTHEMED_GROUP` (given or default) is never a theme: the papers
   without one are `unthemed()`, named `""` by the tools (#814 will make
   the group a sentinel in #809). A theme member outside the scope →
   `ValueError`. `keys` = `{paper id: key}` (default `assign_cite_keys`
-  over the scope in order; a missing key → `ValueError`). Names (papers:
-  key, paper id `doi:...`, bare DOI; themes: labels) go through
-  `named_once`: exact match first, else a unique case-insensitive one,
-  else a framed `ToolInputError` listing the candidates; unknown →
-  `PAPER_NAMES`/`THEME_NAMES`. Labels become case-insensitive at the
-  root in #815 (after #808; no label code changed here); the rule then
-  acts as a plain case-insensitive lookup for themes. One `PaperTools` per paper, made at
+  over the scope in order; a missing key → `ValueError`). Paper names
+  (key, paper id `doi:...`, bare DOI) go through `named_once`: exact
+  match first, else a unique case-insensitive one, else a framed
+  `ToolInputError` listing the candidates; unknown → `PAPER_NAMES`.
+  A theme is found by its folded name alone (`theme_named`, #815; a
+  plain case-insensitive lookup), unknown → `THEME_NAMES`; a caller's
+  grouping with two names that differ only in case → `ValueError` at
+  construction. Tool docstrings unchanged, so `session_tools_version`
+  did not move. One `PaperTools` per paper, made at
   first use (`tools_of`), with the session's limits, frame, watcher,
   fetch and **shared `TurnBudget`**; `start_turn` restarts every
   made paper's tools (their spans become free per paper).
@@ -2316,9 +2318,13 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   decide those lines: a kind declared between runs writes the section
   anew. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
   keys hash papers and tags only; key-stability rule unchanged,
-  exports-latex.md).
-- Not done here: `complete_theme_label` (cli.nw, `-t` completion) still
-  offers every non-category label in use on keeps and not `unthemed`.
+  exports-latex.md); v6 -> v7 with #815/#812 (tags folded, so a cached
+  section keyed by `Tracing` would not be found again; the rule
+  `theme_labels` and `UNTHEMED_GROUP` moved to review.nw, imported
+  here as `synthesis_themes`).
+- `complete_theme_label` (cli.nw, `-t` completion) offers the themes by
+  this rule and `unthemed` (#812); `-t` values are folded
+  (`_resolve_themes`, #815).
 
 ## The research context: `llm context` and `--edit` (#778)
 

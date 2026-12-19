@@ -521,9 +521,10 @@ rows (`AUDIT_ORDER_OTHER`) and counted per criterion in the caption.
 convention, no new field).** `BEARS_ON_CLAIM_TAG` in review.nw
 (`sec:decision-rules`, "A discard that bears on the claim"): put
 beside the criterion of a discard without a category to say the work
-bears on the claim. `bears_tag_problem(status, tags)` refuses a tag
-equal to the mark but for letter case (any status: "the mark is
-written bears-on-claim, not X"), and the mark on a keep, beside a
+bears on the claim. `bears_tag_problem(status, tags)` reads the tags
+folded, so `Bears-On-Claim` is the mark (#815; before, another case was
+refused: "the mark is written bears-on-claim, not X"); it refuses the
+mark on a keep, beside a
 category, beside a tag about the record
 (`AUDIT_RECORD_CRITERIA` no-abstract/insufficient-information/
 dataset-record/no-abstract-title-only (the last two since #678) or an
@@ -653,9 +654,22 @@ built-in meaning is shown (`labels` listing, the `-i` glossary and
 category list) it is marked "(built-in; define this review's own with
 `scholar sessions labels S define TAG "..."`)", JSON `"builtin": true`;
 `--undefined` still counts a built-in meaning as a meaning.
-`label_uses(session)` counts decided decisions per kind of use: a category
-anywhere; any other tag a theme on a keep, a motivation on a discard
-(pending left out). Storage and merge: session-integrity.md.
+`label_uses(session)` counts decided decisions per kind of use
+(`LABEL_KINDS`: category, theme, criterion, motivation; tags folded): a
+category anywhere; on a keep a theme by the synthesis's rule
+(`theme_labels`: declared theme or no declared kind, never a category,
+note, mark or `UNTHEMED_GROUP`; #812), else a `criterion` (an
+inclusion/exclusion label on a keep, before #812 counted as a theme);
+any other tag on a discard a motivation (pending left out). The same
+rule gives `ReviewSession.theme_counts` (so `sessions show` text and
+JSON `themes`, `list_all_themes`, the sample's counts), the TUI keep
+dialog's order (`tag_choices`: themes first, then the other labels on
+keeps, so nothing offered before is lost) and `complete_theme_label`
+(`llm synthesize -t`, plus `unthemed`); `decide -i`'s keep checklist
+offers themes and criteria on keeps. `theme_labels` and
+`UNTHEMED_GROUP` live in review.nw; llm_review imports them
+(`synthesis_themes` is `theme_labels`). Storage and merge:
+session-integrity.md.
 
 **Kinds** (#793 phase 1 of 4; review.nw `sec:label-kinds`): every label
 has one declared kind, `inclusion`, `exclusion` or `theme`
@@ -664,16 +678,15 @@ discard is two labels (`ml`, `ec-not-ml`). `label_kind(session, label)` /
 `declared_kind(kinds, label)` → (kind, "session"|"default"): the
 session's own (`ReviewSession.label_kinds`, label → kind or `"dropped"`,
 `DROPPED_DEFAULT`), else the default's; found like a meaning
-(`meaning_key`, any case except built-in names); None for an undeclared
+(`stored_label_name`, folded, #815); None for an undeclared
 label, a dropped default, and Scholar's notes and the mark
 (`outside_label_kinds`, casefolded, as `NOTE_TAGS`): they describe the
 record or qualify a criterion, never a verdict, so no kind can be
 declared for them. A kind equal to the default's is not stored
-(`changed_label_kinds`), so a changed default reaches every session. A
-stored kind in another case than the glossary's (hand edit, merge of
-two spellings) is read under the glossary's spelling, own names first,
-then defaults, built-in names folded too (`folded_label_kinds`, on
-load); a name held in both spellings keeps both. A
+(`changed_label_kinds`), so a changed default reaches every session.
+Kinds are stored under folded names (`folded_label_kinds` on load and
+merge; agreeing spellings fold to one, disagreeing ones are a conflict
+kept as written, #815, below). A
 dropped default keeps its meaning (decisions still read) but leaves
 `declared_label_kinds`; giving it a kind restores it. At least one
 inclusion and one exclusion label must remain (`missing_label_kinds`,
@@ -866,9 +879,8 @@ three breaches, `guessed-criterion` (`audit_guessed_criterion`),
 (`no-abstract`, `no-abstract-title-only`), `changed-meaning`
 (`insufficient-information`). A discard by `no-abstract` alone has
 both `former-default` and `guessed-criterion` (the audit table guesses
-the former default); `dataset-record` reads the label in any case, but
-`Dataset-Record` is also listed without a kind (a built-in name in
-another case is its own label, `meaning_key`). `protected` = not
+the former default); `dataset-record` reads the label in any case, and
+`Dataset-Record` is that label (folded, #815). `protected` = not
 `source.is_unreviewed` (human, llm_reviewed, agent_reviewed): never
 reset; their new verdict goes to a screening (`llm classify
 --second-screen --ids`), argued against a proposal in review.nw.
@@ -904,48 +916,61 @@ exclusion and the answer keeps. Not to be confused with
 `llm classify --second-screen --rescreen` (a model screening again what
 it screened); both help texts say so.
 
-**A meaning whatever the case (#609**, review.nw
-`sec:label-meaning-case`): every meaning read goes through
-`glossary_meaning`/`label_meaning`, which find the glossary's name with
-`review.meaning_key(meanings, label)`: the name as written, else (unless
-the label is a built-in name in another case) the first glossary name
-in sorted order that casefolds alike. So a tag `AGENT-HARM` has the
-meaning of `agent-harm` in `labels_outside_glossary` (`--strict`,
-`--undefined`), the `labels` listing, completion, the TUI checklists
-and context screen, `decide -i`'s new-label question and the tools'
-`label_examples` (which names the label as asked when any source spells
-it so, else the sorted first case match, and takes that name's meaning
-through `label_meaning`, so it agrees with every other reader; PR #616
-review). Built-in names stay exact (`Supports-Claim` is not
-the category, no meaning, reported as outside the glossary), as the
-checks compare categories exactly and `bears_tag_problem` refuses a
-case variant of the mark. Two meanings of one label in two cases (old
-file, hand edit, concurrent defines merged by key) are both kept; the
-exact spelling wins, else the sorted first. Tags are stored and shown
-as written, never normalised, and `label_uses`/checklists count each
-spelling apart (a checklist ticks a decision's tags by exact name; one
-merged entry would drop a variant on confirm), unlike proposals (one
-per label, #601). `review.case_variant_of(session, label)` names the
-glossary/built-in spelling of a label held only in another case:
-`sessions labels define` refuses such a second spelling (exit 1,
-nothing saved; "The glossary holds X as y: `define y MEANING`
-rewords it; undefine y first to spell it X." / "... overrides its
-built-in meaning."), a `--from` file defining one label in two cases is
-a usage error (exit 2), and `decide -i` refuses a built-in name in
-another case ("X is y in another case: write y.") and asks no meaning
-for a label the glossary or the same answer holds in another case.
-`undefine X` removes the meaning `meaning_key` finds (exact first).
-A `--from` file cannot change a defined label's case in one run (it
-holds no removals): `undefine` first (the option's help says so). The
-blind listing's `withheld` labels are compared by `meaning_key` too, so
-a defined `agent-harm` held only as a hidden `AGENT-HARM` is not listed
-"Defined, not in use".
-The classifier's prompt does not read the glossary, so no prompt text
-or version moves; only the tools' answers for such sessions change
-(their version hashes the procedure, not the session).
+**One spelling per label (#815**, review.nw `sec:label-key` and
+`sec:label-meaning-case`; builds on #609/#601): a label's identity and
+only spelling is `label_key(label) = str(label).casefold()` (no NFKC;
+`label_keys` folds a list, once each, in order). Folded on every write
+and on read, no migration: `ReviewDecision.__setattr__` folds `tags`
+and the tags of each `screenings`/`resets` record (`with_folded_tags`),
+so the constructor, an assignment and a load all fold, and a decision
+with two spellings keeps one; `add_tag`/`remove_tag`/`has_tag` take any
+case. Glossary, kinds and proposals load folded (`folded_label_entries`,
+`folded_label_kinds`, `one_proposal_per_label` keyed by `label_key`),
+also in a kept file's baseline (`baseline_from_data`), and the three-way
+merges re-fold their result, so a merge sees both sides folded: no old
+spelling comes back and no false change. Two entries of one label that
+agree fold to one. Two that DISAGREE are a conflict (`label_conflicts`)
+that nothing picks: the raw entries stay in memory and in the file
+until resolved; a lookup of that label (`stored_label_name`, through
+`meaning_key`, `label_meaning`, `declared_kind`, `dropped_default`)
+raises `LabelConflict(label, entries, what)` (a ValueError) naming both
+entries and `scholar sessions labels`; other labels read normally.
+`declared_label_kinds` (needs all kinds) raises on any kind conflict.
+`without_label_conflicts(entries)` drops conflicted labels for readers
+that must go on: `label_uses` (a conflicted kind counts as undeclared),
+`label_uses_shown`, `read_label_vocabulary` (completion),
+`sessions labels`' `missing_kinds`. `refuse_label_conflicts(session)`
+raises for the first conflict: called by `PaperReviewApp.__init__`
+(so `review`, `search --review` and `decide -i`'s `DecisionApp`) and
+by `llm classify` before the model is looked up (prints the line,
+exit 1). `main()` prints a `LabelConflict` as one line, exit 1.
+`set_label_entry(entries, label, value)` removes every case variant and
+writes the folded name (None removes): `sessions labels define/
+undefine/kind` thereby resolve a conflict. `case_variant_of` and the
+"second spelling" refusals are gone: `sessions labels` folds the labels
+it is given (`<<fold the labels of the labels command>>`; `define
+LOOPS` rewords `loops`, `kind LOOPS --clear`/`drop Loops` act on the
+folded label); a `--from` file defining one label in two cases is
+still a usage error (exit 2). `sessions decide --tag/--untag` and
+`sessions screen --tag` fold their values first; verdicts files fold
+in `read_tags_column`; `decide -i`'s checklist folds what is chosen or
+typed (`ask_answer`), so a built-in name in another case is the
+built-in label; the tools fold `define_label`'s name and name a label
+in `label_examples` by its folded name (a conflicted label raises).
+The classifier's probe sets its placeholder tags (`THEME`,
+`MOTIVATION`) past the fold (`object.__setattr__`), so the classify
+prompt and its pins did not move. Measured on the maintainer's 201
+sessions (counts only, read-only, 2026-12-19): 20 sessions hold 842
+unfolded tag uses and 102 in screenings; no decision held two
+spellings, no session held a label in two spellings, and no glossary,
+kinds or proposals held an unfolded or conflicting name.
 
 **`sessions labels S`** (cli.nw `sec:sessions-labels`): listing by
-declared kind (#793; `kind_listing`, `kind_listing_lines`): "Inclusion
+declared kind (#793; `kind_listing`, `kind_listing_lines`): first "In
+conflict (entries in other cases disagree)" (#815: each entry as
+written with the `define`/`kind` command that keeps it,
+`conflict_lines`; JSON entries have `conflict: {meanings, kinds}`, else
+null; not counted as undefined), "Inclusion
 criteria", "Exclusion criteria", "Themes", "Kind not declared" (with
 "Its use suggests: K." and, for a label on keeps and discards, "Used on
 keeps and discards: if it is also a reason to discard, give that reason
@@ -954,14 +979,14 @@ defaults" (each former default marked "No longer a default:
 no-abstract-nor-fulltext and no-fulltext cover it."), "Dropped
 defaults"; the defaults always listed, unused labels "Not in use.", a
 default whose kind the review changed "(this review's kind; the default
-is K)"; in-use first (most used), then defaults, then own; a defined
-label is listed apart only when no label in use takes its meaning (any
-case); a missing kind: "No inclusion label: ... define one with `...
+is K)"; in-use first (most used), then defaults, then own, each once
+under its folded name; a missing kind: "No inclusion label: ... define one with `...
 define LABEL MEANING --kind inclusion`." Each line built on `label_line`
-(`label (N): meaning (defined as NAME) fit (built-in; ...)` or "no
-meaning recorded"). The listing by use (`label_listing`,
-`label_listing_lines`: categories, themes, motivations, "Defined, not in
-use") stays the `decide -i` glossary and the JSON's `labels`.
+(`label (N): meaning fit (built-in; ...)` or "no meaning recorded";
+`defined_as` stays in the JSON, always null since #815). The listing by
+use (`label_listing`, `label_listing_lines`: categories, themes,
+"Criteria on kept papers" (#812), motivations, "Defined, not in use")
+stays the `decide -i` glossary and the JSON's `labels`.
 `define LABEL MEANING [--kind K]`, `undefine LABEL`, `kind LABEL K`,
 `drop LABEL`, `restore LABEL` (positional words after S); `--kind` goes
 with `define` or `--from` only (gives every label of the file the kind).
@@ -975,24 +1000,24 @@ label, also one whose meaning is only built in (a former default, which
 default kind again, ..."), a dropped default is restored; refused when
 the review holds no kind of it. Kept apart from `undefine` because
 meaning and kind change apart everywhere else. `kind` on a dropped
-default says "Restored the default label X, now K."; `drop`/`restore`/
-`kind` in another case name the glossary's spelling ("The glossary
-holds X as y: `drop y`."; `kind X --clear` hints `kind y --clear`,
-PR #794 review N10; `drop`/`restore` of a label of the review's own in
-another case says "X is not a default label (...); `undefine y` ..."
-rather than hinting `drop y`). `kind X --clear` works on a kind left
+default says "Restored the default label X, now K."; every label the
+command is given is folded first (#815), so `drop Supports-Claim` drops
+`supports-claim` and `kind LOOPS --clear` clears `loops` (the hints to
+the glossary's spelling, PR #794 review N10, are gone). `kind X --clear` works on a kind left
 without a meaning by a merge (the "no meaning" refusal is for a kind
 given only; `test_a_kind_without_a_meaning_is_cleared`). On load
 (`folded_label_kinds`) two stored spellings of one label that disagree
-are both kept as written (the reader takes the sorted first, like
-meanings; agreeing ones fold), and a default's own kind, folded or
-written, is dropped (never stored). Refusals, nothing
+are both kept as written, a conflict (above; agreeing ones fold), and a
+default's own kind, folded or written, is dropped (never stored). Refusals, nothing
 saved: exit 2 for a kind not inclusion/exclusion/theme, `--kind`
-elsewhere, wrong word count; exit 1 for a kind of a note or the mark, a
-`kind` for a second spelling ("The glossary holds X as y: `kind y
-KIND`") or a label without a meaning ("`define X MEANING --kind K` gives
+elsewhere, wrong word count; exit 1 for a kind of a note or the mark,
+or a label without a meaning (a second spelling is the label since
+#815, no longer refused) ("`define X MEANING --kind K` gives
 it both"), `drop`/`restore` of a non-default, a dropped default or one
 not dropped, and any change leaving no inclusion or exclusion label
+(labels whose kinds are in conflict are left out of that count, before
+and after, so the change that resolves a conflict is never refused by
+it)
 ("That would leave no K label, and a screen needs at least one
 inclusion and one exclusion label: define another first, ..."). `--from
 FILE` (`LABEL<TAB>MEANING`, blank/# lines skipped, utf-8-sig; any bad
@@ -1865,7 +1890,7 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   drawing, so expanding a work under `l ~W` drops it, the list may go
   empty, `l ~A` restores); decision (`AtomKind.decision`,
   refused in blind mode) `~s` status (prefix of kept/discarded/pending),
-  `~Y` a tag, `~o` source value (llm, agent_reviewed, ...), `~n`
+  `~Y` a tag (always ignoring case, #815: tags are folded), `~o` source value (llm, agent_reviewed, ...), `~n`
   confidence in percent as the row shows it (`int(c*100)`), `~f` who
   decided (human_by, agent_by, llm_model), `~U`/`~R` unreviewed /
   reviewed machine decision (= filter's `l`/`L`). Ranges (`~y`, `~n`):

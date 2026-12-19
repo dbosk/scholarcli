@@ -51,7 +51,16 @@ context (#107). `review.save_session` now:
   ways per label (#561, `merged_label_meanings(ours, theirs, base)`
   against `SessionBaseline.label_meanings`: ours as loaded takes the
   file's value, a removal included; ours changed stands, so the later
-  save wins; no baseline: union, ours over theirs). It is saved only
+  save wins; no baseline: union, ours over theirs). Labels are folded
+  (#815, review-sessions.md "One spelling per label"): the glossary,
+  kinds and proposals load folded, the decisions' tags and screenings
+  fold on load (`ReviewDecision.__setattr__`), a kept file's baseline
+  is folded the same way (`baseline_from_data`), and the merge's result
+  is folded again (`folded_label_entries`/`folded_label_kinds`), so
+  every side is compared folded: no old spelling comes back and no
+  change is taken for the other side's. Entries of one label that
+  disagree stay as written (a conflict) through loads, merges and
+  saves until `sessions labels` resolves them. It is saved only
   when not empty (an old file saves byte for byte), carried over by an
   append (`create_review_session`), and in the kept file's baseline
   codec (`BASELINE_FIELDS_ADDED_LATER`, so older kept files read).
