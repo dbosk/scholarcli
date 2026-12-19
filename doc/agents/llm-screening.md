@@ -2171,10 +2171,14 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `listed_page` (`SESSION_LIST_PAGE` = 50 lines and `READ_PER_CALL`
   characters, charged via `lines_within_budget`; last line
   `(n more: papers_by_theme("t", offset=k))`, or `BUDGET_CUT_NOTE` when
-  the budget cut, then the turn is cut short); `paper_info` cuts the
-  reason and the note with `cut_reason` (`STORED_REASON_MAX`, 1,500,
-  "[cut at ...]"), shows the note's first `NOTE_START` (1,500)
-  characters and "(cut: read_note(KEY, offset=1500))", lists
+  the budget cut, then the turn is cut short; a line longer than a call
+  holds beside the header is cut with `LINE_CUT_MARK` " (cut)" by
+  `cut_line`, so a page always shows a line and moves on: before #816 an
+  over-long theme meaning gave the header alone and the same offset
+  again); `paper_info` cuts the reason with `cut_reason`
+  (`STORED_REASON_MAX`, 1,500, "[cut at ...]"); the note is not cut by
+  `cut_reason`: it shows the note's first `NOTE_START` (1,500)
+  characters and "(cut: read_note(KEY, offset=1500))"; it lists
   `PAPER_INFO_AUTHORS` = 20 authors and the
   count of the rest, and is charged (`within_budget`); a line of keys in
   the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
@@ -2183,7 +2187,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   (`NOTE_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
   to b of n of the note on KEY.", framed page, charged like a passage,
   cut at the budget with `BUDGET_CUT_NOTE` and the turn cut short; last
-  line "(n more characters: read_note(KEY, offset=k))"). `search_text`
+  line "(n more characters: read_note(KEY, offset=k))"; "No note ..."
+  and "none from offset ..." are framed too, since the key comes from
+  the record, #816). `search_text`
   also searches notes (`search_notes`): with a paper its note, without
   one every note in scope, each as the stored text of one field through
   `grep_record` (same matcher), passages renamed `note`
@@ -2214,7 +2220,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `6dfbee4d80785932` with `read_note`
+  `TestSessionToolsVersionPinned`: `5dfbc13b6464fd0a` since #816 (line
+  cut, guideline: a search reads every note in scope); before it
+  `6dfbee4d80785932` with `read_note`
   and the note search (after the review `28022c5b36409f58`, first set
   `f602d35fbe575720`; none used by a conversation).
 - **Tests** (`SessionChat`: `ScriptedModel` + `tools_chain` +
@@ -2401,8 +2409,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   tool's answer. Valid proposal -> `proposal` (list of
   `SynthesisSection`, sorted by position); nothing stored.
 - **Pins**: `GroupingTools` is a tool set of its own (`as_dict` kind
-  `grouping-tools`), so `session_tools_version` (`6dfbee4d80785932`)
-  and the classify pin (`b93a057f86ca096c`) did not move.
+  `grouping-tools`), so `session_tools_version` (`6dfbee4d80785932`
+  then, `5dfbc13b6464fd0a` since #816) and the classify pin (`b93a057f86ca096c`) did not move.
 - **The synthesis uses the saved grouping by default**
   (`generate_literature_synthesis(sections=)`; `sectioned_groups`):
   each section, in order, gathers the selected themes' papers (unique
