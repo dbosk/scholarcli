@@ -20345,8 +20345,13 @@ def _theme_cache_key(
     research_context: str,
     model_id: str,
     output_format: str,
+    label_kinds: dict[str, str] | None = None,
 ) -> str:
-    fingerprints = [_decision_cache_fingerprint(d) for d in decisions]
+    fingerprints = [
+        {**_decision_cache_fingerprint(d),
+         "themes": synthesis_themes(label_kinds or {}, d.tags)}
+        for d in decisions
+    ]
     fingerprints.sort(key=lambda d: d["paper_id"])
 
     payload = {
@@ -20482,6 +20487,10 @@ changes and we must regenerate.
 Our cache keys therefore incorporate a fingerprint of every paper's
 prompt-relevant content (title, authors, year, venue, DOI, URL, abstract) and
 all tags used for theme grouping.
+A section's key also holds each paper's themes ([[synthesis_themes]],
+\cref{sec:synthesis-themes}): the session's kinds of labels decide which
+tags the prompt calls themes and which other labels, so declaring a kind
+changes the prompt while the papers and their tags stay the same.
 The key also includes the effective model identifier and output format, so
 switching model or choosing Markdown vs \LaTeX{} creates a separate cache entry.
 
@@ -21043,10 +21052,12 @@ from scholar.review import (
 def synthesis_themes(kinds: dict[str, str], tags) -> list[str]:
     """The labels of `tags` the synthesis reads as themes, each once, in
     order: those the stored `kinds` or the defaults declare a theme, and
-    those without a declared kind; never a category, a note or the mark."""
+    those without a declared kind; never a category, a note, the mark or
+    the name of the unthemed group (`UNTHEMED_GROUP`)."""
     return [
         tag for tag in dict.fromkeys(tags)
         if tag not in AUDIT_CATEGORIES and not outside_label_kinds(tag)
+        and tag != UNTHEMED_GROUP
         and audit_label_kind(kinds, tag) in ("theme", None)
     ]
 
@@ -21075,10 +21086,13 @@ The group needs a name, since [[-t]] selects groups by name and the
 theme counts behind [[-t]] and [[-i]] list it.  It is
 [[unthemed]]: a word, so that [[-t unthemed]] needs no quoting in a
 shell (a name in parentheses would), and the word the dry run and the
-log already used for that group.  A label could have that name too; it
-then says of its papers what the group says, so its papers join the
-group rather than make a theme of the same name that [[-t]] could not
-tell apart.
+log already used for that group.  A label could have that name too.
+It is then no theme ([[synthesis_themes]] leaves it out): a theme of
+that name could not be told apart from the group by [[-t]].  A paper
+that holds it and no theme is in the group, as any paper without a
+theme; one that holds it beside a theme is in that theme's group only,
+since it has a theme, and the label is shown among its other labels
+and never named in the warning about labels without a kind.
 
 <<llm review synthesis>>=
 UNTHEMED_GROUP = "unthemed"
@@ -21253,6 +21267,34 @@ def test_a_paper_decided_twice_counts_once(self):
     == {"loops": 1, "unthemed": 2}
 @
 
+A label named [[unthemed]] is the group's name, not a theme.  A paper
+that holds it and no theme is in the group; a paper that holds it
+beside a theme has a theme, so it is neither counted nor synthesized
+among the papers without one, and the label is not named in the
+warning about labels without a kind.
+
+<<synthesis theme test methods>>=
+def test_a_label_named_unthemed_is_no_theme(self, caplog):
+  session = self._session(
+    ("Loops Misread", "Ada Lovelace", ["loops", "unthemed"]),
+    ("A Data Set of Traces", "Grace Hopper", ["supports-claim"]),
+    ("Recursion Misread", "Alan Turing", ["supports-claim", "unthemed"]),
+    kinds={"loops": "theme"},
+  )
+  assert get_session_theme_counts(session) \
+    == {"loops": 1, "unthemed": 2}
+  with caplog.at_level(logging.WARNING, logger="scholar.llm_review"):
+    text = generate_literature_synthesis(session, dry_run=True)
+  prompts = self._prompts(text)
+  assert "Loops Misread" not in prompts["unthemed"]
+  assert "Recursion Misread" in prompts["unthemed"]
+  assert "**Themes:** loops\n**Other labels:** unthemed" \
+    in prompts["loops"]
+  assert text.startswith("Kept papers without a theme: 2,")
+  assert not [r for r in caplog.records
+              if "no declared kind" in r.message]
+@
+
 A kept paper without a theme reaches a prompt of its own also when
 other papers have themes; before, it reached none.  The unthemed
 prompt asks for a heading of its own, since it is one section among
@@ -21378,14 +21420,17 @@ def _model(monkeypatch):
               "===REPORT_ABSTRACT_END===")
     return "===SECTION_START===\nA conclusion.\n===SECTION_END==="
 
+  prompts = []
   model = SimpleNamespace(
     model_id="stub-model",
-    prompt=lambda text: SimpleNamespace(text=lambda: answer(text)))
+    prompt=lambda text: prompts.append(text)
+      or SimpleNamespace(text=lambda: answer(text)))
   monkeypatch.setattr(llm_review, "llm",
                       SimpleNamespace(get_model=lambda *_: model),
                       raising=False)
   llm_review.SYNTHESIS_THEME_CACHE.clear()
   llm_review.SYNTHESIS_CONCLUSION_CACHE.clear()
+  return prompts
 
 def test_the_provenance_counts_the_unthemed_papers(self, monkeypatch):
   self._model(monkeypatch)
@@ -21402,6 +21447,35 @@ def test_the_provenance_counts_the_unthemed_papers(self, monkeypatch):
   assert (r"\item[Kept papers without a theme] 2, synthesized in a "
           "section of their own") in latex.synthesis.splitlines()
   assert f"\\subsection{{{UNTHEMED_TITLE}}}" in latex.synthesis
+@
+
+A section's prompt depends on the kinds too: they decide which of a
+paper's labels its lines call themes.  So a kind declared between two
+runs asks the model again, though the papers and their tags are the
+same; before, the cache key hashed only those, and the second run used
+the section written from the old lines.
+
+<<synthesis theme test methods>>=
+def test_a_declared_kind_writes_the_section_anew(self, monkeypatch):
+  prompts = self._model(monkeypatch)
+  session = self._session(
+    ("Loops Misread", "Ada Lovelace", ["loops", "ml"]),
+    kinds={"loops": "theme"},
+  )
+
+  def sections():
+    generate_literature_synthesis(
+      session, model_id="stub-model", enrich_missing=False,
+      selected_themes=["loops"])
+    asked = [p for p in prompts if "five marked blocks" in p]
+    prompts.clear()
+    return asked
+
+  assert len(sections()) == 1
+  assert sections() == []
+  session.label_kinds["ml"] = "inclusion"
+  [asked] = sections()
+  assert "**Themes:** loops\n**Other labels:** ml" in asked
 @
 
 The prompt names as many marked blocks as it shows; the stand-ins of
@@ -22307,6 +22381,7 @@ def generate_literature_synthesis(
             research_context=session.research_context,
             model_id=effective_model_id,
             output_format=output_format,
+            label_kinds=session.label_kinds,
         )
         theme_cache_keys.append(cache_key)
 

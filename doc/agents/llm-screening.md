@@ -2140,7 +2140,9 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   `(themes, groups)`, groups = sorted themes then `UNTHEMED_GROUP`
   (`"unthemed"`) holding every kept paper without a theme, also beside
   themes (before, such papers reached no prompt once any paper had a
-  tag). A label named `unthemed` joins that group. Prompt theme `None`
+  tag). A label named `unthemed` is never a theme (`synthesis_themes`
+  drops it): a paper with it and no theme is in the group, one with it
+  beside a theme is not, and the warning never names it. Prompt theme `None`
   (no heading, as before) only when no kept paper has a theme
   (computed before the selection); otherwise the group is a section
   headed `UNTHEMED_TITLE` ("Papers without a theme", `_group_title`;
@@ -2161,7 +2163,10 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
 - **Prompt**: a paper's lines say `**Themes:**` (its themes) and
   `**Other labels:**` (the rest); "Return your answer in five marked
   blocks" (it said four and showed five; the test stand-ins dispatch on
-  that sentence). `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
+  that sentence). The theme cache key adds each paper's
+  `synthesis_themes` (`_theme_cache_key(label_kinds=)`), since the kinds
+  decide those lines: a kind declared between runs writes the section
+  anew. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
   keys hash papers and tags only; key-stability rule unchanged,
   exports-latex.md).
 - Not done here: `complete_theme_label` (cli.nw, `-t` completion) still
