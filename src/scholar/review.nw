@@ -1152,6 +1152,16 @@ class TestDecisionLabelsFolded:
     decision.add_screening({"id": "b", "status": "kept",
                             "tags": ["Recursion"], "recorded_at": "u"})
     assert decision.screenings[-1]["tags"] == ["recursion"]
+
+  def test_every_built_in_name_is_folded(self):
+    """A built-in name in another case would never match a stored tag."""
+    from scholar.llm_review import NOTE_TAGS
+
+    names = [*AUDIT_CATEGORIES, *BUILTIN_LABEL_MEANINGS, *DEFAULT_LABELS,
+             *NOTE_TAGS, *AUDIT_VERSION_NOTES, *AUDIT_RECORD_CRITERIA,
+             BEARS_ON_CLAIM_TAG, UNTHEMED_GROUP]
+    assert len(names) > 20
+    assert [n for n in names if label_key(n) != n] == []
 @
 
 \subsection{Testing ReviewDecision}
@@ -14954,10 +14964,12 @@ class ReviewSession:
 
     def theme_counts(self) -> dict[str, int]:
         """Count kept papers per theme, the themes read as the synthesis
-        reads them (`theme_labels`, by the session's `label_kinds`)."""
+        reads them (`theme_labels`, by the session's `label_kinds`); a
+        label whose kinds are in conflict is read as undeclared."""
         counts: dict[str, int] = {}
+        kinds = without_label_conflicts(self.label_kinds)
         for d in self.kept_papers():
-            for tag in theme_labels(self.label_kinds, d.tags):
+            for tag in theme_labels(kinds, d.tags):
                 counts[tag] = counts.get(tag, 0) + 1
         return counts
 
@@ -34981,6 +34993,42 @@ class TestRewriteKeptFile:
       ("pending", []),
     ]
 
+  def test_an_old_kept_baseline_is_read_folded(self, tmp_path, monkeypatch):
+    """#815: a kept file written before the fold holds Tracing in the
+    decision, its reset and its baseline; read folded, the decision is
+    not changed by this process, so another process's change stands."""
+    from scholar.scholar import isolated_registry
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    with isolated_registry():
+      session = load_session("held")
+    session.decisions[0].status = DecisionStatus.KEPT
+    session.decisions[0].tags = ["tracing"]
+    session.decisions[0].resets = [{
+      "at": "2026-12-01T00:00:00+00:00", "status": "kept",
+      "tags": ["tracing"], "source": "llm", "llm_confidence": 0.5,
+      "is_example": False, "trace": None, "note": None, "by": None}]
+    save_session(session)
+    with isolated_registry():
+      ours = load_session("held")
+    ours.decisions[2].status = DecisionStatus.DISCARDED
+    ours.decisions[2].tags = ["ours"]
+    kept = keep_unsaved_session(ours, path)
+    old = kept.read_text().replace('"tracing"', '"Tracing"')
+    assert old.count('"Tracing"') >= 4
+    kept.write_text(old)
+    with isolated_registry():
+      theirs = load_session("held")
+    theirs.decisions[0].status = DecisionStatus.DISCARDED
+    theirs.decisions[0].tags = ["theirs"]
+    save_session(theirs)
+    with isolated_registry():
+      recover_unsaved_session(kept)
+    with isolated_registry():
+      saved = load_session("held")
+    assert [(d.status.value, d.tags) for d in saved.decisions] == [
+      ("discarded", ["theirs"]), ("pending", []), ("discarded", ["ours"]),
+    ]
+
   def test_another_baseline_is_refused(self, tmp_path, monkeypatch):
     path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
     ours = load_session("held")
@@ -35355,6 +35403,27 @@ def baseline_data(base: "SessionBaseline | None") -> dict | None:
             for name in BASELINE_FIELD_TYPES}
 
 
+def folded_baseline_state(state: tuple) -> tuple:
+    """A decision's state in a kept baseline with its tags and its
+    resets' tags folded, as the decision is when it is read."""
+    state = list(state)
+    if len(state) > 1 and isinstance(state[1], tuple):
+        state[1] = tuple(label_keys(state[1]))
+    resets_at = len(state) - len(HUMAN_AUDIT_FIELDS) - 1
+    if resets_at > 1 and isinstance(state[resets_at], tuple):
+        state[resets_at] = tuple(
+            tuple((name, label_keys(value))
+                  if name == "tags" and isinstance(value, list)
+                  else (name, value) for name, value in reset)
+            if isinstance(reset, tuple)
+            and all(isinstance(pair, tuple) and len(pair) == 2
+                    for pair in reset)
+            else reset
+            for reset in state[resets_at]
+        )
+    return tuple(state)
+
+
 def baseline_from_data(data) -> "SessionBaseline | None":
     """The baseline `baseline_data` wrote; `ValueError` if it is not one."""
     if data is None:
@@ -35405,13 +35474,16 @@ changed case would count as changed by this process, and its version
 would win over a change another process saved; a glossary entry
 likewise.  So the labels of a kept baseline are folded as a file's
 are: the tags of each decision's state (its second field,
-[[decision_state]]), the glossary's and the kinds' names, and the
-proposals' names.
+[[decision_state]]), the tags of each of its resets (the last field of
+the verdict, before the human review record, whose length is that of
+[[HUMAN_AUDIT_FIELDS]]), the glossary's and the kinds' names, and the
+proposals' names.  A reset is read folded too
+([[with_folded_tags]]), so an unfolded reset in the baseline would make
+the decision look changed as surely as its tags.
 
 <<fold the labels of a kept baseline>>=
 values["decisions"] = {
-    key: (state[0], tuple(label_keys(state[1])), *state[2:])
-    if len(state) > 1 and isinstance(state[1], tuple) else state
+    key: folded_baseline_state(state)
     for key, state in values["decisions"].items()
 }
 values["label_meanings"] = folded_label_entries(values["label_meanings"])
@@ -40738,6 +40810,18 @@ Each result carries the session name so the caller can show which session
 a paper came from---useful when the same paper appears in multiple
 sessions with overlapping tags.
 
+A label is a theme of a session by that session's kinds, the rule of
+the synthesis ([[theme_labels]]), as in [[list_all_themes]]: the same
+name may be a theme in one session and a criterion in another, where
+its papers are no theme's papers
+(\url{https://github.com/dbosk/scholarcli/issues/812}).  So the papers
+of a session are listed only where the label is a theme there, and
+[[theme_papers_and_others]] also says, for each session whose kept
+papers hold the label as something else, what it is there: a
+category, a note (or the mark), the name of the group without a theme,
+or its kind.  Saying nothing of those sessions would read as if no
+kept paper held the label.
+
 <<review session functions>>=
 def list_papers_for_theme(theme: str) -> list[dict]:
     """Return papers tagged with a given theme across all sessions.
@@ -40749,14 +40833,35 @@ def list_papers_for_theme(theme: str) -> list[dict]:
         List of dicts with keys: title, authors, year, doi,
         session_name, tags.
     """
+    return theme_papers_and_others(theme)[0]
+
+
+def theme_papers_and_others(
+    theme: str,
+) -> tuple[list[dict], dict[str, str]]:
+    """The kept papers of `theme` in the sessions where it is a theme
+    (`list_papers_for_theme`), and, for each session whose kept papers
+    hold it as no theme, what it is there: "category", "note",
+    "unthemed" or its kind."""
+    key = label_key(theme.strip())
     results: list[dict] = []
+    others: dict[str, str] = {}
     for meta in list_sessions():
         session = load_listed_session(meta)
         if session is None:
             continue
-        for decision in session.papers_with_tag(theme):
-            if decision.status != DecisionStatus.KEPT:
-                continue
+        kinds = without_label_conflicts(session.label_kinds)
+        kept = [d for d in session.papers_with_tag(key)
+                if d.status == DecisionStatus.KEPT]
+        if kept and not theme_labels(kinds, [key]):
+            others[meta["name"]] = (
+                "category" if key in AUDIT_CATEGORIES
+                else "note" if outside_label_kinds(key)
+                else "unthemed" if key == UNTHEMED_GROUP
+                else audit_label_kind(kinds, key) or "unthemed"
+            )
+            continue
+        for decision in kept:
             results.append({
                 "title": decision.paper.title,
                 "authors": list(decision.paper.authors),
@@ -40765,7 +40870,7 @@ def list_papers_for_theme(theme: str) -> list[dict]:
                 "session_name": meta["name"],
                 "tags": list(decision.tags),
             })
-    return results
+    return results, others
 @
 
 \subsection{Testing cross-session themes}
@@ -40888,6 +40993,40 @@ class TestCrossSessionThemes:
         ], tmp_path)
 
         assert list_papers_for_theme("privacy") == []
+
+    def test_a_session_in_conflict_is_read(self, tmp_path, monkeypatch):
+        """#815 review: a label whose kinds are in conflict is read as
+        undeclared, so the session's themes are still counted."""
+        monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+        torn = self._make_session("torn", [
+            ("Paper A", DecisionStatus.KEPT, ["loops", "ml"]),
+        ], tmp_path)
+        torn.label_kinds = {"Loops": "theme", "loops": "inclusion"}
+        save_session(torn)
+        self._make_session("calm", [
+            ("Paper B", DecisionStatus.KEPT, ["ml"]),
+        ], tmp_path)
+        assert list_all_themes() == {"loops": 1, "ml": 2}
+
+    def test_a_label_that_is_no_theme_is_said(self, tmp_path, monkeypatch):
+        """#812: a criterion is no theme; the sessions where it is one
+        list their papers, the others are named with its kind."""
+        monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+        crit = self._make_session("crit", [
+            ("Paper A", DecisionStatus.KEPT, ["supports-claim", "loops"]),
+        ], tmp_path)
+        crit.label_kinds = {"loops": "inclusion"}
+        save_session(crit)
+        self._make_session("theme", [
+            ("Paper B", DecisionStatus.KEPT, ["loops"]),
+        ], tmp_path)
+        papers, elsewhere = theme_papers_and_others("Loops")
+        assert [p["title"] for p in papers] == ["Paper B"]
+        assert elsewhere == {"crit": "inclusion"}
+        assert list_papers_for_theme("LOOPS") == papers
+        assert theme_papers_and_others("supports-claim") \
+            == ([], {"crit": "category"})
+        assert theme_papers_and_others("bears-on-claim") == ([], {})
 @
 
 A stored name is not a unique key.  The named session [[foo]] of query
@@ -64494,13 +64633,21 @@ label is \emph{in conflict} ([[label_conflicts]]).
 \begin{description}
 \item[Reading still works.]  The session is read and both entries are
   kept as written ([[folded_label_entries]]), so the file keeps them
-  until someone resolves the conflict, and no save drops either.
+  until someone resolves the conflict, and no save drops either.  What
+  only reads a session, counting its themes or listing its labels,
+  reads a label in conflict as one without a kind or meaning of the
+  session's ([[without_label_conflicts]]): [[theme_counts]], and with
+  it [[sessions show]] and [[themes list]] over every session, go on
+  for the session and for the others.
 \item[Whoever needs that label refuses.]  A meaning or a kind is found
   through [[stored_label_name]], which raises [[LabelConflict]] naming
   both entries when the label asked for is in conflict.  So a command
   that shows the label's meaning, or applies a rule that reads its
   kind, stops with that message, while one that never touches the
-  label works as before.  The command line prints the message as one
+  label works as before.  A rule reads every kind of the session, so
+  on a session in conflict a decision that breaks a rule is refused
+  with the conflict's message in place of the rule's: the rule cannot
+  be told until the kind it reads is known.  The command line prints the message as one
   line ([[main]], in the command-line chapter), and the interfaces that
   show every label's meaning (the TUI) or need every label's kind (the
   classifier's prompt) refuse before they start
@@ -65622,14 +65769,23 @@ default's own kind, such as [[Supports-Claim]] stored as an inclusion
 label, would store the default's kind, which is never stored
 ([[changed_label_kinds]]), so that a change of the default reaches the
 session; such an entry is dropped, whether folded or written so.
+The conflicts are found on the entries as stored, before that drop: a
+[[Supports-Claim]] stored as a theme beside a [[supports-claim]] stored
+with the default's own kind are two entries that disagree.  Dropping
+the second first would leave the theme alone, picked without anyone
+deciding it and saved under its unfolded name.  So only a label whose
+entries agree loses an entry of the default's own kind.
 
 <<review session functions>>=
 def folded_label_kinds(kinds: dict[str, str]) -> dict[str, str]:
     """`kinds` under folded names (`folded_label_entries`: spellings
-    that disagree stay as written), without a default's own kind."""
+    that disagree stay as written, in conflict), without a default's
+    own kind where the spellings agree."""
+    conflicts = label_conflicts(kinds)
     return {label: kind
             for label, kind in folded_label_entries(kinds).items()
-            if label not in DEFAULT_LABELS
+            if label_key(label) in conflicts
+            or label not in DEFAULT_LABELS
             or kind != DEFAULT_LABELS[label].kind}
 @
 
@@ -65651,6 +65807,16 @@ def test_disagreeing_spellings_and_a_default_s_own_kind(self):
     {"Supports-Claim": "inclusion", "no-fulltext": "exclusion",
      "Off-Topic-False-Hit": "theme"}) \
     == {"off-topic-false-hit": "theme"}
+
+def test_a_default_s_own_kind_against_another_is_a_conflict(self):
+  """#815 review: a spelling with the default's own kind is no reason
+  to pick the other spelling's kind."""
+  torn = {"Supports-Claim": "theme", "supports-claim": "inclusion"}
+  assert folded_label_kinds(torn) == torn
+  assert label_conflicts(folded_label_kinds(torn)) == {
+    "supports-claim": torn}
+  assert folded_label_kinds({"Supports-Claim": "theme"}) \
+    == {"supports-claim": "theme"}
 @
 
 A merge can leave a kind without a meaning: one process undefines a

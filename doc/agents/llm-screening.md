@@ -2318,8 +2318,10 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   decide those lines: a kind declared between runs writes the section
   anew. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
   keys hash papers and tags only; key-stability rule unchanged,
-  exports-latex.md); v6 -> v7 with #815/#812 (tags folded, so a cached
-  section keyed by `Tracing` would not be found again; the rule
+  exports-latex.md); v6 -> v7 with #815/#812, defensive: the keys hash
+  the papers' tags, now folded, so an entry keyed by `Tracing` is a
+  miss, never a stale hit; the bump only marks the change of grouping
+  (a theme in two cases is one group) the decision made; the rule
   `theme_labels` and `UNTHEMED_GROUP` moved to review.nw, imported
   here as `synthesis_themes`).
 - `complete_theme_label` (cli.nw, `-t` completion) offers the themes by

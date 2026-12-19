@@ -662,7 +662,13 @@ note, mark or `UNTHEMED_GROUP`; #812), else a `criterion` (an
 inclusion/exclusion label on a keep, before #812 counted as a theme);
 any other tag on a discard a motivation (pending left out). The same
 rule gives `ReviewSession.theme_counts` (so `sessions show` text and
-JSON `themes`, `list_all_themes`, the sample's counts), the TUI keep
+JSON `themes`, `list_all_themes`, the sample's counts; a label whose
+kinds are in conflict is read there as undeclared,
+`without_label_conflicts`), `themes show` (`theme_papers_and_others`:
+a session's papers only where the label is a theme there; for each
+session whose kept papers hold it as a category, note, `unthemed` or
+an inclusion/exclusion label, one dim stderr line "In S, X is ..., not
+a theme: its papers there are not listed."), the TUI keep
 dialog's order (`tag_choices`: themes first, then the other labels on
 keeps, so nothing offered before is lost) and `complete_theme_label`
 (`llm synthesize -t`, plus `unthemed`); `decide -i`'s keep checklist
@@ -943,7 +949,24 @@ that must go on: `label_uses` (a conflicted kind counts as undeclared),
 raises for the first conflict: called by `PaperReviewApp.__init__`
 (so `review`, `search --review` and `decide -i`'s `DecisionApp`) and
 by `llm classify` before the model is looked up (prints the line,
-exit 1). `main()` prints a `LabelConflict` as one line, exit 1.
+exit 1). `main()` prints a `LabelConflict` as one line, exit 1 (pinned
+on `sessions check-rules`, whose rules read every kind; a decide that
+breaks a rule on a session in conflict likewise shows the conflict in
+place of the rule's message). Read-only paths go on: `theme_counts`
+(so `sessions show`, `themes list`) reads a conflicted label as
+undeclared; `sessions show` prints in full plus one yellow line after
+the themes, "Labels in conflict: X (entries in other cases disagree;
+the themes read them as undeclared). `scholar sessions labels S` lists
+the commands that resolve them.", and its JSON has `label_conflicts`
+(label -> {"meanings": raw, "kinds": raw}) only when there are any
+(`shown_label_conflicts`). Folded on the command line too:
+`sessions export --theme TAG=NAME` (TAG stripped and folded, else the
+readable name and the never-a-criterion rule were lost), `llm classify
+--tag` (stripped and folded at the top, `<<fold the tags given to the
+classifier>>`, so `--tag Supports-Claim` is the category and `--tag
+Tracing` one label; classify pin unchanged), and `_restrict_tags`
+reads a model's tag as `label_key(tag.strip())` with or without a
+vocabulary.
 `set_label_entry(entries, label, value)` removes every case variant and
 writes the folded name (None removes): `sessions labels define/
 undefine/kind` thereby resolve a conflict. `case_variant_of` and the
