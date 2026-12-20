@@ -2332,9 +2332,9 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   before, duplicates counted twice); the `-i` checklist shows it last
   as "papers without a theme (N papers)", and a session with no theme
   gets the old
-  sentence (now with the count) instead of a checklist;
-  `_apply_theme_groupings` sends the model only the themes (returns
-  unchanged with fewer than 2) and keeps the unthemed count.
+  sentence (now with the count) instead of a checklist; it is the
+  checklist's last entry with a grouping too (no section holds it,
+  #833).
 - **Counts said**: provenance row "Kept papers without a theme: N, ..."
   (`unthemed_note`: "no kept paper has a theme" / "synthesized in a
   section of their own" / "left out by the theme selection"), Markdown
@@ -2406,6 +2406,16 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   a `ConfirmModal` "Replace it with this proposal?" (no: "Not saved:
   the grouping saved meanwhile stays."); a grouping removed meanwhile
   is replaced without a question; `save_session` merges other fields.
+  The re-read is `review.load_session_argument(name,
+  refuse_newer=True)` (raises, does not print or exit); an error of
+  `UNREADABLE_SESSION` (`OSError`, `SessionFileError`,
+  `SessionArgumentError`) is said in the log and the closing lines
+  ("The session S could not be read again (Type: words), so the
+  grouping was not saved.") and sets `gone` (exit 1), instead of ending
+  the TUI as a fault in a callback. A proposal newer than the one the
+  leave dialog showed (a turn ended behind it) is not saved by `s`/`l`
+  and the closing lines say so ("A newer proposal came while the
+  question was open; it was not saved.").
   The conversation goes on after a save. **Leaving** (Escape, `ctrl+g`
   when idle, `ctrl+q` via `action_quit`) with a proposal not saved
   shows a `ChoiceModal` (`s` save, `l` leave, Escape back to the
@@ -2485,7 +2495,16 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   model (`--model-analytic`, else `-m`), the themes' limits (40 calls,
   no reading budget) and the run's `--no-fetch`; re-reads the session;
   a grouping saved there is the one written; leaving unsaved -> the
-  saved grouping or a section per theme; no longer needs `-i`. The
+  saved grouping or a section per theme; no longer needs `-i`. Before
+  the conversation (it is paid for) the run checks what would end it
+  afterwards: `check_synthesis_inputs` (llm_review.nw; research context
+  and kept papers, the synthesis's own words, which the synthesis now
+  calls too) and the `-t` names (`_resolve_themes` run quietly, again
+  aloud only when it would end the run): exit 1, no model asked. A
+  session whose kept papers have no theme is refused by the
+  conversation before its screen opens, exit 1 (the old flag skipped
+  it silently; the author asked for a grouping that cannot be made;
+  said in the help). The
   one-prompt merge path is removed whole (`_apply_theme_groupings`,
   `suggest_theme_groups`, `build_theme_grouping_prompt`,
   `parse_theme_grouping_response`, `ThemeGroup`, `ThemeGroupingResult`,
