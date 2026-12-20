@@ -394,7 +394,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   (`\texttt{...}`) or says the record was not kept. The provenance
   block of both formats gets a "Sections" line (`grouping_used`, #826):
   Markdown `- Sections: ...`, LaTeX `\item[Sections]`, listing the
-  grouping's sections with their themes. `--no-tools`
+  grouping's sections with their themes (the saved grouping; the
+  one-run merges of `--suggest-groups` are gone, #833). `--no-tools`
   output differs from before only by that line (the dry-run prompts
   are byte-identical, pinned).
 - **Key-stability rule.** The theme cache stores LLM prose containing

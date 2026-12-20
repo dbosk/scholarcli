@@ -1785,10 +1785,14 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   `<<pager keys of a paper screen>>`, shared with `DecideScreen`).
 - Model pane: `ctrl+o` go on (was `ctrl+g`), `ctrl+g` abort (stop the
   turn if `chat.busy`, else back), `ctrl+s` stop, `ctrl+t`, Escape;
+  the pane of `llm themes` (`ThemesScreen`, #832) has the same keys
+  less `ctrl+t`, Escape named "End" (id `back`), and `ctrl+y` saves the
+  proposal (id `save-grouping`; `Input` does not bind it);
   all shown in the footer (maintainer's wish). PgUp/PgDn page HALF the
   log's height (#750, maintainer 2026-12-14: a whole page moved the line
   being read off the screen; "as Claude Code does"):
-  `ConversationScreen.action_page_text` calls `page_text(log, pages,
+  `ChatScreen.action_page_text` (the pane's base since #832, shared
+  with `llm themes`' `ThemesScreen`) calls `page_text(log, pages,
   half=True)`, which scrolls `scroll_relative(y=±half_page(log))`,
   `half_page` = `max(1, scrollable_content_region.height // 2)`, the
   height Textual's `scroll_page_down` adds. Same ids `page-up`/`page-down`
@@ -1842,7 +1846,10 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   home)`, one set per app: the focused widget first, then the screen,
   then the app. PaperList > Screen and VerticalScroll > DecideScreen
   are `home` (the app's bindings are theirs); VerticalScroll >
-  AbstractScreen/ContextScreen; Input > ConversationScreen; dialogs per
+  AbstractScreen/ContextScreen; Input > ConversationScreen; for the
+  third app, `ThemesApp` of `llm themes` (#832, not `home`), Input >
+  ThemesScreen and the dialogs (`ChatScreen`, the panes' base, is
+  checked within its subclasses); dialogs per
   focusable widget (`dialog_chains`: TagList or TagInput >
   TagSelectionModal, ItemChecklist > ChecklistModal, LineInput >
   LineModal/ReasonModal/ReviewerNameModal, Input > SearchFiltersModal,

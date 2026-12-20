@@ -197,17 +197,16 @@ text mentions is not exposed by llm-anthropic 0.31 (the word does not
 occur in its source), so it is not used.
 
 **Unknown model (#284).** Every model lookup (`classify_papers_with_llm`,
-`second_screen_with_llm`, `generate_literature_synthesis`,
-`suggest_theme_groups`, rq's `generate_provider_queries`, pdf's
+`second_screen_with_llm`, `generate_literature_synthesis`, rq's `generate_provider_queries`, pdf's
 `rerank_passages_llm`) goes through `utils.resolve_llm_model(llm_module,
 model_id)` (utils.nw `sec:resolve-llm-model`): the `llm` package's
 `UnknownModelError` (a `KeyError`; caught by class, read from the module
 passed in, `KeyError` for a stand-in without it) becomes `ValueError("Unknown
 model: X; `llm models` lists the available models")`. `llm classify`
-(both runs), `llm synthesize` (also its `-i --suggest-groups` grouping,
-which before ended in a traceback, named model or default: only
-`ImportError` was caught there and `_resolve_themes` runs before the
-command's `try`), `rq` (before any search) and `pdf quote` with `-m`
+(both runs), `llm synthesize` (also the analytic model of
+`--suggest-groups`, looked up by `model_for_tools` before the
+conversation's screen opens; the one-prompt grouping it replaced, #833,
+once ended in a traceback), `rq` (before any search) and `pdf quote` with `-m`
 print it as one unwrapped line and exit 1. `pdf quote` without `-m`
 and an unknown *default* model (llm's `default_model.txt`) keeps the
 old fallback: `rerank_passages_llm` logs the message as a WARNING and
@@ -1600,7 +1599,17 @@ meanwhile, the second screen's count of readable texts),
 --grep implies, refusals, interrupt, second screen and its failed
 paper, the pre-classify copy, the lookups note dropped after a save). Existing CLI tests of the plain classifier pass `--no-tools`.
 
-**In the review TUI (#565; tui.nw `sec:tui-model`).** Paper screen:
+**In the review TUI (#565; tui.nw `sec:tui-model`).** Since #832 the
+pane is `ChatScreen` (its keys, log, status line and paging), with
+`ConversationScreen(ChatScreen)` adding only `ctrl+t`; the chat is
+`ModelChat` (conversation, lines, busy, status, heading) with
+`PaperChat(ModelChat)` adding the paper's state; the turn's thread,
+`from_turn`, the fault line, the keymap warnings and the wait at the end
+are the mixin `ChatHost` (`begin_turn`, `run_turn`, `abandon_running`),
+taken by `PaperReviewApp` and by `ThemesApp` of `llm themes` (below,
+"Grouping the themes"). `answer_head`/`turn_end_notes` and
+`reading_text` were factored out of `answer_lines`/`progress_text`;
+the review TUI's behaviour and tests are unchanged. Paper screen:
 `?` (`question_mark`; `a` is +Refs there) opens `ConversationScreen`
 (the pane: lines kept so far, `Input` focused; Enter asks, `ctrl+o`
 goes on (was `ctrl+g` until #618), `ctrl+g` aborts (stops a running
@@ -2323,9 +2332,9 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   before, duplicates counted twice); the `-i` checklist shows it last
   as "papers without a theme (N papers)", and a session with no theme
   gets the old
-  sentence (now with the count) instead of a checklist;
-  `_apply_theme_groupings` sends the model only the themes (returns
-  unchanged with fewer than 2) and keeps the unthemed count.
+  sentence (now with the count) instead of a checklist; it is the
+  checklist's last entry with a grouping too (no section holds it,
+  #833).
 - **Counts said**: provenance row "Kept papers without a theme: N, ..."
   (`unthemed_note`: "no kept paper has a theme" / "synthesized in a
   section of their own" / "left out by the theme selection"), Markdown
@@ -2359,39 +2368,81 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
 
 - **`scholar llm themes S [-m MODEL] [--max-read N] [--max-tool-calls
   N] [--no-fetch] [--forget]`**: a conversation in turns (`ThemesConversation`,
-  `GroupingTools`). The model speaks first (`themes_opening`: research
-  question, and the saved grouping framed if any). Every tool and
-  model call is shown (`tools_watcher`; the running total says "this
-  conversation so far", `so_far`). The author leaves with `quit`/`exit`
-  (`THEMES_QUIT_WORDS`, any case), EOF or Ctrl-C (at the prompt or
-  during a turn); an empty line is no turn; a failed model call prints
-  `turn_failure_text` (class and the provider's message, through
-  `redact_secrets`, one line, cut at `TURN_FAILURE_MAX` = 500; a
-  `requests` failure via `retry_failure_reason`), says that leaving
-  still offers the last valid grouping, and the conversation goes on.
-  Past `PAPER_INPUT_TOKENS_WARNING` (200,000) input tokens the
-  conversation warns once ("this conversation has used N input
-  tokens ..."), as a paper's does; the stop at a share of the
-  context window is the synthesis's only (#810, below).
-  `--forget` (no model looked up): shows the saved grouping, asks
-  (default no; EOF/Ctrl-C no, `confirmed`), and saves an empty grouping
-  (the merge keeps the removal, the field leaves the file); nothing
-  saved -> "No grouping is saved in S; nothing to forget." On leaving, the
-  last valid proposal is printed (sections, themes in no section, the
-  papers without a theme last) and `typer.confirm` (default no; EOF or
-  Ctrl-C there is no: catch `typer.Abort`, since Typer 0.29 vendors
-  click and `click.exceptions.Abort` is another class) decides; yes
-  re-reads the session and saves (`synthesis_sections`); if the
-  re-read grouping differs from the one the command started with
-  (another process saved one meanwhile), it is shown and asked about
-  again (`changed_meanwhile`, "Replace it with this proposal?",
-  default no), since the re-read makes it the merge's baseline and the
-  merge's two-groupings warning cannot fire; `--forget` likewise
-  ("Forget this grouping instead?"; a grouping removed meanwhile:
-  nothing to forget); no proposal ->
-  "No grouping was proposed; nothing is saved." Reading has no budget
-  by default (`ThemesMaxReadOption`, own help); `--max-tool-calls`
-  keeps `llm ask`'s 40 guard. Session without themes -> exit 1.
+  `GroupingTools`), held since #832 in a Textual TUI (tui.nw
+  `sec:tui-themes`, `ThemesApp(ChatHost, App)` with
+  `ThemesScreen(ChatScreen)`: the review TUI's pane, not a copy; same
+  log, Markdown answers, tool/result/progress lines, status line, keys
+  `ctrl+s` stop, `ctrl+g` abort (else end), `ctrl+o` go on (refused
+  before a first answer), PgUp/PgDn, Escape ends ("End", id `back`)).
+  The CLI (`discuss_grouping`, shared with `--suggest-groups`) builds
+  the app with the model (`model_for_tools`), `ToolLimits`,
+  `reader_fetch(no_fetch)`, `reload` (re-reads the session) and
+  `failure_words=turn_failure_text`; after the TUI it prints
+  `ThemesApp.closing` (saves, "Not saved.", "No grouping was proposed;
+  nothing is saved.") and the cost line, plain; exit 1 when the
+  session was gone at a save (`gone`) or a fault ended the TUI.
+  **No terminal** (stdin or stdout not a TTY, `terminal_attached`):
+  exit 2 before the model is looked up, "llm themes holds its
+  conversation with the model in a terminal screen, and no terminal is
+  attached. A human must run it: give your user the command to run."
+  (design decision: no console loop kept; a grouping changes every
+  later synthesis and is the author's to accept, and a second loop
+  would duplicate the leave/save/meanwhile logic; `--forget` needs no
+  terminal). The model speaks first (`themes_opening`: research
+  question, and the saved grouping framed if any; resent before the
+  author's line until a turn is answered, `opened`). **The proposal**
+  is a column beside the log (`#themes-proposal`, 2fr against the log's
+  3fr; cannot take focus): `grouping_lines` (review.nw) as `Text`,
+  never markup: heading "The model's grouping, not saved:" / "..., saved
+  in the session:", each section, why, themes in no section, "The
+  papers without a theme are the last section."; before a proposal "No
+  grouping proposed yet." (+ the kept grouping); each new proposal is
+  also added to the log (`shown`, by identity). Design decision: a
+  column, not a key, keeps it in view while the next turn is written.
+  **Saving**: `ctrl+y` (id `save-grouping`, not bound by `Input` in
+  Textual 8.2.8) asks in a `ConfirmModal` (y yes; n/Escape no) and
+  `store`s: re-read the session (`reload`), and if its grouping differs
+  from the baseline (`started`; after a save, the saved one) show it in
+  a `ConfirmModal` "Replace it with this proposal?" (no: "Not saved:
+  the grouping saved meanwhile stays."); a grouping removed meanwhile
+  is replaced without a question; `save_session` merges other fields.
+  The re-read is `review.load_session_argument(name,
+  refuse_newer=True)` (raises, does not print or exit); an error of
+  `UNREADABLE_SESSION` (`OSError`, `SessionFileError`,
+  `SessionArgumentError`) is said in the log and the closing lines
+  ("The session S could not be read again (Type: words), so the
+  grouping was not saved.") and sets `gone` (exit 1), instead of ending
+  the TUI as a fault in a callback. A proposal newer than the one the
+  leave dialog showed (a turn ended behind it) is not saved by `s`/`l`
+  and the closing lines say so ("A newer proposal came while the
+  question was open; it was not saved.").
+  The conversation goes on after a save. **Leaving** (Escape, `ctrl+g`
+  when idle, `ctrl+q` via `action_quit`) with a proposal not saved
+  shows a `ChoiceModal` (`s` save, `l` leave, Escape back to the
+  conversation); with none or the saved one it ends at once. A failed
+  model call: red line `turn_failure_text` (class and the provider's
+  message, through `redact_secrets`, one line, cut at
+  `TURN_FAILURE_MAX` = 500; a `requests` failure via
+  `retry_failure_reason`) + "Write again to try again; Escape ends the
+  conversation and still offers the last valid grouping.";
+  `note_failed_turn` when the turn began. `ThemesConversation` gained
+  `stop`, `abandon`, `go_on` (`go_on_text`, shared with the paper's)
+  and `note_failed_turn`. Past `PAPER_INPUT_TOKENS_WARNING` (200,000)
+  input tokens the conversation warns once ("this conversation has
+  used N input tokens ..."), as a paper's does; the stop at a share
+  of the context window is the synthesis's only (#810, below).
+  `--forget` (no model looked up, no terminal needed, stays on the
+  console by the maintainer's leave): shows the saved grouping
+  (`print_grouping` via `grouping_lines`), asks (`typer.confirm`,
+  default no; EOF/Ctrl-C no via `typer.Abort`, since Typer 0.29
+  vendors click; `confirmed`), re-reads and, if the grouping changed
+  meanwhile, asks again ("Forget this grouping instead?",
+  `changed_meanwhile`; removed meanwhile: nothing to forget), then
+  saves an empty grouping (the merge keeps the removal, the field
+  leaves the file); nothing saved -> "No grouping is saved in S;
+  nothing to forget." Reading has no budget by default
+  (`ThemesMaxReadOption`, own help); `--max-tool-calls` keeps `llm
+  ask`'s 40 guard. Session without themes -> exit 1 before the TUI.
 - **`propose_grouping(sections: list[dict])`** (`GroupingTools(SessionTools)`,
   `GROUPING_TOOL_NAMES` = session tools + it; schema a plain array of
   objects, not a TypedDict, which llm 0.38 makes `$defs`/`$ref`).
@@ -2427,15 +2478,40 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   without a theme (not left out: leaving papers out silently is worse);
   it is named in the dry run's first lines and logged as a warning at
   the start of a run, as is a saved label that is no theme now (left
-  out); `-t`/`-i` select themes first, and a section is written from its
-  selected themes (none -> not written; the checklist names each
-  theme's section); `--ignore-grouping` writes a section per theme for
-  one run; `-i --suggest-groups` merges are a one-run grouping: the
-  saved grouping is not used in a run where a merge was accepted, and
-  is used when none was (its help and a printed line,
-  `SUGGEST_GROUPS_NOTE`, point at `llm themes`; merges not saved). "No
-  matching themes" lists the labels and points at `--without-theme` for
-  the papers without a theme.
+  out); `-t` selects themes first, and a section is written from its
+  selected themes (none -> not written); `--ignore-grouping` writes a
+  section per theme for one run. **`-i` (#833, maintainer's decision
+  2026-12-20)**: with a grouping in force (just saved by
+  `--suggest-groups`, else the saved one, with or without
+  `--suggest-groups`) the questionary checklist offers the sections
+  (`checklist_entries`: "Name: theme (N papers), theme (1 paper)", a
+  tick selects all the section's themes; a theme in no section "theme
+  (N papers) (a section of its own)"; "papers without a theme (N
+  papers)" last; a stale section holding no kept theme is not
+  offered); without one (or with `--ignore-grouping`) it is per theme
+  as before. **`--suggest-groups` (#833)** = `llm themes` then the
+  synthesis: refused (exit 2) with `--dry-run` or `--ignore-grouping`
+  and without a terminal; runs `discuss_grouping` with the analytic
+  model (`--model-analytic`, else `-m`), the themes' limits (40 calls,
+  no reading budget) and the run's `--no-fetch`; re-reads the session;
+  a grouping saved there is the one written; leaving unsaved -> the
+  saved grouping or a section per theme; no longer needs `-i`. Before
+  the conversation (it is paid for) the run checks what would end it
+  afterwards: `check_synthesis_inputs` (llm_review.nw; research context
+  and kept papers, the synthesis's own words, which the synthesis now
+  calls too) and the `-t` names (`_resolve_themes` run quietly, again
+  aloud only when it would end the run): exit 1, no model asked. A
+  session whose kept papers have no theme is refused by the
+  conversation before its screen opens, exit 1 (the old flag skipped
+  it silently; the author asked for a grouping that cannot be made;
+  said in the help). The
+  one-prompt merge path is removed whole (`_apply_theme_groupings`,
+  `suggest_theme_groups`, `build_theme_grouping_prompt`,
+  `parse_theme_grouping_response`, `ThemeGroup`, `ThemeGroupingResult`,
+  `SUGGEST_GROUPS_NOTE`, `theme_groupings` of
+  `generate_literature_synthesis` and `grouping_used`, llm_review.nw's
+  `sec:theme-grouping`). "No matching themes" lists the labels and
+  points at `--without-theme` for the papers without a theme.
   `SynthesisResult.sections` lists the sections written; the command
   prints them.
 - **Cache**: the section's whole `SynthesisSection` (name, themes,
@@ -2444,13 +2520,28 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   v8.
 - **Tests**: llmtools.nw `test_a_proposal_revised_in_a_second_turn`,
   `test_what_the_check_refuses`, `test_the_opening_names_the_kept_grouping`,
-  `test_the_grouping_tools_add_to_the_session_tools`; cli.nw
-  `TestLLMThemes` (revised and accepted; refused/EOF/no proposal store
-  nothing, file byte-identical; Ctrl-C at the prompt leaves and a
-  concurrent save is kept; Ctrl-C during a turn still asks; a failed
-  turn says why and goes on; synthesize uses the grouping,
-  `--ignore-grouping`; `-i --suggest-groups` without a merge keeps it;
-  `--forget`); llmtools `test_the_grouping_conversation_warns_of_its_tokens`;
+  `test_the_grouping_tools_add_to_the_session_tools`,
+  `test_the_grouping_conversation_stops_and_goes_on`; review.nw
+  `test_a_grouping_in_words`; tui.nw `TestThemesInTheTUI` (Pilot +
+  `ScriptedModel` through the real `ThemesConversation`: a turn and
+  answer, tool call and the column shown then updated (markup shown as
+  text), the column before a proposal, ctrl+s/ctrl+g stop then a turn
+  that works, a failed request and the opening resent, ctrl+o refused
+  before an answer, ctrl+y yes/no, a grouping saved meanwhile y/n with
+  another field kept, leaving s/l/Escape-back/saved, a session gone);
+  cli.nw `TestLLMThemes` (no terminal exit 2 and `--forget` still
+  works; a terminal is both ends; the save and the lines after the
+  TUI; what is not saved is said, file byte-identical; a failed turn
+  in the provider's words, key hidden; long failure cut; no themes;
+  synthesize uses the grouping, `--ignore-grouping`; `--forget`, also
+  with a grouping saved meanwhile); `TestTheChecklist` (entries; plain
+  `-i` with a saved grouping offers its sections); `TestSuggestGroups`
+  (saved grouping written without `-i`; leaving unsaved writes the old
+  grouping; `-i` offers the new sections, a tick writes all its themes;
+  `--dry-run`/`--ignore-grouping` and no terminal refused). The CLI
+  tests drive the app with `TestLLMThemes.driven` (replaces
+  `ThemesApp.run` by a Pilot run, stands in for `terminal_attached`);
+  llmtools `test_the_grouping_conversation_warns_of_its_tokens`;
   llm_review `test_the_sections_keep_their_order_and_their_papers`;
   llm_review.nw `TestSynthesisSections`; `TestSynthesizeTheUnthemedGroup`
   (`--without-theme`, `-t unthemed` names the label).
@@ -2594,8 +2685,8 @@ with tools": options, progress, the record file).
 - **Grouping in the provenance** (#826 item 2): `grouping_used` ->
   "- Sections: ..." (Markdown) / `\item[Sections]` (LaTeX): the saved
   grouping's sections as "Name: theme, theme; Name: ..." with "(the
-  grouping saved by llm themes)", `--suggest-groups` merges likewise
-  with "(merged in this run by --suggest-groups)" (`grouped_themes`),
+  grouping saved by llm themes)" (`grouped_themes`; the one-run
+  merges of `--suggest-groups` are gone since #833),
   or a section per theme (ignored / none saved). The model that
   proposed a saved grouping is not stored in the session, so it is not
   named (a separate issue).

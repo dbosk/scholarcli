@@ -100,10 +100,12 @@ replaces that binding's keys on every screen (`Screen._binding_chain`
 applies the app keymap per node); the keys given replace all the id's
 keys. Every scholar binding has an id since #618 (ids name meanings
 across screens: `keep`, `discard`, `notes`, `down`, `cancel`, `abort`,
-...; review-sessions.md "The TUI's keys"). Textual's clash handling is
+...; review-sessions.md "The TUI's keys"); the TUI of `llm themes`
+(`ThemesApp`, #832) reads the same keymap, with one id of its own,
+`save-grouping` (`ctrl+y`). Textual's clash handling is
 silent for id'd bindings (`apply_keymap` reports a deleted binding to
 `handle_bindings_clash` only when it has no id), so
-`PaperReviewApp.__init__` passes the keymap through `usable_keymap`
+`PaperReviewApp.__init__` (and `ThemesApp`'s) passes the keymap through `usable_keymap`
 first, which checks the chains of nodes Textual resolves a key along
 (focused widget, screen, app, with the app's priority bindings in front
 of every chain, dialogs included, and a focused field's typed keys;
