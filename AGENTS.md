@@ -251,6 +251,47 @@ of `scholar config -s`).
 
 ## Adding Features
 
+### One path per operation
+
+Everywhere scholar does the same thing, it goes through the same
+reusable function, whichever entry point starts it: a command, a TUI
+key, a tool the model calls. A sweep in December 2026 found the forms
+this takes (#843-#858):
+
+- **A second copy.** Abstracts were filled in by five paths that each
+  recorded different things (#845).
+- **A fix in one caller.** #815's case fix missed the TUI (#847).
+- **Setup only one entry point does.** Only `pdf fetch` set up the
+  download retry (#843).
+- **Old callers left on a replaced path.** The TUI's `a`/`A` keys were
+  never moved to `sessions chain` (#853).
+
+So, before writing code:
+
+- search by intent for the function that already does the operation
+  (`grepai search`, `grepai trace callers`), then call or extend it;
+- put a fix in that shared function;
+- give a shared function its own safe default instead of setup each
+  caller must remember;
+- move the old callers onto a new path;
+- test the behaviour through every entry point.
+
+Merge only what must behave the same.
+
+Requests follow the same economy:
+
+- **A lookup the model asks for is one batched request.** It holds the
+  paper asked about, plus as many other papers still lacking that data
+  as the request can carry (OpenAlex takes 50 DOIs, so 49 more).
+- **Never look up or download a whole session up front.**
+- **A PDF is downloaded only for the paper asked about** (#844).
+
+### Never cut text for the model
+
+Never cut an abstract, or any other text, that the model is shown. Show
+it whole. Where it may be too long to show at once, divide it into pages
+the model can turn (an `offset`, as the note tools have; #857).
+
 ### New Provider
 
 1. Create class implementing `SearchProvider` protocol in `providers.py`
