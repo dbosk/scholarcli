@@ -76,7 +76,8 @@ recorded download names, Europe PMC's XML, PDFs downloaded from the
 record's links, for the record and the versions it links to), each with
 its text and import record; `CACHE_DIR` is only read. A PDF that
 scholar finds only through a cached Unpaywall answer is not copied, as
-that answer is a row of a database, not a file of the paper's.
+that answer is a row of a database, not a file of the paper's. A
+download record whose file is not a bare file name is skipped.
 `SCRATCH/tools/texts.json` and the table's first line say how many kept
 papers have a usable text in the copy.
 

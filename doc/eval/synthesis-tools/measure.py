@@ -136,7 +136,9 @@ def copy_texts(session_name: str, source: Path) -> dict:
     each PDF or XML its text and its import record. Each is asked of
     this cache and the file at the same place under `source` copied, so
     that `source` is only read. A PDF found only through a cached
-    Unpaywall answer is not found so."""
+    Unpaywall answer is not found so. The file a download record names
+    is taken only when it is a bare file name, so that a record cannot
+    send a read or a write outside the two caches' PDF directories."""
     from scholar.cache import get_cache_dir
     from scholar.pdf import (
         doi_download_record_path, doi_pdf_paths, europepmc_xml_path,
@@ -177,9 +179,11 @@ def copy_texts(session_name: str, source: Path) -> dict:
                 if bring(record):
                     try:
                         name = json.loads(record.read_text())["file"]
-                        files.append(get_pdf_cache_dir() / name)
                     except (OSError, ValueError, KeyError, TypeError):
-                        pass
+                        name = None
+                    if (isinstance(name, str) and name
+                            and Path(name).name == name):
+                        files.append(get_pdf_cache_dir() / name)
             for path in files:
                 if bring(path):
                     bring(pdf_text_path(path))
