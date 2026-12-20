@@ -410,7 +410,8 @@ on a keep when it is declared exclusion).
   $ / papers / $2e-6; (per-paper $ - input) / $1e-5), low = cheapest
   sample, high = dearest, mean weighted by papers; dollars only for
   `EVALUATED_MODEL` (anthropic/claude-sonnet-5-5, $2/$10) or given
-  prices; no cache. Used by `sessions rescreen`. The evaluation ran
+  prices (`known_prices`, `priced`: one pricing path, shared with the
+  synthesis's estimate, #811); no cache. Used by `sessions rescreen`. The evaluation ran
   `--no-examples`, so `example_tokens` (`example_block_tokens(session)`:
   the characters the session's `get_example_decisions` add to
   `build_classification_prompt`, over `CHARACTERS_PER_TOKEN` = 7425/2739
@@ -2454,7 +2455,7 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   llm_review.nw `TestSynthesisSections`; `TestSynthesizeTheUnthemedGroup`
   (`--without-theme`, `-t unthemed` names the label).
 
-## Writing the synthesis with tools (#810, with #816 and #826)
+## Writing the synthesis with tools (#810, with #816, #826 and #811)
 
 llmtools.nw `sec:llmtools-synthesis` (the tools and the conversation);
 llm_review.nw `sec:synthesis-with-tools` (order, cache, record,
@@ -2603,10 +2604,71 @@ with tools": options, progress, the record file).
   tool and model call (`tools_watcher`, "this section so far"), and
   `synthesis_cost_line` ("Total: N section(s), R reused from the
   cache; model calls; tool calls; tokens") summing what the run paid.
-- **Dry run with tools** (`tools_dry_run`): the system prompt of the
-  sections once, each opening under the plain dry run's header, the
-  conclusion's system prompt and opening with placeholder summaries;
-  frame id `dry-run`.
+- **Dry run with tools** (`tools_dry_run`): the tools of the sections
+  (`tool_list`: name and the first paragraph of the description) and
+  their system prompt once, each opening under the plain dry run's
+  header, the conclusion's tools, system prompt and opening with
+  placeholder summaries (`placeholder_draft`); frame id `dry-run`; last
+  `--- COST ESTIMATE ---` and the estimate's line (#811).
+- **Estimate before the run (#811; llm_review.nw
+  `sec:synthesis-estimate`).** A range, by the maintainer's decision
+  (reading has no budget): `synthesis_estimate` -> `SynthesisEstimate`
+  (`floor`, `ceiling` as (input, output) tokens; `first_requests`,
+  `abstract`, `reused`, `conclusion_reused`, `abstract_reused`, `stop`,
+  `window`, limits, `prices`, `dollars`, `as_dict`), worded by
+  `synthesis_estimate_line`. Floor: each conversation to be held submits
+  in its first call (its first request = system + opening + tools'
+  definitions, `request_tokens`, at llmtools' `CHARACTERS_PER_TOKEN` = 3,
+  the stop's own guess; the recording's 2.71 would make it ~11%
+  higher). Ceiling (`conversation_bounds`): reads one `READ_PER_CALL`
+  (20,000 chars) a model call until the stop (`CONTEXT_SHARE` of
+  `--context-window` or the fallback) or `--max-read`/`--max-tool-calls`;
+  requests F, F+r, ..., F+(n-1)r, then the submission at F+R. Guesses,
+  named in the line and the prose: the ratio, one full read a call
+  (smaller reads cost more), the submission accepted at once,
+  `SUBMISSION_TOKENS_GUESS` 2,000, `PARAGRAPH_TOKENS_GUESS` 300,
+  `TOOL_CALL_TOKENS_GUESS` 100; the conclusion's opening counted with
+  the stand-in summaries; the abstract's request from stand-ins plus the
+  guessed lengths, same at both ends. Cache: sections found as the run
+  finds them (`section_tools`, `section_cache_key`, `reusable_entry`,
+  `cached_section`, no download), counted free and said; the conclusion
+  (`conclusion_tools`, `conclusion_cache_key`) only when every section
+  is reused, the abstract with it. A dry run estimates for the model as
+  named or llm's default (`SynthesisReading.model_name`, cli
+  `estimate_model_id`), so an alias finds no entry (counted to pay); a
+  real run for the resolved model. Prices: `known_prices` (evaluated
+  model, or `--prices IN,OUT`, cli `prices_option` shared with
+  `sessions rescreen`; `SynthesisReading.prices`), else "no measured
+  prices for this model (give --prices IN,OUT)"; without the prompt
+  cache. Shown in the dry run and told first in a real run (before
+  "Section 1/N"), no confirmation asked (`llm classify` asks none and
+  shows no estimate); kept in the record as `estimate`. `--prices` is
+  refused with `--no-tools` (exit 2), which has no estimate; the plain
+  prompts' pin is unchanged.
+- **Refusals by kind** (#811): `SubmissionProblem` (a `str` with
+  `kind`: empty, citation, quotation, title); `refuse` keeps each refused
+  submission's sorted kinds, `reading_record()["refusals"]`.
+- **The measured run (#811, not made yet; llm_review.nw
+  `sec:synthesis-measured-run`).** `doc/eval/synthesis-tools/measure.py
+  SESSION MODEL SCRATCH [--format F] [--prices IN,OUT] [--from DATA_DIR]
+  [-- OPTIONS]`: copies the session (and `paper_notes.json`) into
+  `SCRATCH/tools/data` and `SCRATCH/plain/data` (read-only source),
+  each run with its own empty cache and `--no-enrich`; runs `python -m
+  scholar llm synthesize` with tools and `-o` (reads
+  `synthesis.evidence.json`), and `--no-tools` in the script's own
+  process (`plain-run`: wraps `llm_review.llm` to count every
+  response's usage, `usage.json`); reading options after `--` go to the
+  tools run only (`split_options`). Prints and writes `SCRATCH/table.md`
+  (`table`): per conversation tokens, cache tokens, cost without cache,
+  model/tool calls, full texts read, refusals by kind, stop reached;
+  totals with the estimate's floor and ceiling; the plain total. The
+  reading limits (none by default, the stop, `CONTEXT_SHARE`) and every
+  guess of the estimate are to be checked against its first real run;
+  it needs the maintainer's approval of session, model and cost. No
+  measured value exists yet. README in the same directory. Tests
+  (`TestMeasuredRun`) load the script from its file and run `table` on a
+  scripted run's record and `plain_run` through `scholar.cli.main` with
+  `ScriptedModel` behind `llm.get_model`.
 - **#816**: `listed_page` cuts a line longer than one read
   (`cut_line`, `LINE_CUT_MARK` " (cut)") so a page always advances;
   `read_note`'s messages are framed; the guideline's `search_text` line
@@ -2625,8 +2687,14 @@ with tools": options, progress, the record file).
   reminded section counts its calls once; refused request keeps the
   sections before it, then the unthemed
   section's scope; record and appendix; grouping said as used; dry
-  run; plain prompts pinned); cli.nw `TestLLMSynthesizeWithTools`
-  (progress and record, budget by option, options need tools, the
+  run with tools and estimate; plain prompts pinned);
+  `TestSynthesisEstimate` (bounds by hand, budget and window, first
+  requests equal what a scripted run sends, cached sections free,
+  unknown and given prices); `TestMeasuredRun`; llmtools
+  `test_the_record_keeps_the_kinds_of_the_refusals`; cli.nw
+  `TestLLMSynthesizeWithTools` (estimate before the run, dry run's
+  estimate and `--prices`, progress and record, budget by option,
+  options need tools (`--prices` too), the
   context window reaches the reading, the help's numbers, no record
   without output, `--no-fetch`, refused section, model without tools).
   Stub-model synthesize tests elsewhere pass `--no-tools`.
