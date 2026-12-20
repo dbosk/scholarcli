@@ -385,12 +385,16 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   decision record's `refsection` (`reading_appendix_latex`, passed to
   `_assemble_latex_synthesis` as `reading_appendix`): the model, the
   grouping used, and a `description` item per section and the
-  conclusion (papers or drafts read, the keys whose full texts were
-  read, tool and model calls, tokens, told to submit, reused), all
-  `escape_latex`d. The full record is JSON beside the output,
-  `<stem>.evidence.json` (only with `--output`). The provenance block
-  of both formats gets a "Sections" line (`grouping_used`, #826):
-  Markdown `- Sections: ...`, LaTeX `\item[Sections]`. `--no-tools`
+  conclusion (`\item[{title}]`, braces since a title may hold a `]`;
+  papers, or drafts read for the record whose `kind` is
+  `conclusion-tools`; the keys whose full texts were read, tool and
+  model calls, tokens, told to submit, reused), all `escape_latex`d.
+  The full record is JSON beside the output, `<stem>.evidence.json`
+  (only with `--output`); the appendix names that file
+  (`\texttt{...}`) or says the record was not kept. The provenance
+  block of both formats gets a "Sections" line (`grouping_used`, #826):
+  Markdown `- Sections: ...`, LaTeX `\item[Sections]`, listing the
+  grouping's sections with their themes. `--no-tools`
   output differs from before only by that line (the dry-run prompts
   are byte-identical, pinned).
 - **Key-stability rule.** The theme cache stores LLM prose containing
