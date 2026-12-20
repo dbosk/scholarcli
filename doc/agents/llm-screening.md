@@ -2485,7 +2485,10 @@ with tools": options, progress, the record file).
   too, are refused with `--no-tools` (exit 2). `llm themes` does not
   read them. The budget is the conversation's, not the turn's:
   `WritingTools.start_turn` keeps `turn_calls`/`turn_read` after the
-  first turn, so a reminder turn gets no new budget.
+  first turn, so a reminder turn gets no new budget. So a writing
+  `Turn`'s `tool_calls`/`read_characters` are the conversation's so
+  far, and `WritingConversation.cost_line` counts `len(tools.calls)`,
+  as the Total line and the record do, not the sum over turns.
 - **The stop.** No budget by default (maintainer's decision). After
   each model call (`model_call_done`), when that request's input
   tokens reach `CONTEXT_SHARE` (0.8) of the window
@@ -2496,7 +2499,9 @@ with tools": options, progress, the record file).
   estimated as the last input (`note_input`) plus the results returned
   since, one token per `CHARACTERS_PER_TOKEN` (3, a low guess, not
   measured) characters; at the threshold the same stop applies and the
-  response's remaining calls are refused. Without this, a response
+  response's remaining calls are refused. A plugin that reports no
+  input tokens leaves both off; the watcher warns once ("input tokens
+  not reported: no stop near the context window"). Without this, a response
   just under 80% asking for many pages sent the next request over the
   window. Once told, every further reading call is cancelled with
   `submit_now()` (`CancelToolCall`, so the output starts
@@ -2514,7 +2519,8 @@ with tools": options, progress, the record file).
 - **Submit checks** (`WritingTools.submission_problems`, `refuse`;
   every problem, a section's title too, told in one answer, as a
   framed `ToolInputError`): empty fields; a citation (`citations_in`:
-  in LaTeX every command with `cite` in its name, `\citeauthor`,
+  in LaTeX every command with `cite` or `Cite` in its name
+  (`\Cite`, `\Citeauthor`), `\citeauthor`,
   `\citeyear` and the `cites` forms with every key group and their
   bracket/parenthesis notes; in Markdown the bracket texts `[Author,
   Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out) that
@@ -2529,11 +2535,16 @@ with tools": options, progress, the record file).
   conversation (`texts_read`: the paper tools' texts, or a cached text
   that `search_text` of every paper searched); the conclusion's quotes
   may also come from the drafts it read and all summaries
-  (`other_quote_texts`). LaTeX (`latex_quotations`): braces of
-  `\enquote{...}` are matched, an inner `\enquote` becomes single marks
-  (dropped by the folding), the outer one typographic double marks;
-  ``` ``...'' ``` too; a quotation that still holds `\`, `{`, `}` or `~`
-  is refused: "quote the words without LaTeX markup".
+  (`other_quote_texts`). LaTeX (`latex_quotations`): `\enquote`,
+  `\textquote` and `\blockquote` (star, bracketed arguments, spaces
+  before the brace) are read with matched braces, an inner one becomes
+  single marks (dropped by the folding), the outer one typographic
+  double marks; ``` ``...'' ``` too; a quotation that still holds `\`,
+  `{`, `}` or `~` is refused: "quote the words without LaTeX markup".
+  csquotes' other quoting commands (`LATEX_OTHER_QUOTING`: foreign,
+  hyphen, hybrid and the `cquote` forms; names read in csquotes.sty)
+  are refused: "a quotation the check cannot read; quote with
+  \enquote{...}".
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain
@@ -2606,12 +2617,13 @@ with tools": options, progress, the record file).
 - **Tests**: llmtools.nw (writing tools: scope, `citations_in` with
   every form, quote of text read, made-up quotations in every form,
   a quote from a search of every paper, near the window, results
-  counted towards the stop, fixed budget, the budget is the
-  conversation's, a model that never submits, not submitting, title of
+  counted towards the stop, tokens not reported, fixed budget, the
+  budget is the conversation's, a model that never submits, not submitting, title of
   a theme label, problems told together, conclusion reads drafts, own
   version incl. `SUBMIT_REMINDER`); llm_review `TestSynthesisWithTools`
   (a section in its conversation; cache until a text read changes; a
-  refused request keeps the sections before it, then the unthemed
+  reminded section counts its calls once; refused request keeps the
+  sections before it, then the unthemed
   section's scope; record and appendix; grouping said as used; dry
   run; plain prompts pinned); cli.nw `TestLLMSynthesizeWithTools`
   (progress and record, budget by option, options need tools, the
