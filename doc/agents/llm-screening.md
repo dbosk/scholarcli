@@ -2623,7 +2623,13 @@ with tools": options, progress, the record file).
   higher). Ceiling (`conversation_bounds`): reads one `READ_PER_CALL`
   (20,000 chars) a model call until the stop (`CONTEXT_SHARE` of
   `--context-window` or the fallback) or `--max-read`/`--max-tool-calls`;
-  requests F, F+r, ..., F+(n-1)r, then the submission at F+R. Guesses,
+  requests F, F+r, ..., F+(n-1)r, then the submission: at F+nr under
+  the context stop (the crossing read is let through), at F+R under
+  `--max-read` (the budget gives out what is left). The floor is a floor
+  for input only. The ceiling can be exceeded, said in the line: a
+  tokenizer of more than 3 characters a token (the stop counts the
+  provider's tokens) or a plugin that reports no input tokens (no stop
+  at all). Guesses,
   named in the line and the prose: the ratio, one full read a call
   (smaller reads cost more), the submission accepted at once,
   `SUBMISSION_TOKENS_GUESS` 2,000, `PARAGRAPH_TOKENS_GUESS` 300,
@@ -2652,13 +2658,20 @@ with tools": options, progress, the record file).
   `sec:synthesis-measured-run`).** `doc/eval/synthesis-tools/measure.py
   SESSION MODEL SCRATCH [--format F] [--prices IN,OUT] [--from DATA_DIR]
   [-- OPTIONS]`: copies the session (and `paper_notes.json`) into
-  `SCRATCH/tools/data` and `SCRATCH/plain/data` (read-only source),
+  `SCRATCH/tools/data` and `SCRATCH/plain/data` (read-only source; the
+  argument resolved as scholar does, `resolve_session_argument` in the
+  source data dir), with `--texts-from CACHE_DIR` first `copy-texts`:
+  the kept papers' cached texts only, found by `scholar.pdf`'s paths
+  asked of the scratch cache and copied from the same place under
+  CACHE_DIR (read-only; an Unpaywall-answer-only PDF is missed; without
+  it the run reads only open-access texts fetched now),
   each run with its own empty cache and `--no-enrich`; runs `python -m
   scholar llm synthesize` with tools and `-o` (reads
   `synthesis.evidence.json`), and `--no-tools` in the script's own
   process (`plain-run`: wraps `llm_review.llm` to count every
-  response's usage, `usage.json`); reading options after `--` go to the
-  tools run only (`split_options`). Prints and writes `SCRATCH/table.md`
+  response's usage, `usage.json`); reading options and `--prices` after
+  `--` go to the tools run only (`split_options`); a failed run exits 1
+  after the table. Prints and writes `SCRATCH/table.md`
   (`table`): per conversation tokens, cache tokens, cost without cache,
   model/tool calls, full texts read, refusals by kind, stop reached;
   totals with the estimate's floor and ceiling; the plain total. The
@@ -2667,8 +2680,10 @@ with tools": options, progress, the record file).
   it needs the maintainer's approval of session, model and cost. No
   measured value exists yet. README in the same directory. Tests
   (`TestMeasuredRun`) load the script from its file and run `table` on a
-  scripted run's record and `plain_run` through `scholar.cli.main` with
-  `ScriptedModel` behind `llm.get_model`.
+  scripted run's record, `plain_run` through `scholar.cli.main` with
+  `ScriptedModel` behind `llm.get_model`, `measure` with stand-in
+  processes (environments under SCRATCH, copies, source untouched,
+  refusals, a failed run) and `copy_texts` on a test cache.
 - **#816**: `listed_page` cuts a line longer than one read
   (`cut_line`, `LINE_CUT_MARK` " (cut)") so a page always advances;
   `read_note`'s messages are framed; the guideline's `search_text` line

@@ -20,6 +20,12 @@ the cost as a range (#811):
   at 80% of the context window (or until `--max-read` /
   `--max-tool-calls` are spent).
 
+The floor is a floor for the input only; the output at both ends is a
+guess. The ceiling is not a bound either: a tokenizer that makes more
+characters of a token than the estimate's 3 fits more reads before the
+stop, and a model whose plugin reports no input tokens has no stop at
+all, so either can carry a run past it.
+
 The estimate rests on guesses, which this run is to check:
 
 | guess | where | value |
@@ -41,19 +47,38 @@ With the Python of scholar's environment, from the checkout (its
 modules tangled) or with an installed scholar:
 
     python doc/eval/synthesis-tools/measure.py SESSION MODEL SCRATCH \
-        [--format markdown|latex] [--prices IN,OUT] [-- OPTION ...]
+        [--format markdown|latex] [--prices IN,OUT] \
+        [--from DATA_DIR] [--texts-from CACHE_DIR] [-- OPTION ...]
 
-`SESSION` is the session's name; its file and the author's notes are
-copied from scholar's data directory (`--from DIR` names another) into
-`SCRATCH`, once for each run, and only read where they are. `SCRATCH`
-must be new or empty, on a disk with room for two copies of the
-session. Each run has its own empty cache, so the run with tools
-downloads the open-access texts it reads, as a first run would
-(`-- --no-fetch` keeps it to the empty cache). `--prices` is needed for
-a cost in dollars of a model other than `anthropic/claude-sonnet-5-5`.
-Options after `--` go to both runs (`-t`, `--ignore-grouping`, ...),
-the reading's own (`--max-read`, `--max-tool-calls`,
-`--context-window`, `--no-fetch`) to the run with tools only.
+`SESSION` names the session as `scholar` takes it (a name, a query or a
+file name in the sessions directory), resolved in scholar's data
+directory or in `--from DATA_DIR`. Its file and the author's notes are
+copied into `SCRATCH`, once for each run, and only read where they are.
+`SCRATCH` must be new or empty, on a disk with room for two copies of
+the session (and, with `--texts-from`, the copied texts). Each run has
+its own cache. `--prices` is needed for a cost in dollars of a model
+other than `anthropic/claude-sonnet-5-5`. Options after `--` go to both
+runs (`-t`, `--ignore-grouping`, ...); the reading's own (`--max-read`,
+`--max-tool-calls`, `--context-window`, `--no-fetch`) and `--prices` go
+to the run with tools only, since `--no-tools` refuses them. A run that
+fails makes the script exit with status 1, after the table of what was
+measured is written.
+
+**Which full texts the run with tools reads.** Its cache starts empty.
+Without `--texts-from` it reads only the texts it can fetch open-access
+at the time of the run (with `-- --no-fetch`, none), not the
+maintainer's imported or cached ones, and the measurement reflects
+that. `--texts-from CACHE_DIR` (scholar's cache directory, as
+`SCHOLAR_CACHE_DIR` names it) first copies the cached full texts of the
+session's kept papers, and no others, into the run's cache: the places
+are scholar's own (`scholar.pdf`: an imported PDF of a DOI, the PDF a
+recorded download names, Europe PMC's XML, PDFs downloaded from the
+record's links, for the record and the versions it links to), each with
+its text and import record; `CACHE_DIR` is only read. A PDF that
+scholar finds only through a cached Unpaywall answer is not copied, as
+that answer is a row of a database, not a file of the paper's.
+`SCRATCH/tools/texts.json` and the table's first line say how many kept
+papers have a usable text in the copy.
 
 It writes:
 
@@ -62,11 +87,14 @@ It writes:
 | `SCRATCH/table.md` | the table, also printed |
 | `SCRATCH/tools/synthesis.md` (`.tex`), `synthesis.evidence.json` | the synthesis with tools and its record |
 | `SCRATCH/plain/synthesis.md` (`.tex`), `usage.json` | the synthesis without tools and its counted tokens |
+| `SCRATCH/tools/texts.json`, `texts.log` | with `--texts-from`: the texts copied |
 | `SCRATCH/*/run.log` | each run's output |
 
 The table has a row per conversation of the run with tools (its tokens,
 cost, model and tool calls, full texts read, refused submissions by
-kind: citation, quotation, title, empty; whether it was told to submit),
+kind: citation, quotation, title, empty, where "quotation" also counts
+LaTeX markup inside a quotation and a quoting command the check cannot
+read; whether it was told to submit, and why),
 the abstract's request, the run's total with the estimate's floor and
 ceiling, and the total of the run without tools. The cost is without
 the prompt cache, as the estimate is; the cache's tokens are in their

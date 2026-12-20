@@ -5,18 +5,29 @@ tangled, or an installed scholar):
 
     python doc/eval/synthesis-tools/measure.py SESSION MODEL SCRATCH \
         [--format markdown|latex] [--prices IN,OUT] [--from DATA_DIR] \
-        [-- SYNTHESIZE_OPTION ...]
+        [--texts-from CACHE_DIR] [-- SYNTHESIZE_OPTION ...]
 
-SESSION is a session's name: the file DATA_DIR/review_sessions/SESSION.json
-(DATA_DIR is scholar's data directory, SCHOLAR_DATA_DIR or the default)
+SESSION names a session as `scholar` takes it (a name, a query, or a
+file name in the sessions directory), resolved in DATA_DIR (scholar's
+data directory, SCHOLAR_DATA_DIR or the default, or --from). Its file
 and the author's notes beside it, DATA_DIR/paper_notes.json, are copied
 into SCRATCH, once for each arm, and only read where they are. SCRATCH
-must be new or empty. Each arm runs on its own copy with its own empty
-cache (SCHOLAR_DATA_DIR and SCHOLAR_CACHE_DIR under SCRATCH/tools and
+must be new or empty. Each arm runs on its own copy with its own cache
+(SCHOLAR_DATA_DIR and SCHOLAR_CACHE_DIR under SCRATCH/tools and
 SCRATCH/plain), so neither sees the other's sections, and both run with
 --no-enrich, so that the only requests are the model's and, with tools,
-the open-access full texts the model reads (fetched as on a first run;
---no-fetch after -- keeps the tools to the empty cache).
+the open-access full texts the model reads.
+
+The cache of the run with tools starts empty, so without --texts-from it
+reads only the texts it can fetch open-access now, and with --no-fetch
+after -- none. --texts-from CACHE_DIR (scholar's cache directory, as
+SCHOLAR_CACHE_DIR names it) first copies into it the cached full texts
+of the session's kept papers, and only theirs, found as scholar finds
+them (`copy-texts`, below); CACHE_DIR is only read. A PDF that scholar
+finds only through a cached Unpaywall answer is not copied, since that
+answer is in a database of the cache, not a file of the paper's;
+SCRATCH/tools/texts.json says how many kept papers have a usable text
+in the copy.
 
 The run with tools writes its synthesis with -o, and so its record,
 SCRATCH/tools/synthesis.evidence.json (#810), which holds every
@@ -28,8 +39,10 @@ model call the synthesis makes (`plain-run`, below) and writes them to
 SCRATCH/plain/usage.json; nothing else of the run is changed.
 
 The options after -- go to both runs, except the reading's own
-(--max-read, --max-tool-calls, --context-window, --no-fetch), which go
-to the run with tools only, since --no-tools refuses them.
+(--max-read, --max-tool-calls, --context-window, --no-fetch) and
+--prices, which go to the run with tools only, since --no-tools refuses
+them. A run that fails fails the script, after the table of what was
+measured is written.
 
 The table is printed and written to SCRATCH/table.md: a row per
 conversation of the run with tools, the abstract's request, the run's
@@ -54,7 +67,7 @@ import sys
 from pathlib import Path
 
 TOOLS_ONLY = {"--max-read": 1, "--max-tool-calls": 1,
-              "--context-window": 1, "--no-fetch": 0}
+              "--context-window": 1, "--no-fetch": 0, "--prices": 1}
 REFUSAL_KINDS = ("citation", "quotation", "title", "empty")
 
 
@@ -75,15 +88,105 @@ def split_options(options: list[str]) -> tuple[list[str], list[str]]:
     return both, tools
 
 
-def copy_session(name: str, source: Path, data_dir: Path) -> None:
-    """Copy the session `name` and the author's notes from `source`."""
-    sessions = data_dir / "review_sessions"
+def session_file(argument: str, source: Path) -> Path:
+    """The session file that `argument` names in the data directory
+    `source`, as scholar resolves it (`resolve_session_argument`)."""
+    from scholar.review import SESSIONS_DIR, resolve_session_argument
+
+    if not (source / SESSIONS_DIR).is_dir():
+        raise SystemExit(f"{source} has no {SESSIONS_DIR} directory")
+    saved = os.environ.get("SCHOLAR_DATA_DIR")
+    os.environ["SCHOLAR_DATA_DIR"] = str(source)
+    try:
+        found = resolve_session_argument(argument)
+    finally:
+        if saved is None:
+            del os.environ["SCHOLAR_DATA_DIR"]
+        else:
+            os.environ["SCHOLAR_DATA_DIR"] = saved
+    if found is None:
+        raise SystemExit(f"no session {argument!r} in {source}")
+    return found
+
+
+def copy_session(session: Path, source: Path, data_dir: Path) -> None:
+    """Copy the session file `session` and the author's notes of the
+    data directory `source` into `data_dir`."""
+    from scholar.notes import NOTES_FILE
+    from scholar.review import SESSIONS_DIR
+
+    sessions = data_dir / SESSIONS_DIR
     sessions.mkdir(parents=True)
-    shutil.copy2(source / "review_sessions" / f"{name}.json",
-                 sessions / f"{name}.json")
-    notes = source / "paper_notes.json"
+    shutil.copy2(session, sessions / session.name)
+    notes = source / NOTES_FILE
     if notes.exists():
-        shutil.copy2(notes, data_dir / "paper_notes.json")
+        shutil.copy2(notes, data_dir / NOTES_FILE)
+
+
+def copy_texts(session_name: str, source: Path) -> dict:
+    """Copy from the cache directory `source` into this process's cache
+    (SCHOLAR_CACHE_DIR) the cached full texts of the kept papers of the
+    session `session_name`; how many papers, files copied, and kept
+    papers with a usable text after the copy.
+
+    The places are scholar's own (`scholar.pdf`): those of a PDF
+    imported for a DOI, of the PDF a recorded download for the DOI
+    names, of Europe PMC's XML, and of a PDF downloaded from the
+    record's links, for the record and the versions it links to; with
+    each PDF or XML its text and its import record. Each is asked of
+    this cache and the file at the same place under `source` copied, so
+    that `source` is only read. A PDF found only through a cached
+    Unpaywall answer is not found so."""
+    from scholar.cache import get_cache_dir
+    from scholar.pdf import (
+        doi_download_record_path, doi_pdf_paths, europepmc_xml_path,
+        get_cached_pdf_path, get_pdf_cache_dir, import_record_path,
+        pdf_text_path,
+    )
+    from scholar.review import DecisionStatus, load_session
+    from scholar.textsearch import cached_full_text, known_versions
+
+    target = get_cache_dir()
+    session = load_session(session_name, strict=True)
+    kept = [decision.paper for decision in session.decisions
+            if decision.status == DecisionStatus.KEPT]
+    copied = []
+
+    def bring(path: Path) -> bool:
+        origin = source / path.relative_to(target)
+        if not path.exists() and origin.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin, path)
+            copied.append(path)
+        return path.exists()
+
+    def text(value):
+        return value.strip() if isinstance(value, str) and value.strip() \
+            else None
+
+    for paper in kept:
+        works = [(text(paper.doi), text(paper.pdf_url), text(paper.url))]
+        works += [(text(version["doi"]), text(version["pdf_url"]), None)
+                  for version in known_versions(paper)]
+        for doi, *links in works:
+            files = [get_cached_pdf_path(link) for link in links if link]
+            if doi:
+                files += doi_pdf_paths(doi)
+                files.append(europepmc_xml_path(doi))
+                record = doi_download_record_path(doi)
+                if bring(record):
+                    try:
+                        name = json.loads(record.read_text())["file"]
+                        files.append(get_pdf_cache_dir() / name)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+            for path in files:
+                if bring(path):
+                    bring(pdf_text_path(path))
+                    bring(import_record_path(path))
+    usable = sum(cached_full_text(paper, pdf_sha256=False).usable
+                 for paper in kept)
+    return {"kept": len(kept), "files": len(copied), "usable": usable}
 
 
 def arm_environment(arm: Path) -> dict:
@@ -93,10 +196,10 @@ def arm_environment(arm: Path) -> dict:
                 NO_COLOR="1")
 
 
-def run(command: list[str], arm: Path) -> int:
+def run(command: list[str], arm: Path, log_name: str = "run.log") -> int:
     """Run `command` in the environment of `arm`, its output in
-    arm/run.log; its exit status."""
-    with open(arm / "run.log", "w") as log:
+    arm/`log_name`; its exit status."""
+    with open(arm / log_name, "w") as log:
         log.write(json.dumps({"command": command}) + "\n")
         log.flush()
         return subprocess.run(command, env=arm_environment(arm), stdout=log,
@@ -275,11 +378,14 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
 
 
 def measure(session: str, model: str, scratch: Path, *, source: Path,
-            output_format: str, prices: str | None,
-            options: list[str]) -> str:
-    """Run both arms on copies of `session` and return the table."""
+            output_format: str, prices: str | None, options: list[str],
+            texts_from: Path | None = None) -> tuple[str, list[str]]:
+    """Run both arms on copies of `session` and return the table and
+    what failed; the table is also written to SCRATCH/table.md."""
     if scratch.exists() and any(scratch.iterdir()):
         raise SystemExit(f"{scratch} is not empty")
+    found = session_file(session, source)
+    session = found.stem
     both, tools_only = split_options(options)
     suffix = ".tex" if output_format == "latex" else ".md"
     priced_by = ["--prices", prices] if prices else []
@@ -287,7 +393,16 @@ def measure(session: str, model: str, scratch: Path, *, source: Path,
               output_format, "--no-enrich"]
     tools_arm, plain_arm = scratch / "tools", scratch / "plain"
     for arm in (tools_arm, plain_arm):
-        copy_session(session, source, arm / "data")
+        copy_session(found, source, arm / "data")
+    failed = []
+    texts = None
+    if texts_from is not None:
+        if run([sys.executable, __file__, "copy-texts", session,
+                str(texts_from), str(tools_arm / "texts.json")], tools_arm,
+               "texts.log") != 0:
+            raise SystemExit("copying the texts failed; see "
+                             f"{tools_arm / 'texts.log'}")
+        texts = json.loads((tools_arm / "texts.json").read_text())
     tools_status = run([sys.executable, "-m", "scholar", *common, "-o",
                         str(tools_arm / f"synthesis{suffix}"), *priced_by,
                         *both, *tools_only], tools_arm)
@@ -300,17 +415,24 @@ def measure(session: str, model: str, scratch: Path, *, source: Path,
     if tools_status != 0 or not evidence_path.exists():
         raise SystemExit(f"the run with tools failed ({tools_status}); see "
                          f"{tools_arm / 'run.log'}")
-    plain = json.loads((plain_arm / "usage.json").read_text())
-    if plain_status != 0:
-        print(f"the run without tools failed ({plain_status}); see "
-              f"{plain_arm / 'run.log'}", file=sys.stderr)
+    usage = plain_arm / "usage.json"
+    plain = json.loads(usage.read_text()) if usage.exists() else None
+    if plain_status != 0 or plain is None:
+        failed.append(f"the run without tools failed ({plain_status}); see "
+                      f"{plain_arm / 'run.log'}")
+        plain = None
     price_pair = (tuple(float(part) for part in prices.split(","))
                   if prices else None)
-    text = (f"Session {session}, model {model}, format {output_format}.\n\n"
-            + table(json.loads(evidence_path.read_text()),
-                    plain if plain_status == 0 else None, price_pair))
+    head = f"Session {session}, model {model}, format {output_format}"
+    head += ("; full texts from the cache copied: "
+             f"{texts['usable']} of {texts['kept']} kept papers have a "
+             "usable text" if texts is not None
+             else "; full texts: only what the run could fetch")
+    text = (head + ".\n\n"
+            + table(json.loads(evidence_path.read_text()), plain,
+                    price_pair))
     (scratch / "table.md").write_text(text)
-    return text
+    return text, failed
 
 
 def main(argv: list[str]) -> int:
@@ -318,6 +440,11 @@ def main(argv: list[str]) -> int:
         usage, separator, *arguments = argv[1:]
         assert separator == "--"
         return plain_run(Path(usage), arguments)
+    if argv[:1] == ["copy-texts"]:
+        session, source, written = argv[1:]
+        Path(written).write_text(json.dumps(
+            copy_texts(session, Path(source)), indent=2) + "\n")
+        return 0
     options = []
     if "--" in argv:
         options = argv[argv.index("--") + 1:]
@@ -330,16 +457,21 @@ def main(argv: list[str]) -> int:
                         choices=("markdown", "latex"))
     parser.add_argument("--prices")
     parser.add_argument("--from", dest="source", type=Path)
+    parser.add_argument("--texts-from", type=Path)
     arguments = parser.parse_args(argv)
     if arguments.source is None:
         from scholar.notes import get_data_dir
 
         arguments.source = get_data_dir()
-    print(measure(arguments.session, arguments.model, arguments.scratch,
-                  source=arguments.source,
-                  output_format=arguments.format, prices=arguments.prices,
-                  options=options), end="")
-    return 0
+    text, failed = measure(
+        arguments.session, arguments.model, arguments.scratch,
+        source=arguments.source, output_format=arguments.format,
+        prices=arguments.prices, options=options,
+        texts_from=arguments.texts_from)
+    print(text, end="")
+    for failure in failed:
+        print(failure, file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
