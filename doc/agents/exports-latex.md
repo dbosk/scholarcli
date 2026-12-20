@@ -379,6 +379,24 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   otherwise keeps a stale file of that name); `--no-standalone` requires
   `--output`, writes `<stem>.bib` next to the `.tex` from
   `SynthesisResult.bibtex`, and is rejected for markdown.
+- **How the synthesis was written** (#810, llm_review.nw
+  `sec:synthesis-with-tools`). With tools (the default), a LaTeX
+  synthesis gets `\section{How the synthesis was written}` after the
+  decision record's `refsection` (`reading_appendix_latex`, passed to
+  `_assemble_latex_synthesis` as `reading_appendix`): the model, the
+  grouping used, and a `description` item per section and the
+  conclusion (`\item[{title}]`, braces since a title may hold a `]`;
+  papers, or drafts read for the record whose `kind` is
+  `conclusion-tools`; the keys whose full texts were read, tool and
+  model calls, tokens, told to submit, reused), all `escape_latex`d.
+  The full record is JSON beside the output, `<stem>.evidence.json`
+  (only with `--output`); the appendix names that file
+  (`\texttt{...}`) or says the record was not kept. The provenance
+  block of both formats gets a "Sections" line (`grouping_used`, #826):
+  Markdown `- Sections: ...`, LaTeX `\item[Sections]`, listing the
+  grouping's sections with their themes. `--no-tools`
+  output differs from before only by that line (the dry-run prompts
+  are byte-identical, pinned).
 - **Key-stability rule.** The theme cache stores LLM prose containing
   literal `\textcite{key}`s, so `_synthesis_key_space` orders the key
   space as included kept papers (original order), then remaining kept,
@@ -397,8 +415,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `_unique_by_paper_id`) use it; the builders keep the `cite_key`
   resolver because the two look keys up by different identities.
   Changing the scheme requires a `SYNTHESIS_CACHE_VERSION` bump
-  (cached prose cites keys literally; now `v6`, bumped for the theme
-  groups of #807, llm-screening.md "Synthesis themes"). `search -f bibtex` and
+  (cached prose cites keys literally; `v6` for the theme groups of
+  #807, llm-screening.md "Synthesis themes"; now `v9`, for the
+  sections written with tools, #810). `search -f bibtex` and
   `bibtex+prov` use it too (#122, `cli._keyed_papers`: keys assigned
   once over all results in output order); this changed their keys
   for comma-form names, apostrophes and clashes. Their title, author

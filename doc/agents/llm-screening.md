@@ -2171,10 +2171,14 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `listed_page` (`SESSION_LIST_PAGE` = 50 lines and `READ_PER_CALL`
   characters, charged via `lines_within_budget`; last line
   `(n more: papers_by_theme("t", offset=k))`, or `BUDGET_CUT_NOTE` when
-  the budget cut, then the turn is cut short); `paper_info` cuts the
-  reason and the note with `cut_reason` (`STORED_REASON_MAX`, 1,500,
-  "[cut at ...]"), shows the note's first `NOTE_START` (1,500)
-  characters and "(cut: read_note(KEY, offset=1500))", lists
+  the budget cut, then the turn is cut short; a line longer than a call
+  holds beside the header is cut with `LINE_CUT_MARK` " (cut)" by
+  `cut_line`, so a page always shows a line and moves on: before #816 an
+  over-long theme meaning gave the header alone and the same offset
+  again); `paper_info` cuts the reason with `cut_reason`
+  (`STORED_REASON_MAX`, 1,500, "[cut at ...]"); the note is not cut by
+  `cut_reason`: it shows the note's first `NOTE_START` (1,500)
+  characters and "(cut: read_note(KEY, offset=1500))"; it lists
   `PAPER_INFO_AUTHORS` = 20 authors and the
   count of the rest, and is charged (`within_budget`); a line of keys in
   the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
@@ -2183,7 +2187,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   (`NOTE_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
   to b of n of the note on KEY.", framed page, charged like a passage,
   cut at the budget with `BUDGET_CUT_NOTE` and the turn cut short; last
-  line "(n more characters: read_note(KEY, offset=k))"). `search_text`
+  line "(n more characters: read_note(KEY, offset=k))"; "No note ..."
+  and "none from offset ..." are framed too, since the key comes from
+  the record, #816). `search_text`
   also searches notes (`search_notes`): with a paper its note, without
   one every note in scope, each as the stored text of one field through
   `grep_record` (same matcher), passages renamed `note`
@@ -2214,7 +2220,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `6dfbee4d80785932` with `read_note`
+  `TestSessionToolsVersionPinned`: `5dfbc13b6464fd0a` since #816 (line
+  cut, guideline: a search reads every note in scope); before it
+  `6dfbee4d80785932` with `read_note`
   and the note search (after the review `28022c5b36409f58`, first set
   `f602d35fbe575720`; none used by a conversation).
 - **Tests** (`SessionChat`: `ScriptedModel` + `tools_chain` +
@@ -2362,8 +2370,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   still offers the last valid grouping, and the conversation goes on.
   Past `PAPER_INPUT_TOKENS_WARNING` (200,000) input tokens the
   conversation warns once ("this conversation has used N input
-  tokens ..."), as a paper's does; a share of the context window is
-  left to #810's stop.
+  tokens ..."), as a paper's does; the stop at a share of the
+  context window is the synthesis's only (#810, below).
   `--forget` (no model looked up): shows the saved grouping, asks
   (default no; EOF/Ctrl-C no, `confirmed`), and saves an empty grouping
   (the merge keeps the removal, the field leaves the file); nothing
@@ -2386,7 +2394,10 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
 - **`propose_grouping(sections: list[dict])`** (`GroupingTools(SessionTools)`,
   `GROUPING_TOOL_NAMES` = session tools + it; schema a plain array of
   objects, not a TypedDict, which llm 0.38 makes `$defs`/`$ref`).
-  Each section: `name`, `themes`, `position`, `why`. Refused back to
+  Each section: `name`, `themes`, `position`, `why`. The watcher's
+  line shows it as `[2. Name: theme, theme; 1. ...]` (`shown_argument`,
+  #826): `before_call` tells the watcher the arguments as sent, the
+  record keeps `stored_arguments` (a dict as its repr text). Refused back to
   the model (framed `ToolInputError`; the earlier proposal stays): not
   a non-empty list; a section not an object or missing a field; empty
   name; two names equal folded; a name equal to a theme the section
@@ -2401,8 +2412,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   tool's answer. Valid proposal -> `proposal` (list of
   `SynthesisSection`, sorted by position); nothing stored.
 - **Pins**: `GroupingTools` is a tool set of its own (`as_dict` kind
-  `grouping-tools`), so `session_tools_version` (`6dfbee4d80785932`)
-  and the classify pin (`b93a057f86ca096c`) did not move.
+  `grouping-tools`), so `session_tools_version` (`6dfbee4d80785932`
+  then, `5dfbc13b6464fd0a` since #816) and the classify pin (`b93a057f86ca096c`) did not move.
 - **The synthesis uses the saved grouping by default**
   (`generate_literature_synthesis(sections=)`; `sectioned_groups`):
   each section, in order, gathers the selected themes' papers (unique
@@ -2442,6 +2453,183 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   llm_review `test_the_sections_keep_their_order_and_their_papers`;
   llm_review.nw `TestSynthesisSections`; `TestSynthesizeTheUnthemedGroup`
   (`--without-theme`, `-t unthemed` names the label).
+
+## Writing the synthesis with tools (#810, with #816 and #826)
+
+llmtools.nw `sec:llmtools-synthesis` (the tools and the conversation);
+llm_review.nw `sec:synthesis-with-tools` (order, cache, record,
+openings); cli.nw before `@llm_app.command("synthesize")` ("Reading
+with tools": options, progress, the record file).
+
+- **Default: tools.** `llm synthesize` writes each section in a
+  conversation of its own (`SectionTools`, `WritingConversation`) and
+  then the conclusion in another (`ConclusionTools`, reads the drafts
+  with `read_draft`); the report's abstract stays one plain request
+  (cached in the conclusion's entry). `--no-tools` is the old path,
+  unchanged (`<<write the sections and the conclusion in plain
+  requests>>`); its dry-run prompts are pinned byte for byte
+  (`test_the_plain_prompts_are_unchanged`, sha256[:16]
+  `1f322d5ca16d89e3`, computed on fbd7002 with the same session).
+  Groups, their order, papers and citation keys are the same in both.
+  A model without tools: exit 2 with the hint "--no-tools writes the
+  synthesis without tools" (`model_for_tools`, before any lookup; a dry
+  run looks no model up).
+- **Options** (cli.nw): `--no-fetch` (cache only, `reader_fetch`);
+  `--max-read`, `--max-tool-calls` (default none: no budget; they do
+  NOT read `SCHOLAR_MAX_READ`, as `llm classify` does not);
+  `--context-window N` (llm exposes no window: llm 0.38's `Model` has
+  no such field, llm-anthropic only output maxima; its help gives
+  80% and 200,000 as numbers, since llmtools imports llm, and
+  `test_the_help_gives_the_module_s_stop` checks them against
+  `CONTEXT_SHARE` and `CONTEXT_WINDOW_FALLBACK`). All four, `--no-fetch`
+  too, are refused with `--no-tools` (exit 2). `llm themes` does not
+  read them. The budget is the conversation's, not the turn's:
+  `WritingTools.start_turn` keeps `turn_calls`/`turn_read` after the
+  first turn, so a reminder turn gets no new budget. So a writing
+  `Turn`'s `tool_calls`/`read_characters` are the conversation's so
+  far, and `WritingConversation.cost_line` counts `len(tools.calls)`,
+  as the Total line and the record do, not the sum over turns.
+- **The stop.** No budget by default (maintainer's decision). After
+  each model call (`model_call_done`), when that request's input
+  tokens reach `CONTEXT_SHARE` (0.8) of the window
+  (`CONTEXT_WINDOW_FALLBACK` = `PAPER_INPUT_TOKENS_WARNING`, 200,000,
+  when not given), the tools are told to make the model submit
+  (`must_submit = "context"`; a line is shown). Also after each tool
+  call (`WritingTools.after_call`): the next request's input is
+  estimated as the last input (`note_input`) plus the results returned
+  since, one token per `CHARACTERS_PER_TOKEN` (3, a low guess, not
+  measured) characters; at the threshold the same stop applies and the
+  response's remaining calls are refused. A plugin that reports no
+  input tokens leaves both off; the watcher warns once ("input tokens
+  not reported: no stop near the context window"). Without this, a response
+  just under 80% asking for many pages sent the next request over the
+  window. Once told, every further reading call is cancelled with
+  `submit_now()` (`CancelToolCall`, so the output starts
+  "Cancelled: "), only the submit passes. A fixed budget
+  (`budget_spent`, or `max_calls`) does the same with
+  `must_submit = "budget"`. A model that answers in words gets
+  `SUBMIT_REMINDER` (`SUBMIT_REMINDERS` = 2), then `NotSubmitted`.
+  `ToolChainAnswer.text` stops the chain once `turn_finished()`
+  (accepted, or `SUBMISSIONS_REFUSED_MAX` = 5 refusals), so llm does
+  not ask the model again after an accepted submit. A provider's
+  refusal (e.g. "prompt is too long") is an exception from the chain:
+  `SynthesisFailed` ("section N of M (title) was not written; the
+  N-1 section(s) before it are cached and the next run reuses them"),
+  the CLI adds `turn_failure_text(cause)`, exit 1.
+- **Submit checks** (`WritingTools.submission_problems`, `refuse`;
+  every problem, a section's title too, told in one answer, as a
+  framed `ToolInputError`): empty fields; a citation (`citations_in`:
+  in LaTeX every command with `cite` or `Cite` in its name
+  (`\Cite`, `\Citeauthor`), `\citeauthor`,
+  `\citeyear` and the `cites` forms with every key group and their
+  bracket/parenthesis notes; in Markdown the bracket texts `[Author,
+  Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out) that
+  names no paper of the synthesis, or one outside the conversation's
+  scope (a section: its papers; the conclusion: all); a quotation
+  (`quotation_problems`: `checked_quotes` once, review.nw
+  `sec:reason-quotes`, then each `(quote, parts)` pair is looked for
+  with `quote_occurs` and review's now public `outcomes_among`, never
+  re-wrapped in straight marks and parsed again, which let a made-up
+  "...\"x\"..." quotation in typographic marks pass) found neither in
+  a scoped paper's title or abstract nor in a full text read this
+  conversation (`texts_read`: the paper tools' texts, or a cached text
+  that `search_text` of every paper searched); the conclusion's quotes
+  may also come from the drafts it read and all summaries
+  (`other_quote_texts`). LaTeX (`latex_quotations`): `\enquote`,
+  `\textquote` and `\blockquote` (star, bracketed arguments, spaces
+  before the brace) are read with matched braces, an inner one becomes
+  single marks (dropped by the folding), the outer one typographic
+  double marks; ``` ``...'' ``` too; a quotation that still holds `\`,
+  `{`, `}` or `~` is refused: "quote the words without LaTeX markup".
+  csquotes' other quoting commands (`LATEX_OTHER_QUOTING`: foreign,
+  hyphen, hybrid and the `cquote` forms; names read in csquotes.sty)
+  are refused: "a quotation the check cannot read; quote with
+  \enquote{...}".
+  `submit_section(title, section, summary, abstract, subquestions)`: a
+  title equal to a theme label is refused (`title_needs_improvement`);
+  `subquestions` sent as a string is a list of one. Replaces the plain
+  path's marker parsing.
+- **Openings** (llm_review): `section_opening` = research question,
+  focus (a section, the papers without a theme, or the whole text when
+  no paper has a theme), framed: section name, each theme with its
+  meaning (`label_meaning`), the grouping's why, and one line per paper
+  (`key, cite as [Author, Year]: title. First author, year. Themes`;
+  LaTeX: the key only). No abstracts: the model reads them.
+  `conclusion_opening` lists the drafts (number, title, sub-questions,
+  summary) framed.
+- **Cache** (`SYNTHESIS_CACHE_VERSION` v8 -> v9). Key
+  (`_tools_cache_key`): the plain key (`_theme_cache_key`) + kind
+  `theme-tools` + `writing_tools_version` (procedure, guideline,
+  limits, and the stop's constants and words: `CONTEXT_SHARE`,
+  `CHARACTERS_PER_TOKEN`, `SUBMIT_REMINDERS`, `SUBMIT_REMINDER`,
+  `SUBMISSIONS_REFUSED_MAX`, `TOLD_REFUSALS_MAX`; no pinned hash) +
+  sha256 of the opening built with an empty frame id (the frame is
+  random per conversation). The texts read are known only after the
+  run: the entry stores `texts` = `WritingTools.text_hashes()` (per
+  paper whose full text the conversation read from, the sha256 of that
+  text, or None), and `reusable_entry` reuses it only while
+  `texts_now` (the cached text, `cached_full_text(pdf_sha256=False)`,
+  never a download) gives the same hashes. A text newly cached for a
+  paper the section did not read does not rewrite it (so a later
+  section fetching a shared paper does not rewrite the first and the
+  conclusion). To force a rewrite: `scholar cache clear --include-llm`
+  (empties every cache, search results too; no narrower way). Stored as
+  soon as accepted. Conclusion: key over the sections' keys, the
+  drafts, the papers, research question, model, format; same check
+  over the texts it read.
+- **Record** (`SynthesisResult.evidence`; only `--output` writes
+  `<stem>.evidence.json`, and a run without it says on stderr that no
+  record is written and that `-o` writes one): model, format, grouping,
+  context window, per section and the conclusion `conversation_record`
+  = title, group, papers, model calls, turns, tokens, + `reading_record`
+  (`kind` = the tools' kind, tools version, limits, every call,
+  `read_from` per key: spans read and searched, sha256 or "unknown",
+  fetched; `told_to_submit`, `submissions_refused`); conclusion adds
+  `drafts_read`; a reused entry is the stored record with
+  `reused: true`; `abstract` holds the abstract request's tokens.
+  LaTeX: `reading_appendix_latex(evidence, evidence_name)`, after the
+  decision record (exports-latex.md); `SynthesisReading.evidence_name`
+  is the file's name or None.
+- **Grouping in the provenance** (#826 item 2): `grouping_used` ->
+  "- Sections: ..." (Markdown) / `\item[Sections]` (LaTeX): the saved
+  grouping's sections as "Name: theme, theme; Name: ..." with "(the
+  grouping saved by llm themes)", `--suggest-groups` merges likewise
+  with "(merged in this run by --suggest-groups)" (`grouped_themes`),
+  or a section per theme (ignored / none saved). The model that
+  proposed a saved grouping is not stored in the session, so it is not
+  named (a separate issue).
+- **Progress** (`SynthesisReading.report`, stderr without `-o`): a
+  line per section begun/reused/accepted with its `cost_line`, every
+  tool and model call (`tools_watcher`, "this section so far"), and
+  `synthesis_cost_line` ("Total: N section(s), R reused from the
+  cache; model calls; tool calls; tokens") summing what the run paid.
+- **Dry run with tools** (`tools_dry_run`): the system prompt of the
+  sections once, each opening under the plain dry run's header, the
+  conclusion's system prompt and opening with placeholder summaries;
+  frame id `dry-run`.
+- **#816**: `listed_page` cuts a line longer than one read
+  (`cut_line`, `LINE_CUT_MARK` " (cut)") so a page always advances;
+  `read_note`'s messages are framed; the guideline's `search_text` line
+  says what it searches. SessionTools pin `6dfbee4d80785932` ->
+  `5dfbc13b6464fd0a`. **#826** items 1 and 3: a grouping removed
+  meanwhile is replaced without asking; `propose_grouping` is shown
+  readably (above).
+- **Tests**: llmtools.nw (writing tools: scope, `citations_in` with
+  every form, quote of text read, made-up quotations in every form,
+  a quote from a search of every paper, near the window, results
+  counted towards the stop, tokens not reported, fixed budget, the
+  budget is the conversation's, a model that never submits, not submitting, title of
+  a theme label, problems told together, conclusion reads drafts, own
+  version incl. `SUBMIT_REMINDER`); llm_review `TestSynthesisWithTools`
+  (a section in its conversation; cache until a text read changes; a
+  reminded section counts its calls once; refused request keeps the
+  sections before it, then the unthemed
+  section's scope; record and appendix; grouping said as used; dry
+  run; plain prompts pinned); cli.nw `TestLLMSynthesizeWithTools`
+  (progress and record, budget by option, options need tools, the
+  context window reaches the reading, the help's numbers, no record
+  without output, `--no-fetch`, refused section, model without tools).
+  Stub-model synthesize tests elsewhere pass `--no-tools`.
 
 ## The research context: `llm context` and `--edit` (#778)
 
