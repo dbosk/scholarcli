@@ -5,7 +5,16 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Network: proxy and User-Agent
 
 `network.py` (`network.nw`, chapter `ch:network`) owns the route and the
-identity of every outgoing request:
+identity of every request scholar makes itself (searches, metadata
+lookups, full-text downloads). Not the model calls: those are made by
+the `llm` package and its plugins, which never pass through
+`network.get`/`new_session`, and the proxy is passed per request, never
+put in the environment, so `--proxy`, `SCHOLAR_PROXY`, the `proxy`
+setting and scholar's User-Agent do not reach them. By design (#848,
+maintainer 2026-12-20): the proxy is there to reach publishers from a
+campus address (IP-granted subscriptions, Scopus's view); model calls
+are not publisher requests and stay out of it. Which proxy variables the
+plugins honour is unverified (their code not read): make no claim.
 
 - **Route**: global CLI option `--proxy URL` (stored by
   `network.set_proxy`, called by the app callback on every invocation)
