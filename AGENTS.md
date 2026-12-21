@@ -129,6 +129,9 @@ environment is the normal key source. Tests wanting no key must
 construction). Exception: `WebOfScienceProvider` uses a sentinel, so an
 explicit `None` disables that tier (the legacy `WOS_API_KEY` still
 fills it).
+Every key, token and contact-address variable is read through
+`utils.env_key` (stripped; blank means unset, #852): never read one
+with `os.environ.get`.
 
 ## Topic files
 

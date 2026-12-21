@@ -868,6 +868,12 @@ one: OpenAlex and Crossref (polite pools, optional) and Unpaywall
 `OPENALEX_EMAIL` / `CROSSREF_MAILTO` still work as per-service overrides;
 after `SCHOLAR_EMAIL` comes `email` in the configuration file
 (`configuration.md`).
+The overrides, like every provider key and Scopus's institution token,
+are read through `utils.env_key(name)` (#852): the value stripped, a
+blank one taken as unset. Before #852 S2's, IEEE's, Scopus's and WoS's
+keys were taken as they stood (a trailing newline was sent, a key of
+only spaces counted as configured); `TestKeysFromTheEnvironment` in
+providers.nw covers each variable.
 The test `conftest.py` unsets all three so unit tests never make live calls.
 Read the address when a request is built, never at construction or
 import (#241): the Crossref and Unpaywall clients are built at import
