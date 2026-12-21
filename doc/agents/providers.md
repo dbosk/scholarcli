@@ -165,8 +165,8 @@ enrichment.md "Fetch"). `prefetch_dois(dois)`
 fills the `("doi", doi)` cache of `get_paper_by_doi` through
 `fetch_paper_batches` with `S2_DOI_FIELDS` (the single lookup's
 fields, now a constant): spellings grouped by `Paper._normalize_doi`,
-one id per group, `s2_doi_id` of the first spelling (resolver prefix
-off, case kept); a found paper is cached under every spelling, a
+one id per group, `s2_doi_id` of the first spelling (`bare_doi`:
+resolver prefix off, case kept); a found paper is cached under every spelling, a
 `null` (recorded 2026-12-06: unknown DOI → `null` in its place, status
 200) as a miss only under spellings whose own GET would send exactly
 that id (`f"DOI:{doi}" == sent`). A failed batch caches nothing (no

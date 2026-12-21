@@ -258,6 +258,16 @@ The warnings logged for a failure do quote the exception, since they
 are the place to read the whole story, but through
 [[network.redact_secrets]], which hides the [[email]] parameter.
 
+An answer is cached under the normalised DOI ([[doi_key]],
+\cref{sec:doi-key} in the cache module), so that [[10.1000/ABC]] and
+[[10.1000/abc]] ask Unpaywall once, and Unpaywall is asked about that
+DOI with its case kept ([[bare_doi]]), not about a resolver URL that
+would be another string.
+An answer cached before \#851, under the DOI as the caller wrote it,
+is still read ([[cached_doi_key]]).
+
+<<constants>>=
+OA_KEY = ("oa",)
 <<unpaywall client methods>>=
 def fetch_oa(self, doi: str | None) -> dict | None:
     """Return open-access metadata for ``doi``, or ``None`` if undetermined.
@@ -281,14 +291,15 @@ def fetch_oa(self, doi: str | None) -> dict | None:
             self._warned_unconfigured = True
         return None
 
-    cache_key = ("oa", doi)
-    if cache_key in self._cache:
+    cached = cached_doi_key(self._cache, *OA_KEY, doi=doi)
+    if cached is not None:
         logger.debug("unpaywall: cache hit for DOI %s", doi)
-        return self._cache[cache_key]
+        return self._cache[cached]
+    cache_key = doi_key(*OA_KEY, doi=doi)
 
     try:
         self._limiter.acquire()
-        url = f"{UNPAYWALL_URL}/{quote(doi, safe='')}"
+        url = f"{UNPAYWALL_URL}/{quote(bare_doi(doi), safe='')}"
         response = self._session.get(
             url,
             params={"email": self.email},
@@ -354,6 +365,36 @@ class TestUnpaywallDoiInPath:
         assert request_targets.queries() == [
             {"email": ["someone@example.org"]}
         ]
+@
+
+Let's verify the key on the same stand-in, whose 404 is cached as
+Unpaywall's \enquote{no such DOI}: the spellings of one DOI ask once,
+a resolver URL asks about the DOI, a full stop at the end asks about
+another DOI, and an answer cached under the DOI as written before
+\#851 is still read for that spelling.
+
+<<test functions>>=
+class TestUnpaywallDoiKey:
+    """Spellings of one DOI share Unpaywall's answer (#851)."""
+
+    def test_spellings_of_one_doi_ask_once(self, request_targets):
+        request_targets.serve("api.unpaywall.org")
+        client = UnpaywallClient()
+        assert client.fetch_oa("https://doi.org/10.1000/ABC") is None
+        assert client.last_lookup_error is None
+        assert client.fetch_oa("10.1000/abc") is None
+        assert client.fetch_oa("10.1000/Abc") is None
+        assert request_targets.paths() == ["/v2/10.1000/ABC"]
+        assert client.fetch_oa("10.1000/abc.") is None
+        assert request_targets.paths()[1:] == ["/v2/10.1000/abc."]
+
+    def test_an_old_entry_is_still_read(self, request_targets):
+        request_targets.serve("api.unpaywall.org")
+        client = UnpaywallClient()
+        old = {"is_oa": False, "oa_status": "closed", "pdf_url": None}
+        client._cache[("oa", "10.1000/OLD")] = old
+        assert client.fetch_oa("10.1000/OLD") == old
+        assert request_targets.paths() == []
 @
 
 Let's verify the happy path, the email precondition, the encoding
@@ -985,8 +1026,12 @@ not under the DOI (\cref{pdf-module}), so finding it later without a
 request needs that link again.  [[cached_pdf_link]] reads it from the
 cached answer and never asks: it serves [[scholar prov check
 --quotes]], which must not reach the network.  The answer is cached
-under the DOI as the caller spelled it, so the lower-case spelling is
-tried as well; an answer that names no PDF, or no answer, gives None.
+under the normalised DOI, so a link cached for [[10.5555/X]] is found
+for [[10.5555/x]], and an answer cached under the DOI as written, before
+the key was normalised, is
+found too ([[cached_doi_key]], \cref{sec:doi-key} in the cache
+module).
+An answer that names no PDF, or no answer, gives None.
 Reading leaves the cache unchanged, so no process writes it back for
 this.
 
@@ -995,10 +1040,10 @@ def cached_pdf_link(doi: str | None) -> str | None:
     """The PDF link a cached answer names for `doi`, without a request."""
     if not doi:
         return None
-    for spelling in dict.fromkeys([doi, doi.lower()]):
-        answer = _client._cache.get(("oa", spelling))
-        if isinstance(answer, dict) and answer.get("pdf_url"):
-            return answer["pdf_url"]
+    key = cached_doi_key(_client._cache, *OA_KEY, doi=doi)
+    answer = _client._cache.get(key) if key else None
+    if isinstance(answer, dict) and answer.get("pdf_url"):
+        return answer["pdf_url"]
     return None
 @
 
@@ -1023,28 +1068,64 @@ class TestCachedPdfLink:
             assert cached_pdf_link(None) is None
 @
 
+The readers of a model's paper ask for the known links of a record
+([[known_pdf_links]] in the PDF module), which take this link.
+Let's verify that a link cached for one spelling is known for the
+other, both ways, and that one cached before \#851 under a spelling
+with capitals is known for that spelling.
+
+<<test functions>>=
+def test_known_links_find_the_other_spelling(monkeypatch):
+    from scholar.pdf import known_pdf_links
+
+    monkeypatch.setitem(_client._cache, doi_key("oa", doi="10.5555/OA"),
+                        {"pdf_url": "https://oa.example/oa.pdf"})
+    monkeypatch.setitem(_client._cache, ("oa", "10.5555/OLD"),
+                        {"pdf_url": "https://oa.example/old.pdf"})
+    with patch.object(_client._session, "get",
+                      side_effect=AssertionError("asked")):
+        for spelling in ("10.5555/oa", "10.5555/OA",
+                         "https://doi.org/10.5555/Oa"):
+            assert known_pdf_links(spelling, None) == [
+                "https://oa.example/oa.pdf"]
+        assert known_pdf_links("10.5555/OLD", None) == [
+            "https://oa.example/old.pdf"]
+@
+
 A caller that asks about one DOI for several records may hold it in
-several spellings, and [[fetch_oa]] answers from the cache only for the
-spelling it was asked with: [[scholar enrich]] asks with the DOI as the
-record stores it ([[annotate_paper]]), case kept.  So that caller,
-[[pdf fetch --missing]] (\cref{sec:pdf-fetch-missing} in the PDF
-module), needs to know which spelling has an answer, a link, none, or a
-DOI Unpaywall does not know (the 404 is cached as [[None]]).
+several spellings, and [[pdf fetch --missing]]
+(\cref{sec:pdf-fetch-missing} in the PDF module) asks which of them
+has an answer: a link, none, or a DOI Unpaywall does not know (the 404
+is cached as [[None]]).
 [[has_cached_answer]] says so, and sends nothing.
+It finds what [[fetch_oa]] would answer from: an answer under the
+normalised DOI, whatever the spelling, or one under the spelling
+exactly as asked, cached before the key was normalised (\#851).
 
 <<module-level oa interface>>=
 def has_cached_answer(doi: str | None) -> bool:
-    """Whether an answer for `doi`, spelled exactly so, is cached."""
-    return bool(doi) and ("oa", doi) in _client._cache
+    """Whether `fetch_oa` would answer for `doi` from the cache."""
+    return bool(doi) and (
+        cached_doi_key(_client._cache, *OA_KEY, doi=doi) is not None
+    )
 @
 
+Before \#851 an answer cached under [[10.5555/Known-404]] was not one
+for [[10.5555/known-404]], and the test said so; now the answer under
+the normalised key is one for every spelling, and an old entry under a
+spelling with capitals is still one for that spelling.
+
 <<test functions>>=
-def test_has_cached_answer_reads_the_spelling_asked(monkeypatch):
-    monkeypatch.setitem(_client._cache, ("oa", "10.5555/Known-404"), None)
+def test_has_cached_answer_reads_every_spelling(monkeypatch):
+    monkeypatch.setitem(_client._cache, ("oa", "10.5555/known-404"), None)
+    monkeypatch.setitem(_client._cache, ("oa", "10.5555/Old-404"), None)
     with patch.object(_client._session, "get",
                       side_effect=AssertionError("asked")):
         assert has_cached_answer("10.5555/Known-404")
-        assert not has_cached_answer("10.5555/known-404")
+        assert has_cached_answer("https://doi.org/10.5555/known-404")
+        assert has_cached_answer("10.5555/Old-404")
+        assert not has_cached_answer("10.5555/old-404")
+        assert not has_cached_answer("10.5555/known-404.")
         assert not has_cached_answer(None)
 @
 
@@ -1063,7 +1144,8 @@ import requests
 from urllib3.util.retry import Retry
 
 from scholar import Paper, network
-from scholar.cache import load_cache, register_cache
+from scholar.cache import cached_doi_key, doi_key, load_cache, register_cache
+from scholar.scholar import bare_doi
 from scholar.ratelimit import Limits, RateLimited, limiter_for
 from scholar.utils import contact_email
 

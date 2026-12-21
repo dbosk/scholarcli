@@ -181,6 +181,23 @@ anything else is a `TypeError`. `decode_key` gives tuples back. Equal
 keys give equal text, also across processes (tested with another
 `PYTHONHASHSEED`).
 
+**Keys of a DOI** (#851, cache.nw `sec:doi-key`). Every cache that
+keeps a service's answer about a DOI keys it by `doi_key(*prefix,
+doi=doi)` = prefix + `Paper._normalize_doi(doi)` (lower case, blanks
+and resolver prefix off; a trailing `.` is kept: the DOI Handbook 2025
+4.3.1 lets a DOI hold any punctuation, 4.3.4 folds only A-Z). Users:
+Unpaywall `("oa",)`, Crossref `("currency", 2)`, `("abstract",)`,
+`("bibliographic",)`, Europe PMC `("search",)` (of the DOI it searched,
+`searched_doi`, which drops end punctuation) and its pre-#526
+`("abstract",)`. Readers call `cached_doi_key(cache, *prefix, doi=doi)`:
+the new key, else the old key with the DOI exactly as written (entries
+from before #851; no version bump, which would orphan them); writes go
+under the new key only. An old entry under another spelling than the
+one asked is not found (no lookup iterates a cache). The client asks the
+service about `scholar.bare_doi(doi)` (blanks and resolver prefix off,
+case kept), so an answer filed under the normalised DOI is an answer
+about that DOI; S2's `s2_doi_id` uses it too.
+
 **Damage.** A file SQLite calls corrupt or not a database
 (`SQLITE_CORRUPT*`/`SQLITE_NOTADB` via `sqlite_errorname`) makes the
 cache memory-only for the run, one warning, file never written. Other

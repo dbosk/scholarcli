@@ -357,6 +357,7 @@ class TestCrossrefPools:
 @
 
 \subsection{Fetching a work's currency metadata}
+\label{sec:crossref-currency}
 
 The lookup is the heart of the module.  The DOI must be URL-encoded before it is
 spliced into the path: DOIs routinely contain slashes (and occasionally spaces
@@ -397,11 +398,16 @@ relation} from \enquote{cached before the key existed}.  Bumping
 [[CURRENCY_CACHE_VERSION]] orphans the old entries instead---they
 simply miss and are refetched, which is cheap---so every served result
 is guaranteed to have the full schema.
+The DOI in the key is normalised ([[doi_key]], \cref{sec:doi-key} in
+the cache module), so that two spellings of one DOI share the answer;
+an entry from before that, under the DOI as written, is still read
+([[cached_doi_key]]), which a bump would not have allowed.
 
 <<constants>>=
 # Bump when the fetch_currency result schema changes, so stale cache
 # entries miss instead of being served with keys absent.
 CURRENCY_CACHE_VERSION = 2
+CURRENCY_KEY = ("currency", CURRENCY_CACHE_VERSION)
 <<crossref client methods>>=
 def fetch_currency(self, doi: str | None) -> dict | None:
     """Return currency metadata for ``doi``, or ``None`` if undetermined.
@@ -415,13 +421,27 @@ def fetch_currency(self, doi: str | None) -> dict | None:
     if not doi:
         return None
 
-    cache_key = ("currency", CURRENCY_CACHE_VERSION, doi)
-    if cache_key in self._cache:
+    key = self._work_entry(CURRENCY_KEY, doi)
+    return self._cache.get(key) if key else None
+@
+
+The three lookups of a work (currency, abstract, bibliographic record)
+read one entry each, and all three come from one request.
+[[_work_entry]] finds the entry under either key
+([[cached_doi_key]]), else fetches the record, which writes all three
+under the normalised key.
+
+<<crossref client methods>>=
+def _work_entry(self, prefix: tuple, doi: str) -> tuple | None:
+    """The key of `doi`'s entry named by `prefix`, fetching the record
+    when no entry is cached; None when the fetch failed."""
+    key = cached_doi_key(self._cache, *prefix, doi=doi)
+    if key is not None:
         logger.debug("crossref: cache hit for DOI %s", doi)
-        return self._cache[cache_key]
+        return key
     if not self._fetch_work(doi):
         return None
-    return self._cache[cache_key]
+    return doi_key(*prefix, doi=doi)
 @
 
 The request itself is shared with the abstract lookup
@@ -441,7 +461,7 @@ def _fetch_work(self, doi: str) -> bool:
     """
     try:
         self._acquire()
-        url = f"{CROSSREF_WORKS_URL}/{quote(doi, safe='')}"
+        url = f"{CROSSREF_WORKS_URL}/{quote(bare_doi(doi), safe='')}"
         mailto = self.mailto
         params = {"mailto": mailto} if mailto else {}
         response = self._session.get(
@@ -518,6 +538,44 @@ class TestCrossrefDoiInPath:
         ]
 @
 
+The key of the three entries is the normalised DOI ([[doi_key]],
+\cref{sec:doi-key} in the cache module), and the request asks about
+the DOI without its resolver prefix.
+Let's verify on the loopback stand-in, whose 404 is the answer
+\enquote{no such work}, cached as for a real one: the spellings of one
+DOI ask Crossref once, whichever of the three lookups asks, a full stop
+at the end asks about another DOI, and entries written before the key
+was normalised are still read without a request.
+
+<<test functions>>=
+class TestCrossrefDoiKey:
+    """Spellings of one DOI share Crossref's answer (#851)."""
+
+    def test_spellings_of_one_doi_ask_once(self, request_targets):
+        request_targets.serve("api.crossref.org")
+        client = CrossrefClient()
+        assert client.fetch_currency("https://doi.org/10.1000/ABC") is None
+        assert client.last_lookup_error is None
+        assert client.fetch_currency("10.1000/abc") is None
+        assert client.fetch_abstract("10.1000/Abc") is None
+        assert client.fetch_bibliographic(" 10.1000/abc ") is None
+        assert request_targets.paths() == ["/works/10.1000/ABC"]
+        assert client.fetch_currency("10.1000/abc.") is None
+        assert request_targets.paths()[1:] == ["/works/10.1000/abc."]
+
+    def test_an_old_entry_is_still_read(self, request_targets):
+        request_targets.serve("api.crossref.org")
+        client = CrossrefClient()
+        old = {"updated_by": [], "newer_versions": [], "preprints": []}
+        client._cache[("currency", CURRENCY_CACHE_VERSION, "10.1000/OLD")] = old
+        client._cache[("abstract", "10.1000/OLD")] = "<jats:p>Kept.</jats:p>"
+        client._cache[("bibliographic", "10.1000/OLD")] = None
+        assert client.fetch_currency("10.1000/OLD") == old
+        assert client.fetch_abstract("10.1000/OLD") == "Kept."
+        assert client.fetch_bibliographic("10.1000/OLD") is None
+        assert request_targets.paths() == []
+@
+
 A 404 leaves [[None]] in each entry: Crossref has no record, so it
 holds neither notices nor an abstract for the DOI.  The third entry,
 title, authors and years, is described in
@@ -549,7 +607,7 @@ def _remember_work(self, doi: str, message: dict | None) -> None:
         abstract = raw if isinstance(raw, str) and raw.strip() else None
         bibliographic = bibliographic_record(message)
     self._cache.update({
-        ("currency", CURRENCY_CACHE_VERSION, doi): currency,
+        doi_key(*CURRENCY_KEY, doi=doi): currency,
         abstract_cache_key(doi): abstract,
         bibliographic_cache_key(doi): bibliographic,
     })
@@ -1010,7 +1068,9 @@ only, like the rest of the cache file.
 <<abstract cache key>>=
 def abstract_cache_key(doi: str) -> tuple:
     """The cache key of `doi`'s abstract as Crossref sent it."""
-    return ("abstract", doi)
+    return doi_key(*ABSTRACT_KEY, doi=doi)
+<<constants>>=
+ABSTRACT_KEY = ("abstract",)
 @
 
 \subsection{From JATS to plain text}
@@ -1113,10 +1173,8 @@ def fetch_abstract(self, doi: str | None) -> str | None:
     self.last_lookup_error = None
     if not doi:
         return None
-    key = abstract_cache_key(doi)
-    if key not in self._cache and not self._fetch_work(doi):
-        return None
-    raw = self._cache.get(key)
+    key = self._work_entry(ABSTRACT_KEY, doi)
+    raw = self._cache.get(key) if key else None
     return (jats_to_text(raw) or None) if raw else None
 @
 
@@ -1331,7 +1389,10 @@ abstract) and of the recorded response of the CLI's test (2026-11-27).
 <<bibliographic record>>=
 def bibliographic_cache_key(doi: str) -> tuple:
     """The cache key of the title, authors and years of `doi`'s record."""
-    return ("bibliographic", doi)
+    return doi_key(*BIBLIOGRAPHIC_KEY, doi=doi)
+<<constants>>=
+BIBLIOGRAPHIC_KEY = ("bibliographic",)
+<<bibliographic record>>=
 
 
 def bibliographic_record(message: dict) -> dict:
@@ -1380,10 +1441,8 @@ def fetch_bibliographic(self, doi: str | None) -> dict | None:
     self.last_lookup_error = None
     if not doi:
         return None
-    key = bibliographic_cache_key(doi)
-    if key not in self._cache and not self._fetch_work(doi):
-        return None
-    return self._cache.get(key)
+    key = self._work_entry(BIBLIOGRAPHIC_KEY, doi)
+    return self._cache.get(key) if key else None
 @
 
 Let's check it on a record shaped as Crossref sends them: an
@@ -1881,7 +1940,8 @@ class TestCurrencyStatus:
 \section{Imports}
 
 The module needs the HTTP stack the other providers use, the shared cache
-helpers, the contact-email resolver, [[replace]] for immutable annotation,
+helpers (with the keys of a DOI, [[doi_key]] and [[cached_doi_key]], and
+the DOI to ask about, [[bare_doi]]), the contact-email resolver, [[replace]] for immutable annotation,
 [[quote]] for DOI encoding, and [[re]] and the shared
 [[markup_to_text]] for turning a JATS abstract into plain text.
 
@@ -1895,8 +1955,9 @@ import requests
 from urllib3.util.retry import Retry
 
 from scholar import Paper, network
-from scholar.cache import load_cache, register_cache
+from scholar.cache import cached_doi_key, doi_key, load_cache, register_cache
 from scholar.ratelimit import Limits, RateLimited, limiter_for
+from scholar.scholar import bare_doi
 from scholar.utils import contact_email, markup_to_text
 
 logger = logging.getLogger(__name__)
