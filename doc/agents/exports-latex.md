@@ -261,6 +261,40 @@ shows the `'` as part of the text; Excel may drop the prefix on save
 and reopen (the page). LibreOffice 26.2.6.3, tried 2026-11-20; Excel
 not tried. Not covered: `sessions check -f csv`, the screen sheet.
 
+## A selection: `sessions export --limit` (#865)
+
+`sessions export --limit PATTERN` (cli.nw `sec:export-limit`; the
+pattern and the matcher are the TUI's limit, review-sessions.md "The
+limit") hands each generator a `Selection` (limit.nw; `pattern`,
+`decisions` in session order, `total`, `unknown`). Not for the screen
+sheet (refused, status 2). Each document says it is a selection:
+
+- CSV (`generate_csv_report(selection=)`): the selected records, same
+  columns; no caption and no session count in the file, so nothing to
+  reword; `--spreadsheet-safe` works per cell, unaffected. The command
+  prints "The pattern P selects N of the session's M records."
+- Report (`generate_latex_report(selection=)`): lists, summary tables
+  and `.bib` = the selected kept + discarded
+  (`build_review_decisions_latex(decisions=)`; themes/motivations of
+  the selection only); research context, searches, Summary counts and
+  the abstract's counts stay the session's;
+  `report_selection_sentence` ("The lists of this report hold only the
+  records that the pattern \texttt{P} selects: N of the session's M
+  records (k kept, d discarded and p pending). Every other count in
+  this report is the whole session's.") ends the abstract and is the
+  body of a `\section{Selection}` before the lists.
+- Audit table (`build_audit_table_latex(selection=)`, review.nw "A
+  table of a selection"): rows = the whole table's rows (built from
+  all copies, `audit_work_key`) of the works with a selected copy;
+  the screening and hand-added sentences get the decisions of those
+  works only; searches, dates, samples stay the session's. Caption:
+  template `caption_selected` ("Hit list" / "Träfflista", not "Full
+  hit list"), `track_text` += `selected` (", selected by the pattern
+  \texttt{P}" / ", urval enligt mönstret \texttt{P}", so the
+  short caption has it), unique = `n_unique_selected` ("N of M unique
+  hits" / "N av M unika träffar", M = rows of the whole table).
+  `--bearing-only` keeps its template with the same two changes.
+
 ## LaTeX Output: Standalone, Fragment, Audit Table
 
 `review.py` owns the shared LaTeX pieces: the escapers (`escape_latex`,
