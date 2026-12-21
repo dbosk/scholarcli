@@ -81,7 +81,7 @@ values it started with. `pdf.order`: once per run of many fetches
 (`fetch_pdfs`, `pdf fetch --missing`, passed as `order=`), at each fetch
 for a single one (`get_pdf` without `order`). `pdf.retry_user_agent`:
 once per download run (`download_run`), so once per command, at its
-first download (the CLI callback pins the run; outside a command, at
+first download (the CLI callback begins the command's state; outside a command, at
 each call of `download_pdf`/`resolve_doi_landing`/`get_pdf`).
 
 ## The command

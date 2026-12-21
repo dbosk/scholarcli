@@ -343,7 +343,7 @@ account of it.
   `FetchAgents.note(path, agent)` for every download of the run;
   JSON `user_agent` / `user_agent_given` (null for a file not
   downloaded in the run: cache hit, import; not persisted across runs);
-  stderr "Note: S: fetched with the given User-Agent, after the
+  stderr "Note: S: fetched with the retry's User-Agent, after the
   publisher refused scholar's own". `download_pdf` = cache checks +
   `download_into_cache(url, cache_path, progress, user_agent)` (the old
   request body). `RecordedHosts.answer(..., agent=)`, `.agents`,
@@ -363,13 +363,19 @@ account of it.
   TUI's `p`/`o` (`open_pdf_saying` -> `fetch_pdf`), the model's tools
   (`reach_full_text` -> `cached_full_text` -> `KnownLinkFetch.download`),
   `sessions grep`/`--full-text`/`llm classify`, quote extraction
-  (`find_quote_candidates` -> `get_pdf`). The CLI callback pins one run
-  per command (`pin_download_run`, unpinned via `ctx.call_on_close`, as
-  the proxy): a module global, not the context variable, because the
-  TUI's threads (`threading.Thread`, empty context in Python 3.13) must
-  see it; made lazily at the first download, so `scholar config` reads
-  no setting. So a host stopped for one paper stays stopped for the next
-  paper of the command. Record: `KnownLinkFetch.retry_agent_of(link)`;
+  (`find_quote_candidates` -> `get_pdf`). The CLI callback begins one run
+  per command: `utils.begin_command()`, ended via
+  `ctx.call_on_close(end_command)`; the run is the command's value
+  `command_value("download run", make)` (utils.nw `sec:command-state`),
+  so the callback does not import scholar.pdf (#130's lazy loading: about
+  0.1 s of every command). Process state, not the context variable,
+  because the TUI's threads (`threading.Thread`, empty context in Python
+  3.13) must see it; made lazily at the first download, so `scholar
+  config` reads no setting. So a host stopped for one paper stays
+  stopped for the rest of the command, which for the TUI is the whole
+  TUI session (meant). The conftest's `isolate_cache` calls
+  `end_command()` before and after every test and unsets
+  `SCHOLAR_PDF_FETCH`/`_ORDER`/`_RETRY_USER_AGENT` (`PDF_SETTING_VARS`). Record: `KnownLinkFetch.retry_agent_of(link)`;
   `FullText.fetched_with` (set with `fetched`/`fetched_via` by
   `textsearch.mark_fetched`, the one marking path); records
   `fetched_with` in `FullText.as_dict`, llmtools `record()`, the
@@ -380,7 +386,7 @@ account of it.
   "fetched by the retry". `pdf open`, the TUI and quote extraction
   report nothing new (they had no report of what was fetched).
   Tests: pdf.nw `TestDownloadRun` (entry points parametrised; protection;
-  no setting; given wins; threads of a pinned run), cli.nw
+  no setting; given wins; threads of a command's run), cli.nw
   `test_the_pdf_commands_retry_with_the_setting`,
   `test_the_option_wins_over_the_setting`,
   `test_the_retry_of_the_setting_spans_the_command` (sessions grep),
