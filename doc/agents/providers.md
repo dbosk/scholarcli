@@ -162,14 +162,16 @@ Every attempt passes the limiter in `_send` (keyed ~1.1 s apart,
 anonymous 3 s; `test_the_halves_keep_the_pace`). Users: `prefetch_dois`
 and the PDF module's `S2PdfLookups` (#500, `fields=openAccessPdf`, see
 enrichment.md "Fetch"). `prefetch_dois(dois)`
-fills the `("doi", doi)` cache of `get_paper_by_doi` through
+fills the `doi_key("doi", doi=doi)` cache of `get_paper_by_doi` through
 `fetch_paper_batches` with `S2_DOI_FIELDS` (the single lookup's
 fields, now a constant): spellings grouped by `Paper._normalize_doi`,
 one id per group, `s2_doi_id` of the first spelling (`bare_doi`:
-resolver prefix off, case kept); a found paper is cached under every spelling, a
+resolver prefix off, case kept); a found paper, or a
 `null` (recorded 2026-12-06: unknown DOI → `null` in its place, status
-200) as a miss only under spellings whose own GET would send exactly
-that id (`f"DOI:{doi}" == sent`). A failed batch caches nothing (no
+200) as a miss, is cached once under the normalised DOI, which every
+spelling finds (#851; the single GET sends `s2_doi_id` too, so the
+spellings are one question; before, a miss was cached only for
+spellings with `f"DOI:{doi}" == sent`). A failed batch caches nothing (no
 raise); its halves are asked, and what they cannot answer the single
 lookups do. The 10 MB answer cap ("Can only return up to
 10 MB of data at a time") leaves 20 KB/paper at 500, 80 KB at 125 (the

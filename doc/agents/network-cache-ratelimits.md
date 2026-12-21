@@ -194,14 +194,25 @@ keys give equal text, also across processes (tested with another
 keeps a service's answer about a DOI keys it by `doi_key(*prefix,
 doi=doi)` = prefix + `Paper._normalize_doi(doi)` (lower case, blanks
 and resolver prefix off; a trailing `.` is kept: the DOI Handbook 2025
-4.3.1 lets a DOI hold any punctuation, 4.3.4 folds only A-Z). Users:
+4.3.3 lets the registrant choose the suffix's code points, 4.3.4 folds
+only A-Z; 4.3.1 gives the structure, prefix / suffix, so a resolver URL
+is no part of the name; blanks are dropped as copy residue, our choice,
+not the Handbook's, which admits spaces). Users:
 Unpaywall `("oa",)`, Crossref `("currency", 2)`, `("abstract",)`,
 `("bibliographic",)`, Europe PMC `("search",)` (of the DOI it searched,
 `searched_doi`, which drops end punctuation) and its pre-#526
-`("abstract",)`. Readers call `cached_doi_key(cache, *prefix, doi=doi)`:
-the new key, else the old key with the DOI exactly as written (entries
-from before #851; no version bump, which would orphan them); writes go
-under the new key only. An old entry under another spelling than the
+`("abstract",)`; the providers' `get_paper_by_doi`: S2 `("doi",)`,
+OpenAlex (and its source-pinned kin) `("doi", CACHE_VERSION)`, IEEE
+`("doi",)`, arXiv `("doi",)`, with S2's and OpenAlex's
+`prefetch_dois` (one entry per normalised DOI, a miss included), and
+OpenAlex's `_work_locations` `(kind, CACHE_VERSION)`. WoS and Scopus
+cache no DOI lookup. Readers call `cached_doi_key(cache, *prefix,
+doi=doi)`: the new key, else, only when the DOI is given bare
+(`bare_doi(doi) == doi`), the old key with the DOI exactly as written
+(entries from before #851; no version bump, which would orphan them).
+An old entry under `https://doi.org/...` was the answer to that string
+as sent (often a 404) and is not served. Writes go under the new key
+only. An old entry under another spelling than the
 one asked is not found (no lookup iterates a cache). The client asks the
 service about `scholar.bare_doi(doi)` (blanks and resolver prefix off,
 case kept), so an answer filed under the normalised DOI is an answer

@@ -909,12 +909,13 @@ reason). Existing lines unchanged. Nothing is stored in the session
 `outcomes=` (or `**kwargs`).
 
 **Batched OpenAlex DOI lookups.** `OpenAlexProvider.prefetch_dois(dois)`
-(`sec:openalex-doi-batch`) fills the `("doi", CACHE_VERSION, doi)` cache
+(`sec:openalex-doi-batch`) fills the `doi_key("doi", CACHE_VERSION, doi=doi)` cache
 that `get_paper_by_doi` reads, 50 DOIs per request via
 `pyalex.Works().filter_or(doi=[...]).get(per_page=100)` (OR with `|`,
 documented max 100 values). It caches a DOI only when exactly one work
-matches (never misses: the singleton lookup caches a real 404), keys by
-each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
+matches (never misses: the singleton lookup caches a real 404), groups
+the caller spellings under `Paper._normalize_doi` and stores one entry
+per group under that key (#851), skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
 `SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
 providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
