@@ -234,7 +234,9 @@ reason; cleared by `clear_human_record`; kept in a relabel record's
 json` per decision, `null` when unset). Set by
 `record_human_decision(..., reason=None)` and, for words added to a
 decision that is already a human's, by `set_human_reason(decision,
-reason)` (changes nothing else of the record), both through
+reason)` (changes nothing else of the record; a blank `reason` keeps
+the stored words through `human_reason_to_record` and changes
+nothing, since #846's last round), both through
 `checked_human_reason` (stripped, blank -> None, over
 `MAX_AGENT_REASON_CHARS` -> ValueError before anything is written).
 **Reason of a decision decided again (#846, review.nw
@@ -275,12 +277,14 @@ by overwriting it with "-".").** A blank reason is none given and keeps
 the words by the rule; a lone `-` is a reason given, stored literally
 as `-` (not None), replacing them. The same on every path:
 `sessions decide --source human --reason` (blank or `-`; a human's
-`--reason` is read by `read_human_reason_column`, an agent's still by
+`--reason` is read by `read_human_reason` (the same rule without the
+column-shift check, so `--reason 42` is a reason), an agent's still by
 `checked_agent_reason`, which refuses both), a human's verdicts-file
 REASON (`read_human_reason_column`: empty -> None, `-` -> `-`; until
 this change it read `-` as None, so `-` kept the words), decide -i's
 prompt (Enter keeps, `-` stored; already so at e7fc9ea) and the TUI's
-`r` (Enter or Escape leave it, `-` stored by `set_human_reason`;
+`r` (Enter or Escape leave it, and `set_human_reason` itself keeps the
+words on a blank; `-` stored;
 already so; `ReasonModal` shows "Your reason now: WORDS (Enter keeps
 it; - replaces it with -)"). The `-`-as-none mapping was only in
 `read_human_reason_column` (human verdicts files); agents',
@@ -294,7 +298,10 @@ agent or model reason depended on it. Tested per entry point: tui.nw
 (`ID` alone is still refused), but may be empty, which keeps the
 words; `-` stores `-`. A line names its paper by its id, so an empty
 column cannot shift the pairing. Agents' reasons files keep
-`REASONS_LAYOUT` (`checked_agent_reason`). Before
+`REASONS_LAYOUT` (`checked_agent_reason`); cli.nw
+`test_a_machines_row_needs_a_reason` checks that an agent's or a
+classifier's verdicts file and `sessions screen`'s refuse an empty,
+blank or `-` REASON (exit 2, nothing saved). Before
 #846 three paths cleared the words, each recording the decision anew
 without a reason: `sessions decide` without `--reason`, a verdicts-file
 line whose REASON was empty or `-`, and Enter at `decide -i`'s reason
