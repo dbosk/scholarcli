@@ -305,7 +305,7 @@ needed a category. Then the fit rule for every way (below, "One
 procedure for a human").
 Per source: agent as `--reasons-file` (agent_reason/by/time/batch);
 human: `record_human_decision(via="decide", by=..., reason=row)`, the
-reason optional (`human_verdicts_layout()`: empty or `-` is none), a
+reason optional (`human_verdicts_layout()`, and `human_reasons_layout()` for a human's `--reasons-file`: empty is none given, which keeps a human's own reason on a verdict decided again, and `-` replaces it with `-`; session-corrections.md "A blank reason and a dash"), a
 confidence dropped with one note; llm: `llm_model` =
 `--by`, `llm_reason` = `truncate_reason(row)`, `llm_decided_at` = run
 time, prompt version and truncation left None (the report's sentence
@@ -379,7 +379,12 @@ it, so checks see the stored tags); `unfitting_category(status, tags)`
 None for pending or no category; `category_misfit`, which skipped a
 session without stored categories, is gone since #403);
 `category_misfit_message(category, status)` (one line: what
-fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`,
+fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`
+(reads the tags folded with `label_keys` since #847: the review TUI
+gave typed labels unfolded and `Qualifies-Claim` beside
+`supports-claim` passed; the tag dialog's `_add_and_select_tag` folds
+a typed label too, so it selects the listed label instead of adding a
+second entry; `changes_the_verdict` reads the given tags folded),
 `one_category_message(categories, named_by)` ("A paper holds one
 category, but <named_by> a, b."; decide's pre-load `--tag` check passes
 "--tag names", the TUI "the chosen tags name") and
@@ -746,7 +751,7 @@ category>>`, `batch_uses_categories`, `refused_category_rule` and
 included), every TUI path (`decide_as_human`, confirm `C`, batch `;`,
 blind verdict, `r` on an unreviewed machine decision, `ctrl+t` edit of
 a proposal, blind `decide -i`) and `sessions screen` (every verdict,
-every `--as`: `verdicts_breaking_label_rules(given, session)`,
+every `--as`: `verdicts_refused(given, session)`, which asks `decision_refusal` of each verdict (#858),
 `LABEL_RULES_LINE`). The advice after a refusal adds "A stored
 exclusion label stays on a keep unless --untag removes it." when a keep
 would keep a stored exclusion label, and "A stored category stays
