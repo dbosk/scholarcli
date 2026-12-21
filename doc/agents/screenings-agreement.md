@@ -284,10 +284,31 @@ screening that names a category names one ...") when every problem is
 a misfit, else "The session uses categories, so ..." when a decision
 stores one, else "This batch names a category, so ..." (#403 fix
 round).
+Selection and refusals are decide's functions since #858
+(`decisions_by_doi_and_id`, `select_decisions`, `select_lines` (the
+lines of a reasons or verdicts file, `LineSelection`),
+`refuse_unselected`, `copies_refusal(..., remedy)`, and after the load
+`verdicts_refused`, which asks `decision_refusal` of each verdict; the
+pre-load count of categories is `categories_held` +
+`one_category_message(..., "--tag names")`, "A paper holds one
+category, but --tag names ..."); a test runs both commands on the same
+papers (`test_the_selection_and_refusals_are_decides`).
 Unknown ids exit 1, two different verdicts for one paper exit 2,
 copies decided apart need `--all-copies`, `--sample` must be a
 `sample_id` or a banded sample's `criteria["stratum"]["group"]` (exit 2
-listing the held ids; membership of papers is not checked here). The
+listing the held ids; membership of papers is not checked here).
+Every screening is recorded through `record_new_screening(session,
+decision, sample_id=None, **fields)` (review.nw
+`sec:record-new-screening`, #856): `sample_id` is the sample named
+(`--sample`, a second screen's band from `sample_of`), else
+`sample_holding(session, decision)`, else None; it returns
+`(screening, snapshot)`. Its callers: `record_human_screening` (TUI,
+decide -i, review screenings), `sessions screen`, `llm classify
+--second-screen`'s `record_answers`. Before #856 a screen without
+`--sample`, and a second screen over `--over`/ids, left sampled
+papers' screenings unlinked. A screen naming a banded draw's group id
+still records the group id, while the TUI and a second screen record
+the band's id. The
 quote check is decide's chunk (`<<check the quotes of the agent's
 reasons>>`, `--strict-quotes`); its "Saved all the same" line prints
 only when `saving` (set before the chunk: decide True, screen
@@ -399,7 +420,8 @@ decides a record outside the sample (review-sessions.md, "Picks"). `blind_verdic
 ask_tags, done)` runs first in s/T/d of both screens: hidden →
 `record_blind_verdict` (`new_screening(kind="human", name=reviewer,
 blind=blind_unbroken and not asked, blind_basis="tui" if blind else
-None, via="tui", sample_id=sample_holding(session, d),
+None, via="tui", sample_id=sample_holding(session, d) (through
+`record_new_screening`'s default since #856),
 evidence=consulted(d) if asked)`, asked = `id(d)` in `app.unblinded`,
 the reviewer asked the model first, llm-screening.md "In the review
 TUI") via

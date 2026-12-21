@@ -379,7 +379,12 @@ it, so checks see the stored tags); `unfitting_category(status, tags)`
 None for pending or no category; `category_misfit`, which skipped a
 session without stored categories, is gone since #403);
 `category_misfit_message(category, status)` (one line: what
-fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`,
+fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`
+(reads the tags folded with `label_keys` since #847: the review TUI
+gave typed labels unfolded and `Qualifies-Claim` beside
+`supports-claim` passed; the tag dialog's `_add_and_select_tag` folds
+a typed label too, so it selects the listed label instead of adding a
+second entry; `changes_the_verdict` reads the given tags folded),
 `one_category_message(categories, named_by)` ("A paper holds one
 category, but <named_by> a, b."; decide's pre-load `--tag` check passes
 "--tag names", the TUI "the chosen tags name") and

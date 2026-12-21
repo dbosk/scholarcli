@@ -236,12 +236,24 @@ json` per decision, `null` when unset). Set by
 decision that is already a human's, by `set_human_reason(decision,
 reason)` (changes nothing else of the record), both through
 `checked_human_reason` (stripped, blank -> None, over
-`MAX_AGENT_REASON_CHARS` -> ValueError before anything is written); a
-later human record without a reason clears it. The TUI passes one
+`MAX_AGENT_REASON_CHARS` -> ValueError before anything is written).
+**Reason of a decision decided again (#846, review.nw
+`sec:reason-decided-again`).** One rule, `human_reason_to_record(
+decision, status, tags, reason, by=, same_person=)`, read before the
+decision changes, called by the TUI's `decide_as_human` (a batch's
+reason is the reason given) and by `record_verdicts` (`sessions decide`
+and `decide -i`): a reason given (not blank) wins; none given keeps the
+stored `human_reason` only when the decision is already a human's
+(`decided_by_hand`), the verdict is unchanged (`changes_the_verdict`:
+same status and category, tags read folded) and the decider is not
+another human (`decided_by_another_human(decision, by, same_person)`:
+another name, or a name over none unless `same_person`; the TUI's
+`decided_by_another` calls it); otherwise None. Until #846 the two
+commands cleared the reason (decide -i's prompt starts empty) while the
+TUI kept it; the TUI's rule was taken. The TUI passes a reason
 since #349 part B: key `r` and the prompt that opens after a human
 changes a decided record's status or category (`ReasonModal`, see
-review-sessions.md "One procedure for a human"); a TUI decision that
-keeps a human's own status and category keeps the reason.
+review-sessions.md "One procedure for a human").
 `sessions decide --source human` takes `--reason`, `--reasons-file`
 and a verdicts file's REASON (optional there: empty or `-`); a
 confidence in a human's file is read, then dropped with one note
