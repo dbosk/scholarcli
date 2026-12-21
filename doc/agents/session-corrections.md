@@ -287,9 +287,14 @@ it; - replaces it with -)"). The `-`-as-none mapping was only in
 classifiers' and `sessions screen`'s files read reasons with
 `read_reason_column` (`VERDICTS_LAYOUT`), which refuses `-`, so no
 agent or model reason depended on it. Tested per entry point: tui.nw
-`test_a_blank_reason_keeps_and_a_dash_replaces`. Not covered: a
-human's `--reasons-file` still reads every line as an agent's reason
-(`REASONS_LAYOUT`), so a blank or `-` line is refused there. Before
+`test_a_blank_reason_keeps_and_a_dash_replaces` (`tui-r`, `decide`,
+`verdicts-file`, `reasons-file`, `decide-i`). A human's
+`--reasons-file` reads its REASON column with the same reader
+(`human_reasons_layout()`): the column must be there, after the tab
+(`ID` alone is still refused), but may be empty, which keeps the
+words; `-` stores `-`. A line names its paper by its id, so an empty
+column cannot shift the pairing. Agents' reasons files keep
+`REASONS_LAYOUT` (`checked_agent_reason`). Before
 #846 three paths cleared the words, each recording the decision anew
 without a reason: `sessions decide` without `--reason`, a verdicts-file
 line whose REASON was empty or `-`, and Enter at `decide -i`'s reason
@@ -298,7 +303,7 @@ since #349 part B: key `r` and the prompt that opens after a human
 changes a decided record's status or category (`ReasonModal`, see
 review-sessions.md "One procedure for a human").
 `sessions decide --source human` takes `--reason`, `--reasons-file`
-and a verdicts file's REASON (optional there: empty keeps, `-`
+and a verdicts file's REASON (in all three: empty keeps, `-`
 is stored as the reason, as above); a
 confidence in a human's file is read, then dropped with one note
 counting the lines. A human's confirmation of an unreviewed machine

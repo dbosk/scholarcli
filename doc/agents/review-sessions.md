@@ -305,7 +305,7 @@ needed a category. Then the fit rule for every way (below, "One
 procedure for a human").
 Per source: agent as `--reasons-file` (agent_reason/by/time/batch);
 human: `record_human_decision(via="decide", by=..., reason=row)`, the
-reason optional (`human_verdicts_layout()`: empty is none given, which keeps a human's own reason on a verdict decided again, and `-` replaces it with `-`; session-corrections.md "A blank reason and a dash"), a
+reason optional (`human_verdicts_layout()`, and `human_reasons_layout()` for a human's `--reasons-file`: empty is none given, which keeps a human's own reason on a verdict decided again, and `-` replaces it with `-`; session-corrections.md "A blank reason and a dash"), a
 confidence dropped with one note; llm: `llm_model` =
 `--by`, `llm_reason` = `truncate_reason(row)`, `llm_decided_at` = run
 time, prompt version and truncation left None (the report's sentence
