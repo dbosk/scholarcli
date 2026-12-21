@@ -1983,6 +1983,10 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   `unknown_texts_notice(count, left_out)` is the TUI's `~B` notice too
   ("not shown" / "not selected"); `command_atoms_help()` lists the
   atoms but the view's, for the commands' help.
+  One theme = `~s kept ~Y ^THEME$` (anchored: `~Y` searches a regex
+  in each label, so bare `~Y THEME` also selects `THEME-online`,
+  `no-THEME`; matcher kept mutt's; `^Retrieval-Practice$` meets the
+  folded `retrieval-practice`; test_an_anchored_label_is_the_one_label).
   Copies: each decision judged alone, as the list's `view_decisions`;
   a per-record format lists the selected records, a per-work format
   (audit table) a work when one of its copies is selected, its row

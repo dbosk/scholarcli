@@ -294,6 +294,15 @@ sheet (refused, status 2). Each document says it is a selection:
   short caption has it), unique = `n_unique_selected` ("N of M unique
   hits" / "N av M unika träffar", M = rows of the whole table).
   `--bearing-only` keeps its template with the same two changes.
+  A row shows its work's best copy (as in the whole table), so under a
+  pattern on the status a listed row may show another status than the
+  selected copy's (`~s d ~Y ^off$` can list a "kept" row); said in the
+  export's help.
+- The recipe for one theme is `'~s kept ~Y ^THEME$'` everywhere (help:
+  `cli.LIMIT_THEME_HELP`, shared by export and grep): `~Y` is an
+  unanchored regex search, so a bare `~Y THEME` also selects
+  `THEME-online`, `no-THEME`; the anchors meet the folded label (`~Y`
+  ignores case). No exact-label atom was added.
 
 ## LaTeX Output: Standalone, Fragment, Audit Table
 
