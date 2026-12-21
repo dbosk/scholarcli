@@ -44,6 +44,7 @@ registry; typerconf raises if an owner declares more or fewer names.
 | `scopus.view` | `SCOPUS_VIEW` | `providers.SCOPUS_VIEW_SETTING` (`auto`/`complete`/`standard`, lowered); `scopus_view_mode(value)` (an explicit value wins; bad = warning, `auto`) |
 | `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.PDF_FETCH` (`on`/`off`, lowered, default `on`); `reader_fetch` (`--no-fetch` wins; bad = warning, on). Readers: `sessions grep`, `llm classify`, `llm ask`, `rq --full-text`, `sessions decide -i` |
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.PDF_ORDER` (type `pdf_order_text`: routes `s2`, `publisher`, `unpaywall`, each once, stored as `a,b`; default by `proxy_configured()`: `publisher,s2,unpaywall` with a proxy, an unusable one included, `s2,unpaywall,publisher` without); `pdf_order()` (bad = warning, the default) |
+| `pdf.retry_user_agent` | `SCHOLAR_PDF_RETRY_USER_AGENT` | `pdf.PDF_RETRY_USER_AGENT` (type `text`, validate `check_user_agent`: printable ASCII 32-126, no default = no retry); `retry_user_agent()` (bad = warning, ignored). The agent of the one retry after a plain 403 for every download (#843, pdf.nw `sec:pdf-download-run`); `pdf fetch --user-agent` wins for its run |
 | `tui.keys.<binding id>` | none | `tui.TUI_KEYS`, a family (`sec:tui-keys-setting`); `stored_keymap()` -> `usable_keymap` -> `set_keymap` |
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
@@ -78,7 +79,10 @@ for `scholar config`, so `config proxy -u` can remove a bad proxy;
 (`OpenAlexProvider.__init__` -> `pyalex.config`). The TUI keeps the
 values it started with. `pdf.order`: once per run of many fetches
 (`fetch_pdfs`, `pdf fetch --missing`, passed as `order=`), at each fetch
-for a single one (`get_pdf` without `order`).
+for a single one (`get_pdf` without `order`). `pdf.retry_user_agent`:
+once per download run (`download_run`), so once per command, at its
+first download (the CLI callback pins the run; outside a command, at
+each call of `download_pdf`/`resolve_doi_landing`/`get_pdf`).
 
 ## The command
 

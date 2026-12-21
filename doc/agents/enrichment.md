@@ -325,10 +325,10 @@ account of it.
   printable ASCII 0x20-0x7E, since http.client encodes headers in
   Latin-1 and an em dash raised UnicodeEncodeError out of the run;
   stripped; `download_into_cache` also turns a `UnicodeError` into a
-  `PDFDownloadError`). The command always runs inside
-  `fetch_agents(FetchAgents(given))` (a `contextvars.ContextVar`,
-  `FETCH_AGENTS`); only `download_pdf` and `resolve_doi_landing` read
-  it, so S2, Unpaywall, OpenAlex, Europe PMC, Crossref never get STR
+  `PDFDownloadError`). The command runs inside
+  `download_run(given)` (#843; a `contextvars.ContextVar`,
+  `FETCH_AGENTS`, set by `fetch_agents(FetchAgents(given))`); only
+  `download_pdf` and `resolve_doi_landing` read it, so S2, Unpaywall, OpenAlex, Europe PMC, Crossref never get STR
   (test `test_apis_never_see_the_given_agent`). Rules (`may_retry`):
   the first request is always scholar's name; only a 403 with
   `protection` None (Cloudflare challenge, Akamai denial, Client
@@ -347,7 +347,47 @@ account of it.
   publisher refused scholar's own". `download_pdf` = cache checks +
   `download_into_cache(url, cache_path, progress, user_agent)` (the old
   request body). `RecordedHosts.answer(..., agent=)`, `.agents`,
-  `.agents_of(url)`. Not for readers, `pdf open/quote` (argued in cli.nw).
+  `.agents_of(url)`.
+- **One download run for every caller** (#843, pdf.nw
+  `sec:pdf-download-run`): the retry's agent is also the setting
+  `pdf.retry_user_agent` (`SCHOLAR_PDF_RETRY_USER_AGENT`;
+  `PDF_RETRY_USER_AGENT`, type `text`, check `check_user_agent` =
+  printable ASCII, which `--user-agent` uses too; a bad value = one
+  warning, ignored; `retry_user_agent()`; no setting = no retry).
+  `download_run(given=None)` is the one set-up: with `given` a run of its
+  own (`pdf fetch --user-agent`, wins over the setting), else the active
+  run (`active_download_run()`: the context variable, else the command's
+  run), else a new run with the setting's agent. `download_pdf`,
+  `resolve_doi_landing` and `get_pdf` call it themselves, so every entry
+  point gets the retry with no set-up: `pdf fetch`, `pdf open URL`, the
+  TUI's `p`/`o` (`open_pdf_saying` -> `fetch_pdf`), the model's tools
+  (`reach_full_text` -> `cached_full_text` -> `KnownLinkFetch.download`),
+  `sessions grep`/`--full-text`/`llm classify`, quote extraction
+  (`find_quote_candidates` -> `get_pdf`). The CLI callback pins one run
+  per command (`pin_download_run`, unpinned via `ctx.call_on_close`, as
+  the proxy): a module global, not the context variable, because the
+  TUI's threads (`threading.Thread`, empty context in Python 3.13) must
+  see it; made lazily at the first download, so `scholar config` reads
+  no setting. So a host stopped for one paper stays stopped for the next
+  paper of the command. Record: `KnownLinkFetch.retry_agent_of(link)`;
+  `FullText.fetched_with` (set with `fetched`/`fetched_via` by
+  `textsearch.mark_fetched`, the one marking path); records
+  `fetched_with` in `FullText.as_dict`, llmtools `record()`, the
+  synthesis's `reading_record()` (`read_from[key]`),
+  `GrepEvidence.record()`; `sessions grep`'s last line "(N with the
+  retry's User-Agent, after the publisher refused scholar's own)" and
+  JSON summary `fetched_with_retry` (only when > 0); measure.py's column
+  "fetched by the retry". `pdf open`, the TUI and quote extraction
+  report nothing new (they had no report of what was fetched).
+  Tests: pdf.nw `TestDownloadRun` (entry points parametrised; protection;
+  no setting; given wins; threads of a pinned run), cli.nw
+  `test_the_pdf_commands_retry_with_the_setting`,
+  `test_the_option_wins_over_the_setting`,
+  `test_the_retry_of_the_setting_spans_the_command` (sessions grep),
+  llmtools `test_the_models_download_retries_with_the_setting`,
+  `test_the_record_names_the_retry_agent`, tui
+  `test_the_tuis_pdf_open_retries_with_the_setting`, llm_review
+  `test_the_record_names_the_retry_agent`.
 - Test PDFs are written by hand (`make_pdf` in pdf.nw, `make_cli_pdf` in
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
@@ -454,8 +494,10 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   downloading the record's own link (argued in textsearch.nw: grep's
   warning and `pdf fetch --missing` count the same records).
   `fetched_in_the_run` marks a text found cached but downloaded earlier
-  in the run (link and route). `as_dict` has `fetched` (+
-  `fetched_via`) only when set; so do llmtools `record()` and
+  in the run (link and route); every marking goes through
+  `mark_fetched(found, fetch, link)`, which also sets `fetched_with`
+  (the retry's User-Agent, #843). `as_dict` has `fetched` (+
+  `fetched_via`, `fetched_with`) only when set; so do llmtools `record()` and
   `GrepEvidence.record()`.
 - `has_cached_text(paper)`: paths only (`pdf.cached_pdf_candidates`,
   split out of `cached_pdf_for`, + Europe PMC XML), own and versions;

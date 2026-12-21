@@ -918,8 +918,9 @@ background and passes what it found) (#672: `GrepEvidenceOptions.fetch`,
 compare=False, not in `as_dict`/prompt version; the CLI sets
 `reader_fetch(no_fetch)`; a known link is downloaded when the paper's
 evidence is made, then (#692) Semantic Scholar's link for its DOI;
-`GrepEvidence.fetched`/`fetched_via`/`fetch_error` ->
-`record()["fetched"]`, `["fetched_via"]`, `["fetch_error"]`), `grep_record(..., cut_long=True)`
+`GrepEvidence.fetched`/`fetched_via`/`fetched_with`/`fetch_error` ->
+`record()["fetched"]`, `["fetched_via"]`, `["fetched_with"]` (#843: the
+retry's User-Agent), `["fetch_error"]`), `grep_record(..., cut_long=True)`
 (new keyword, default off, so sessions grep is unchanged: every passage's
 long middle is cut by `passage_cuts`, not only near windows, keeping
 a match of every group the passage holds (#548); passed to
@@ -1572,7 +1573,9 @@ versioned);
 `classification_turn` -> `text_for_the_unread()` downloads
 before the turn only for a paper with no abstract and no completed
 lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds
-`fetched` (link), `fetched_via` (route) and, for `fetch-failed`, `fetch_error`. Tool
+`fetched` (link), `fetched_via` (route), `fetched_with` (the retry's
+User-Agent of `pdf.retry_user_agent`, #843; also in the synthesis's
+`reading_record()["read_from"][key]`) and, for `fetch-failed`, `fetch_error`. Tool
 docstrings unchanged (tools version pin unmoved);
 since #676 the decide TUI's pane passes the app's `fetch`
 (`PaperReviewApp.fetch`, None by default; `DecisionApp(fetch=)` from
