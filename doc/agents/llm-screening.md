@@ -12,8 +12,10 @@ more, with the vocabulary spelled out, about a paper that would be left
 without tags (see "Retry and run tally" below). A session without tags
 imposes nothing unless
 `llm classify --tag` (the `vocabulary=` argument) seeds it; with
-`--allow-new-tags` (`allow_new_tags=`) the prompt asks the model to
-prefer the vocabulary and new tags are not dropped. The `llm`
+`--allow-new-tags` (`allow_new_tags=`) the prompt presents the listed
+labels as expected, not all there are, asks for a new theme per aspect
+of interest no listed label names (see "Open themes" below), and new
+tags are not dropped. The `llm`
 module is looked up via `globals()` so tests can substitute a fake model.
 
 **Retry and run tally (#306, llm_review.nw `sec:retry-one-paper`,
@@ -271,10 +273,11 @@ categories, no new tags) the entries carry just the category and the
 only MUST is the category rule. Without categories (and no tag lists)
 the closing part is byte-identical
 (`CLOSING_WITHOUT_CATEGORIES` test). Also #554: the guideline "Create
-new tags only when existing ones don't fit" stays only with
-`allow_new_tags` or when no tag list is shown; otherwise it is "Use
-only the tags listed above, exactly as written" (it contradicted "do
-not invent new tags"). Why the category:
+new tags only when existing ones don't fit" stays only without
+`allow_new_tags` when no tag list is shown; with lists it is "Use only
+the tags listed above, exactly as written" (it contradicted "do not
+invent new tags"); with `allow_new_tags` it is the open-themes rule
+(#872, below). Why the category:
 a `--grep` run (244 papers, batches of 50) had 44-50 of every 50
 answered without a category, nearly all discards, so each batch was
 retried. Effect not yet measured live. The retry already sends only the
@@ -312,6 +315,62 @@ pre-#195 record tagged `supports-claim, off-topic-false-hit` shows
 before. The prompt version does not move (it hashes a fixed probe,
 not the session's examples). `sessions show` does not list such
 records.
+
+### Open themes with `--allow-new-tags` (#872)
+
+llm_review.nw `sec:open-themes`. The old allowed wording ("Prefer tags
+from the lists above ...; add a new tag only when none of them fits",
+closing "Use existing themes/motivations when appropriate" + "Create
+new tags only when existing ones don't fit") was read per paper: one
+fitting listed tag (a category counts: the labels by kind are listed in
+every run) stopped every new theme. A study-techniques screen with 15
+declared themes coined one in 4,450 records and missed `feedback`
+(issue #872). Maintainer's rule (2026-12-21): declared themes are
+expected, the screen stays open.
+
+- **One rule, one function**: `open_themes_rule(listed=True)` is both
+  the sentence after the lists and the closing guideline (wrapped by
+  `textwrap.fill` there; `TestOpenThemes` compares the two with
+  whitespace normalised). Listed: "The labels listed above are those the
+  review expects; they are not all there are. Give each paper every
+  listed theme it shows, and a new theme for each " +
+  `NEW_LABEL_OCCASION` + ". When a label of the review names an aspect,
+  use that label, exactly as written, not a new name for the same
+  thing." No list (`listed=False`, closing only): a theme per aspect of
+  interest, the same name for the same aspect. With new tags the "Use
+  existing themes/motivations" line is dropped (also without labels).
+  Only themes are asked for per aspect: inclusion/exclusion labels keep
+  the kinds' rules (at most one category, no exclusion on a keep).
+- **`NEW_LABEL_OCCASION`** ("aspect of the paper that the research
+  context makes of interest and that no label of the review names, even
+  when other labels fit the paper") is also in llmtools'
+  `TOOLS_GUIDELINE` line on `define_label` (joined with `+`) and, as
+  literal words, in `define_label`'s docstring (the tool description;
+  `test_a_label_is_due_for_each_aspect_no_label_names` checks both).
+  These were "when none of the review's fits". `PROPOSAL_GRANTED`
+  (ctrl+t, `llm ask`) has no such steering; the screen sheet
+  (`sessions export -f screen-sheet`) holds no instructions on tags.
+- **Without new tags nothing changed**, byte for byte (the closed
+  sentence, "Use only the tags listed above", and without lists the old
+  closing part); `TestPromptVersionPinned.PINNED` b20705c58497ab13
+  stays. Pins moved: `PINNED_NEW_TAGS` (new, allow_new_tags=True)
+  00ad8d366e1d223d -> e314afd14bacdc41; tools `b93a057f86ca096c` ->
+  `7390e99614163165`; proposal `d07fc50890eb9704` ->
+  `fab1ead45ae52eaa`. No classification answers are cached, so none
+  given under the old wording can be served.
+- **Coined themes become listed ones**: themes come from the session's
+  decisions (`_collect_available_tags`), so a theme coined in one run is
+  listed in the next ("Other labels in use (no declared kind)",
+  `TestCoinedThemesAreListedNextRun`). Within a plain run the lists are
+  built once per batch (`prompt_for`, retry included): no paper of it
+  sees another's coined theme. A run with
+  tools saves each paper before asking about the next, whose prompt
+  lists it (`test_a_theme_coined_in_a_run_is_listed_for_its_next_paper`).
+  The rule's first sentence covers them: expected, not all there are.
+- Entry points tested through dry runs: `llm classify --no-tools`,
+  `--tools` (also the system prompt) and `--second-screen`
+  (`TestAllowNewTagsTellsTheOpenThemes` in cli.nw). `rq` passes no
+  `allow_new_tags`.
 
 ### Labels by kind in the prompt (#793, phase 3)
 
