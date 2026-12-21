@@ -2150,7 +2150,12 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   undeclared labels are themes, a dropped default keeps its kind,
   labels folded so case variants are one theme since #815, sorted). An entry keyed
   `WITHOUT_THEME` (given or default) is never a theme: the papers
-  without one are `unthemed()`, named `""` by the tools. A label
+  without one are `unthemed()`, named `""` by the tools. An entry keyed
+  `InclusionGroup` (#860) is no theme either: it goes to
+  `inclusion_sections` (`{InclusionGroup: [paper ids]}`), listed by
+  `list_themes` after the themes (`INCLUSION_SECTIONS_LINE`, each with
+  its count and meaning) and resolved by `papers_by_theme(label)`; its
+  papers stay among `unthemed()` when they have no theme. A label
   `unthemed` is a theme like any other since #814. A theme member outside the scope →
   `ValueError`. `keys` = `{paper id: key}` (default `assign_cite_keys`
   over the scope in order; a missing key → `ValueError`). Paper names
@@ -2230,7 +2235,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `5dfbc13b6464fd0a` since #816 (line
+  `TestSessionToolsVersionPinned`: `8669de11d76db59f` since #860
+  (`list_themes` and `papers_by_theme` docstrings name the inclusion
+  sections); before it `5dfbc13b6464fd0a` since #816 (line
   cut, guideline: a search reads every note in scope); before it
   `6dfbee4d80785932` with `read_note`
   and the note search (after the review `28022c5b36409f58`, first set
@@ -2257,7 +2264,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   `session.label_kinds`), so the tools and `llm synthesize` group alike
   by construction (test `test_the_themes_are_the_synthesis_themes`).
   #807's `groups` may be passed as `themes=` as they are: their
-  `WITHOUT_THEME` entry is read as the papers without a theme (`""`).
+  `WITHOUT_THEME` entry is read as the papers without a theme (`""`),
+  their `InclusionGroup` entries as the inclusion sections (#860).
   Pass the kept decisions of the chosen themes as `decisions=` and the
   synthesis's BibTeX keys as `keys=` (by paper id); the default keys
   equal `assign_cite_keys` over the scope in order, which is the
@@ -2308,10 +2316,44 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   `review.declare_kind_advice(S)`, the advice the audit table's
   guessed-criteria warning now shares. `get_session_theme_counts`
   (behind `-t`/`-i`) does not warn, so the command warns once.
-- **Unthemed group**: `_group_kept_papers_by_theme(kept, kinds)` returns
-  `(themes, groups)`, groups = sorted themes then `WITHOUT_THEME`
-  holding every kept paper without a theme, also beside themes (before,
-  such papers reached no prompt once any paper had a tag). Since #814
+- **Unthemed group**: `_group_kept_papers_by_theme(kept, kinds,
+  meanings)` returns `(themes, groups)`, groups = sorted themes, then
+  the inclusion sections (#860), then `WITHOUT_THEME` holding the kept
+  papers with neither a theme nor an inclusion label, also beside
+  themes (before #807 such papers reached no prompt once any paper had
+  a tag; from #807 to #860 every paper without a theme was in that one
+  last group: 38 of 48 kept papers in one session). **Inclusion
+  sections (#860, rule per paper, maintainer's correction)**: a paper
+  with no theme makes its inclusion labels' sections needed
+  (`labels_of_kind(kinds, tags, "inclusion")`: declared, or the defaults
+  `supports-claim`, `qualifies-claim`, `computable-data`); a needed
+  section holds EVERY kept paper with that label, themed or not (a
+  comparison across themes by why they were kept, not a catch-all), so
+  a themed paper is in its theme sections and in its inclusion
+  sections. No theme at all: a section per inclusion label; every paper
+  themed: no inclusion section. A paper with two inclusion labels is in
+  both. Key `InclusionGroup(label, meaning)` (review.nw, frozen,
+  `meaning` from `glossary_meaning`, not compared);
+  `without_theme_group(name)` is true for it and `WITHOUT_THEME`. A
+  dropped default has no kind for `labels_of_kind` and is no theme by
+  `synthesis_themes` (its default's kind), so a paper holding only one
+  goes to the rest. Edges: `_group_title` = the label (the section's
+  title; the model's title is checked as a theme's), dry-run header
+  "INCLUSION LABEL PROMPT: label", `group_key_data` `{"inclusion":
+  label, "meaning": ...}`, writer's focus `INCLUSION_FOCUS`
+  (`inclusion_focus`; framed in the tools' `section_opening`, the
+  meaning stated as "- label: meaning"). `sectioned_groups` puts every
+  `without_theme_group` after a saved grouping's sections (a grouping
+  holds themes only). **One path**: `_group_kept_papers_by_theme` is
+  called by `get_session_theme_counts` (behind `-t`, `-i`,
+  `--without-theme`), `generate_literature_synthesis` (plain, tools,
+  estimate, dry run, evidence) and `SessionTools`' default (its tools,
+  `SectionTools`, `ConclusionTools`, `GroupingTools`/`llm themes`);
+  cli.nw `TestInclusionSections` runs three sessions (no themes, some
+  themes with a declared inclusion label, all themed) through six
+  paths (plain prompts, a tools run with a scripted model and its
+  estimate, the tools' dry run, `--without-theme`, each checklist
+  entry ticked alone, `list_themes`/`papers_by_theme`). Since #814
   the key is `WITHOUT_THEME = WithoutTheme.GROUP`, a one-member `Enum`
   defined in review.nw (llm_review re-exports it; a test reloads
   llm_review, and a member defined there became a second object that
@@ -2326,18 +2368,28 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   (computed before the selection); otherwise the group is a section
   headed `UNTHEMED_TITLE` ("Papers without a theme", `_group_title`;
   also the conclusion prompt's label and the fallback title).
-- **Selection**: `--without-theme` selects it (alone or with `-t`;
-  #814 replaced the unreleased `-t unthemed`, which now names the
-  label); the theme counts hold it (unique paper ids, as the synthesis;
-  before, duplicates counted twice); the `-i` checklist shows it last
-  as "papers without a theme (N papers)", and a session with no theme
-  gets the old
-  sentence (now with the count) instead of a checklist; it is the
-  checklist's last entry with a grouping too (no section holds it,
-  #833).
+- **Selection**: by keys (`generate_literature_synthesis
+  (selected_themes=)`): a theme's label, an `InclusionGroup`,
+  `WITHOUT_THEME` (the rest only). `--without-theme` selects the papers
+  without a theme, so `_resolve_themes` adds every
+  `without_theme_group` key (alone or with `-t`; #814 replaced the
+  unreleased `-t unthemed`, which now names the label); `-t` alone
+  writes no inclusion section (no unthemed paper selected); an
+  inclusion label given to `-t` is unknown (no theme). The theme counts
+  hold the groups (unique paper ids, as the synthesis; before,
+  duplicates counted twice); the `-i` checklist shows, after the themes
+  (or sections), "inclusion label L (N papers)" per inclusion section,
+  then "papers without a theme (N papers)" last; a session with neither
+  themes nor inclusion labels gets the old sentence (now with the
+  count) instead of a checklist; with a grouping these are its last
+  entries too (no section holds them, #833).
 - **Counts said**: provenance row "Kept papers without a theme: N, ..."
-  (`unthemed_note`: "no kept paper has a theme" / "synthesized in a
-  section of their own" / "left out by the theme selection"), Markdown
+  (`unthemed_note(count, sectioned=, by_label=, alone=)`: "no kept
+  paper has a theme" / "synthesized in the sections of their inclusion
+  labels" / "synthesized in a section of their own" / "left out by the
+  theme selection", or "N: M ..., K ..., L ..." when split; N counts
+  the papers without a theme, not the themed papers an inclusion
+  section also holds), Markdown
   and LaTeX, only when N > 0; the dry run's first line always;
   `SynthesisResult.unthemed_count`, printed as "Papers without a theme"
   after `-o`.
@@ -2354,7 +2406,10 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   miss, never a stale hit; the bump only marks the change of grouping
   (a theme in two cases is one group) the decision made; the rule
   `theme_labels` and `UNTHEMED_GROUP` moved to review.nw, imported
-  here as `synthesis_themes`).
+  here as `synthesis_themes`). v9 -> v10 with #860, defensive: the
+  inclusion sections have keys of their own (`group_key_data`) and the
+  rest's key holds other papers now, so an old entry is a miss or
+  still right; the bump marks the change of grouping.
 - `complete_theme_label` (cli.nw, `-t` completion) offers the themes by
   this rule (#812; no longer the group's name, #814); `-t` values are
   folded (`_resolve_themes`, #815). `NO_THEME_PHRASES` lost its
@@ -2394,8 +2449,11 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   is a column beside the log (`#themes-proposal`, 2fr against the log's
   3fr; cannot take focus): `grouping_lines` (review.nw) as `Text`,
   never markup: heading "The model's grouping, not saved:" / "..., saved
-  in the session:", each section, why, themes in no section, "The
-  papers without a theme are the last section."; before a proposal "No
+  in the session:", each section, why, themes in no section,
+  `AFTER_THE_GROUPING` (review.nw, #860: "After these sections, a
+  section per inclusion label that a kept paper without a theme holds,
+  comparing every kept paper with that label; last the papers with
+  neither a theme nor an inclusion label."); before a proposal "No
   grouping proposed yet." (+ the kept grouping); each new proposal is
   also added to the log (`shown`, by identity). Design decision: a
   column, not a key, keeps it in view while the next turn is written.
@@ -2486,7 +2544,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   `--suggest-groups`) the questionary checklist offers the sections
   (`checklist_entries`: "Name: theme (N papers), theme (1 paper)", a
   tick selects all the section's themes; a theme in no section "theme
-  (N papers) (a section of its own)"; "papers without a theme (N
+  (N papers) (a section of its own)"; "inclusion label L (N papers)"
+  per inclusion section (#860), then "papers without a theme (N
   papers)" last; a stale section holding no kept theme is not
   offered); without one (or with `--ignore-grouping`) it is per theme
   as before. **`--suggest-groups` (#833)** = `llm themes` then the
@@ -2561,7 +2620,10 @@ with tools": options, progress, the record file).
   unchanged (`<<write the sections and the conclusion in plain
   requests>>`); its dry-run prompts are pinned byte for byte
   (`test_the_plain_prompts_are_unchanged`, sha256[:16]
-  `1f322d5ca16d89e3`, computed on fbd7002 with the same session).
+  `a138ca3b6a21d8dc` since #860, whose diff of the two dry runs changed
+  only the unthemed group's header, focus, heading, conclusion
+  placeholder and count line; before `1f322d5ca16d89e3`, computed on
+  fbd7002 with the same session).
   Groups, their order, papers and citation keys are the same in both.
   A model without tools: exit 2 with the hint "--no-tools writes the
   synthesis without tools" (`model_for_tools`, before any lookup; a dry
@@ -2649,7 +2711,7 @@ with tools": options, progress, the record file).
   LaTeX: the key only). No abstracts: the model reads them.
   `conclusion_opening` lists the drafts (number, title, sub-questions,
   summary) framed.
-- **Cache** (`SYNTHESIS_CACHE_VERSION` v8 -> v9). Key
+- **Cache** (`SYNTHESIS_CACHE_VERSION` v8 -> v9; v10 since #860). Key
   (`_tools_cache_key`): the plain key (`_theme_cache_key`) + kind
   `theme-tools` + `writing_tools_version` (procedure, guideline,
   limits, and the stop's constants and words: `CONTEXT_SHARE`,
