@@ -130,9 +130,13 @@ environment is the normal key source. Tests wanting no key must
 construction). Exception: `WebOfScienceProvider` uses a sentinel, so an
 explicit `None` disables that tier (the legacy `WOS_API_KEY` still
 fills it).
-Every key, token and contact-address variable is read through
-`utils.env_key` (stripped; blank means unset, #852): never read one
-with `os.environ.get`.
+Every API key and token variable, and the services' own contact
+overrides (`OPENALEX_EMAIL`, `CROSSREF_MAILTO`, via `contact_email`), is read
+through `utils.env_key` (stripped; blank means unset, #852); a variable
+that has a setting (`SCHOLAR_EMAIL`, `SCOPUS_VIEW`, the proxy and
+User-Agent) is read through its typerconf setting (`config.nw`; each
+such type is or builds on `config.text`, which strips too). Never read
+one with `os.environ.get`.
 
 ## Topic files
 
