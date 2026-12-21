@@ -305,7 +305,7 @@ needed a category. Then the fit rule for every way (below, "One
 procedure for a human").
 Per source: agent as `--reasons-file` (agent_reason/by/time/batch);
 human: `record_human_decision(via="decide", by=..., reason=row)`, the
-reason optional (`human_verdicts_layout()`: empty or `-` is none), a
+reason optional (`human_verdicts_layout()`, and `human_reasons_layout()` for a human's `--reasons-file`: empty is none given, which keeps a human's own reason on a verdict decided again, and `-` replaces it with `-`; session-corrections.md "A blank reason and a dash"), a
 confidence dropped with one note; llm: `llm_model` =
 `--by`, `llm_reason` = `truncate_reason(row)`, `llm_decided_at` = run
 time, prompt version and truncation left None (the report's sentence
@@ -379,7 +379,12 @@ it, so checks see the stored tags); `unfitting_category(status, tags)`
 None for pending or no category; `category_misfit`, which skipped a
 session without stored categories, is gone since #403);
 `category_misfit_message(category, status)` (one line: what
-fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`,
+fits, then `BEARING_EXCLUSION_ADVICE`); `categories_held(tags)`
+(reads the tags folded with `label_keys` since #847: the review TUI
+gave typed labels unfolded and `Qualifies-Claim` beside
+`supports-claim` passed; the tag dialog's `_add_and_select_tag` folds
+a typed label too, so it selects the listed label instead of adding a
+second entry; `changes_the_verdict` reads the given tags folded),
 `one_category_message(categories, named_by)` ("A paper holds one
 category, but <named_by> a, b."; decide's pre-load `--tag` check passes
 "--tag names", the TUI "the chosen tags name") and
@@ -746,7 +751,7 @@ category>>`, `batch_uses_categories`, `refused_category_rule` and
 included), every TUI path (`decide_as_human`, confirm `C`, batch `;`,
 blind verdict, `r` on an unreviewed machine decision, `ctrl+t` edit of
 a proposal, blind `decide -i`) and `sessions screen` (every verdict,
-every `--as`: `verdicts_breaking_label_rules(given, session)`,
+every `--as`: `verdicts_refused(given, session)`, which asks `decision_refusal` of each verdict (#858),
 `LABEL_RULES_LINE`). The advice after a refusal adds "A stored
 exclusion label stays on a keep unless --untag removes it." when a keep
 would keep a stored exclusion label, and "A stored category stays
@@ -1967,9 +1972,54 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - Blind: `refuses_a_decision_limit` (by syntax, names the atoms only,
   same words whatever is hidden); `b` on -> `drop_a_decision_limit`.
 - decide -i: no list, no limit.
+- One selection path (#865): `Limit.select(decisions, picked=,
+  collapsed=)` is THE selection; the TUI's
+  `<<keep the rows the limit's pattern lets through>>` calls it with its
+  picks and `collapsed_test()`, the commands without them. Do not loop
+  over `matches` elsewhere.
+- In a command (limit.nw `sec:limit-command`): `command_limit(text)` =
+  `Limit(text)` + refusal of the atoms with `AtomKind.view` (`~T`,
+  `~W`) anywhere in the tree (LimitError "~T reads what the reviewer
+  picked or collapsed in the review TUI, which a command does not
+  have; ..."; NOT treated as false: `!~T` would select everything);
+  `select_decisions(limit, decisions)` -> `Selection(pattern,
+  decisions, total, unknown)` (selected in session order; `total` =
+  all decisions given; `unknown` = `len(limit.unknown)`).
+  `unknown_texts_notice(count, left_out)` is the TUI's `~B` notice too
+  ("not shown" / "not selected"); `command_atoms_help()` lists the
+  atoms but the view's, for the commands' help.
+  One theme = `~s kept ~Y ^THEME$` (anchored: `~Y` searches a regex
+  in each label, so bare `~Y THEME` also selects `THEME-online`,
+  `no-THEME`; matcher kept mutt's; `^Retrieval-Practice$` meets the
+  folded `retrieval-practice`; test_an_anchored_label_is_the_one_label).
+  Copies: each decision judged alone, as the list's `view_decisions`;
+  a per-record format lists the selected records, a per-work format
+  (audit table) a work when one of its copies is selected, its row
+  built from all copies (= the whole table's row).
+  - `sessions export --limit PATTERN` (cli.nw `sec:export-limit`): csv,
+    latex (+ .bib), table, all; screen sheet REFUSED (its own
+    selection options; tier counts/rest samples are whole-session
+    counts); unreadable / `~T` / `~W` -> status 2 before the session
+    is read; empty selection -> status 1, nothing written; prints "The
+    pattern P selects N of the session's M records." (+ unknown
+    notice). What the documents say: exports-latex.md.
+  - `sessions grep --limit PATTERN`: `--status a --status b` is read as
+    `~s a | ~s b` (own check/message kept); both given = one pattern
+    `(status part) (limit)`; the `--limit` text is read alone first
+    for error places; the chosen records feed both the search and the
+    fetch count; JSON `begin` has `"limit"` only when given; stderr
+    says the selection line only with `--limit`.
+  - Not moved (other headless selections by status/tag, #865 report):
+    `llm sample --kept/--discarded`, `llm synthesize -t THEME`, the
+    screen sheet's `--pending`/`--sample`/tiers, `sessions show`'s
+    lists; the TUI's export key (`generate_csv_report`/
+    `generate_latex_report` from tui.nw) ignores the list's limit.
 - Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
   `~t work ~f smith` one, errors, `~B` with the text search's test
-  paper and the real cache); tui `TestTheLimit` through `run_for_real`.
+  paper and the real cache, `command_limit`/`select_decisions`); tui
+  `TestTheLimit` through `run_for_real`; cli `TestExportLimit` (the
+  TUI's list on TestThreads' session vs export csv/table/latex and
+  grep -l, the captions, the refusals).
 
 ## Picks and `;`: deciding several papers at once (#639)
 
