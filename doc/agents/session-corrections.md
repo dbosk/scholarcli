@@ -249,8 +249,22 @@ same status and category, tags read folded) and the decider is not
 another human (`decided_by_another_human(decision, by, same_person)`:
 another name, or a name over none unless `same_person`; the TUI's
 `decided_by_another` calls it); otherwise None. Until #846 the two
-commands cleared the reason (decide -i's prompt starts empty) while the
-TUI kept it; the TUI's rule was taken. The TUI passes a reason
+commands cleared the reason (decide -i's prompt started empty) while the
+TUI kept it; the TUI's rule was taken. `decide -i` says what Enter
+keeps, from the same rule (`kept_reasons` in tui.nw, "The reason Enter
+keeps"): the prompt reads "Reason, one line (Enter keeps: WORDS):"
+("empty, it keeps" when a model's proposal prefills it; ", if the
+decision without a name was yours" while the question of an unnamed
+decision is open, since it is asked after the summary), and the summary
+shows "Reason (kept): WORDS"; otherwise "(Enter for none)".
+**Clearing a human's own reason.** No path clears it while the
+decision stands (checked by running, 2026-12-21): `sessions decide`
+refuses a blank `--reason` ("--reason: empty reason", exit 2) and
+without one keeps the words; the TUI's `r` with an empty or blank line
+leaves them (`ReasonModal` gives None, `_take_reason` changes nothing).
+New words replace them on every path; a decision whose verdict changes
+records none. Before #846 `sessions decide` without `--reason` cleared
+them. No option was added (orchestrator's call for the campaign). The TUI passes a reason
 since #349 part B: key `r` and the prompt that opens after a human
 changes a decided record's status or category (`ReasonModal`, see
 review-sessions.md "One procedure for a human").

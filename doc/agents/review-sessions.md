@@ -751,7 +751,7 @@ category>>`, `batch_uses_categories`, `refused_category_rule` and
 included), every TUI path (`decide_as_human`, confirm `C`, batch `;`,
 blind verdict, `r` on an unreviewed machine decision, `ctrl+t` edit of
 a proposal, blind `decide -i`) and `sessions screen` (every verdict,
-every `--as`: `verdicts_breaking_label_rules(given, session)`,
+every `--as`: `verdicts_refused(given, session)`, which asks `decision_refusal` of each verdict (#858),
 `LABEL_RULES_LINE`). The advice after a refusal adds "A stored
 exclusion label stays on a keep unless --untag removes it." when a keep
 would keep a stored exclusion label, and "A stored category stays
