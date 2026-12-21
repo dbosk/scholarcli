@@ -78,7 +78,8 @@ Providers self-register via `register_provider()` at module load time.
   else a hash of the title and the first author's surname.
 - **SearchResult**: `query`, `provider`, `timestamp`, `papers`,
   `filters`, `limit`, and the outcome (`error`, `retries`). Never show a
-  failed result as 0: format counts with `hits_label`.
+  failed result as 0: format counts with `hits_label`, and one
+  search's outcome with `search_hits_label`.
 - A session (`review.nw`) holds one `SearchRecord` per provider search,
   identified by `(query, provider, filters key)`, and the decisions
   (`ReviewDecision`), each linked to the records that returned its
