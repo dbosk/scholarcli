@@ -1972,9 +1972,54 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - Blind: `refuses_a_decision_limit` (by syntax, names the atoms only,
   same words whatever is hidden); `b` on -> `drop_a_decision_limit`.
 - decide -i: no list, no limit.
+- One selection path (#865): `Limit.select(decisions, picked=,
+  collapsed=)` is THE selection; the TUI's
+  `<<keep the rows the limit's pattern lets through>>` calls it with its
+  picks and `collapsed_test()`, the commands without them. Do not loop
+  over `matches` elsewhere.
+- In a command (limit.nw `sec:limit-command`): `command_limit(text)` =
+  `Limit(text)` + refusal of the atoms with `AtomKind.view` (`~T`,
+  `~W`) anywhere in the tree (LimitError "~T reads what the reviewer
+  picked or collapsed in the review TUI, which a command does not
+  have; ..."; NOT treated as false: `!~T` would select everything);
+  `select_decisions(limit, decisions)` -> `Selection(pattern,
+  decisions, total, unknown)` (selected in session order; `total` =
+  all decisions given; `unknown` = `len(limit.unknown)`).
+  `unknown_texts_notice(count, left_out)` is the TUI's `~B` notice too
+  ("not shown" / "not selected"); `command_atoms_help()` lists the
+  atoms but the view's, for the commands' help.
+  One theme = `~s kept ~Y ^THEME$` (anchored: `~Y` searches a regex
+  in each label, so bare `~Y THEME` also selects `THEME-online`,
+  `no-THEME`; matcher kept mutt's; `^Retrieval-Practice$` meets the
+  folded `retrieval-practice`; test_an_anchored_label_is_the_one_label).
+  Copies: each decision judged alone, as the list's `view_decisions`;
+  a per-record format lists the selected records, a per-work format
+  (audit table) a work when one of its copies is selected, its row
+  built from all copies (= the whole table's row).
+  - `sessions export --limit PATTERN` (cli.nw `sec:export-limit`): csv,
+    latex (+ .bib), table, all; screen sheet REFUSED (its own
+    selection options; tier counts/rest samples are whole-session
+    counts); unreadable / `~T` / `~W` -> status 2 before the session
+    is read; empty selection -> status 1, nothing written; prints "The
+    pattern P selects N of the session's M records." (+ unknown
+    notice). What the documents say: exports-latex.md.
+  - `sessions grep --limit PATTERN`: `--status a --status b` is read as
+    `~s a | ~s b` (own check/message kept); both given = one pattern
+    `(status part) (limit)`; the `--limit` text is read alone first
+    for error places; the chosen records feed both the search and the
+    fetch count; JSON `begin` has `"limit"` only when given; stderr
+    says the selection line only with `--limit`.
+  - Not moved (other headless selections by status/tag, #865 report):
+    `llm sample --kept/--discarded`, `llm synthesize -t THEME`, the
+    screen sheet's `--pending`/`--sample`/tiers, `sessions show`'s
+    lists; the TUI's export key (`generate_csv_report`/
+    `generate_latex_report` from tui.nw) ignores the list's limit.
 - Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
   `~t work ~f smith` one, errors, `~B` with the text search's test
-  paper and the real cache); tui `TestTheLimit` through `run_for_real`.
+  paper and the real cache, `command_limit`/`select_decisions`); tui
+  `TestTheLimit` through `run_for_real`; cli `TestExportLimit` (the
+  TUI's list on TestThreads' session vs export csv/table/latex and
+  grep -l, the captions, the refusals).
 
 ## Picks and `;`: deciding several papers at once (#639)
 

@@ -7,7 +7,8 @@ text (own or a version's) has its PDF downloaded when reached, from a
 known link (`fetch=` of `cached_full_text`; enrichment.md "Readers
 fetch a missing PDF just in time"), and since #692, when those fail or
 there are none, from the link Semantic Scholar names for its DOI
-(batched over the `--status` records, `fetch.may_read`; off when
+(batched over the selected records (`--status`, `--limit`),
+`fetch.may_read`; off when
 `pdf.order` leaves `s2` out); `--no-fetch` / `pdf.fetch = off`
 keeps the old no-request behaviour. Start: stderr warning
 (`fetch_warning(count, name, dois)`: without DOI-only records the #672
@@ -19,7 +20,8 @@ known PDF link, and M have only a DOI, which Semantic Scholar is asked
 for a link, one request per 500 DOIs; ... look for links on the
 publishers' pages and in Unpaywall too, stop here and run: ..." or,
 N = 0, "M records without a cached full text have only a DOI, ..."),
-counted by paper id over `--status`'s records with `has_cached_text` +
+counted by paper id over the selected records (`grep_chosen`) with
+`has_cached_text` +
 `links_to_fetch` (+ `paper_doi`), only when N + M > 0. End: stderr
 `fetched_summary` ("Fetched N PDFs in this run (S by a link Semantic
 Scholar named); K links failed (--unknown --json ...); Semantic
@@ -372,13 +374,17 @@ unchanged.
   matches are placed `appendix` (tested).
 - **Command**: `scholar sessions grep SESSION [QUERY] [-e GROUP]...
   [-E REGEX]... [--near N] [--selectivity]
-  [--in title,abstract,fulltext] [--status S]... [-l|--matched |
+  [--in title,abstract,fulltext] [--status S]... [--limit PATTERN]
+  [-l|--matched |
   -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
   [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
   parentheses. `-e`, `-E`, `--in`, `-C` are shared `Annotated` aliases
   and the query is read by `read_grep_options`, both shared with `llm
   classify --grep` (cli.nw `sec:grep-shared-options`; a query error is
-  now reported before the --status/listing checks). Default: matched records with passages, then a summary
+  now reported before the --status/listing checks). `--status` and
+  `--limit` (#865) select the records through the TUI's limit
+  (`~s a | ~s b`, both given = `(status) (limit)`;
+  review-sessions.md "The limit"). Default: matched records with passages, then a summary
   line (stdout). A record searched in another version's text (#663)
   gets the first note line "note: the full text searched is the
   preprint DOI, which may differ from the record's own", and the

@@ -429,7 +429,7 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   import. `may_read` callers: `classify_papers_with_llm` registers
   `selected` on `reading.fetch` / `grep.fetch` (first and second screen;
   a paper's own conversation registers nothing); `sessions grep` its
-  `--status` records; `llm ask` nothing (= the one DOI). Publisher page
+  selected records (`--status`, `--limit`); `llm ask` nothing (= the one DOI). Publisher page
   and Unpaywall per DOI stay with `pdf fetch --missing` (argued).
 - `textsearch.cached_full_text(..., fetch=None)`: own cached text ->
   versions' cached texts -> (with fetch) `fetched_full_text`: links of
