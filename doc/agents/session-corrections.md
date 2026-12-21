@@ -252,19 +252,33 @@ another name, or a name over none unless `same_person`; the TUI's
 commands cleared the reason (decide -i's prompt started empty) while the
 TUI kept it; the TUI's rule was taken. `decide -i` says what Enter
 keeps, from the same rule (`kept_reasons` in tui.nw, "The reason Enter
-keeps"): the prompt reads "Reason, one line (Enter keeps: WORDS):"
-("empty, it keeps" when a model's proposal prefills it; ", if the
-decision without a name was yours" while the question of an unnamed
-decision is open, since it is asked after the summary), and the summary
-shows "Reason (kept): WORDS"; otherwise "(Enter for none)".
+keeps"): the prompt reads "Reason, one line (Enter keeps: WORDS):",
+with conditions in a fixed order (`KeptReason`, `kept_conditions`):
+", if you keep the stored category" when the answer leaves a stored
+category carried and dropping it in the checklist that follows would
+change the verdict (the prompt must come before that checklist, which
+names hidden decisions' tags that a blind verdict, reason included,
+is recorded before), and ", if the decision without a name was yours"
+while that question is open (asked after the summary). Copies keeping
+different words: "Enter keeps each copy's own reason", and one summary
+line per copy with its provider. The summary, after the checklist,
+shows "Reason (kept): WORDS"; otherwise "(Enter for none)". A model's
+proposal prefills the prompt and names nothing as kept: it is stored
+only for a pending paper with no copy decided by hand
+(`classify_refusal`), so there are no human's words.
 **Clearing a human's own reason.** No path clears it while the
 decision stands (checked by running, 2026-12-21): `sessions decide`
 refuses a blank `--reason` ("--reason: empty reason", exit 2) and
 without one keeps the words; the TUI's `r` with an empty or blank line
 leaves them (`ReasonModal` gives None, `_take_reason` changes nothing).
 New words replace them on every path; a decision whose verdict changes
-records none. Before #846 `sessions decide` without `--reason` cleared
-them. No option was added (orchestrator's call for the campaign). The TUI passes a reason
+records none. Before #846 three paths cleared them, each recording the
+decision anew without a reason: `sessions decide` without `--reason`, a
+verdicts-file line whose REASON is empty or `-`
+(`read_human_reason_column`), and Enter at `decide -i`'s reason
+prompt; the TUI's `r` never did. No option was added (orchestrator's
+call for the campaign; whether a blank reason should clear is open with
+the maintainer). The TUI passes a reason
 since #349 part B: key `r` and the prompt that opens after a human
 changes a decided record's status or category (`ReasonModal`, see
 review-sessions.md "One procedure for a human").
