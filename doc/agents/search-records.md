@@ -37,9 +37,11 @@ Details: `session-integrity.md` (merge, format) and
   `sec:search-hits-label`): it reads every field itself (count,
   error, retries, ranked, total, cap; a merged result is never
   capped), and the log line, the table and its per-provider lines,
-  `sessions show` and the CSV's `# Results:` (`details=False`: count
-  or failure only) all call it. Before #850 the table's own
-  `result_hits_label` left out the retries.
+  `sessions show`, `sessions retry`'s re-run (`retry_outcome`, on the
+  `-f json` answer as a `SimpleNamespace`) and the CSV's `# Results:`
+  (`details=False`: count or failure only) all call it. Before #850
+  the table's own `result_hits_label`, and `retry_outcome`, left out
+  the retries.
 - Session `SearchRecord`s store the same outcome (`hits`, `error`,
   `retries`; old records load as `hits=None`). A record's identity is
   `SearchRecord.key` = `(query, provider, filters_key(filters))` (#140):
