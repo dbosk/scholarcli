@@ -2349,8 +2349,15 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   prompt paths: without themes `INCLUSION_FOCUS_WITHOUT_THEMES` (no
   word of theme sections); the rest (`rest_focus`, "neither a theme
   nor an inclusion label") names only the kinds that exist
-  (`REST_COVERED`). The tools' cache key hashes the opening, so a
-  selection that changes the kinds rewrites those sections.
+  (`REST_COVERED`). `beside` is a required keyword of
+  `build_theme_section_prompt`, `section_opening`, `section_cache_key`,
+  `write_section_with_tools` and `_theme_cache_key` (None = no run
+  known: the texts that claim nothing of other sections). The tools'
+  cache key hashes the opening; the plain key holds `beside_told(theme,
+  beside)` (an inclusion section: whether there are themes; the rest:
+  both kinds; other groups: None), so a selection that changes what a
+  section is told rewrites it, and theme sections stay reused across
+  selections (`test_a_section_is_cached_for_the_sections_beside_it`).
   `SessionTools.unthemed()` asks `papers_without_theme`. `sectioned_groups` puts every
   `without_theme_group` after a saved grouping's sections (a grouping
   holds themes only). **One path**: `_group_kept_papers_by_theme` is
