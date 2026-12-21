@@ -2342,7 +2342,16 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   "INCLUSION LABEL PROMPT: label", `group_key_data` `{"inclusion":
   label, "meaning": ...}`, writer's focus `INCLUSION_FOCUS`
   (`inclusion_focus`; framed in the tools' `section_opening`, the
-  meaning stated as "- label: meaning"). `sectioned_groups` puts every
+  meaning stated as "- label: meaning"). What the writers of an
+  inclusion section and of the rest are told of the other sections
+  follows the kinds of the run's (selected) groups, `sections_beside`
+  -> `SectionsBeside(themes, inclusion)`, passed as `beside=` to both
+  prompt paths: without themes `INCLUSION_FOCUS_WITHOUT_THEMES` (no
+  word of theme sections); the rest (`rest_focus`, "neither a theme
+  nor an inclusion label") names only the kinds that exist
+  (`REST_COVERED`). The tools' cache key hashes the opening, so a
+  selection that changes the kinds rewrites those sections.
+  `SessionTools.unthemed()` asks `papers_without_theme`. `sectioned_groups` puts every
   `without_theme_group` after a saved grouping's sections (a grouping
   holds themes only). **One path**: `_group_kept_papers_by_theme` is
   called by `get_session_theme_counts` (behind `-t`, `-i`,
