@@ -329,35 +329,52 @@ declared themes coined one in 4,450 records and missed `feedback`
 expected, the screen stays open.
 
 - **One rule, one function**: `open_themes_rule(listed=True)` is both
-  the sentence after the lists and the closing guideline (wrapped by
-  `textwrap.fill` there; `TestOpenThemes` compares the two with
-  whitespace normalised). Listed: "The labels listed above are those the
-  review expects; they are not all there are. Give each paper every
-  listed theme it shows, and a new theme for each " +
-  `NEW_LABEL_OCCASION` + ". When a label of the review names an aspect,
-  use that label, exactly as written, not a new name for the same
-  thing." No list (`listed=False`, closing only): a theme per aspect of
-  interest, the same name for the same aspect. With new tags the "Use
-  existing themes/motivations" line is dropped (also without labels).
-  Only themes are asked for per aspect: inclusion/exclusion labels keep
-  the kinds' rules (at most one category, no exclusion on a keep).
-- **`NEW_LABEL_OCCASION`** ("aspect of the paper that the research
-  context makes of interest and that no label of the review names, even
-  when other labels fit the paper") is also in llmtools'
-  `TOOLS_GUIDELINE` line on `define_label` (joined with `+`) and, as
-  literal words, in `define_label`'s docstring (the tool description;
-  `test_a_label_is_due_for_each_aspect_no_label_names` checks both).
-  These were "when none of the review's fits". `PROPOSAL_GRANTED`
-  (ctrl+t, `llm ask`) has no such steering; the screen sheet
+  the sentence after the lists and the first closing guideline (wrapped
+  by `textwrap.fill` there, no blank line after "Guidelines:";
+  `TestOpenThemes` compares the two with whitespace normalised).
+  Listed: "The labels listed above are those the review expects; they
+  are not all there are. Give each paper every listed theme or other
+  label in use that it shows, and a new theme for each " +
+  `NEW_LABEL_OCCASION` + ". Do not coin a new name for an aspect a
+  listed label already names: tag the paper with that label, exactly as
+  written, where the rules of its kind allow. " + `SAME_NEW_NAME` ("Give
+  the same new name to the same aspect in every paper."; a batch coins
+  in one answer, so without it one batch could coin `feedback`,
+  `formative-feedback` and `feedback-on-tests`). No list
+  (`listed=False`, closing only): a theme per aspect of interest +
+  `SAME_NEW_NAME`. With new tags the "Use existing themes/motivations"
+  line is dropped (also without labels). Per aspect only themes (and
+  the kindless "other labels in use", i.e. earlier coined themes) are
+  asked for; reuse of an inclusion/exclusion label or category is
+  limited by "where the rules of its kind allow" (at most one category,
+  no exclusion on a keep).
+- **Tools: open only in an open classification turn** (llmtools.nw
+  "When a new label is due", `sec:llmtools-frame`). `TOOLS_GUIDELINE`
+  and `define_label`'s docstring keep the base words ("when none of the
+  review's fits"): `define_label` is offered in every run (`TOOL_NAMES`,
+  `PaperTools.tools`), closed ones too, and `llm ask`/ctrl+t keep them
+  (the reviewer approves proposals). `classification_turn` sets
+  `PaperTools.open_labels` from `allow_new_tags` (reset in `finally`, so
+  a later question is closed); then `tools_guideline(True)` and
+  `paper_tool(..., open_labels=True)` replace the occasion with "for an
+  " + `NEW_LABEL_OCCASION` (`open_label_wording`) in the system prompt
+  and in `define_label`'s description. `tool_specs(open_labels=)`,
+  `ToolLimits.as_dict(open_labels=)` (from `classification_procedure`'s
+  `allow_new_tags`) put the same into the version; the CLI dry run
+  prints `tools_guideline(allow_new_tags)`. Tests:
+  `test_a_label_is_due_per_aspect_only_in_an_open_turn`,
+  `test_only_a_classification_with_new_tags_is_told_the_open_rule`.
+  `PROPOSAL_GRANTED` has no steering; the screen sheet
   (`sessions export -f screen-sheet`) holds no instructions on tags.
-- **Without new tags nothing changed**, byte for byte (the closed
-  sentence, "Use only the tags listed above", and without lists the old
-  closing part); `TestPromptVersionPinned.PINNED` b20705c58497ab13
-  stays. Pins moved: `PINNED_NEW_TAGS` (new, allow_new_tags=True)
-  00ad8d366e1d223d -> e314afd14bacdc41; tools `b93a057f86ca096c` ->
-  `7390e99614163165`; proposal `d07fc50890eb9704` ->
-  `fab1ead45ae52eaa`. No classification answers are cached, so none
-  given under the old wording can be served.
+- **Without new tags nothing changed**, byte for byte, plain and tools
+  runs (prompt, system prompt, tool descriptions) and `llm ask`/ctrl+t:
+  pins `TestPromptVersionPinned.PINNED` b20705c58497ab13, tools
+  `b93a057f86ca096c`, proposal `d07fc50890eb9704` are base's. New pins
+  for new tags: plain `PINNED_NEW_TAGS` 00ad8d366e1d223d (base) ->
+  363fb21ae94564fc; tools `TestToolsVersionPinned.PINNED_NEW_TAGS`
+  0b37748afbade60c (base) -> e5261d7367fd7c31. No classification
+  answers are cached, so none given under the old wording can be
+  served.
 - **Coined themes become listed ones**: themes come from the session's
   decisions (`_collect_available_tags`), so a theme coined in one run is
   listed in the next ("Other labels in use (no declared kind)",
