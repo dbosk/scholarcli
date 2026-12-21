@@ -234,16 +234,84 @@ reason; cleared by `clear_human_record`; kept in a relabel record's
 json` per decision, `null` when unset). Set by
 `record_human_decision(..., reason=None)` and, for words added to a
 decision that is already a human's, by `set_human_reason(decision,
-reason)` (changes nothing else of the record), both through
+reason)` (changes nothing else of the record; a blank `reason` keeps
+the stored words through `human_reason_to_record` and changes
+nothing, since #846's last round), both through
 `checked_human_reason` (stripped, blank -> None, over
-`MAX_AGENT_REASON_CHARS` -> ValueError before anything is written); a
-later human record without a reason clears it. The TUI passes one
+`MAX_AGENT_REASON_CHARS` -> ValueError before anything is written).
+**Reason of a decision decided again (#846, review.nw
+`sec:reason-decided-again`).** One rule, `human_reason_to_record(
+decision, status, tags, reason, by=, same_person=)`, read before the
+decision changes, called by the TUI's `decide_as_human` (a batch's
+reason is the reason given) and by `record_verdicts` (`sessions decide`
+and `decide -i`): a reason given (not blank; a lone `-` too, stored as
+`-`) wins; none given (None or blank) keeps the
+stored `human_reason` only when the decision is already a human's
+(`decided_by_hand`), the verdict is unchanged (`changes_the_verdict`:
+same status and category, tags read folded) and the decider is not
+another human (`decided_by_another_human(decision, by, same_person)`:
+another name, or a name over none unless `same_person`; the TUI's
+`decided_by_another` calls it); otherwise None. Until #846 the two
+commands cleared the reason (decide -i's prompt started empty) while the
+TUI kept it; the TUI's rule was taken. `decide -i` says what Enter
+keeps, from the same rule (`kept_reasons` in tui.nw, "The reason Enter
+keeps"): the prompt reads "Reason, one line (Enter keeps: WORDS; -
+replaces it with -):", with conditions in a fixed order, each named once over
+all copies (`KeptReason`, `kept_conditions`):
+", if you keep the stored category" when the answer leaves a stored
+category carried and dropping it in the checklist that follows would
+change the verdict (the prompt must come before that checklist, which
+names hidden decisions' tags that a blind verdict, reason included,
+is recorded before), and ", if the decision without a name was yours"
+while that question is open (asked after the summary). Copies keeping
+different words: "Enter keeps each copy's own reason; - replaces them
+with -", and one summary line per copy with its provider. The summary,
+after the checklist, shows "Reason (kept): WORDS" (a given reason, `-`
+included, as "Reason: ..."); otherwise "(Enter for none)". A model's
+proposal prefills the prompt and names nothing as kept: it is stored
+only for a pending paper with no copy decided by hand
+(`classify_refusal`), so there are no human's words.
+**A blank reason and a dash (maintainer, 2026-12-21: "Let an empty
+reason keep the old one. And a "-" replaces it."; then: ""-" clears it
+by overwriting it with "-".").** A blank reason is none given and keeps
+the words by the rule; a lone `-` is a reason given, stored literally
+as `-` (not None), replacing them. The same on every path:
+`sessions decide --source human --reason` (blank or `-`; a human's
+`--reason` is read by `read_human_reason` (the same rule without the
+column-shift check, so `--reason 42` is a reason), an agent's still by
+`checked_agent_reason`, which refuses both), a human's verdicts-file
+REASON (`read_human_reason_column`: empty -> None, `-` -> `-`; until
+this change it read `-` as None, so `-` kept the words), decide -i's
+prompt (Enter keeps, `-` stored; already so at e7fc9ea) and the TUI's
+`r` (Enter or Escape leave it, and `set_human_reason` itself keeps the
+words on a blank; `-` stored;
+already so; `ReasonModal` shows "Your reason now: WORDS (Enter keeps
+it; - replaces it with -)"). The `-`-as-none mapping was only in
+`read_human_reason_column` (human verdicts files); agents',
+classifiers' and `sessions screen`'s files read reasons with
+`read_reason_column` (`VERDICTS_LAYOUT`), which refuses `-`, so no
+agent or model reason depended on it. Tested per entry point: tui.nw
+`test_a_blank_reason_keeps_and_a_dash_replaces` (`tui-r`, `decide`,
+`verdicts-file`, `reasons-file`, `decide-i`). A human's
+`--reasons-file` reads its REASON column with the same reader
+(`human_reasons_layout()`): the column must be there, after the tab
+(`ID` alone is still refused), but may be empty, which keeps the
+words; `-` stores `-`. A line names its paper by its id, so an empty
+column cannot shift the pairing. Agents' reasons files keep
+`REASONS_LAYOUT` (`checked_agent_reason`); cli.nw
+`test_a_machines_row_needs_a_reason` checks that an agent's or a
+classifier's verdicts file and `sessions screen`'s refuse an empty,
+blank or `-` REASON (exit 2, nothing saved). Before
+#846 three paths cleared the words, each recording the decision anew
+without a reason: `sessions decide` without `--reason`, a verdicts-file
+line whose REASON was empty or `-`, and Enter at `decide -i`'s reason
+prompt; the TUI's `r` never did. The TUI passes a reason
 since #349 part B: key `r` and the prompt that opens after a human
 changes a decided record's status or category (`ReasonModal`, see
-review-sessions.md "One procedure for a human"); a TUI decision that
-keeps a human's own status and category keeps the reason.
+review-sessions.md "One procedure for a human").
 `sessions decide --source human` takes `--reason`, `--reasons-file`
-and a verdicts file's REASON (optional there: empty or `-`); a
+and a verdicts file's REASON (in all three: empty keeps, `-`
+is stored as the reason, as above); a
 confidence in a human's file is read, then dropped with one note
 counting the lines. A human's confirmation of an unreviewed machine
 call keeps the machine's trace: without a reason `human_reason` stays
