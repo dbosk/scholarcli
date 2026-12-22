@@ -195,10 +195,14 @@ review `TestReportReasonQuotes.test_the_sentence_counts_quotes_of_a_changed_text
 A text on a drive that is not mounted (`PDFCacheUnreachable`, #883) is
 neither changed nor lacking the quote: `reason_quote_checks` raises, or
 with a list `unreachable` (`sessions show`) appends `(decision, error)`
-and leaves the quote out of `unmatched` and `text_changed`; show then
-prints "Quotes of full texts not checked for N papers: ..." on stderr
-and gives `quotes_not_checked` (paper ids) in the JSON. The report
-raises, so the export fails and writes nothing.
+and puts the quotes in `ReasonQuoteCheck.text_unreachable`
+(`text_unreachable_quotes_of`; tally key `text_unreachable`, only when
+> 0), as `text_changed` does for its own: the summary line adds ", N
+with a quote not checked, since the full text the model read cannot be
+reached now", a yellow mark `TEXT_UNREACHABLE_MARK`, JSON
+`text_unreachable_quotes` per decision; and stderr "Quotes of full
+texts not checked for N papers: <the error>". The report raises, so
+the export ends with exit 2 and writes nothing.
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched
