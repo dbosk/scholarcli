@@ -801,6 +801,11 @@ SIGTERM, turned into `KeyboardInterrupt` while the loop runs, so the
 atexit cache save still happens) prints `Interrupted: saved K of N
 papers; run again to continue` and exits 130.
 
+**Verdicts of agents beside a session**: `<session>.json.agents-*.jsonl`
+is the journal of a `scholar mcp --decide` (mcp-server.md). It holds
+verdicts, not a session; `sessions recover` takes it as it takes a kept
+file, and every command that opens the session says that it waits.
+
 **Listing and deleting copies**
 (`sessions copies`, #871, review.nw `sec:session-copies-listed`, cli.nw
 `sec:sessions-copies`): `review.session_copies()` recognises copies by

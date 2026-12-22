@@ -24,6 +24,7 @@ MODULES+=	textsearch.py
 MODULES+=	limit.py
 MODULES+=	llmtools.py
 MODULES+=	mcpserver.py
+MODULES+=	agentjournal.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
@@ -63,6 +64,9 @@ __main__.py: cli.nw
 	${NOTANGLE.py}
 
 abstract_check.py: enrich.nw
+	${NOTANGLE.py}
+
+agentjournal.py: mcpserver.nw
 	${NOTANGLE.py}
 
 # Names left out of the book's index (#360).

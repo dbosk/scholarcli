@@ -354,11 +354,31 @@ Context Protocol: the research context, the labels, the papers and their
 full texts, by passage, section or text search. It prints the line that
 adds it to Claude Code, and runs until Ctrl-C. It serves the kept papers,
 or those that `--limit` or `--ids` choose; `--blind` hides what the review
-has decided. It only reads, and downloads a PDF only with `--fetch`. It
+has decided. It downloads a PDF only with `--fetch`. It
 listens on this machine alone (127.0.0.1), and a request needs the token in
 the printed line, which is new at every start unless `SCHOLAR_MCP_TOKEN`
 sets it. A program that runs as you can read that token; and what an agent
-reads goes to its model's provider.
+reads goes to its model's provider. The connection is plain HTTP on this
+computer.
+
+Without `--decide` it only reads. With it, agents record decisions on the
+papers served:
+
+```bash
+scholar mcp my-review --ids sheet-001.tsv --decide
+scholar mcp my-review --ids sheet-001.tsv --blind --decide --second-screen --by second-screener
+```
+
+Each decision is checked as `sessions decide --strict` checks a file, is
+stored as an agent's, for you to review, and never replaces a human's. It is
+on disk before the agent is told that it is recorded, and in the session
+file after the next save, at the latest when the server stops; if the server
+was killed, scholar says that verdicts wait and how to put them in.
+`sessions check-batches` checks a run's batch as a whole, and
+`sessions reset --batch` takes it back. All agents share the token and each
+gives its own name, so the name stored with a decision is what the agent
+calls itself, not proof; to be sure who decided, start one server per
+screener, each with a token of its own and `--by`.
 
 ## Provenance
 

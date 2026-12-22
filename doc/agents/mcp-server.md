@@ -55,6 +55,66 @@ the same. `FileWatch`
 says once per save that another process saved the session; there is no
 reload.
 
+**Deciding (`--decide`, `sec:mcp-decide`).** Off by default; without it
+`record_decision` is not listed and a call is the protocol's unknown tool.
+`DecidingTools(ReaderTools)` (llmtools.nw) has the tool, one paper a call;
+`VerdictRecorder.record` checks and stores.
+- *Checks*: `cli.agent_verdict_line` writes the verdict as a line of a
+  verdicts file and has `parse_verdicts_file` read it;
+  `cli.agent_verdict_problems` runs the checks of `sessions decide
+  --strict` (or of `sessions screen --strict`) by the same functions. A new
+  check of those commands goes in there too: the test
+  `test_what_is_refused_is_what_decide_refuses` gives each bad line to
+  both. Quotes may also be of the full text. All problems are told at once,
+  framed. A paper held twice is refused.
+- *Who*: `agent` is required and is the screener's name (`agent_by`), or
+  `--by NAME` for all. It is a claim, not a proof: all agents share the
+  token. A key per person is planned, so the check of a request's key stays
+  in one function (`may_ask`), the agent's name in one (`agent_name`), and
+  the name stored in one (`VerdictRecorder.screener`). Batch: the sheet's id, else `mcp-<time>`.
+- *Batch check*: `batch_findings` over a screener's verdicts of the run
+  after each one; a new finding is told once, in the answer and on the
+  terminal; never refused. `check-batches` and `reset --batch` work on the
+  stored batch.
+- *Blind*: on a paper anybody else decided the one refusal is "not open for
+  a decision of yours"; no other check runs, since the label check names
+  stored labels.
+- *Second screen* (`--second-screen`): `record_declared_screening` (cli.nw,
+  shared with `sessions screen`), blind as the server was.
+
+**Durability (`agentjournal.py`, tangled from mcpserver.nw).** A verdict is
+appended to `<session>.json.agents-<time>-<random>.jsonl` and fsynced
+before it is put in the session and before the agent is told; the journal
+is emptied after a save that has it (`AgentJournal.clear`) and deleted at an
+orderly stop. The server holds the journal's lock (`file_lock`), which
+tells a left journal from one in use. A left one is put in by the next
+`--decide` server or `sessions recover FILE` (`recover_agent_journal`);
+`open_session_argument` names it in every command
+(`tell_of_agents_verdicts`), `sessions list` too. Putting in twice is
+harmless: `put_back` skips what `has_verdict` finds among all the verdicts a
+record has had, or a later one of the same screener. `put_verdict` is the
+one way in, live and after a kill.
+
+**Never over a human's**: refused when given; at a save `save_verdicts`
+takes the hand verdicts of the file first (`yield_to_hand_verdicts`, unless
+the file is the one this process wrote last, `FileWatch` under the lock),
+and the agent's verdict then goes beside the decision as a screening
+(`put_verdict`: also when any later screener decided). Two servers deciding
+the same paper: the later save wins, as for two runs of `sessions decide`.
+
+**Saving**: after 100 verdicts, 600 s after the first unsaved, SIGUSR1, and
+at the stop, in the thread of `VerdictRecorder.saving`; the first after
+`keep_copy_before_run(..., "pre-mcp")`. A refused save deletes the copy that
+`refused_save` made (the journal is smaller and has it all), is told, and
+tried again after 600 s; at the stop the journal stays, exit 1. After a
+save that merged another process's changes `SharedSession.refresh` drops
+the readers and keeps the papers' keys. `record` holds `writing`, a save
+too, so agents that decide wait for a save; readers do not.
+
+**One answer, one text**: `SharedSession.call` returns a text, and only
+`call_tool` in `mcp_application` makes MCP content of it; an answer with
+images would change there, in `call` and in `ToolCall`.
+
 **Tests**: test_mcpserver.py: the tools called directly and through the
 server give the same texts (`CALLS`; a new tool needs a row), the
 library's own client in both generations of the protocol, plain HTTP for
