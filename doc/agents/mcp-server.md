@@ -47,7 +47,11 @@ again after it stops, which would end the process before the command has
 finished.
 
 **The terminal**: a line per call on stderr (`ToolCall.line`), `--log
-FILE` JSON lines with the whole answer (new file mode 0600). `FileWatch`
+FILE` JSON lines with the whole answer (new file mode 0600). Whatever an
+agent wrote is made `llmtools.printable` before it is printed (escapes
+shown, never obeyed): `call_text` for every watcher, the whole line here,
+JSON's escapes in the log. Anything new that prints an agent's words does
+the same. `FileWatch`
 says once per save that another process saved the session; there is no
 reload.
 
