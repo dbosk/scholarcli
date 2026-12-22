@@ -78,10 +78,13 @@ unchanged.
   arrives as backspaces and every text was "absent". Patterns:
   `NOT_IN_A_PATTERN` (C0 and DEL but tab, line feed, VT, FF, CR, whose
   escapes mean the same character to JSON and to `re`); queries:
-  `NOT_IN_A_QUERY` (VT, FF and a CR not before a line feed too: `\frac`,
-  `\right`; a tab or line feed straight before a letter, at the start or
-  after a space, quote or bracket: `\theta`, `\nabla`; straight after a
-  word it is a line end of a file and stands). `ControlCharacter` (a
+  `NOT_IN_A_QUERY` (VT and FF too: `\frac`). Tab, line feed and CR are
+  white space in a query of the command and the limit, wherever they
+  stand (queries kept in files). Only the models' tools
+  (`search_options`, whose arguments come through JSON) refuse
+  `EATEN_IN_A_QUERY`: a CR not before a line feed, and a tab or line feed
+  straight before a letter at the start or after a space, quote or
+  bracket (`\right`, `\theta`, `\nabla`). `ControlCharacter` (a
   `GrepQueryError`, `.held`): the message says to write the backslash
   twice in JSON; the limit has its own words.
 - **A pattern is written for the normalised text** (`NormalPattern`,
