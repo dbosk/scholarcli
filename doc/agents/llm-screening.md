@@ -1574,7 +1574,12 @@ such a text is still not had (state of `full_text`/`cached_texts`, or
 `ToolChainAnswer` decides, for every conversation: with `kept=True`
 (classification turns, `WritingConversation`) it raises before the
 next model call or at the end, and nothing of the turn is stored or
-cached (the handlers of `classify_each_with_tools`, the retry request,
+cached: `PaperTools.drop_writes` drops the labels and notes written
+since `mark_writes` (called by `classification_turn`; so both turns of
+a retried one, never an earlier question's) and gives them back to the
+`WriteBudget`, and the calls of the last response, which ran, are
+answered in the next turn with `WITHHELD_CALL`, not told as refused
+(the handlers of `classify_each_with_tools`, the retry request,
 the section and the conclusion re-raise it); otherwise (a question,
 `llm themes`) it tells the watcher the warning `WITHOUT_THE_TEXTS`
 before the answer. A text read whole before the drive went is in

@@ -1092,6 +1092,7 @@ class PaperTools(TurnTools):
         self.notes: list[dict] = []
         self.defined: list[str] = []
         self.adopted: list[str] = []
+        self.mark_writes()
         self.applied_elsewhere = {"definitions": 0, "notes": 0}
         self.turn_definitions = 0
         self.turn_notes = 0
@@ -4400,10 +4401,16 @@ def leave_unanswered(self, calls) -> None:
     """End the turn without running `calls`; the next turn cancels them."""
     for tool_call in calls:
         self.watcher.tell("tool_refused", tool_call.name, "the turn is over")
+    self.answer_later(calls, CANCELLED_CALL)
+
+
+def answer_later(self, calls, output: str) -> None:
+    """Let the next turn give `output` as the result of each of `calls`,
+    whose results this turn does not send."""
     self.unanswered = [
         llm.ToolResult(
             name=tool_call.name,
-            output="Cancelled: the request ended before this call was run",
+            output=output,
             tool_call_id=tool_call.tool_call_id,
         )
         for tool_call in calls
@@ -5106,6 +5113,13 @@ connection), and it adds nothing to count, as before.
 
 <<llmtools constants>>=
 CHAIN_LIMIT_ERROR = re.compile(r"Chain limit of \d+ exceeded\.?")
+CANCELLED_CALL = "Cancelled: the request ended before this call was run"
+WITHHELD_CALL = (
+    "Withheld: this call was run, but its result is not shown, since the "
+    "request was stopped: a full text it asked for could not be reached. No "
+    "label or note you wrote in that request was kept"
+)
+KINDS_OF_WRITES = ("proposals", "notes", "defined", "adopted")
 WITHOUT_THE_TEXTS = (
     "this answer was given without the full text that could not be reached: "
 )
@@ -5170,15 +5184,21 @@ class ToolChainAnswer:
 
     def end_without_the_texts(self, answered=None) -> None:
         """Raise the error of a text that could not be reached when the
-        answer is to be `kept`, the calls of the response `answered`,
-        whose results are not sent, left to the next turn; at the end of
-        any other turn (no `answered`), say it."""
+        answer is to be `kept`: what the model wrote for it is dropped,
+        and the next turn is told so as the result of the calls of the
+        response `answered`, which ran but are not answered now. At the
+        end of any other turn (no `answered`), say it."""
         error = self.tools.unreachable()
         if error is None:
             return
         if self.kept:
+            dropped = self.tools.drop_writes()
+            if dropped:
+                self.tools.watcher.tell(
+                    "warning", "what the model wrote in this request was "
+                    f"dropped with it: {dropped}")
             if answered is not None:
-                self.tools.leave_unanswered(answered.tool_calls())
+                self.tools.answer_later(answered.tool_calls(), WITHHELD_CALL)
             raise error
         if answered is None:
             self.tools.watcher.tell("warning", WITHOUT_THE_TEXTS + str(error))
@@ -5231,6 +5251,25 @@ answer is worth depends on who gets it.
   and notes its model left.  The run stops, as it would at the next
   text it needed; the papers and sections before it are kept.
 \end{description}
+The labels and notes are dropped where the turn is refused, by the tools
+that hold them ([[drop_writes]]), and not left to the callers: the
+command never adds what an unfinished paper's model wrote, but the pane
+adds it first thing when a turn ends, whatever its outcome.
+What is dropped is the classification's own, from both of its turns when
+the model was asked again; [[classification_turn]] marks where it
+begins ([[mark_writes]]).
+What a question before it left was given to a person, and stays.
+The dropped writes are given back to the run's budget, and a dropped
+label may be defined again.
+
+The conversation in the pane goes on after such a stop, and the
+provider's protocol wants a result for every call the model made.
+The calls of the last response did run, unlike those that a turn out of
+budget leaves ([[leave_unanswered]]), so they are not told as refused;
+the next turn tells the model that their results were withheld, and that
+what it wrote was not kept, which it was told it was
+([[WITHHELD_CALL]]).
+
 Every turn's answer is read by [[ToolChainAnswer]], above, so the difference is made there, once: a
 conversation says of a turn that its answer is [[kept]].
 
@@ -5252,7 +5291,33 @@ def unreachable(self) -> "PDFCacheUnreachable | None":
     """Why a text that the tools wanted could not be reached and still
     is not had; None when there is no such text."""
     return self.unreachable_read
+
+
+def drop_writes(self) -> str:
+    """Drop what the model wrote for the answer that is refused; what it
+    was, in words, or "" for tools that write nothing."""
+    return ""
 <<paper tools methods>>=
+def mark_writes(self) -> None:
+    """Let `drop_writes` drop what is written from now on."""
+    self.writes_before = {
+        name: len(getattr(self, name)) for name in KINDS_OF_WRITES}
+
+
+def drop_writes(self) -> str:
+    """Drop the labels and notes written since `mark_writes`, and give
+    them back to the run's budget."""
+    labels = max(0, len(self.proposals) - self.writes_before["proposals"])
+    notes = max(0, len(self.notes) - self.writes_before["notes"])
+    for name, before in self.writes_before.items():
+        del getattr(self, name)[before:]
+    self.writes.definitions -= labels
+    self.writes.notes -= notes
+    return " and ".join(
+        f"{count} {what}{'s' * (count != 1)}"
+        for count, what in ((labels, "label"), (notes, "note")) if count)
+
+
 def unreachable(self) -> "PDFCacheUnreachable | None":
     """The same of the paper's text."""
     return self.full_text.unreachable or super().unreachable()
@@ -6316,6 +6381,7 @@ def classification_turn(self, *, without_abstract=False, **options):
     granted = self.limits
     self.limits = self.tools.limits = replace(granted, proposals=False)
     self.tools.open_labels = bool(options.get("allow_new_tags"))
+    self.tools.mark_writes()
     try:
         if self.tools.stopped.is_set():
             return None
@@ -10373,6 +10439,62 @@ def test_the_model_is_told_of_an_absent_drive(
   assert listed.count("Full text: yes") == 2
   assert "cannot be reached" not in listed + outline + everywhere + one
   assert "Matched: 1" in everywhere or "Matched: 2" in everywhere
+
+
+def test_a_later_turn_does_not_warn_of_an_earlier_ones_texts(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """The papers listed while the drive was away are no matter of a turn
+  that asks for no text."""
+  warnings = []
+  tools = SessionTools(kept_session(tmp_path, monkeypatch), frame_id="f1",
+                       watcher=TurnWatcher(warning=warnings.append))
+  chat = SessionChat(tools, [
+    [call("papers_by_theme", theme="tracing")], "Not known.", "Welcome."])
+  pdf_drive.unmount()
+  assert chat.turn() == "Not known."
+  assert len(warnings) == 1 and tools.unreachable() is not None
+  pdf_drive.mount()
+  assert chat.turn("Thanks.") == "Welcome."
+  assert len(warnings) == 1 and tools.unreachable() is None
+
+
+def test_a_refused_classification_drops_its_own_writes_only(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """Both turns of a classification are dropped, the answer asked again
+  included, and the label may be defined anew; what a question before
+  it left waits for its reader, whose budget is as it was."""
+  from scholar.pdf import KnownLinkFetch, PDFCacheUnreachable
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+
+  def gone(prompt):
+    pdf_drive.unmount()
+    return [call("add_note", about="paper", text="Second."),
+            call("outline")]
+
+  unusable = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept", "tags": [], "confidence": 0.7,
+    "reasoning": "Fits."}]})
+  definition = call("define_label", label="tracing", kind="theme",
+                    meaning="Tracing by hand.")
+  model = ScriptedModel([
+    [call("add_note", about="paper", text="Asked.")], "Answered.",
+    [definition], unusable, gone, [definition], "Defined."])
+  conversation = PaperConversation(session, decision, model,
+                                   fetch=KnownLinkFetch())
+  tools = conversation.tools
+  conversation.ask("Q?")
+  with pytest.raises(PDFCacheUnreachable):
+    conversation.classify(vocabulary={"supports-claim"},
+                          enrich_missing=False)
+  assert [note["text"] for note in tools.notes] == ["Asked."]
+  assert tools.proposals == [] and conversation.defined_labels() == []
+  assert (tools.writes.notes, tools.writes.definitions) == (1, 0)
+  pdf_drive.mount()
+  conversation.ask("Define it?")
+  assert [kept["label"] for kept in tools.proposals] == ["tracing"]
 
 
 def test_a_read_that_raises_in_a_tool_is_said_and_noted(
