@@ -372,14 +372,25 @@ meanwhile, under a lock, and keeps the previous file as
 `<name>.json.bak`. Commands that change many decisions at once
 (`enrich`, `sessions reset`, `sessions relabel`, `sessions screen`, the
 rest sample, ...) first keep a copy, `<name>.json.pre-<command>-<time>.bak.gz`
-(gzip-compressed), the newest three per command. When a save cannot take the lock, the
-session is kept beside it as `<name>.json.unsaved-<time>-...`, and
+(gzip-compressed), the newest three per command. When a save cannot take the lock or
+write the file (a full disk), the session is kept beside it, where there
+is room, as `<name>.json.unsaved-<time>-...`, and
 
 ```bash
 scholar sessions recover my-review.json.unsaved-20261123T101500Z-ab12cd
 ```
 
 merges it back (`--discard` deletes it instead).
+
+Beyond the newest three copies per command, Scholar deletes none of these
+files by itself. `scholar sessions copies` lists them with their sizes and
+ages, and with `--delete` it deletes the ones its options name, after
+asking:
+
+```bash
+scholar sessions copies --kind runs --older-than 30 --keep-newest 1
+scholar sessions copies --kind runs --older-than 30 --keep-newest 1 --delete
+```
 
 ## Exports
 

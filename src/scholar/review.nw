@@ -104,7 +104,6 @@ from pathlib import Path
 from typing import Any, Sequence
 from collections.abc import Callable, Collection
 import glob
-import gzip
 import json
 import logging
 import re
@@ -134,8 +133,10 @@ from scholar.notes import (
 from scholar.utils import (
     clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     given_name_first, legacy_hash_paper_id, strip_dblp_homonym_number,
-    atomic_write_text, atomic_write_bytes, backup_path, file_lock,
-    lock_path, LOCK_TIMEOUT, LockNotTaken,
+    atomic_write_text, atomic_write_pieces,
+    backup_path, ensure_room, file_lock, json_file_pieces,
+    load_json_file, lock_path, LOCK_TIMEOUT, LockNotTaken, rename_into_place,
+    write_unique_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -24185,8 +24186,8 @@ class TestSessionCopies:
       raise OSError("disk full")
 
     with monkeypatch.context() as patched:
-      patched.setattr(scholar.review, "atomic_write_text", fail)
-      with pytest.raises(OSError):
+      patched.setattr(scholar.review, "atomic_write_pieces", fail)
+      with pytest.raises(SessionNotSaved, match="disk full"):
         reconcile_session("copies")
     assert self._noted_ids() == {bare.id}
     assert len(self._saved_papers()) == 2
@@ -25489,20 +25490,23 @@ command makes a copy each time and seven labels make copies.  A
 reviewer of this change gzipped a slice of a real session at level 9
 and got a file 5.7 times smaller; we have not measured the whole
 session or other levels, and the tests below check only that the copy
-shrinks.  We use the standard library's [[gzip]] and pin the header's
-time to zero ([[mtime=0]]), so the same file always gives the same
-copy (a test checks this).
+shrinks.  We write the gzip form with the standard library's [[zlib]]
+([[gzipped]]), whose header leaves the time at zero, so the same file
+always gives the same copy (a test checks both).
 The compression is slow (the reviewer measured about 19 seconds for a
 slice, a whole session takes longer) and the lock of the session must
 be held only briefly, so the copy is made in two steps.  Under the lock
-we only read the file's bytes: that is the state to keep, taken while no
-save can change it.  We then release the lock and compress, which needs
-nothing from the file system.  Writing the copy and pruning the older
-ones need the lock again: two runs that start in the same second under
-the same label would otherwise write one name, and two prunings could
-count the same files; writing a file is fast beside compressing it.
-The bytes are held in memory twice (the file and its compressed form),
-which the earlier text copy also did.
+we only open the file.  That fixes the state to keep: a save never
+writes into the file, it puts another in its place
+(\cref{sec:atomic-write}), and the open file is still the old one.  We
+then release the lock and compress a piece at a time into a file under a
+temporary name, so that neither the session nor its compressed form is
+ever held in memory
+(\url{https://github.com/dbosk/scholarcli/issues/871}; until then both
+were).  Naming the copy and pruning the older ones need the lock again:
+two runs that start in the same second under the same label would
+otherwise give one name, and two prunings could count the same files.
+The copy has the permissions of the session file.
 Each run makes a new copy and does not replace the last one, because
 the usual reason for a second run is that the first was interrupted:
 the second run would otherwise overwrite the only copy of the original
@@ -25515,11 +25519,9 @@ We kept the cap per label rather than per session: the labels are
 different ways back.  A [[pre-enrich]] copy is the only way back from a
 run of [[enrich]], and a later [[relabel]] or [[set-abstract]] would
 push it out under a per-session cap of three, although the user may
-well undo the enrich weeks later.  The price is bounded: eight labels
-([[pre-enrich]], [[pre-rest-sample]], [[pre-relabel]], [[pre-reset]],
-[[pre-retire-search]], [[pre-set-abstract]], [[pre-screen]] and
-[[pre-classify]]) and three copies each are at most twenty-four
-compressed files.
+well undo the enrich weeks later.  The price is bounded: there is one
+label for each command that makes such copies, twelve in December 2026,
+and three copies each are at most thirty-six compressed files.
 Copies from before this change are plain [[.bak]] files of the same
 name.  The pruning counts both forms of one label together, newest
 first, so the old uncompressed ones are pruned too (a label's copies
@@ -25568,7 +25570,10 @@ first save of a new session makes no copy of nothing.
 
 <<review constants>>=
 RUN_COPIES_KEPT = 3  # copies from before a run, per session and label
-RUN_COPY_SUFFIXES = (".bak.gz", ".bak")  # the new form, the old one
+RUN_COPY_SHAPE = re.compile(  # .bak.gz, and .bak from before December 2026
+    r"(?P<session>.+\.json)\.(?P<label>[^.]+)-(?P<time>\d{8}T\d{6}Z)"
+    r"\.bak(\.gz)?"
+)
 <<review session functions>>=
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -25579,17 +25584,11 @@ def run_copies(path: Path, label: str) -> list[Path]:
 
     Both forms count: `.bak.gz` and the older uncompressed `.bak`.
     """
-    shape = re.compile(
-        re.escape(f"{path.name}.{label}-")
-        + r"(\d{8}T\d{6}Z)("
-        + "|".join(re.escape(s) for s in RUN_COPY_SUFFIXES)
-        + ")"
-    )
     found = []
     for candidate in path.parent.glob(f"{glob.escape(path.name)}.*"):
-        match = shape.fullmatch(candidate.name)
-        if match:
-            found.append((match.group(1), candidate.name, candidate))
+        match = RUN_COPY_SHAPE.fullmatch(candidate.name)
+        if match and (match["session"], match["label"]) == (path.name, label):
+            found.append((match["time"], candidate.name, candidate))
     return [candidate for _, _, candidate in sorted(found)]
 
 
@@ -25609,19 +25608,405 @@ def keep_copy_before_run(
         with session_lock(path, hint=NOTHING_CHANGED_HINT):
             if not path.exists():
                 return None
-            content = path.read_bytes()
-        packed = gzip.compress(content, mtime=0)  # slow: no lock held
-        del content
-        with session_lock(path, hint=NOTHING_CHANGED_HINT):
-            stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-            copy = path.with_name(f"{path.name}.{label}-{stamp}.bak.gz")
-            atomic_write_bytes(copy, packed)
-            older = run_copies(path, label)
-            for stale in older[:-keep] if keep > 0 else older:
-                stale.unlink(missing_ok=True)
+            content = open(path, "rb")
+        <<compress the open file [[content]] into [[packed]]>>
+        try:
+            shutil.copymode(path, packed)
+            with session_lock(path, hint=NOTHING_CHANGED_HINT):
+                stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+                copy = path.with_name(f"{path.name}.{label}-{stamp}.bak.gz")
+                rename_into_place(packed, copy)
+                older = run_copies(path, label)
+                for stale in older[:-keep] if keep > 0 else older:
+                    stale.unlink(missing_ok=True)
+        finally:
+            packed.unlink(missing_ok=True)
     except LockNotTaken as error:
         raise lock_refusal(error) from error
     return copy
+
+
+def gzipped(source: BinaryIO) -> Iterator[bytes]:
+    """The bytes of `source` in gzip form, in pieces, its header's time
+    zero."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    while piece := source.read(1 << 20):
+        yield packer.compress(piece)
+    yield packer.flush()
+<<review imports>>=
+import shutil
+import zlib
+from typing import BinaryIO
+@
+
+A disk too full for the copy stops the command before it has changed
+anything, as a refused lock does, and with the same kind of line
+(\cref{sec:session-lock}): nothing was changed, run it again once there
+is room.  A run without its copy would be a run without its way back, so
+it does not go on.
+
+<<compress the open file [[content]] into [[packed]]>>=
+try:
+    with content:  # slow: no lock held
+        packed = write_unique_file(
+            path.with_name(f".{path.name}.{label}-"), gzipped(content)
+        )
+except OSError as error:
+    raise refusal_before_changes(
+        error, path, "The copy, before the run, of the session file"
+    ) from error
+@
+
+\paragraph{All the copies of all sessions.}
+\label{sec:session-copies-listed}
+Each rule above bounds the copies of one kind for one session, and none
+bounds the whole: a directory of 204 sessions held 4.0\,GB of session
+files, 3.8\,GB of [[.bak]] files and 2.5\,GB of copies before runs
+(\url{https://github.com/dbosk/scholarcli/issues/871}).  Scholar does
+not delete across labels, or by age, by itself.  The copies are the
+user's ways back, and which of them still matter depends on what the user
+means to undo, which no rule here knows.  So [[session_copies]] says
+what there is, for a command that lists it and deletes what its user
+names (\cref{sec:sessions-copies} in the command-line chapter).
+
+A copy is recognised by its name alone, as the pruning does it, so
+listing reads no session.  Four shapes are known: the [[.bak]], the
+copy before a run under its label, the file that keeps a refused
+save ([[UNSAVED_MARK]]), and what a killed process left (below).  A file
+of any other name, such as one the user made by hand, is nobody's copy
+and is not listed.  The copies of a
+session whose own file is gone are listed: nothing else would ever
+name them again.  The time is the one in the name, and for a [[.bak]]
+the file's, which is when that version was saved.
+
+\paragraph{What a killed process leaves.}
+A process killed in a save, in keeping a session or in compressing a copy
+removes nothing, and leaves a file that can be as large as the session
+under a hidden name that no listing showed.  Its names are made in this
+module and in the utilities (\cref{sec:atomic-write}), so they are known
+exactly ([[LEFTOVER_SHAPES]]): the session file's name after a dot, then
+[[.bak]], the start of a kept file's name or nothing, then [[mkstemp]]'s
+eight characters or, for the second name of an old file, sixteen
+hexadecimal digits, and [[.tmp]]; and a run copy's name before it has its
+time.  A test kills a process at each of these places and compares.
+
+The same names are those of a save in progress, so a leftover is one only
+when it is older than a day ([[LEFTOVER_AGE]]); a younger one is not
+listed at all, and so cannot be selected.  No save takes a day.  The age
+is that of the last change to the file \emph{or its names}: the second
+name of an old file has the time that version was written, which can be
+months ago while the save that made the name is still running.  Making a
+name changes the link count, and with it the inode's own time
+([[st_ctime]],
+\url{https://man7.org/linux/man-pages/man7/inode.7.html}).
+
+<<review session functions>>=
+@dataclass(frozen=True)
+class SessionCopy:
+    """A copy of a session file: `kind` is `bak`, `unsaved`, `leftover`
+    or the label of the run it was made before, `session` the session
+    file's name."""
+
+    path: Path
+    session: str
+    kind: str
+    made: datetime
+    size: int
+    identity: tuple
+
+    @property
+    def is_run_copy(self) -> bool:
+        return self.kind not in (BAK_KIND, UNSAVED_KIND, LEFTOVER_KIND)
+
+
+def session_copies() -> list[SessionCopy]:
+    """The copies in the sessions directory, by session, kind and time.
+
+    A leftover younger than `LEFTOVER_AGE` is not among them: it may be
+    a save in progress.
+    """
+    copies = []
+    for path in _get_sessions_dir().iterdir():
+        recognised = copy_of_name(path.name)
+        if recognised is None:
+            continue
+        session, kind, stamp = recognised
+        try:
+            identity = file_identity(path)
+            status = path.lstat()
+        except FileNotFoundError:
+            continue  # a save or a run replaced it meanwhile
+        if stamp is not None:
+            made = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        else:
+            changed = status.st_mtime
+            if kind == LEFTOVER_KIND:
+                changed = max(changed, status.st_ctime)
+            made = datetime.fromtimestamp(changed, timezone.utc)
+        if kind == LEFTOVER_KIND and _utcnow() - made < LEFTOVER_AGE:
+            continue
+        copies.append(
+            SessionCopy(path, session, kind, made, identity[2], identity)
+        )
+    return sorted(copies, key=lambda c: (c.session, c.kind, c.made,
+                                         c.path.name))
+
+
+def copy_of_name(name: str) -> tuple[str, str, str | None] | None:
+    """The session file, kind and time in the name of a copy; None for a
+    name that is no copy's."""
+    if match := UNSAVED_SHAPE.fullmatch(name):
+        return match["session"], UNSAVED_KIND, match["time"]
+    if match := RUN_COPY_SHAPE.fullmatch(name):
+        return match["session"], match["label"], match["time"]
+    if name.endswith(f".json{BACKUP_SUFFIX}"):
+        return name.removesuffix(BACKUP_SUFFIX), BAK_KIND, None
+    for shape in LEFTOVER_SHAPES:
+        if match := shape.fullmatch(name):
+            return match["session"], LEFTOVER_KIND, None
+    return None
+
+
+def session_file_of_copies(
+    argument: str, copies: Collection[SessionCopy]
+) -> str | None:
+    """The name of the session file that a user-typed `argument` names,
+    among the files there are or, when it names none, among those only
+    `copies` are left of; None for no session.
+
+    Raises `SessionArgumentError` as `resolve_session_argument` does, also
+    when `argument` fits the copies of two session files that are gone.
+    """
+    found = resolve_session_argument(argument)
+    if found is not None:
+        return found.name
+    held = {copy.session for copy in copies}
+    fits = [name for name in (argument, f"{argument}.json") if name in held]
+    if len(fits) > 1:
+        raise SessionArgumentError(
+            f"{argument!r} fits the copies of two session files that are "
+            f"gone, {fits[0]} and {fits[1]}; list all copies to see them."
+        )
+    return fits[0] if fits else None
+
+
+def delete_session_copy(copy: SessionCopy) -> bool:
+    """Delete `copy` if it still is the file that was listed; whether it
+    did.
+
+    Holds the session file's lock meanwhile, for a kept file its own
+    (`discard_unsaved_session`, which may raise what that raises).
+    Raises `LockNotTaken` when the session's lock is not free within
+    `COPY_LOCK_TIMEOUT` seconds or cannot be opened.
+    """
+    try:
+        if copy.kind == UNSAVED_KIND:
+            if file_identity(copy.path) != copy.identity:
+                return False
+            discard_unsaved_session(copy.path)
+            return True
+        with file_lock(
+            copy.path.with_name(copy.session), required=True,
+            timeout=COPY_LOCK_TIMEOUT,
+        ):
+            if file_identity(copy.path) != copy.identity:
+                return False
+            copy.path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+<<review constants>>=
+BAK_KIND = "bak"
+UNSAVED_KIND = "unsaved"
+LEFTOVER_KIND = "leftover"
+LEFTOVER_AGE = timedelta(days=1)  # a younger one may be a save going on
+_RANDOM = "[a-z0-9_]{8}"  # tempfile's
+LEFTOVER_SHAPES = [
+    re.compile(
+        rf"\.(?P<session>.+\.json)"
+        rf"((\.bak|\.unsaved-\d{{8}}T\d{{6}}Z-({_RANDOM})?)?\.{_RANDOM}"
+        rf"|\.bak\.[0-9a-f]{{16}})\.tmp"
+    ),
+    re.compile(rf"\.\.(?P<session>.+\.json)\.pre-[^.]+-\.{_RANDOM}\.tmp"),
+    re.compile(rf"\.(?P<session>.+\.json)\.pre-[^.]+-{_RANDOM}"),
+]
+COPY_LOCK_TIMEOUT = 10  # seconds a deletion waits for a session's lock
+UNSAVED_SHAPE = re.compile(
+    r"(?P<session>.+\.json)\.unsaved-(?P<time>\d{8}T\d{6}Z)-[^.]+"
+)
+<<review imports>>=
+from datetime import timedelta
+from scholar.utils import BACKUP_SUFFIX, file_identity
+@
+
+[[delete_session_copy]] deletes only the very file that was listed.
+Between the listing and the user's answer a save may have put a new
+[[.bak]] under the same name, which the user has not seen; its inode,
+size or time differ, and it stays.  The check and the deletion are two
+steps, and a save could put its [[.bak]] in place between them, so both
+are made under the lock that every save holds.  A deletion can be done
+again, so it does not wait for that lock as long as a save does: after
+[[COPY_LOCK_TIMEOUT]] seconds the file is left, and the command says so.
+
+A session is named as everywhere else, through
+[[resolve_session_argument]], which refuses an argument that fits two
+files: [[a.json]] is the file of the session [[a]], and the name of a
+session whose file is [[a.json.json]].  The first version of this command
+looked among the copies before it asked, and with [[--delete]] took the
+copies of the one where [[sessions show]] refused to choose.  Only for an
+argument that names no file are the copies' names asked
+([[session_file_of_copies]]), by the same rule.
+
+The tests make one file of each shape, and of names that come close, and
+then kill real processes at the places where each leftover is made.
+
+<<test functions>>=
+class TestCopiesOfSessions:
+  """session_copies knows a copy by its name (#871)."""
+
+  AT = "20261101T101500Z"
+
+  def _files(self, tmp_path, monkeypatch, names):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    from scholar.review import _get_sessions_dir
+    for name in names:
+      (_get_sessions_dir() / name).write_text(name)
+    return _get_sessions_dir()
+
+  def test_each_shape(self, tmp_path, monkeypatch):
+    import os
+    self._files(tmp_path, monkeypatch, [
+      "a.json", "a.json.bak", f"a.json.pre-enrich-{self.AT}.bak.gz",
+      f"a.json.pre-rest-sample-{self.AT}.bak",
+      f"a.json.unsaved-{self.AT}-x_1y", "b c.json.json.bak",
+    ])
+    [bak] = [c for c in session_copies() if c.path.name == "a.json.bak"]
+    os.utime(bak.path, (1_700_000_000, 1_700_000_000))
+    when = datetime(2026, 11, 1, 10, 15, tzinfo=timezone.utc)
+    copies = session_copies()
+    assert [(c.session, c.kind) for c in copies] == [
+      ("a.json", "bak"), ("a.json", "pre-enrich"),
+      ("a.json", "pre-rest-sample"), ("a.json", "unsaved"),
+      ("b c.json.json", "bak"),
+    ]
+    assert [c.made for c in copies[:4]] == [
+      datetime.fromtimestamp(1_700_000_000, timezone.utc), when, when, when]
+    assert [c.is_run_copy for c in copies] == [False, True, True, False,
+                                               False]
+    assert copies[0].size == len("a.json.bak")
+
+  def test_other_names_are_no_copies(self, tmp_path, monkeypatch):
+    self._files(tmp_path, monkeypatch, [
+      "a.json", f"a.json.pre-enrich-{self.AT}.json", ".a.json.lock",
+      f".a.json.unsaved-{self.AT}-xy.lock", ".a.json.bak.12ab.tmp",
+      "a.json.before-restore", "a.json.bak.gz", "a.json.pre-enrich.bak",
+      f"a.json.pre-enrich-{self.AT}.bak.gz.tmp", "notes.bak",
+      f"a.json.pre-enrich-{self.AT}", "a.json.unsaved-by-hand",
+      ".a.json.ab12cd3.tmp", ".a.json.AB12CD34.tmp", ".a.txt.ab12cd34.tmp",
+      "a.json.ab12cd34.tmp", ".a.json.0123456789abcdef.tmp",
+      ".a.json.old.ab12cd34.tmp", ".a.json.ab12cd34",
+      ".a.json.pre-enrich-ab12cd34.lock", ".a.json.hand-ab12cd34",
+    ])
+    import scholar.review as review
+    from datetime import timedelta
+    later = datetime.now(timezone.utc) + timedelta(days=9)
+    monkeypatch.setattr(review, "_utcnow", lambda: later)
+    assert session_copies() == []
+
+  KILLED = {
+    "a save": (
+      "utils.os.fsync = die", "save_session(session)",
+      r"\.k\.json\.\w{8}\.tmp"),
+    "a save between its renames": (
+      "utils._place_backup = die", "save_session(session)",
+      r"\.k\.json\.bak\.[0-9a-f]{16}\.tmp"),
+    "a save that copies the old file": (
+      "utils._linked = lambda *names: False; utils._copy_permissions = "
+      "lambda target, tmp: die() if '.bak.' in tmp.name else None",
+      "save_session(session)", r"\.k\.json\.bak\.\w{8}\.tmp"),
+    "a keep": (
+      "utils.os.fsync = die",
+      "review.keep_unsaved_session(session, path)",
+      r"\.k\.json\.unsaved-\w+-\.\w{8}\.tmp"),
+    "a compression": (
+      "utils.os.fsync = die",
+      "review.keep_copy_before_run(session, 'pre-enrich')",
+      r"\.\.k\.json\.pre-enrich-\.\w{8}\.tmp"),
+    "a compression before its rename": (
+      "review.rename_into_place = die",
+      "review.keep_copy_before_run(session, 'pre-enrich')",
+      r"\.k\.json\.pre-enrich-\w{8}"),
+  }
+
+  @pytest.mark.parametrize("killed", KILLED)
+  def test_what_a_killed_process_leaves(self, tmp_path, monkeypatch, killed):
+    """Each is a leftover, a day later, and nothing else is."""
+    import os
+    import re
+    import subprocess
+    import sys
+    from datetime import timedelta
+    import scholar.review as review
+    from scholar.utils import atomic_write_pieces
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = ReviewSession(query="q", providers=["openalex"], name="k",
+                            timestamp=datetime(2026, 12, 22))
+    for context in ("one", "two"):
+      session.research_context = context
+      path = save_session(session)
+    os.utime(path, (1_700_000_000, 1_700_000_000))  # saved long ago
+    before = {p.name: p.read_bytes() for p in path.parent.iterdir()}
+    patch, call, shape = self.KILLED[killed]
+    run = subprocess.run([sys.executable, "-c", f"""
+import os
+import scholar.review as review
+import scholar.utils as utils
+from scholar.review import load_session, save_session, session_file_path
+
+def die(*args):
+  os._exit(9)
+
+session = load_session("k")
+session.research_context = "three"
+path = session_file_path(session)
+{patch}
+{call}
+"""], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 9, run.stderr
+    after = {p.name: p.read_bytes() for p in path.parent.iterdir()}
+    left = sorted(set(after) - set(before))
+    [made] = [name for name in left if re.fullmatch(shape, name)]
+    # The copy of the old file is made while the new text waits.
+    assert len(left) == 1 + (killed == "a save that copies the old file")
+    assert after["k.json.bak"] == before["k.json.bak"]
+    if killed == "a save between its renames":
+      assert b'"three"' in after["k.json"]
+      assert after[made] == before["k.json"]
+    else:
+      assert after["k.json"] == before["k.json"]
+
+    assert [c.kind for c in session_copies()] == ["bak"]
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(review, "_utcnow", lambda: now + timedelta(days=2))
+    assert sorted((c.session, c.kind, c.path.name)
+                  for c in session_copies()) == [
+      ("k.json", "bak", "k.json.bak"),
+      *(("k.json", "leftover", name) for name in left)]
+
+  def test_only_the_file_listed_is_deleted(self, tmp_path, monkeypatch):
+    from scholar.utils import atomic_write_text
+    where = self._files(tmp_path, monkeypatch,
+                        ["a.json", "a.json.bak", "b.json.bak"])
+    a, b = session_copies()
+    atomic_write_text(where / "a.json", "a later save", backup=True)
+    assert not delete_session_copy(a)
+    assert (where / "a.json.bak").read_text() == "a.json"
+    assert delete_session_copy(b) and not delete_session_copy(b)
+    assert sorted(p.name for p in where.iterdir()
+                  if not p.name.endswith(".lock")) == ["a.json",
+                                                       "a.json.bak"]
 @
 
 <<review session functions>>=
@@ -25649,9 +26034,10 @@ def save_session(session: ReviewSession, *, backup: bool = True) -> Path:
             process held it for `SESSION_LOCK_TIMEOUT` seconds, the lock
             file cannot be opened, or the wait was interrupted), the
             file cannot be read or was written in a newer format
-            (`SESSION_FORMAT`), or the merge with it failed; nothing was
-            written to the file, and the session is kept beside it
-            where the directory allows.
+            (`SESSION_FORMAT`), the merge with it failed, or the file
+            could not be written (a full disk); nothing was written to
+            the file, and the session is kept beside it where the
+            directory allows.
     """
     session_path = session_file_path(session)
     logger.info("Saving session to %s", session_path)
@@ -25732,10 +26118,9 @@ def read_session_file(
         SessionFileError: The file cannot be read or parsed.
     """
     try:
-        with open(session_path, "r", encoding="utf-8") as f:
-            text = f.read()
-        data = json.loads(text)
-        
+        digest = hashlib.sha256()
+        data = load_json_file(session_path, digest)
+
         session = ReviewSession(
             query=data["query"],
             providers=data["providers"],
@@ -25807,7 +26192,7 @@ def read_session_file(
         seen_ids: set[str] = set()
         <<read the papers the file stores, copies of one work as one>>
         for dec_data, (union_number, as_stored) in zip(
-            data["decisions"], file_unions
+            consumed(data["decisions"]), consumed(file_unions)
         ):
             <<hold the paper and note the copy the file stores>>
             status = DecisionStatus(dec_data["status"])
@@ -26078,6 +26463,7 @@ for dec_data in data["decisions"]:
         ] if paper_data["source"] else []
     papers_as_stored.append(Paper.from_dict(paper_data, use_registry=False))
 file_unions = copy_unions(papers_as_stored)
+del papers_as_stored
 @
 
 [[copy_unions]] gives each paper the number of its union among the
@@ -26555,11 +26941,327 @@ that the first one's warnings name (an unreadable file, decisions
 dropped).
 
 <<write the session file>>=
-data = session_file_data(session)
 <<warn if the save drops decisions>>
-text = session_file_text(data)
-atomic_write_text(session_path, text, backup=backup)
-session._file_digest = file_text_digest(text)
+on_disk = None  # its memory is needed for the new text
+digest = hashlib.sha256()
+<<write the text, or keep the session when it cannot be written>>
+session._file_digest = digest.hexdigest()
+@
+
+\paragraph{When the file cannot be written.}
+\label{sec:disk-full}
+The write can fail, most often because the disk is full.  Until December
+2026 the [[OSError]] then went up through the command, and the session it
+had changed was lost with it: two commands of a review were run again for
+that (\url{https://github.com/dbosk/scholarcli/issues/871}).  So the
+write ends as the other refusals do ([[refused_save]],
+\cref{sec:session-lock}): the session file and its [[.bak]] are as they
+were, the session is kept beside the file where there is room for it,
+the command exits with 1, and the line says why.  The session kept is
+the one from before the merge, for the reason given at a merge that fails
+(\cref{sec:merge-fails}): what the merge took from the file must not
+count as ours at the recovery.  Only a write that did not put the new
+file in place is refused.  When that is done and the [[.bak]] cannot be
+replaced, the session is saved, and a warning says so of the [[.bak]]
+(\cref{sec:keep-backup}).
+
+An error of another kind is a fault in scholar, a value put into the
+session that JSON cannot hold.  The kept file could not hold it either,
+so nothing is kept and the error goes up as it is; the session is still
+put back as it was before the merge, for a caller that goes on.  One
+such error could be had without a fault, from half of an emoji in an
+abstract; it is no error any more (\cref{sec:json-in-pieces}).
+
+Before the write, [[ensure_room]] (\cref{sec:room-for-a-file}) asks
+whether the text fits, so that a save which cannot succeed does not first
+fill the disk, and so that the line can say how much is needed and how
+much is free.  The text of a session that replaces a file is expected to
+be about as large as that file, and that of a new one to be no larger
+than [[NEW_SESSION_SIZE]] ([[expected_size]]), which few are; where that
+is wrong, the write's own error is still there.
+
+What is kept holds the session and its baseline, so it is larger than the
+file, and on the disk that has no room for the one it mostly fails too.
+It is tried all the same: between the two there may be room (another
+program freed some), and a write can fail for other reasons.  When it fails the
+line says that the changes are lost.
+
+<<write the text, or keep the session when it cannot be written>>=
+try:
+    ensure_room(
+        session_path.parent,
+        lambda: json_file_pieces(session_file_data(session)),
+        expected_size(session_path),
+    )
+    atomic_write_pieces(
+        session_path, session_file_pieces(session, digest), backup=backup
+    )
+except Exception as error:
+    if restore is not None:
+        restore()
+    if not isinstance(error, OSError):
+        raise
+    raise refused_save(session, session_path, error) from error
+<<review constants>>=
+NEW_SESSION_SIZE = 128 * 2**20  # bytes; more than most sessions take
+<<review session functions>>=
+def expected_size(session_path: Path) -> int:
+    """About how many bytes a save to `session_path` writes."""
+    try:
+        return session_path.stat().st_size
+    except FileNotFoundError:
+        return NEW_SESSION_SIZE
+@
+
+The errors in the tests are real ones where that can be had.  A small
+file system to fill would need a mount, which an ordinary user may not
+make everywhere; but Linux has a file on which every write fails for want
+of space, [[/dev/full]]
+(\url{https://man7.org/linux/man-pages/man4/full.4.html}).
+The tests put it behind the first temporary files that the code opens, as
+many as each test asks for, so the error comes from the
+system at the lowest write.  Another test limits the size of the files a
+process may write ([[RLIMIT_FSIZE]]) and runs the real command in it.
+Only the numbers for the free space, a quota and an unwritable file are
+put in by hand.
+
+The first test is the one that matters most.  Another process decided
+two papers meanwhile, and our save, which had merged them, fails.  Then
+one of the two is decided again.  The recovery must bring in our change
+and nothing of the merge that failed: the later verdict stands.
+
+<<test functions>>=
+class TestSaveThatCannotBeWritten:
+  """A save that cannot be written keeps the session (#871)."""
+
+  @staticmethod
+  def _fill(monkeypatch, files):
+    """Let every write to the next `files` temporary files fail."""
+    import os
+    import scholar.utils as utils
+    if not os.path.exists("/dev/full"):
+      pytest.skip("no /dev/full here")
+    real, left = utils.tempfile.mkstemp, [files]
+
+    def mkstemp(*args, **kwargs):
+      fd, name = real(*args, **kwargs)
+      if left[0] > 0:
+        left[0] -= 1
+        full = os.open("/dev/full", os.O_WRONLY)
+        os.dup2(full, fd)
+        os.close(full)
+      return fd, name
+
+    monkeypatch.setattr(utils.tempfile, "mkstemp", mkstemp)
+
+  @staticmethod
+  def _decide(session, index, tag):
+    session.decisions[index].status = DecisionStatus.KEPT
+    session.decisions[index].tags = [tag]
+
+  def _ready(self, tmp_path, monkeypatch):
+    """Our changed session, and the files of its directory after another
+    process saved; there is a .bak."""
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      ours = load_session("held")
+      other = load_session("held")
+    self._decide(ours, 0, "ours")
+    self._decide(other, 1, "theirs")
+    self._decide(other, 2, "theirs")
+    save_session(other)
+    return path, ours, self._files(path)
+
+  @staticmethod
+  def _files(path):
+    return {p.name: p.read_bytes() for p in path.parent.iterdir()}
+
+  def test_the_session_is_kept_as_before_the_merge(
+    self, tmp_path, monkeypatch
+  ):
+    from scholar.scholar import isolated_registry
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    self._fill(monkeypatch, 1)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    error = raised.value
+    assert error.cause == "disk-full" and not error.interrupted
+    assert "could not be written (No space left on device), so nothing " \
+      "was written to it" in str(error)
+    assert "once there is room on the disk (`scholar sessions copies` " \
+      in str(error)
+    assert f"merge it in with: scholar sessions recover {error.unsaved}" \
+      in str(error)
+    after = self._files(path)
+    after.pop(error.unsaved.name)
+    assert after == before
+
+    with isolated_registry():
+      later = load_session("held")
+    later.decisions[1].status = DecisionStatus.DISCARDED
+    later.decisions[1].tags = ["later"]
+    save_session(later)
+    with isolated_registry():
+      recover_unsaved_session(error.unsaved)
+    with isolated_registry():
+      merged = load_session("held")
+    assert [(d.status.value, d.tags) for d in merged.decisions] == [
+      ("kept", ["ours"]), ("discarded", ["later"]), ("kept", ["theirs"])]
+
+  def test_the_same_session_can_be_saved_again(self, tmp_path, monkeypatch):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    with monkeypatch.context() as patched:
+      self._fill(patched, 1)
+      with pytest.raises(SessionNotSaved):
+        save_session(ours)
+    save_session(ours)
+    assert [d.tags for d in ours.decisions] == [["ours"], ["theirs"],
+                                                ["theirs"]]
+    assert backup_path(path).read_bytes() == before[path.name]
+
+  def test_a_failed_rename_leaves_the_file_and_its_bak(
+    self, tmp_path, monkeypatch
+  ):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    with monkeypatch.context() as patched:
+      self._refuse_renames_to(patched, path.name)
+      with pytest.raises(SessionNotSaved) as raised:
+        save_session(ours)
+    after = self._files(path)
+    after.pop(raised.value.unsaved.name)
+    assert after == before
+
+  def test_a_bak_that_cannot_be_replaced_refuses_no_save(
+    self, tmp_path, monkeypatch, caplog
+  ):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    with monkeypatch.context() as patched:
+      self._refuse_renames_to(patched, path.name + ".bak")
+      save_session(ours)
+    assert [d.tags for d in ours.decisions] == [["ours"], ["theirs"],
+                                                ["theirs"]]
+    after = self._files(path)
+    assert after.keys() == before.keys()
+    assert b'"ours"' in after[path.name]
+    assert after[path.name + ".bak"] == before[path.name + ".bak"]
+    assert [r.levelname for r in caplog.records
+            if ".bak" in r.message] == ["WARNING"]
+
+  @staticmethod
+  def _refuse_renames_to(patched, name):
+    import errno
+    import scholar.utils as utils
+    real = utils.os.replace
+
+    def replace(source, target):
+      if Path(target).name == name:
+        raise OSError(errno.EIO, "Input/output error")
+      real(source, target)
+
+    patched.setattr(utils.os, "replace", replace)
+
+  def test_a_lone_surrogate_is_saved(self, tmp_path, monkeypatch):
+    """Half of an emoji, which a file may hold as an escape."""
+    from scholar.scholar import isolated_registry
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    ours.decisions[0].paper.abstract = "Cut in half: \ud83e"
+    kept = keep_unsaved_session(ours, path)
+    save_session(ours)
+    text = path.read_text(encoding="utf-8")
+    assert r'"Cut in half: \ud83e"' in text
+    assert session_unchanged_since_read(ours)
+    with isolated_registry():
+      again = load_session("held")
+    assert again.decisions[0].paper.abstract == "Cut in half: \ud83e"
+    assert [d.tags for d in again.decisions] == [["ours"], ["theirs"],
+                                                 ["theirs"]]
+    save_session(again)
+    assert path.read_text(encoding="utf-8") == text
+    path.write_bytes(before[path.name])
+    with isolated_registry():
+      recover_unsaved_session(kept)
+    with isolated_registry():
+      assert load_session("held").decisions[0].paper.abstract \
+        == "Cut in half: \ud83e"
+
+  def test_a_value_json_cannot_hold_undoes_the_merge(
+    self, tmp_path, monkeypatch
+  ):
+    """A fault of scholar, raised as it is; nothing is half done."""
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    ours.decisions[0].abstract_lookup = {"at": {1, 2}}
+    with pytest.raises(TypeError):
+      save_session(ours)
+    assert self._files(path) == before
+    assert [d.tags for d in ours.decisions] == [["ours"], [], []]
+
+  def test_no_room_for_the_kept_file_either(self, tmp_path, monkeypatch):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    self._fill(monkeypatch, 2)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert raised.value.unsaved is None
+    assert "Keeping this process's session beside it failed too (No space " \
+      "left on device), so its changes are lost." in str(raised.value)
+    assert self._files(path) == before
+
+  def test_what_does_not_fit_is_not_begun(self, tmp_path, monkeypatch):
+    import types
+    import scholar.utils as utils
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    free = path.stat().st_size - 100
+    monkeypatch.setattr(utils.shutil, "disk_usage", lambda where:
+                        types.SimpleNamespace(total=1 << 40, free=free))
+    monkeypatch.setattr(utils.tempfile, "mkstemp",
+                        Mock(side_effect=AssertionError("a write began")))
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert raised.value.cause == "disk-full"
+    assert raised.value.unsaved is None
+    assert f"its disk has {utils.size_words(free)} free" in str(raised.value)
+    assert self._files(path) == before
+
+  @pytest.mark.parametrize("code, cause", [
+    ("EDQUOT", "disk-full"), ("EACCES", "not-written"),
+    ("EIO", "not-written"),
+  ])
+  def test_other_errors(self, tmp_path, monkeypatch, code, cause):
+    import errno
+    import os
+    import scholar.review as review
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    number = getattr(errno, code)
+    monkeypatch.setattr(review, "atomic_write_pieces", Mock(
+      side_effect=OSError(number, os.strerror(number))))
+    with pytest.raises(SessionNotSaved, match=os.strerror(number)) as raised:
+      save_session(ours)
+    assert raised.value.cause == cause and raised.value.unsaved.exists()
+
+  def test_the_command_says_it_in_one_line(self, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import textwrap
+    pytest.importorskip("resource")
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    before = self._files(path)
+    run = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
+      import resource, sys
+      from scholar.cli import main
+      limit = {path.stat().st_size - 100}
+      resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+      sys.argv = ["scholar", "sessions", "decide", "held", "--doi",
+                  "10.5555/held-1", "--keep", "--source", "agent",
+                  "--reason", "On the subject.", "--without-abstract",
+                  "--tag", "supports-claim"]
+      main()
+    """)], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 1, run.stderr
+    assert "Traceback" not in run.stderr
+    [line] = [line for line in run.stderr.splitlines()
+              if "could not be written" in line]
+    assert "(File too large)" in line and "its changes are lost" in line
+    assert self._files(path) == before
 @
 
 The object written is built by a function of its own, since the save
@@ -33111,9 +33813,11 @@ were already named by (\cref{sec:session-format}): SHA-256 of the
 text as read, with universal newlines, not of the bytes on disk (they
 differ only where a file has carriage returns, which a save never
 writes), of which the issue takes 24 hexadecimal digits, so that issue
-stays as it was.  It costs one pass over the text per read and per
-write: on 57\,MB of text, about a quarter of a second on the machine
-tried (December 2026), beside the three seconds a load of that size
+stays as it was.  It is computed from the pieces of the text as they are
+read ([[load_json_file]], \cref{sec:json-in-pieces}) and as they are
+written ([[session_file_pieces]]).  It costs one pass over the text per
+read and per write: on 57\,MB of text, about a quarter of a second on
+the machine tried (December 2026), beside the three seconds a load of that size
 took (\cref{sec:paper-baseline}).  Every [[read_session_file]] pays it,
 the reads of other sessions in [[ids_held_elsewhere]] included (those
 it does not skip by their text).  The digest is of the
@@ -33126,11 +33830,6 @@ carries the digest with the loaded baseline it carries
 ([[create_review_session]]).
 
 <<review session functions>>=
-def file_text_digest(text: str) -> str:
-    """The SHA-256 hex digest of a session file's text."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def file_as_loaded(session: ReviewSession, on_disk: ReviewSession) -> bool:
     """Whether `on_disk` was read from the very text that `session` was
     loaded from or last saved as, so that nobody saved since."""
@@ -33641,7 +34340,7 @@ above), which [[scholar enrich]] saves after every fifty papers, some
 two hundred times in a full run.
 
 <<merge changes other processes saved>>=
-on_disk = None
+on_disk = restore = None
 if session_path.exists():
     try:
         on_disk = read_session_file(
@@ -34185,7 +34884,7 @@ def session_file_format(path: Path) -> int:
     or has no valid format.
     """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json_file(path)
         if not isinstance(data, dict):
             raise ValueError("it is not a JSON object")
         return file_format_of(data)
@@ -34193,7 +34892,7 @@ def session_file_format(path: Path) -> int:
         raise SessionFileError(path, error) from error
 <<read the file's format>>=
 session._file_format = file_format_of(data)
-session._file_digest = file_text_digest(text)
+session._file_digest = digest.hexdigest()
 <<read which issue of identities the file holds>>
 @
 
@@ -34629,6 +35328,162 @@ class TestSaveCost:
     assert large < 9 * small, (small, large)
 @
 
+\paragraph{The memory of a load and a save.}
+\label{sec:session-memory}
+A session is one JSON file, read and written whole, so a command on
+fifty papers of a large review costs the memory of the whole review.
+Until December 2026 it cost many times that
+(\url{https://github.com/dbosk/scholarcli/issues/880}): a load held the
+text of the file as one string, four bytes per character when any
+abstract had an emoji, until every decision was built, and encoded it
+once more for its digest; a save did the same with the file it merges,
+and then built the whole new text, encoded it for the write and again
+for the digest.  An [[enrich]] of an 882\,MB session was reported at
+9.6\,GB on a machine with 15.
+\begin{description}
+\item[The text is never held as it is] [[load_json_file]] and
+  [[json_file_pieces]] (\cref{sec:json-in-pieces}) read the file with at
+  most one byte per character and write it in pieces, and the digest is
+  computed from the pieces as they pass.
+\item[What is read is let go as it is used] The parsed object holds the
+  data of every paper and decision beside the objects made from it.
+  [[consumed]] gives the loader the entries of its lists one by one and
+  drops each from the list, so that the memory of those done is there
+  for the objects still to be made.  On the session of the test below
+  that took what a load allocates at its peak from 3.2 to 2.6 times the
+  size of the file.
+\item[The file's copy goes before the new text comes] A save needs the
+  session as the file has it only for the merge and for the warning of
+  dropped decisions, so it drops it before it writes.
+\end{description}
+\Cref{tab:session-memory} gives the whole before and after.  What is left
+of a load is mostly the session itself, and of a save the two sessions
+the merge compares.
+
+[[consumed]] takes the entries from the end of the reversed list, since
+taking them from the front would move the rest each time.
+
+<<review session functions>>=
+def consumed(entries: list) -> Iterator[Any]:
+    """The items of the list `entries` in order, each dropped from the
+    list as it is given, which leaves the list empty."""
+    entries.reverse()
+    while entries:
+        yield entries.pop()
+@
+
+\paragraph{Why the file is read again though it is the one we loaded.}
+When nobody saved since our load, the digest says so
+([[file_as_loaded]]), and the second session a save builds is the one it
+already had.  Reading it takes about half the time of a save, and of the
+5.5 times the file's size that a save held at its peak (as allocated by
+Python) the file's copy was 2.2.  We tried a save without the read in
+that case (December 2026) and kept it, because the merge does more than
+bring in another process's changes, and some of that also guards against
+a fault of this process.  Without it the tests of this module showed two
+losses: the warning that a save drops decisions (\cref{sec:session-integrity}) has nothing
+to compare with, and a label this process added in another case is saved
+unfolded, since the merge folds the labels of its result.  The merge
+also puts back the search records, snowballing rounds and samples that
+the file has and this process lost.  Each could be given a path of its own
+for this case, but a save would then have two ways to protect a review,
+and the common one would be the one that looks less.  What the read costs
+is better removed by not reading a decision that nobody changed, which
+takes another structure of the file than one JSON object (the second
+step of \url{https://github.com/dbosk/scholarcli/issues/880}).
+
+\begin{table}
+\caption{The time of a load and a save and the highest memory of the
+process meanwhile, before and after
+\url{https://github.com/dbosk/scholarcli/issues/880}: an invented
+session of 14\,000 decisions with five search links each, 51\,MB,
+Python~3.13, the fastest of four runs in turn on a machine with other
+work.  The process has 30\,MB before it loads.  The script is
+\texttt{doc/\allowbreak eval/\allowbreak session-memory/\allowbreak
+measure.py} in Scholar's repository.}
+\label{tab:session-memory}
+\begin{tabular}{llrrrr}
+\toprule
+& & \multicolumn{2}{c}{Before} & \multicolumn{2}{c}{After} \\
+Session & Step & Time & Peak & Time & Peak \\
+\midrule
+One emoji & load & 1.6\,s & 396\,MB & 1.3\,s & 171\,MB \\
+& save, nothing changed & 3.2\,s & 652\,MB & 2.6\,s & 332\,MB \\
+& save, one decision changed & 3.2\,s & 676\,MB & 2.6\,s & 339\,MB \\
+ASCII only & load & 1.4\,s & 244\,MB & 1.3\,s & 171\,MB \\
+& save, nothing changed & 2.7\,s & 500\,MB & 2.6\,s & 332\,MB \\
+& save, one decision changed & 2.7\,s & 501\,MB & 2.5\,s & 339\,MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The peaks are bounded by a test, on a small session with an emoji in one
+abstract.  It measures what Python allocates ([[tracemalloc]]) rather
+than the memory of the process: that hardly varies between runs, so the
+bounds can sit close above what the code needs.  With Python~3.13.13 that
+was 2.56 times the file for the load, 3.21 for the save and 0.58 for the
+comparison, against 9.5, 11.6 and 8.0 before the change.  A load that
+does not let its data go took 3.19, and a save that holds on to the file's
+copy 3.60, so the bounds of 2.9 and 3.5 tell them apart.  The sizes of
+Python's objects change between its versions; a bound broken by a new
+version alone is to be measured again there, not loosened blindly.
+
+<<test functions>>=
+class TestSessionMemory:
+  """The memory of a load and a save against the file's size (#880)."""
+
+  @staticmethod
+  def _peak(action, size):
+    """What `action` allocated at its peak, in multiples of `size`."""
+    import gc
+    import tracemalloc
+    gc.collect()
+    tracemalloc.start()
+    try:
+      result = action()
+      return result, tracemalloc.get_traced_memory()[1] / size
+    finally:
+      tracemalloc.stop()
+
+  def _saved(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = TestSaveCost._session(1500, "memory")
+    for k, decision in enumerate(session.decisions):
+      decision.paper.abstract = f"Invented abstract {k}. " * 80
+    session.decisions[700].paper.abstract += "\U0001f9ee"
+    with isolated_registry():
+      return save_session(session)
+
+  def test_a_load(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    size = self._saved(tmp_path, monkeypatch).stat().st_size
+    with isolated_registry():
+      session, peak = self._peak(lambda: load_session("memory"), size)
+    assert len(session.decisions) == 1500
+    assert peak < 2.9, f"a load took {peak:.1f} times the file's size"
+
+  def test_a_save(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    size = self._saved(tmp_path, monkeypatch).stat().st_size
+    with isolated_registry():
+      session = load_session("memory")
+      session.decisions[1].status = DecisionStatus.DISCARDED
+      session.decisions[1].tags = ["off-topic"]
+      _, peak = self._peak(lambda: save_session(session), size)
+    assert peak < 3.5, f"a save took {peak:.1f} times the file's size"
+
+  def test_whether_a_session_is_unchanged(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    size = self._saved(tmp_path, monkeypatch).stat().st_size
+    with isolated_registry():
+      session = load_session("memory")
+      same, peak = self._peak(
+        lambda: session_unchanged_since_read(session), size)
+    assert same
+    assert peak < 1, f"the comparison took {peak:.1f} times the file's size"
+@
+
 \paragraph{When the lock cannot be taken.}
 \label{sec:session-lock}
 A save that waited [[LOCK_TIMEOUT]] (ten seconds) for the lock used to
@@ -34726,10 +35581,13 @@ the exit status: [[held]] (another process holds the lock),
 [[lock-file]] (the lock file cannot be opened) or [[interrupted]], and
 three causes that come after the lock is taken, when the save reads the
 file and merges it (\cref{sec:session-format}): [[unreadable]],
-[[newer-format]] and [[merge-failed]], and one that comes before any
-save, [[fault]] (below: a run that ended on an error keeps its session
-rather than save it).
-These four are no matter of waiting, so the kept file is to be merged
+[[newer-format]] and [[merge-failed]]; two of the write
+(\cref{sec:disk-full}), [[disk-full]] (no space, or a quota used up) and
+[[not-written]] (any other error of the system); and one that comes
+before any save, [[fault]] (below: a run that ended on an error keeps its
+session rather than save it).
+An unreadable file, a newer format, a failed merge and a fault are no
+matter of waiting, so the kept file is to be merged
 in after the file is put right, scholar upgraded or the fault fixed,
 and the words say that instead of when to retry
 ([[SAVE_MERGE_AFTER]]).  An unreadable file
@@ -34760,6 +35618,8 @@ SAVE_REFUSALS = {
         "could not be merged with this process's session ({reason}), "
         "a fault in scholar"
     ),
+    "disk-full": "could not be written ({reason})",
+    "not-written": "could not be written ({reason})",
     "fault": "was not saved after an error ended the run ({reason})",
 }
 SAVE_RETRY_WHEN = {
@@ -34769,6 +35629,11 @@ SAVE_RETRY_WHEN = {
     "unreadable": "once the file can be read",
     "newer-format": "with a newer scholar",
     "merge-failed": "with a scholar without the fault",
+    "disk-full": (
+        "once there is room on the disk (`scholar sessions copies` lists "
+        "the copies of sessions, and what they take)"
+    ),
+    "not-written": "once the file can be written",
     "fault": "once the fault is fixed",
 }
 SAVE_MERGE_AFTER = {
@@ -34797,7 +35662,8 @@ def restore_clause(session_path: Path) -> str:
 
 class SessionNotSaved(Exception):
     """A session could not be saved: its file's lock was not taken, or
-    the file cannot be read or was written in a newer format.
+    the file cannot be read, was written in a newer format or could not
+    be written.
 
     `path` is the session file, left as it was; `unsaved` the file that
     holds this process's session instead (None if there is none);
@@ -34840,6 +35706,7 @@ class SessionNotSaved(Exception):
             message += f" Nothing was changed; run the command again {when}."
         super().__init__(message)
 <<review imports>>=
+import errno
 import shlex
 @
 
@@ -34865,6 +35732,12 @@ def save_refusal_cause(error: BaseException) -> tuple[str, str]:
         if isinstance(error.cause, KeyError):
             return "unreadable", f"it has no {error.cause.args[0]!r}"
         return "unreadable", str(error.cause)
+    if isinstance(error, OSError):
+        full = error.errno in (
+            errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)
+        )
+        return ("disk-full" if full else "not-written",
+                error.strerror or str(error))
     return ("held" if error.held else "lock-file"), error.reason
 
 
@@ -34873,8 +35746,16 @@ def lock_refusal(
 ) -> SessionNotSaved:
     """The error of a command refused its lock before changing anything;
     `what` names the file, a kept file's lock being refused too."""
+    return refusal_before_changes(error, error.path, what)
+
+
+def refusal_before_changes(
+    error: LockNotTaken | OSError, path: Path, what: str
+) -> SessionNotSaved:
+    """The error of a command stopped by `error` before it changed
+    anything; `what` names the file `path`."""
     cause, reason = save_refusal_cause(error)
-    return SessionNotSaved(error.path, None, reason, cause=cause, what=what)
+    return SessionNotSaved(path, None, reason, cause=cause, what=what)
 
 
 def refused_save(
@@ -34883,8 +35764,9 @@ def refused_save(
     """Keep `session` beside `session_path` where possible; return the
     `SessionNotSaved` to raise for `error` (a `LockNotTaken` or a
     `KeyboardInterrupt` during the wait, the `SessionFileError` of a
-    file the save cannot read or must not write, or the
-    `SessionMergeFailed` of a merge that raised)."""
+    file the save cannot read or must not write, the
+    `SessionMergeFailed` of a merge that raised, or the `OSError` of a
+    write that failed)."""
     cause, reason = save_refusal_cause(error)
     directory = session_path.parent
     if not os.access(directory, os.W_OK):
@@ -34899,7 +35781,7 @@ def refused_save(
     except OSError as write_error:
         return SessionNotSaved(
             session_path, None, reason, cause=cause,
-            keep_error=str(write_error),
+            keep_error=write_error.strerror or str(write_error),
         )
     except KeyboardInterrupt:
         refusal = SessionNotSaved(
@@ -34948,7 +35830,7 @@ is still the text it was read from ([[session_unchanged_since_read]]):
 the text a save would write now, compared by its digest with the
 digest of the text read ([[_file_digest]],
 \cref{sec:file-as-loaded}).  The text is made by the save's own function
-([[session_file_text]]), so the two cannot drift apart.  The answer
+([[session_file_pieces]]), so the two cannot drift apart.  The answer
 errs one way only: a session read from a file another version wrote,
 or without a digest (one never read, as a new search's), counts as
 changed and is kept, which costs a file and loses nothing.  The
@@ -34957,17 +35839,23 @@ words of [[SessionNotSaved]] for a refusal without a kept file), and
 the exit status is still~1.
 
 <<review session functions>>=
-def session_file_text(data: dict) -> str:
-    """The text of a session file holding `data`."""
-    return json.dumps(data, indent=2, ensure_ascii=False)
+def session_file_pieces(session: ReviewSession, digest) -> Iterator[bytes]:
+    """The text a save of `session` writes, in pieces, each added to
+    `digest` (a `hashlib` object) as it is given."""
+    for piece in json_file_pieces(session_file_data(session)):
+        digest.update(piece)
+        yield piece
 
 
 def session_unchanged_since_read(session: ReviewSession) -> bool:
     """Whether a save of `session` would write the very text it was
     read from (or last saved as): nothing changed since."""
-    return (session._file_digest is not None
-            and file_text_digest(session_file_text(
-                session_file_data(session))) == session._file_digest)
+    if session._file_digest is None:
+        return False
+    digest = hashlib.sha256()
+    for _ in session_file_pieces(session, digest):
+        pass
+    return digest.hexdigest() == session._file_digest
 @
 
 Keeping the session takes seconds for a large one (the whole session
@@ -34975,9 +35863,10 @@ is serialised), and a user who pressed Ctrl-C once and sees nothing
 happen presses it again.  That second interrupt used to stop the keep
 half-way and leave an empty kept file, which [[sessions list]] then
 advertised and [[sessions recover]] refused.  Two things prevent it.
-The kept file is created only once its text is ready
-([[keep_unsaved_session]], below), and it is removed if anything stops
-the write, so an interrupted keep leaves no file.  And while the
+The kept file gets its name only once it is written
+([[write_unique_file]], \cref{sec:atomic-write}), and what was written
+is removed if anything stops the write, so an interrupted keep leaves no
+file.  And while the
 session is kept, Ctrl-C is held back ([[InterruptHeldBack]]): the
 handler of SIGINT only notes that it came, and the command ends as an
 interrupted one (exit status 130) once the file is written.  We chose holding back over
@@ -35000,9 +35889,9 @@ import threading
 @
 
 The kept file is named [[<name>.json.unsaved-<UTC time>-<random>]],
-made by [[tempfile.mkstemp]] as the caches' files beside an unreadable
-cache were before the caches became SQLite stores
-(\cref{sec:cache-concurrency}): the name is created
+made by [[write_unique_file]] with [[tempfile.mkstemp]], as the caches'
+files beside an unreadable cache were before the caches became SQLite
+stores (\cref{sec:cache-concurrency}): the name is created
 exclusively, so two refused saves never share one, and the time sorts
 the files by age.  The name does not end in [[.json]], so no listing of
 sessions reads it as a session; [[sessions list]] names it instead.
@@ -35044,15 +35933,15 @@ newest format ([[save_session]], also for a recovery).
 UNSAVED_MARK = ".unsaved-"
 UNSAVED_KEY = "scholar_unsaved"
 <<review session functions>>=
-def kept_session_text(
+def kept_session_pieces(
     session: ReviewSession, session_path: Path, baseline: dict | None = None
-) -> str:
+) -> Iterator[bytes]:
     """The text of the file that keeps `session`, refused a save to
-    `session_path`; `baseline` is `baseline_data(session._baseline)`,
-    computed if not given."""
+    `session_path`, in pieces; `baseline` is
+    `baseline_data(session._baseline)`, computed if not given."""
     if baseline is None:
         baseline = baseline_data(session._baseline)
-    return json.dumps({
+    return json_file_pieces({
         **session_file_data(session),
         "format": min(session._file_format, SESSION_FORMAT),
         UNSAVED_KEY: {
@@ -35060,7 +35949,16 @@ def kept_session_text(
             "baseline": baseline,
             "baseline_keys": [d.baseline_key for d in session.decisions],
         },
-    }, indent=2, ensure_ascii=False)
+    })
+
+
+def kept_session_text(
+    session: ReviewSession, session_path: Path, baseline: dict | None = None
+) -> str:
+    """The same text whole (`kept_session_pieces`), to be compared."""
+    return b"".join(
+        kept_session_pieces(session, session_path, baseline)
+    ).decode("utf-8")
 
 
 def keep_unsaved_session(session: ReviewSession, session_path: Path) -> Path:
@@ -35068,20 +35966,17 @@ def keep_unsaved_session(session: ReviewSession, session_path: Path) -> Path:
 
     Returns the new file, `<name>.json.unsaved-<UTC time>-<random>`.
     """
-    text = kept_session_text(session, session_path)
     written = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-    fd, name = tempfile.mkstemp(
-        dir=session_path.parent,
-        prefix=f"{session_path.name}{UNSAVED_MARK}{written}-",
+    baseline = baseline_data(session._baseline)
+
+    def pieces() -> Iterator[bytes]:
+        return kept_session_pieces(session, session_path, baseline)
+
+    ensure_room(session_path.parent, pieces, 2 * expected_size(session_path))
+    return write_unique_file(
+        session_path.with_name(f"{session_path.name}{UNSAVED_MARK}{written}-"),
+        pieces(),
     )
-    unsaved = Path(name)
-    try:
-        os.close(fd)
-        atomic_write_text(unsaved, text)
-    except BaseException:
-        unsaved.unlink(missing_ok=True)
-        raise
-    return unsaved
 
 
 def unsaved_session_files() -> list[Path]:
@@ -35091,7 +35986,6 @@ def unsaved_session_files() -> list[Path]:
                   if not path.name.startswith("."))
 <<review imports>>=
 import os
-import tempfile
 @
 
 \paragraph{Changes after the refusal.}
@@ -35967,7 +36861,7 @@ def read_kept_file(path: Path) -> dict:
     `UNSAVED_KEY` whose value is an object.
     """
     try:
-        kept = json.loads(path.read_text(encoding="utf-8"))
+        kept = load_json_file(path)
     except (OSError, ValueError, RecursionError) as error:
         raise SessionFileError(path, error) from error
     if not (isinstance(kept, dict)
@@ -36035,9 +36929,8 @@ def merge_kept_session(path: Path) -> Path:
     path.unlink()
     return target
 <<read what the refused save kept in [[path]]>>=
-kept = read_kept_file(path)
+meta = read_kept_file(path)[UNSAVED_KEY]
 try:
-    meta = kept[UNSAVED_KEY]
     target_name = meta["target"]
     keys = meta["baseline_keys"]
     if not (isinstance(keys, list)
@@ -36473,7 +37366,7 @@ decompresses to exactly the file's bytes (also bytes that are not valid
 text), it is written under the [[.bak.gz]] name that the function
 returns, and no temporary file stays behind.  The header's time is
 zero, so equal files give equal copies.  When the write fails (a full
-disk), the error reaches the caller, no copy is left and none of the
+disk), the caller gets a refusal that says so, no copy is left and none of the
 older copies has been pruned: the prune must follow the write, or a full
 disk would cost the very copies that were meant to be kept.
 
@@ -36546,13 +37439,51 @@ class TestRunCopyIsCompressed:
     def disk_full(target, data, **kwargs):
       raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr("scholar.review.atomic_write_bytes", disk_full)
-    with pytest.raises(OSError) as raised:
+    monkeypatch.setattr("scholar.review.write_unique_file", disk_full)
+    with pytest.raises(SessionNotSaved, match="No space left") as raised:
       keep_copy_before_run(session, "pre-enrich")
-    assert raised.value.errno == errno.ENOSPC
+    assert raised.value.cause == "disk-full"
+    assert "Nothing was changed; run the command again once there is room" \
+      in str(raised.value)
     after = {p.name: p.read_bytes() for p in path.parent.iterdir()}
     assert after == before
     assert len(run_copies(path, "pre-enrich")) == 3
+
+  def test_a_save_meanwhile_does_not_change_the_copy(
+    self, tmp_path, monkeypatch
+  ):
+    """The lock is free while the copy is compressed; it stays the file
+    as it was when the lock was held."""
+    import scholar.review as review
+    from scholar.utils import atomic_write_bytes, file_lock
+    content = b'{"a": "as the run found it"}' + b"\n" * (3 << 20)
+    session, path = self._session(tmp_path, monkeypatch, content)
+    real = review.gzipped
+
+    def saved_meanwhile(source):
+      pieces = real(source)
+      yield next(pieces)
+      with file_lock(path, required=True, timeout=0):
+        atomic_write_bytes(path, b"{}", backup=True)
+      yield from pieces
+
+    monkeypatch.setattr(review, "gzipped", saved_meanwhile)
+    copy = keep_copy_before_run(session, "pre-enrich")
+    assert path.read_bytes() == b"{}"
+    assert gzip.decompress(copy.read_bytes()) == content
+
+  def test_a_large_file_is_not_held(self, tmp_path, monkeypatch):
+    import random
+    import tracemalloc
+    content = random.Random(1).randbytes(12 << 20)
+    session, path = self._session(tmp_path, monkeypatch, content)
+    tracemalloc.start()
+    try:
+      keep_copy_before_run(session, "pre-enrich")
+      peak = tracemalloc.get_traced_memory()[1]
+    finally:
+      tracemalloc.stop()
+    assert peak < len(content) / 2
 
   def test_no_file_no_copy(self, tmp_path, monkeypatch):
     monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
@@ -37940,8 +38871,9 @@ temporary volume left three copied sessions with more search records
 than before (73 became 85 in one), which did not happen again on a
 clean run.  Let's verify what a full disk does to a save: the write
 fails part-way (the temporary file is written, its [[fsync]] reports
-[[ENOSPC]]), the error reaches the caller, the session file is
-byte for byte what it was, no temporary file is left, and neither a
+[[ENOSPC]]), the caller gets a refusal that names the error
+(\cref{sec:disk-full}; here the kept file fails too), the session file is
+byte for byte what it was, no other file is left, and neither a
 second save of the same session object nor a fresh append of the same
 search adds a record or a paper that a clean run would not.  The
 records are compared with what a clean run produces.
@@ -37993,11 +38925,13 @@ class TestSaveOnAFullDisk:
         )
         with monkeypatch.context() as patched:
             self._full_disk(patched)
-            with pytest.raises(OSError) as raised:
+            with pytest.raises(SessionNotSaved) as raised:
                 save_session(appended)
-        assert raised.value.errno == errno.ENOSPC
+        assert raised.value.__cause__.errno == errno.ENOSPC
+        assert raised.value.unsaved is None
         assert path.read_bytes() == before
         assert not list(path.parent.glob(".full.json.*.tmp"))
+        assert not list(path.parent.glob("full.json.unsaved-*"))
 
         save_session(appended)
         save_session(create_review_session(
@@ -38678,7 +39612,7 @@ def load_own_session(name: str | None, query: str) -> ReviewSession | None:
 def _stored_identity(path: Path) -> tuple[str | None, str | None] | None:
     """Return the `(name, query)` a session file stores, None if unreadable."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json_file(path)
         return data.get("name") or None, data.get("query")
     except (OSError, ValueError, AttributeError):
         return None
@@ -40278,9 +41212,8 @@ def list_sessions() -> list[dict[str, Any]]:
     
     for session_file in sessions_dir.glob("*.json"):
         try:
-            with open(session_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            
+            data = load_json_file(session_file)
+
             # Parse timestamp string to datetime
             timestamp_str = data.get("timestamp", "") or ""
             try:
@@ -65541,8 +66474,7 @@ reads it as a label without a kind.
 def read_label_vocabulary(path) -> tuple[dict, dict[str, str]]:
     """The labels in use (`label_uses_of`) and the glossary of the
     session file `path`, read without loading the session."""
-    with open(path, encoding="utf-8") as stored:
-        data = json.load(stored)
+    data = load_json_file(path)
     meanings = without_label_conflicts(folded_label_entries({
         str(label): str(meaning)
         for label, meaning in (data.get("label_meanings") or {}).items()
@@ -67125,8 +68057,7 @@ the same rule, and it takes the records a load takes
 def read_model_writing(path) -> tuple[dict[str, dict], dict[str, dict]]:
     """The open label proposals and the notes of the session file `path`,
     read without loading the session."""
-    with open(path, encoding="utf-8") as stored:
-        data = json.load(stored)
+    data = load_json_file(path)
     defined = [label for label, meaning
                in (data.get("label_meanings") or {}).items()
                if str(meaning).strip()]

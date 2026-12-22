@@ -1221,22 +1221,22 @@ the platform allows it) so the rename itself survives.
 \subsection{One file, with an optional backup}
 
 [[atomic_write_text]] writes one file this way.  With [[backup=True]] it
-first copies the current file to [[<name>.bak]], keeping exactly one
-generation.  The copy is itself written to a temporary name and renamed
-into place, so the [[.bak]] is always a complete earlier version, and the
-target never disappears in between (moving the old file away and then
-moving the new one in would leave a moment with no file at all, which a
-concurrent reader would take for a missing session).  The new file takes
-over the permissions of the one it replaces; a first write gets the
-permissions an ordinary [[open]] would have given it, since [[mkstemp]]
-always creates its files private to the user.
+keeps the file that was there as [[<name>.bak]], exactly one
+generation (\cref{sec:keep-backup}).  The [[.bak]] is always
+a complete earlier version, and the target never disappears in between
+(moving the old file away and then moving the new one in would leave a
+moment with no file at all, which a concurrent reader would take for a
+missing session).  The new file takes over the permissions of the one it
+replaces; a first write gets the permissions an ordinary [[open]] would
+have given it, since [[mkstemp]] always creates its files private to the
+user.
 
 <<utils functions>>=
 import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 BACKUP_SUFFIX = ".bak"
 
@@ -1259,20 +1259,15 @@ def atomic_write_text(
 
     The text goes to a temporary file in the same directory, which is
     flushed to disk and renamed over `path`. With `backup`, the current
-    file (if any) is first copied to `path` + `.bak`. Returns the backup
-    path when a backup was made, otherwise `None`. On error the target
-    is left as it was and the temporary file is removed.
+    file (if any) is kept as `path` + `.bak`. Returns the backup path
+    when a backup was made, otherwise `None`. On error the target and
+    its `.bak` are left as they were and the temporary files removed;
+    once the target is replaced, a `.bak` that cannot be replaced is no
+    error but a warning.
     """
     return atomic_write_bytes(path, text.encode(encoding), backup=backup)
-@
 
-Not every file worth protecting is text: the provider caches were
-pickles, which several processes read and wrote at once, until they
-became SQLite stores (\cref{sec:cache-concurrency}).
-[[atomic_write_bytes]] therefore holds the procedure, and
-[[atomic_write_text]] above only encodes the text first.
 
-<<utils functions>>=
 def atomic_write_bytes(
     path: str | os.PathLike, data: bytes, *, backup: bool = False
 ) -> Path | None:
@@ -1280,16 +1275,48 @@ def atomic_write_bytes(
 
     Works like `atomic_write_text`, for bytes.
     """
+    return atomic_write_pieces(path, (data,), backup=backup)
+@
+
+Not every file worth protecting is text: the provider caches were
+pickles, which several processes read and wrote at once, until they
+became SQLite stores (\cref{sec:cache-concurrency}).  Nor should all of
+it have to be in memory at once: a session is written as it is
+serialised (\cref{sec:json-in-pieces}), and the copy before a run as it
+is compressed.  [[atomic_write_pieces]] therefore holds the procedure
+and takes the content in pieces; the two functions above only give it
+theirs.  A failure while a piece is made is a failure of the write: the
+target stays and the temporary file goes.
+
+<<utils functions>>=
+def atomic_write_pieces(
+    path: str | os.PathLike, pieces: Iterable[bytes], *, backup: bool = False
+) -> Path | None:
+    """Replace `path` with `pieces`, joined, so readers never see a
+    partial file.
+
+    Works like `atomic_write_text`. An exception that `pieces` raises
+    is passed on, and `path` is left as it was.
+    """
     path = Path(path)
-    tmp = _write_temp_beside(path, data)
+    tmp = _write_temp_beside(path, pieces)
+    previous = None
     try:
-        bak = _keep_backup(path) if backup else None
-        os.replace(tmp, path)
+        if backup and path.exists():
+            previous = _second_name(path)
+        rename_into_place(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
+        if previous is not None:
+            previous.unlink(missing_ok=True)
         raise
+    return None if previous is None else _place_backup(previous, path)
+
+
+def rename_into_place(source: Path, path: Path) -> None:
+    """Rename `source` to `path`, replacing it, and make that durable."""
+    os.replace(source, path)
     _fsync_directory(path.parent)
-    return bak
 @
 
 The helpers below do the low-level work.  The temporary names start with a
@@ -1297,15 +1324,16 @@ dot and the target's name, so a leftover from a killed process is both
 hidden and recognisable.
 
 <<utils functions>>=
-def _write_temp_beside(path: Path, data: bytes) -> Path:
-    """Write `data` to a new temporary file next to `path`, synced."""
+def _write_temp_beside(path: Path, pieces: Iterable[bytes]) -> Path:
+    """Write `pieces` to a new temporary file next to `path`, synced."""
     fd, name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
     )
     tmp = Path(name)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            for piece in pieces:
+                f.write(piece)
             f.flush()
             os.fsync(f.fileno())
         _copy_permissions(path, tmp)
@@ -1323,20 +1351,6 @@ def _copy_permissions(target: Path, tmp: Path) -> None:
         umask = os.umask(0)
         os.umask(umask)
         os.chmod(tmp, 0o666 & ~umask)
-
-
-def _keep_backup(path: Path) -> Path | None:
-    """Copy `path` to its `.bak` atomically; `None` if there is no file."""
-    if not path.exists():
-        return None
-    bak = backup_path(path)
-    tmp = _write_temp_beside(bak, path.read_bytes())
-    try:
-        os.replace(tmp, bak)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return bak
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -1408,6 +1422,443 @@ class TestAtomicWriteText:
             atomic_write_text(target, "new")
         assert target.read_text() == "old"
         assert [p.name for p in out_dir.iterdir()] == ["s.json"]
+
+    def test_pieces_that_fail_leave_the_target_untouched(self, out_dir):
+        target = out_dir / "s.json"
+        target.write_text("old")
+
+        def pieces():
+            yield b"half of "
+            raise ValueError("no second half")
+
+        with pytest.raises(ValueError):
+            atomic_write_pieces(target, pieces(), backup=True)
+        assert target.read_text() == "old"
+        assert [p.name for p in out_dir.iterdir()] == ["s.json"]
+@
+
+\paragraph{Keeping the previous file.}
+\label{sec:keep-backup}
+The [[.bak]] used to be a copy of the old file's bytes.  A save of a
+session then needed room for two more files of its size, the new text
+and the copy, beside the session and the last [[.bak]], which for three
+sessions of 257 to 411\,MB saved at once filled a disk
+(\url{https://github.com/dbosk/scholarcli/issues/871}).  But the old
+content needs no copy: after the rename that puts the new file in place
+nothing else uses it.  So the [[.bak]] is the old file itself.  It gets a
+second, temporary name (a hard link, [[_second_name]]), the rename then
+gives its first name to the new file, and last the temporary name is
+renamed to [[.bak]] ([[_place_backup]]).
+
+The [[.bak]] comes last because either rename can fail.  In the other
+order, which this change had at first, a new file that could not be put
+in place left the version before it gone: the [[.bak]] was by then the
+current file under another name.  Now such a failure leaves the file and
+its [[.bak]] as they were, and removes both temporary names.  If it is the
+last rename that fails, the new content is in place and the write
+\emph{has} succeeded, so an error would be false: a caller told that
+nothing was written would keep what is already saved.  A warning says
+that the [[.bak]] still is an older version, or none, and the temporary
+name is removed; the version just replaced is then in no file.
+
+A crash between the renames leaves a whole file under each name: the new
+version, the [[.bak]] of the generation before the last, and the
+version between them under its hidden temporary name.  Before
+the first rename, the current file has two names, and a program that
+wrote \emph{into} it would change both.  None of Scholar's does: whatever
+writes a file that has a [[.bak]] comes through here, which writes
+another file and renames it.
+
+The temporary name is removed at the end whatever happened, since a
+rename can succeed and leave it: renaming one name of a file onto another
+name of the same file does nothing and reports success (the rule for
+[[rename]], \url{https://man7.org/linux/man-pages/man2/rename.2.html}).
+That is the case where the [[.bak]] already is a second name of the
+file, made by hand or left by a crash of the first order above.
+
+Where no link can be made the bytes are copied as before: on a file
+system that has no hard links, and for a file that is itself a symbolic
+link, whose old content keeps the name the link points to and may be
+written there.  A linked [[.bak]] has the permissions and the time of the
+file it was.  A copied one has the time of the copy, and the permissions
+of the [[.bak]] it replaces or, where there was none, those of any new
+file.
+
+<<utils functions>>=
+import logging
+import secrets
+
+
+def _second_name(path: Path) -> Path:
+    """Give the file `path` a temporary name too, that of a `.bak` to be:
+    a hard link where one can be made, else a copy."""
+    bak = backup_path(path)
+    tmp = bak.with_name(f".{bak.name}.{secrets.token_hex(8)}.tmp")
+    if not path.is_symlink() and _linked(path, tmp):
+        return tmp
+    with open(path, "rb") as f:
+        return _write_temp_beside(bak, iter(lambda: f.read(1 << 20), b""))
+
+
+def _place_backup(previous: Path, path: Path) -> Path | None:
+    """Rename `previous`, the version of `path` just replaced, to its
+    `.bak`; `None`, with a warning, when that fails."""
+    bak = backup_path(path)
+    try:
+        rename_into_place(previous, bak)
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "%s was written, but the version before it could not be kept "
+            "as %s (%s); that file, if there is one, is of an earlier "
+            "version.", path, bak, error.strerror or error,
+        )
+        return None
+    finally:
+        previous.unlink(missing_ok=True)
+    return bak
+
+
+def _linked(path: Path, name: Path) -> bool:
+    """Give the file `path` the second name `name`; whether it could."""
+    try:
+        os.link(path, name)
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    return True
+@
+
+Let's check it on real files: the [[.bak]] is the old file itself, not a
+copy, and the target a new one; also when both names had been left on
+one file.  Where a link is refused (an [[OSError]] put in for
+[[os.link]], since the test's file system has links), and for a symbolic
+link, the copy gives the same contents.  Then each of the two renames
+fails, with a link and with a copy: the first leaves both files as they
+were, the second leaves the new content in place, the old [[.bak]] and a
+warning, and neither leaves another file.
+
+<<test functions>>=
+class TestKeepBackup:
+    """The .bak is the old file under another name (#871)."""
+
+    @staticmethod
+    def _names(directory):
+        return sorted(p.name for p in directory.iterdir())
+
+    @pytest.fixture
+    def out_dir(self, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir()
+        return out
+
+    def test_the_old_file_becomes_the_bak(self, out_dir):
+        target = out_dir / "s.json"
+        for text in ("one", "two", "three"):
+            old = target.stat().st_ino if target.exists() else None
+            atomic_write_text(target, text, backup=True)
+        bak = backup_path(target)
+        assert (target.read_text(), bak.read_text()) == ("three", "two")
+        assert bak.stat().st_ino == old != target.stat().st_ino
+        assert bak.stat().st_nlink == target.stat().st_nlink == 1
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_a_bak_that_is_the_file_itself(self, out_dir):
+        import os
+
+        target = out_dir / "s.json"
+        target.write_text("one")
+        os.link(target, backup_path(target))
+        atomic_write_text(target, "two", backup=True)
+        assert target.read_text() == "two"
+        assert backup_path(target).read_text() == "one"
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_a_file_system_without_links(self, out_dir, monkeypatch):
+        import errno
+        import scholar.utils as utils
+
+        def refused(*args, **kwargs):
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(utils.os, "link", refused)
+        target = out_dir / "s.json"
+        target.write_text("one")
+        atomic_write_text(target, "two", backup=True)
+        assert target.read_text() == "two"
+        assert backup_path(target).read_text() == "one"
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_a_symbolic_link_is_copied(self, out_dir, tmp_path):
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_text("one")
+        target = out_dir / "s.json"
+        target.symlink_to(elsewhere)
+        atomic_write_text(target, "two", backup=True)
+        elsewhere.write_text("written in place")
+        bak = backup_path(target)
+        assert not bak.is_symlink() and bak.read_text() == "one"
+        assert target.read_text() == "two"
+
+    @staticmethod
+    def _refuse_renames_to(monkeypatch, name):
+        """Let the rename that would put a file at `name` fail."""
+        import errno
+        import scholar.utils as utils
+
+        real = utils.os.replace
+
+        def replace(source, target):
+            if Path(target).name == name:
+                raise OSError(errno.EIO, "Input/output error")
+            real(source, target)
+
+        monkeypatch.setattr(utils.os, "replace", replace)
+
+    @pytest.fixture(params=[True, False], ids=["link", "copy"])
+    def two_versions(self, out_dir, monkeypatch, request):
+        """`s.json` of version 2 beside its .bak, version 1."""
+        if not request.param:
+            import scholar.utils as utils
+
+            monkeypatch.setattr(utils, "_linked", lambda path, name: False)
+        target = out_dir / "s.json"
+        for text in ("v1", "v2"):
+            atomic_write_text(target, text, backup=True)
+        return target
+
+    @pytest.mark.parametrize("backup", [True, False])
+    def test_a_failed_rename_leaves_both_files(
+        self, two_versions, monkeypatch, backup
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json")
+        with pytest.raises(OSError):
+            atomic_write_text(target, "v3", backup=backup)
+        assert target.read_text() == "v2"
+        assert backup_path(target).read_text() == "v1"
+        assert self._names(target.parent) == ["s.json", "s.json.bak"]
+
+    def test_a_bak_that_cannot_be_replaced_fails_no_write(
+        self, two_versions, monkeypatch, caplog
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json.bak")
+        assert atomic_write_text(target, "v3", backup=True) is None
+        assert target.read_text() == "v3"
+        assert backup_path(target).read_text() == "v1"
+        assert self._names(target.parent) == ["s.json", "s.json.bak"]
+        [record] = caplog.records
+        assert record.levelname == "WARNING"
+        assert "s.json.bak" in record.message
+        assert "Input/output error" in record.message
+
+    def test_without_a_backup_the_bak_is_not_touched(
+        self, two_versions, monkeypatch, caplog
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json.bak")
+        atomic_write_text(target, "v3", backup=False)
+        assert target.read_text() == "v3"
+        assert backup_path(target).read_text() == "v1"
+        assert caplog.records == []
+@
+
+\paragraph{Room for the new file.}
+\label{sec:room-for-a-file}
+A write that finds the disk full fails cleanly: the temporary file goes
+and the target stays.  But until then it has filled the disk to the last
+byte, for every program on the machine, and its error says neither how
+much was needed nor how much there was.  So a caller about to write
+something large asks first ([[ensure_room]]).  What the file will take
+is known exactly only once its pieces are made, and making them costs as
+much as writing them.  So the caller says what it expects, for a session
+the size of the file it replaces, and only when less than twice that is
+free are the pieces made once just to be counted.  A write with room
+enough thus costs one look at the file system, and one that does not fit
+is never refused, or begun, on an estimate.
+
+The answer can still be wrong by the time of the write: other programs
+use the same disk, and a user's quota is not in what the file system
+reports as free.  The write's own error is therefore handled as before.
+A file system that reports no size at all is not asked.
+
+<<utils functions>>=
+import errno
+
+
+class DiskTooFull(OSError):
+    """There is no room for a file of `needed` bytes: `free` are free."""
+
+    def __init__(self, needed: int, free: int) -> None:
+        super().__init__(
+            errno.ENOSPC,
+            f"it needs {size_words(needed)} and its disk has "
+            f"{size_words(free)} free",
+        )
+        self.needed = needed
+        self.free = free
+
+    def __str__(self) -> str:
+        return self.strerror
+
+
+def ensure_room(
+    directory: Path, pieces: Callable[[], Iterable[bytes]], expected: int
+) -> None:
+    """Raise `DiskTooFull` when the file that `pieces()` gives does not
+    fit on the disk of `directory`.
+
+    `expected` is about its size in bytes; the pieces are counted only
+    when less than twice as much is free.
+    """
+    try:
+        disk = shutil.disk_usage(directory)
+    except OSError:
+        return
+    if not disk.total or disk.free >= 2 * expected:
+        return
+    needed = sum(len(piece) for piece in pieces())
+    if needed > disk.free:
+        raise DiskTooFull(needed, disk.free)
+
+
+def size_words(size: int) -> str:
+    """`size` bytes in words, e.g. `12.3 MB` (1 MB = 1024 kB)."""
+    for unit in ("bytes", "kB", "MB"):
+        if size < 1024:
+            break
+        size /= 1024
+    else:
+        unit = "GB"
+    return f"{size} bytes" if unit == "bytes" else f"{size:.1f} {unit}"
+@
+
+The test puts numbers in for the free space, the only thing here that a
+test cannot arrange.  The pieces are counted only when they might not
+fit, and refused only when they do not.
+
+<<test functions>>=
+class TestEnsureRoom:
+    """ensure_room refuses a file that does not fit, exactly (#871)."""
+
+    @staticmethod
+    def _asked(monkeypatch, tmp_path, free, expected, total=10_000):
+        import types
+        import scholar.utils as utils
+
+        monkeypatch.setattr(
+            utils.shutil, "disk_usage",
+            lambda path: types.SimpleNamespace(total=total, free=free))
+        made = []
+
+        def pieces():
+            made.append(True)
+            return [b"x" * 60, b"y" * 40]
+
+        try:
+            ensure_room(tmp_path, pieces, expected)
+        except DiskTooFull as error:
+            assert (error.needed, error.free) == (100, free)
+            return "refused", len(made)
+        return "room", len(made)
+
+    @pytest.mark.parametrize("free, expected, answer", [
+        (200, 100, ("room", 0)), (199, 100, ("room", 1)),
+        (100, 100, ("room", 1)), (99, 100, ("refused", 1)),
+        (99, 10, ("room", 0)), (0, 100, ("refused", 1)),
+    ])
+    def test_only_what_does_not_fit(
+        self, monkeypatch, tmp_path, free, expected, answer
+    ):
+        assert self._asked(monkeypatch, tmp_path, free, expected) == answer
+
+    def test_a_file_system_without_a_size(self, monkeypatch, tmp_path):
+        assert self._asked(monkeypatch, tmp_path, 0, 100, total=0) \
+            == ("room", 0)
+
+    def test_the_words(self):
+        assert str(DiskTooFull(411 * 2**20, 274 * 2**20 + 2**19)) \
+            == "it needs 411.0 MB and its disk has 274.5 MB free"
+
+    @pytest.mark.parametrize("size, words", [
+        (0, "0 bytes"), (1023, "1023 bytes"), (1024, "1.0 kB"),
+        (2**20 * 1.5, "1.5 MB"), (2**30 * 3, "3.0 GB"),
+        (2**40 * 2, "2048.0 GB"),
+    ])
+    def test_sizes_in_words(self, size, words):
+        assert size_words(size) == words
+@
+
+\paragraph{A file of its own name.}
+A file that must not replace any other, such as the one that keeps a
+refused save (\cref{sec:session-lock} in the review chapter), gets a name
+of its own from [[tempfile.mkstemp]], which creates it exclusively.
+[[write_unique_file]] asks for that name only when the content is
+written: a file under it is then always a whole one, but for the moment
+between the two last steps, and a process killed while it writes leaves
+only a hidden temporary file.  The file is private to its user, as
+[[mkstemp]] makes it.
+
+<<utils functions>>=
+def write_unique_file(
+    prefix: str | os.PathLike, pieces: Iterable[bytes]
+) -> Path:
+    """Write `pieces` to a new file, the path `prefix` with a random
+    ending, that replaces no other; return its path.
+
+    On error no file is left.
+    """
+    prefix = Path(prefix)
+    tmp = _write_temp_beside(prefix, pieces)
+    unique = None
+    try:
+        fd, unique = tempfile.mkstemp(dir=prefix.parent, prefix=prefix.name)
+        os.close(fd)
+        shutil.copymode(unique, tmp)
+        rename_into_place(tmp, Path(unique))
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        if unique is not None:
+            Path(unique).unlink(missing_ok=True)
+        raise
+    return Path(unique)
+@
+
+<<test functions>>=
+class TestWriteUniqueFile:
+    """Tests for write_unique_file."""
+
+    def test_two_files_of_one_prefix(self, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir()
+        first = write_unique_file(out / "kept-", [b"on", b"e"])
+        second = write_unique_file(out / "kept-", [b"two"])
+        assert first != second
+        assert first.name.startswith("kept-")
+        assert (first.read_bytes(), second.read_bytes()) == (b"one", b"two")
+        assert first.stat().st_mode & 0o777 == 0o600
+        assert len(list(out.iterdir())) == 2
+
+    def test_a_failure_leaves_no_file(self, tmp_path, monkeypatch):
+        import scholar.utils as utils
+
+        out = tmp_path / "out"
+        out.mkdir()
+
+        def pieces():
+            yield b"half"
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            write_unique_file(out / "kept-", pieces())
+        assert list(out.iterdir()) == []
+
+        def no_replace(source, target):
+            raise OSError("no rename")
+
+        monkeypatch.setattr(utils.os, "replace", no_replace)
+        with pytest.raises(OSError):
+            write_unique_file(out / "kept-", [b"whole"])
+        assert list(out.iterdir()) == []
 @
 
 \subsection{Several files, all or nothing}
@@ -3656,6 +4107,340 @@ class TestRequiredFileLock:
         with file_lock(target, required=True):
             assert lock.stat().st_ino == inode
         assert lock.stat().st_ino == inode
+@
+
+
+\section{Large JSON files, read and written in pieces}
+\label{sec:json-in-pieces}
+
+A session of a large review is a JSON file of hundreds of megabytes, and
+the obvious way to read one, [[json.loads(f.read())]], needs several
+times the file's size in memory
+(\url{https://github.com/dbosk/scholarcli/issues/880}).  The reason is
+how Python stores a string: every character takes one, two or four
+bytes, as the string's widest character demands
+(\url{https://peps.python.org/pep-0393/}).  One emoji in one abstract
+makes the text of the whole file four bytes per character, and the
+standard library's parser takes its input as one string.
+Reading in binary changes nothing, since [[json.loads]] decodes the bytes
+to that same string first.
+
+We compared three ways around it that need nothing but the standard
+library, on an invented session of 51\,MB of words in Latin letters with
+one emoji (\cref{tab:json-parse}; December 2026, Python~3.13; the
+script is \texttt{doc/\allowbreak eval/\allowbreak
+session-memory/\allowbreak parse.py} in Scholar's repository).
+\begin{table}
+\caption{Parsing a session file of 51\,MB into its [[dict]]: the growth
+of the process's memory at its peak, as a multiple of the file's size,
+and the time (the fastest of five runs).  In the second file the titles
+and abstracts are Cyrillic letters.}
+\label{tab:json-parse}
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{Latin, one emoji}
+& \multicolumn{2}{c}{Cyrillic, one emoji} \\
+Way & Peak & Time & Peak & Time \\
+\midrule
+[[json.loads]] of the text & 5.6 & 0.50\,s & 4.4 & 0.63\,s \\
+wide characters escaped, then [[json.loads]] & 2.6 & 0.33\,s & 4.4 & 1.64\,s \\
+[[raw_decode]], one decision at a time & 2.3 & 0.36\,s & 2.1 & 0.64\,s \\
+the same, with the keys interned & 1.7 & 0.43\,s & 1.6 & 0.72\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+The last two walk the outermost object themselves and give the parser
+one element of a list at a time, so the text is never held whole.  That
+is the lowest peak of the parse alone, but it is not the peak of a
+load: building the papers and decisions from the [[dict]] takes the
+process as high, and a whole load of the first file peaked at the same
+171\,MB with the second way and with the fourth.  So we take the second.
+The walk would be a JSON parser of our own for the file that holds the
+review, with every malformed file to refuse as [[json]] refuses it, in
+exchange for nothing on such a file.  The price is seen in the second
+column: a session mostly in another script than the Latin one gains
+no memory over the plain parse and takes a second longer per 50\,MB.
+
+The second way uses a freedom of JSON: a character may be written as
+itself or as an escape, [[\u]] and four hexadecimal digits (two such
+escapes for a character outside the Basic Multilingual Plane), with the
+same meaning
+(\url{https://www.rfc-editor.org/rfc/rfc8259#section-7}).  So we
+read the file a piece at a time and escape each character that would
+make the string wider than one byte per character, which is every one
+after U+00FF.  Such a character is legal only inside a string, so the
+escaped text parses to the same object.  Outside a string it is an error
+before and after.  Only the column and the character offset in an error's
+message can differ, since they are counted in the escaped text; the line
+stays right.  One character is left as it is for the sake of its message:
+a byte order mark at the start of the file, which some editors write and
+which [[json.loads]] names when it refuses it.
+[[WIDE_RUN]] matches from the first wide character of a string to its
+last, not one word at a time: each match costs a call, and on the
+Cyrillic file reading and escaping took 3.0\,s with a match per word and
+0.8\,s with a match per run.  A run holds no quote, backslash or control
+character, so what [[json.dumps]] changes in it is only the characters
+beyond ASCII.
+
+A wide character right after a backslash is left as it is.  In a file
+damaged to hold a backslash and then, say, an emoji, escaping the emoji
+would put a second backslash after the first, and the two would read as
+an escaped backslash: the damaged file would be accepted, with another
+text than it holds.  Left alone, the pair is refused as [[json]] refuses
+it.  Where the backslash is itself escaped, the character is legal and
+only costs its width.  The pattern can see that backslash only in the
+same piece, so a piece that ends in one is read on.  It looks back
+after it has found a wide character, not before: a pattern that begins
+with the look back is tried at every character of the file, which added
+a second to the load of the file above.  A piece that is all ASCII needs
+no search, and asking that is nearly free where the search of the whole
+file took 0.3\,s.  The pieces are short, so that most are: a megabyte of
+a real session would seldom be without a typographic quote.
+
+Some callers also need the digest of the text (\cref{sec:file-as-loaded}
+in the review chapter).  A [[digest]] given to [[load_json_file]] is fed
+each piece as it is read, before the escaping, so nobody has to hold the
+text for it.  The file is opened in text mode, so the digest is the one
+of the text with universal newlines, as it was when the whole text was
+read at once.
+
+<<utils functions>>=
+import json
+
+JSON_PIECE = 1 << 13  # characters read at a time
+WIDE_RUN = re.compile(
+    r'[^\x00-\xff](?<!\\.)(?:[^\x00-\x1f"\\]*[^\x00-\xff])?'
+)
+
+
+def load_json_file(path: str | os.PathLike, digest=None) -> Any:
+    """Return the object the UTF-8 JSON file `path` holds.
+
+    Like `json.loads` of the file's text, but without holding that text
+    at more than one byte per character. `digest`, a `hashlib` object,
+    is updated with the text (newlines as Python's text mode reads
+    them). Raises what opening, decoding and `json.loads` raise.
+    """
+    pieces = []
+    with open(path, "r", encoding="utf-8") as f:
+        while piece := f.read(JSON_PIECE):
+            while piece.endswith("\\") and (more := f.read(1)):
+                piece += more
+            if digest is not None:
+                digest.update(piece.encode("utf-8"))
+            if not pieces and piece.startswith("\ufeff"):
+                pieces.append(piece[0])
+                piece = piece[1:]
+            if not piece.isascii():
+                piece = WIDE_RUN.sub(
+                    lambda run: json.dumps(run[0])[1:-1], piece
+                )
+            pieces.append(piece)
+    text = "".join(pieces)
+    del pieces
+    return json.loads(text)
+@
+
+Writing has the same trouble twice: [[json.dumps]] returns one string,
+four bytes per character with that emoji, and encoding it makes another
+copy.  [[json_file_pieces]] gives the bytes of the same text piece by
+piece: the members of the outermost object, and for a list, such as a
+session's decisions, one element at a time.  Each piece is made by
+[[json.dumps]] and moved to its depth by indenting its lines; that is
+exact, because a line end inside a string is always written as an
+escape, so every line end in the piece is one of the layout.
+The encoder's own [[iterencode]] also gives pieces, but took twice as
+long as [[json.dumps]] on the same file (0.96\,s against 0.46\,s), since
+it yields every bracket and comma by itself; the pieces here took
+0.49\,s.
+
+One string cannot be encoded: one that holds a lone surrogate, half of
+the pair by which JSON escapes a character such as an emoji.  A file may
+hold it, as the escape [[\ud83e]] with no other half after it, and
+[[json.loads]] reads it.  Until December 2026 such a session loaded and could not be
+saved: the encoding raised an error, and the changes were lost with it.
+Refusing the save would have kept them, but in a file that nobody could
+ever merge, since that merge ends in the same save.  So the surrogate is
+written as it was read, as its escape.  Python's error handler
+[[backslashreplace]] writes exactly that form for a surrogate, and it
+comes in only where UTF-8 has no form of its own, so the bytes of every
+other text are the ones they were.  Every scholar reads the file.  The
+two halves of one character kept apart in a string would be read back as
+that character; JSON has no way to say otherwise.
+
+<<utils functions>>=
+def json_file_pieces(data: dict) -> Iterator[bytes]:
+    """The UTF-8 text of `data` as JSON with an indent of 2, in pieces.
+
+    Together they are `json.dumps(data, indent=2, ensure_ascii=False)`,
+    with a lone surrogate, which UTF-8 cannot hold, as its JSON escape.
+    The keys of `data` itself must be strings.
+    """
+    def encoded(text: str) -> bytes:
+        return text.encode("utf-8", errors="backslashreplace")
+
+    def indented(value: Any, depth: int) -> str:
+        text = json.dumps(value, indent=2, ensure_ascii=False)
+        return text.replace("\n", "\n" + "  " * depth)
+
+    if not data:
+        yield b"{}"
+        return
+    before = "{\n  "
+    for key, value in data.items():
+        yield encoded(f"{before}{indented(key, 0)}: ")
+        before = ",\n  "
+        if not isinstance(value, list) or not value:
+            yield encoded(indented(value, 1))
+            continue
+        opening = "[\n    "
+        for item in value:
+            yield encoded(f"{opening}{indented(item, 2)}")
+            opening = ",\n    "
+        yield b"\n  ]"
+    yield b"\n}"
+@
+
+Let's verify both against the standard library.  The values are random
+nestings with the characters that could go wrong: quotes, backslashes and
+control characters beside wide ones, a line separator, and empty
+containers, and apart from them a lone surrogate, read as an escape
+before an emoji and written as one.  The pieces read are made five characters long, so that
+their borders fall everywhere.  Then the texts are damaged, a character
+put in, taken out or replaced at random: what [[json]] refuses must be
+refused, and what it reads must be read as the same.
+
+<<test functions>>=
+class TestJsonInPieces:
+    """load_json_file and json_file_pieces do as `json` does (#880)."""
+
+    ALPHABET = ['"', "\\", "\n", "\t", "\x7f", "a", " ", "\xe9", "\xff",
+                "\u0100", "\u2019", "\u2028", "\u5b66", "\uf080",
+                "\U0001f9ee", "\\n", "/", "{", "]"]
+
+    def _value(self, rnd, depth=0):
+        kind = rnd.randrange(8 if depth < 4 else 5)
+        if kind < 3:
+            return "".join(rnd.choices(self.ALPHABET, k=rnd.randrange(9)))
+        if kind == 3:
+            return rnd.choice([None, True, False, 0, -7, 2.5, 1e300])
+        if kind == 4:
+            return rnd.choice([[], {}, ""])
+        if kind == 5:
+            return [self._value(rnd, depth + 1)
+                    for _ in range(rnd.randrange(4))]
+        return self._object(rnd, depth + 1)
+
+    def _object(self, rnd, depth=0):
+        return {"".join(rnd.choices(self.ALPHABET, k=3)):
+                self._value(rnd, depth) for _ in range(rnd.randrange(5))}
+
+    def test_random_objects(self, tmp_path, monkeypatch):
+        import json
+        import random
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", 5)
+        path = tmp_path / "random.json"
+        for seed in range(300):
+            data = self._object(random.Random(seed))
+            text = json.dumps(data, indent=2, ensure_ascii=False)
+            assert b"".join(json_file_pieces(data)) == text.encode(), seed
+            for written in (text, json.dumps(data),
+                            json.dumps(data, ensure_ascii=False)):
+                path.write_text(written, encoding="utf-8")
+                assert load_json_file(path) == data, seed
+
+    def test_damaged_texts(self, tmp_path, monkeypatch):
+        import json
+        import random
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", 5)
+        path = tmp_path / "damaged.json"
+        refused = 0
+        for seed in range(3000):
+            rnd = random.Random(seed)
+            text = json.dumps(self._object(rnd), ensure_ascii=False)
+            at = rnd.randrange(len(text) + 1)
+            char = rnd.choice([*self.ALPHABET, "", ",", "\r"])
+            text = text[:at] + char + text[at + rnd.randrange(2):]
+            path.write_text(text, encoding="utf-8", newline="")
+            try:
+                expected = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                refused += 1
+                with pytest.raises(ValueError):
+                    load_json_file(path)
+            else:
+                assert load_json_file(path) == expected, seed
+        assert 500 < refused < 2500
+
+    def test_a_lone_surrogate_before_a_wide_character(self, tmp_path):
+        import json
+
+        path = tmp_path / "s.json"
+        text = '["\\ud83e\U0001f9ee", "\\ud83e\u2019", "\\\\\u2019"]'
+        path.write_text(text, encoding="utf-8")
+        assert load_json_file(path) == json.loads(text)
+
+    @pytest.mark.parametrize("text", [
+        "\ud83e", "a\udd2e\\\ud83e\"", "\\\\\ud83e", "\ud83e\U0001f9ee",
+    ])
+    def test_a_lone_surrogate_is_written_as_its_escape(
+        self, tmp_path, text
+    ):
+        import json
+
+        data = {"a": text, text: [{"b": [text]}]}
+        written = b"".join(json_file_pieces(data))
+        assert json.loads(written) == data
+        path = tmp_path / "s.json"
+        path.write_bytes(written)
+        assert load_json_file(path) == data
+
+    def test_the_digest_is_of_the_text_read(self, tmp_path, monkeypatch):
+        """With universal newlines, wherever a piece ends."""
+        import hashlib
+        import scholar.utils as utils
+
+        path = tmp_path / "s.json"
+        content = '{"a":\r\n "\U0001f9ee\u2019\xe9",\r"b": 1}\r\n'.encode()
+        path.write_bytes(content)
+        for size in range(1, len(content) + 1):
+            monkeypatch.setattr(utils, "JSON_PIECE", size)
+            digest = hashlib.sha256()
+            assert load_json_file(path, digest)["b"] == 1
+            text = path.read_text(encoding="utf-8")
+            assert "\r" not in text
+            assert digest.hexdigest() \
+                == hashlib.sha256(text.encode()).hexdigest()
+
+    @pytest.mark.parametrize("content", [
+        b"", b"{", b'{"a": 1,}', b'{"a": 1} x', b'{"a" 1}', b"[1 2]",
+        '{"a": \u2019}'.encode(), '{"a": "\u2019}'.encode(),
+        '{"a": "\\\u2019"}'.encode(), b'{"a": "\xff"}', b'{"a": "\n"}',
+        "\ufeff{}".encode(), "\ufeff".encode(), "{}\ufeff".encode(),
+    ])
+    @pytest.mark.parametrize("size", [1, 2, 7, 8, 1000])
+    def test_a_malformed_file_is_refused_as_json_refuses_it(
+        self, tmp_path, monkeypatch, content, size
+    ):
+        import json
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", size)
+
+        path = tmp_path / "s.json"
+        path.write_bytes(content)
+        with pytest.raises(ValueError) as expected:
+            json.loads(path.read_text(encoding="utf-8"))
+        with pytest.raises(ValueError) as raised:
+            load_json_file(path)
+        assert type(raised.value) is type(expected.value)
+        if isinstance(raised.value, json.JSONDecodeError):
+            assert raised.value.lineno == expected.value.lineno
+            assert raised.value.msg == expected.value.msg
 @
 
 

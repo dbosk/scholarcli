@@ -262,8 +262,10 @@ context (#107). `review.save_session` now:
   no verdict counts as unchanged: the file copy's verdict is taken.
   **File as loaded** (review.nw `sec:file-as-loaded`, #535):
   `ReviewSession._file_digest` = SHA-256 of the text read with
-  universal newlines (`read_session_file`, also on the save's re-read)
-  or last written (`save_session`); carried by a same-file append
+  universal newlines (`read_session_file`, also on the save's re-read;
+  fed piece by piece by `utils.load_json_file(path, digest)`)
+  or last written (`save_session`, `session_file_pieces(session,
+  digest)`); carried by a same-file append
   (`TestFileAsLoaded`), None after a recovery and for built sessions.
   When the file's digest equals ours (`file_as_loaded`) no decision
   takes anything from its file copy (`theirs = None`: no verdict, no
@@ -408,8 +410,10 @@ context (#107). `review.save_session` now:
   from `BASELINE_ENUMS` = DecisionStatus, ReviewSource; leaves str,
   int, float, bool, null); `baseline_from_data` checks tags, field
   names and types, else `ValueError` -> `SessionFileError`.
-  The text is `kept_session_text(session, session_path, baseline=None)`
-  (`baseline` = precomputed `baseline_data`, else computed).
+  The text is `kept_session_pieces(session, session_path,
+  baseline=None)` (`baseline` = precomputed `baseline_data`, else
+  computed), written in pieces; `kept_session_text` is the same text
+  whole, for the TUI's comparison.
   `rewrite_kept_session(unsaved, text)` (#633) writes a later state of
   the same process's session over its kept file (atomic): the baseline
   is not renewed after a refusal (only a successful save or a load
@@ -453,8 +457,10 @@ context (#107). `review.save_session` now:
   `read_kept_file` accepts it; else exit 2); every refused save leaves
   one full copy, never removed automatically. Crafted kept files
   (deep nesting -> `RecursionError`, non-string `baseline_keys`) are
-  one-line refusals. The keep serialises first and creates the file
-  only to write it (an interrupted keep leaves no file), and holds
+  one-line refusals. The keep writes a hidden temporary file first and
+  asks for the kept file's name only then (`utils.write_unique_file`:
+  mkstemp's exclusive name, mode 0600; an interrupted keep leaves no
+  file), and holds
   back SIGINT while keeping (`InterruptHeldBack`, main thread only;
   the command then exits 130); an interrupt that still stops it gives
   "... could not be kept ..., so its changes are lost". SIGTERM is no
@@ -492,7 +498,7 @@ context (#107). `review.save_session` now:
   scholar sessions recover X"), file unchanged, exit 1, no report
   prompt (before: saved what the crash left, exit 0). A run that
   changed nothing keeps no file (`review.session_unchanged_since_read`:
-  digest of `session_file_text(session_file_data(s))`, the save's own
+  digest of `session_file_pieces(s, digest)`, the save's own
   text function, equals `_file_digest`; no digest or another writer's
   format counts as changed): `SessionNotSaved(path, None, reason,
   cause="fault")`, "Nothing was changed; ...", still exit 1. The
@@ -558,9 +564,71 @@ context (#107). `review.save_session` now:
   compare on the #228 scenarios (run without identities:
   `pairing_checked` replaces `assign_decision_ids` by a no-op) and 400
   seeded random cases (built in memory, no identities).
-- **writes atomically**: `utils.atomic_write_text` (temp file in the
-  same directory, fsync, `os.replace`), keeping the previous file as
-  `<name>.json.bak` (one generation).
+- **memory** (#880 step 1, review.nw `sec:session-memory`, utils.nw
+  `sec:json-in-pieces`): the text of a session file is never held at its
+  own width (one emoji = 4 bytes per character for the whole text).
+  `utils.load_json_file(path, digest=None)` is the one reader of a whole
+  session file's JSON (`read_session_file`, `session_file_format`,
+  `_stored_identity`, `read_kept_file`, `list_sessions`,
+  `read_label_vocabulary`, `read_model_writing`): it reads 8 K
+  characters at a time, escapes characters above U+00FF (`WIDE_RUN`;
+  never one right after a backslash, else a damaged backslash + emoji would
+  read as an escaped backslash) and joins, so `json.loads` gets one byte
+  per character; same values, same refusals (an error's column and
+  character offset may differ, its line not; a byte order mark at the
+  start is left for `json` to name). Text mostly in another script than Latin gains no memory and
+  reads about 1 s per 50 MB slower. `utils.json_file_pieces(data)` =
+  the bytes of `json.dumps(data, indent=2, ensure_ascii=False)` in
+  pieces, for `atomic_write_pieces` / `write_unique_file`; a lone
+  surrogate (half an emoji: a file with the escape loads, and until
+  this no save of it could be encoded) is written as its JSON escape. The loader
+  drops the parsed decisions as it builds them (`consumed`), and a save
+  drops the file's copy (`on_disk = None`) before it writes. 51 MB
+  session with an emoji: load 396 -> 171 MB, save 676 -> 339 MB, no
+  slower. Bounded by `TestSessionMemory` (tracemalloc, multiples of the
+  file size); scripts in `doc/eval/session-memory/`. The save's re-read
+  is NOT left out when the file is as loaded: the merge also folds
+  labels, feeds the dropped-decisions warning and puts back records,
+  rounds and samples lost here (tried; two of these are shown by tests).
+  What is left: a load holds the session, a save two.
+- **writes atomically**: `utils.atomic_write_pieces` (temp file in the
+  same directory, fsync, `os.replace`; `atomic_write_text`/`_bytes` go
+  through it), keeping the previous file as
+  `<name>.json.bak` (one generation): the old file itself, a hard link
+  (utils.nw `sec:keep-backup`, #871), so a save needs room for the new
+  text only. Order: `_second_name` links it under a temporary name
+  (`.<name>.json.bak.<16 hex>.tmp`; a byte copy where `os.link` fails or
+  the file is a symbolic link), the new file is renamed into place, and
+  last `_place_backup` renames the temporary name onto the `.bak`. A
+  failure up to the new file's rename leaves the file and its `.bak` as
+  they were and no temporary file. A failure of the last rename is no
+  refused save (the session IS saved): a WARNING, the `.bak` stays older,
+  the version just replaced is lost. A crash between the renames leaves
+  the new file, the older `.bak` and the version between under the
+  temporary name. That name is always unlinked (rename(2) of two names
+  of one file does nothing). Before the first rename two names are one
+  inode, so nothing may ever write a session, `paper_notes.json` or a
+  `.bak` in place; nothing does. A linked `.bak` has the old file's mode
+  and mtime, a copied one the mode of the `.bak` before it and the time
+  of the copy.
+- **refuses when it cannot write** (#871, review.nw `sec:disk-full`,
+  utils.nw `sec:room-for-a-file`): an `OSError` of the write, up to the
+  new file's rename into place, is a refused save: session file and `.bak` as they
+  were, no temporary file, the session put back as before the merge
+  (`restore()`, as for a failed merge, else the file's values would win
+  as ours at recovery) and kept as `.json.unsaved-*`; causes `disk-full`
+  (ENOSPC, EDQUOT) and `not-written` (the rest). Where the kept file
+  fails too: "... so its changes are lost" (`unsaved` None; enrich says
+  "could not be kept"). Before the write `ensure_room(directory,
+  pieces, expected)` raises `DiskTooFull` ("it needs 411.0 MB and its
+  disk has 274.5 MB free"): the pieces are counted (one more
+  serialisation) only when less than twice `expected_size` (the present
+  file, or 128 MB for a new one) is free, so nothing is refused on an
+  estimate. The keep asks the same, with twice that. The copy before a
+  run that cannot be written is `refusal_before_changes`: nothing
+  changed, the command stops. Tested with `/dev/full` behind the
+  temporary file and with RLIMIT_FSIZE on the real command (no mount
+  without root here).
 - **refuses an unreadable or newer file** (#495 phase 1, review.nw
   `sec:session-format`): the save's re-read raising `SessionFileError`
   (cannot be opened; not JSON, an empty file included; not an object;
@@ -701,13 +769,16 @@ a run `.bak` holds only the state before the last chunk, so before the
 first chunk (only when there is something to enrich and the file
 exists) `review.keep_copy_before_run` copies the saved file to
 `<name>.json.pre-enrich-<UTC YYYYMMDDTHHMMSSZ>.bak.gz` (gzip of the
-file's bytes, `mtime=0`; written atomically with `atomic_write_bytes`;
+file's bytes, header time 0;
 #432: the copies were plain `.bak`, 674 MB each for a large session).
-The bytes are read under the session lock, compressed with no lock
-held (it is slow), and written and pruned under the lock again. Each run adds a copy and the newest
+The file is opened under the session lock, which fixes the state (a
+save puts another file in its place), compressed piece by piece with no
+lock held (it is slow; `gzipped`, `write_unique_file` to
+`.<name>.json.<label>-<random>`, #871: never held in memory), and
+renamed and pruned under the lock again. Each run adds a copy and the newest
 `RUN_COPIES_KEPT` (3) of the session **and label** are kept (per label
 on purpose: a later `relabel` must not push out the only way back from
-an `enrich`; eight labels x 3 = at most 24 compressed copies; the eighth, `pre-classify`, since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`
+an `enrich`; twelve labels in December 2026 x 3 = at most 36 compressed copies; `pre-classify` since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`
 lists a label's copies, `.bak.gz` and the old `.bak` counted together,
 so old uncompressed copies are pruned too; only the exact shape
 `<name>.json.<label>-<time>.bak[.gz]` counts (`pre-rest` does not count
@@ -728,6 +799,29 @@ it does not undo ..." line is gone). The name does not end in
 SIGTERM, turned into `KeyboardInterrupt` while the loop runs, so the
 atexit cache save still happens) prints `Interrupted: saved K of N
 papers; run again to continue` and exits 130.
+
+**Listing and deleting copies**
+(`sessions copies`, #871, review.nw `sec:session-copies-listed`, cli.nw
+`sec:sessions-copies`): `review.session_copies()` recognises copies by
+name alone (`copy_of_name`; kinds `bak`, `unsaved`, a run label,
+`leftover`; reads no session; copies of a session file that is gone are
+listed). `leftover` = the hidden files a killed save, keep or
+compression leaves (`LEFTOVER_SHAPES`, exact names; a new temporary name
+needs its shape there), listed only when mtime and ctime are over a day
+old (`LEFTOVER_AGE`), since a younger one may be a save going on. A
+session argument resolves through `session_file_of_copies` =
+`resolve_session_argument`, then the copies' names, refusing two fits
+(exit 2). The options
+`--kind` (repeatable; `runs` = every label), `--older-than DAYS`,
+`--keep-newest N` (per session and kind, counted before the age) and
+session names select; `--delete` deletes the selection, needs `--kind`,
+asks (no answer = no), `--yes`, `--dry-run`. `unsaved` and `leftover`
+only by that name. `delete_session_copy` deletes only the very file
+listed (`file_identity`), check and unlink under the session's lock
+(`COPY_LOCK_TIMEOUT` 10 s; not free: that file is skipped, named, exit
+1), kept files through `discard_unsaved_session`. Scholar
+never deletes across labels or by age by itself. A `.bak`'s time is its
+mtime (when that version was saved).
 
 `load_session(..., strict=True)` raises `SessionFileError` for a file
 that exists but does not parse. `create_review_session` uses it, so
