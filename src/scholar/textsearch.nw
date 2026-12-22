@@ -42,6 +42,10 @@ The chapter goes from the query to the verdict.
   symbols and the gaps between them; the gaps decide where a word ends.
 \item[Matching a term] (\cref{sec:textsearch-match}) finds a term's
   tokens in the text's, with the word boundaries the issue asked for.
+\item[Regular expressions] (\cref{sec:textsearch-regex}) give the
+  precision the words lack, each run in a process that can be stopped,
+  so that no expression runs for ever
+  (\cref{sec:textsearch-pattern-time}).
 \item[A usable full text] (\cref{sec:textsearch-fulltext}) is one that
   may say \enquote{absent}: cached, not empty, long enough, and of the
   record's own work; the record's own text, else that of a version it
@@ -60,6 +64,9 @@ The chapter goes from the query to the verdict.
   sentence of context on each side, its place (title, abstract, body,
   references or appendix) and its page, so that an agent can decide
   from them.
+\item[The options of a search] (\cref{sec:textsearch-options}) are
+  defined once, with their checks, for every place that takes them: the
+  commands, the tools of a model and the review TUI's limit.
 \end{description}
 The chapter ends with the holes the search cannot close
 (\cref{sec:textsearch-holes}).
@@ -94,6 +101,7 @@ PDF from a link the record knows.
 <<textsearch verdict>>
 <<textsearch near>>
 <<textsearch selectivity>>
+<<textsearch options>>
 @
 
 The tests read the module whole.
@@ -102,6 +110,7 @@ The tests read the module whole.
 """Tests for the local text search."""
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -523,6 +532,15 @@ must, and builds one [[GrepGroup]] per top-level group of
 (\cref{sec:textsearch-regex}) come after them, one group each, numbered
 on; the query may be left out when they are given.
 
+A query without any group is refused.  The verdict is the AND of the
+groups (\cref{sec:textsearch-verdict}), and the AND of nothing is true:
+until \url{https://github.com/dbosk/scholarcli/issues/892}, an empty
+query \enquote{matched} every record, and so did [[sessions grep S '']].
+The refusal is here, not in the callers, so that no entry point can
+forget it.  An empty regular expression is refused for the same reason
+turned round: it has only empty matches, which are skipped, so that it
+would call every record absent.
+
 <<textsearch query>>=
 @dataclass(frozen=True)
 class GrepQuery:
@@ -567,10 +585,16 @@ class GrepQuery:
         }
 
 
-def grep_query(text: str | None, patterns=()) -> GrepQuery:
+def grep_query(
+    text: str | None, patterns=(), time: "PatternTime | None" = None
+) -> GrepQuery:
     """Read `text` and the regular expressions `patterns` for a local
     search, one group per expression after the query's; raises
-    `GrepQueryError`."""
+    `GrepQueryError`, also when there is no group at all.
+
+    `time` is what the expressions may take in all (`PatternTime()`
+    when not given); they share it.
+    """
     from scholar.query import read_query
 
     groups = []
@@ -584,11 +608,18 @@ def grep_query(text: str | None, patterns=()) -> GrepQuery:
             GrepGroup(group.number, group.text, group_expression(group.text))
             for group in structure.groups
         ]
+    time = PatternTime() if time is None else time
     for written in patterns:
         groups.append(
-            GrepGroup(len(groups) + 1, written, ("term", pattern_term(written)))
+            GrepGroup(
+                len(groups) + 1, written, ("term", pattern_term(written, time))
+            )
         )
+    if not groups:
+        raise GrepQueryError(NO_GROUP)
     return GrepQuery(text or "", tuple(groups))
+<<textsearch query>>=
+NO_GROUP = "there is nothing to search for: give a word, a phrase or a pattern"
 <<textsearch query>>=
 SHORT_WILDCARD = 3
 @
@@ -724,10 +755,16 @@ def test_no_short_query_ending_in_a_star_escapes_as_a_crash(self):
   ("C+*", "must follow a letter or digit"),
   ("(privacy", "unreadable"),
   ('""', "no letter, digit or symbol"),
+  ("", "nothing to search for"),
+  (None, "nothing to search for"),
 ])
 def test_refusals(self, text, words):
   with pytest.raises(GrepQueryError, match=re.escape(words)):
     grep_query(text)
+
+def test_an_expression_alone_is_a_query(self):
+  for text in (None, ""):
+    assert [g.kind for g in grep_query(text, ["o1"]).groups] == ["regex"]
 @
 
 The test file needs [[re]] for that last test, and [[itertools]] for
@@ -1396,6 +1433,7 @@ class FieldText:
         self._tokens = None
         self._normal_spans = {}
         self._spans = {}
+        self._stopped = {}
 
     @property
     def tokens(self) -> Tokens:
@@ -1413,7 +1451,10 @@ class FieldText:
         """The spans of the normalised text where `term` stands."""
         if term not in self._normal_spans:
             if isinstance(term, GrepPattern):
-                found = pattern_normal_spans(term, self.normal.text)
+                try:
+                    found = pattern_normal_spans(term, self.normal.text)
+                except PatternStopped as stopped:
+                    found, self._stopped[term] = [], stopped.reason
             elif self.may_contain(term):
                 tokens = self.tokens
                 found = [
@@ -1433,6 +1474,15 @@ class FieldText:
                 for start, end in self.normal_spans(term)
             ]
         return self._spans[term]
+
+    def not_searched(self, group: "GrepGroup") -> str | None:
+        """Why the text was not searched for `group`: the reason an
+        expression was stopped (`PATTERN_REASONS`), else None."""
+        for term in group.terms:
+            self.normal_spans(term)
+            if term in self._stopped:
+                return self._stopped[term]
+        return None
 
     <<[[FieldText]] word places>>
 
@@ -1665,6 +1715,11 @@ for it.  Each match is mapped back to the original text, as a term's is,
 for the passages; an empty match is skipped.  An expression that
 [[re]] cannot compile is a usage error with [[re]]'s message.
 
+So is one that is too large for it: brackets nested too deep raise a
+[[RecursionError]] and a repetition number too large an
+[[OverflowError]], neither of which is a [[re.error]] (tried on Python
+3.13), and an expression may come from a model.
+
 <<textsearch regex>>=
 @dataclass(frozen=True)
 class GrepPattern:
@@ -1672,6 +1727,9 @@ class GrepPattern:
 
     written: str
     regex: re.Pattern
+    time: "PatternTime" = field(
+        default_factory=lambda: PatternTime(), compare=False, repr=False
+    )
     tokens: tuple = ()
     needles: tuple = ()
     symbols: frozenset = frozenset()
@@ -1682,24 +1740,25 @@ class GrepPattern:
         return self.written
 
 
-def pattern_term(written: str) -> GrepPattern:
+def pattern_term(
+    written: str, time: "PatternTime | None" = None
+) -> GrepPattern:
     """The expression `written`, compiled; raises `GrepQueryError`."""
+    if not written:
+        raise GrepQueryError("the regular expression is empty")
     try:
         regex = re.compile(written, re.IGNORECASE)
-    except re.error as error:
+    except (re.error, RecursionError, OverflowError) as error:
         raise GrepQueryError(
             f"the regular expression {written!r} is not valid: {error}"
         ) from None
-    return GrepPattern(written, regex)
+    return GrepPattern(written, regex, time or PatternTime())
 
 
 def pattern_normal_spans(pattern: GrepPattern, text: str) -> list:
-    """The spans of the normalised `text` where `pattern` matches."""
-    return [
-        match.span()
-        for match in pattern.regex.finditer(text)
-        if match.end() > match.start()
-    ]
+    """The spans of the normalised `text` where `pattern` matches;
+    raises `PatternStopped`."""
+    return run_pattern(pattern.regex, text, pattern.time)
 
 
 def pattern_spans(pattern: GrepPattern, normal: NormalText) -> list:
@@ -1755,6 +1814,570 @@ def test_precision_can_turn_a_match_into_an_absent(self):
 def test_a_bad_regex_is_refused(self):
   with pytest.raises(GrepQueryError, match="missing \\), unterminated"):
     grep_query(None, ["(opus"])
+
+@pytest.mark.parametrize("pattern, words", [
+  ("(" * 5000 + "a" + ")" * 5000, "recursion"),
+  ("a{99999999999999}", "too large"),
+  ("", "is empty"),
+])
+def test_an_expression_re_cannot_hold_is_refused(self, pattern, words):
+  with pytest.raises(GrepQueryError, match=words):
+    grep_query("opus", [pattern])
+@
+
+\subsection{An expression that does not end}
+\label{sec:textsearch-pattern-time}
+
+Python's [[re]] tries the ways an expression can match one after the
+other, and for some expressions there are exponentially many.  On a row
+of [[a]]s with an exclamation mark after it, [[(a+)+$]] took 0.15, 0.6
+and 2.5 seconds for 20, 22 and 24 letters, four times as long for every
+two; at that growth, forty letters take two days.  At the command line
+a user stops such a search with Ctrl-C.  A model cannot
+(\url{https://github.com/dbosk/scholarcli/issues/892}), and [[re]]
+cannot be stopped from another thread: it holds the interpreter's lock
+until it is done, so the review TUI would freeze, and a server would
+stop for everyone it serves.
+
+Three ways out were tried (Python 3.13.13; the script is
+[[doc/eval/pattern-time/measure.py]]):
+\begin{description}
+\item[The [[regex]] package] takes a [[timeout]] and can release the
+  lock while it searches, and it is installed already, as a dependency
+  of another package.  But it is another engine, and finds other
+  matches for expressions that [[re]] accepts (version 2026.11.18, with
+  its default flags): its [[\w]] differs on 25,498 characters, among
+  them the vowel signs of Devanagari, so that a word [[re]] cuts in
+  pieces is whole to it; [[model{e}]] is a fuzzy match to it, and a
+  word with a letter in braces to [[re]]; and it accepts expressions
+  [[re]] refuses ([[(?<=a+)b]]).  A search made today would give other
+  verdicts tomorrow.
+\item[Refusing nested repeats] before running needs no process, but the
+  rule is wrong both ways.  [[(a|aa)+$]] has no repeat inside a repeat
+  and does not end either; [[(?:\w+\s+){3}model]] has one, and takes 26
+  milliseconds on 80,000 characters.
+\item[A process of its own] runs [[re]] itself, so the matches are the
+  same by construction, and a process can be stopped at any time.  It
+  costs 19 milliseconds to start, once, 60 microseconds a text, and the
+  copying: 0.6 milliseconds more for a text of 80,000 characters and an
+  expression with few matches.
+\end{description}
+The third is used, and needs no new dependency.  It also keeps the
+search away from the interpreter's lock: while the other process works,
+this one waits for a pipe, and its other threads run.
+
+\paragraph{How it stops.}  The process, [[PATTERN_WORKER]], reads an
+expression, a text and a number of seconds, and answers with the spans.
+It stops itself: [[faulthandler.dump_traceback_later]] with
+[[exit=True]] ends the process when the time is up, from a watchdog
+thread, which its documentation says it is implemented with; the thread
+is the C module's own and does not wait for the interpreter's lock that
+[[re]] holds, as the test below shows.  So no timer runs on this side,
+and a process whose parent was killed in the middle of a search ends
+too, instead of computing on for ever.  The parent sees the pipe close,
+and the exit status says why.  The next expression gets a new process.
+
+The memory is bounded as well, where the system can ([[resource]] is
+documented as for Unix): [[re]] keeps a record of the choices it may go
+back to, and [[((a)|(b)|(c)|(d))*x]] on a text of 20 million characters
+had taken 3.3 gigabytes when it was stopped after two seconds.  With
+[[PATTERN_MEMORY]] it raises a [[MemoryError]], which the process
+answers with.
+
+[[marshal]] carries the messages: both ends are the same Python, whose
+own format it is, and it takes a string with a lone surrogate, which the
+text of a PDF may hold.  The process ignores the interrupt of a Ctrl-C,
+which the terminal sends to it too: its parent, interrupted, closes the
+pipe, and that ends it.
+
+<<textsearch imports>>=
+import atexit
+import marshal
+import subprocess
+import sys
+import threading
+import time as clock
+<<textsearch regex>>=
+PATTERN_MEMORY = 1 << 30
+PATTERN_WORKER = f"""
+import faulthandler, marshal, os, re, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, ({PATTERN_MEMORY},) * 2)
+except (ImportError, ValueError, OSError):
+    pass
+asked, answers = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    try:
+        pattern, flags, text, seconds, spans = marshal.load(asked)
+    except EOFError:
+        os._exit(0)
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    try:
+        found = re.compile(pattern, flags)
+        if spans:
+            answer = [match.span() for match in found.finditer(text)
+                      if match.end() > match.start()]
+        else:
+            answer = found.search(text) is not None
+    except MemoryError:
+        answer = None
+    faulthandler.cancel_dump_traceback_later()
+    marshal.dump(answer, answers)
+    answers.flush()
+"""
+PATTERN_STOPPED_STATUS = 1
+PATTERN_CLOSE_SECONDS = 0.5
+
+
+class PatternStopped(Exception):
+    """An expression was not run to its end on a text; `reason` is one
+    of `PATTERN_REASONS`."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(PATTERN_REASONS[reason])
+        self.reason = reason
+
+
+class PatternProcess:
+    """The process that runs expressions, started at the first and
+    after each one that had to be stopped."""
+
+    def __init__(self) -> None:
+        self.process = None
+        self.lock = threading.Lock()
+
+    def run(self, regex: re.Pattern, text: str, seconds: float, spans=True):
+        """The spans of the matches of `regex` in `text` that are not
+        empty, or, without `spans`, whether it matches; raises
+        `PatternStopped`, after `seconds` at the latest."""
+        with self.lock:
+            for _ in range(2):
+                try:
+                    answer = self.answer(
+                        (regex.pattern, regex.flags, text, seconds, spans)
+                    )
+                except (OSError, EOFError):
+                    if self.close() == PATTERN_STOPPED_STATUS:
+                        raise PatternStopped("pattern-too-long") from None
+                    continue
+                except BaseException:
+                    self.close()
+                    raise
+                if answer is None:
+                    raise PatternStopped("pattern-too-large")
+                return answer
+        raise PatternStopped("pattern-not-run")
+
+    def answer(self, request: tuple):
+        """The process's answer to `request`; started when none runs."""
+        if self.process is None:
+            self.process = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", PATTERN_WORKER],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        marshal.dump(request, self.process.stdin)
+        self.process.stdin.flush()
+        return marshal.load(self.process.stdout)
+
+    def close(self) -> int | None:
+        """End the process, if one runs, and return its exit status."""
+        process, self.process = self.process, None
+        if process is None:
+            return None
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(PATTERN_CLOSE_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        return process.returncode
+
+
+PATTERN_PROCESS = PatternProcess()
+atexit.register(PATTERN_PROCESS.close)
+@
+
+An answer that was asked for and not read would be taken for the next
+one's, so whatever interrupts the exchange, a Ctrl-C above all, ends
+the process ([[except BaseException]]).  A process that ended for
+another reason than its watchdog (killed from outside, say) is tried
+once more with a new one, since the text is not to blame.  If that fails
+too, or no process can be started, the text was not searched, and the
+search says so; it is not run here instead, where nothing could stop
+it.
+
+\paragraph{How long.}  An expression has [[PATTERN_SECONDS]], five, for
+one text.  On 148,000 characters of the recorded texts, the slowest of
+the ordinary expressions tried, a whole sentence with a word in it
+([[[^.]*\bcode\b[^.]*\.]]), took 0.16 seconds, a list of model names
+0.01 and an effect size 0.002.  So a person meets the limit with a text
+thirty times as long, or on a machine thirty times as slow, or with an
+expression that would not have ended.
+
+That bounds a text, not a session: an expression that does not end does
+so on most texts of its kind, and five seconds on each of five thousand
+papers are seven hours.  So an expression that was stopped on
+[[PATTERN_STOPS]] texts is given up: the texts after them are not
+searched for it, and are said not to be.  And a search that no person
+waits for at a prompt has [[PATTERN_SECONDS_IN_ALL]] for all its texts
+and expressions, since an expression may stay just under the limit on
+every one of them.  Thirty seconds are some three thousand such texts
+at the ten milliseconds of the list of names.  This is the default, so
+that a caller who thinks of nothing is safe.  The commands switch it
+off ([[PatternTime(None)]]): there a person sees the search run, may
+want all of a large session, and has Ctrl-C.
+
+<<textsearch regex>>=
+PATTERN_SECONDS = 5.0
+PATTERN_STOPS = 5
+PATTERN_SECONDS_IN_ALL = 30.0
+
+
+class PatternTime:
+    """What the expressions of one search may still take.
+
+    `in_all` is the seconds for all of its texts, None for no such
+    limit; one text has `PATTERN_SECONDS`, and an expression stopped on
+    `PATTERN_STOPS` texts is given up, whatever `in_all` is.
+    """
+
+    def __init__(self, in_all: float | None = PATTERN_SECONDS_IN_ALL):
+        self.left = in_all
+        self.stops: dict[str, list[str]] = {}
+
+    def allowed(self, pattern: str) -> float:
+        """The seconds `pattern` has for its next text; raises
+        `PatternStopped` when it was given up or the time is spent."""
+        stops = self.stops.get(pattern, ())
+        if len(stops) >= PATTERN_STOPS:
+            raise PatternStopped(stops[-1])
+        if self.left is None:
+            return PATTERN_SECONDS
+        if self.left <= 0:
+            raise PatternStopped("pattern-too-long")
+        return min(PATTERN_SECONDS, self.left)
+
+    def run(self, regex: re.Pattern, text: str, spans: bool):
+        """`PATTERN_PROCESS.run` within what is allowed, counted."""
+        seconds = self.allowed(regex.pattern)
+        started = clock.monotonic()
+        try:
+            return PATTERN_PROCESS.run(regex, text, seconds, spans)
+        except PatternStopped as stopped:
+            self.stops.setdefault(regex.pattern, []).append(stopped.reason)
+            raise
+        finally:
+            if self.left is not None:
+                self.left -= clock.monotonic() - started
+@
+
+\paragraph{Expressions that need no process.}  The TUI matches the
+titles or labels of a whole session against a word to draw its list
+(\cref{sec:limit-atoms}), and the process's 60 microseconds are then
+fifteen times the match.  An expression without a repeat and without a
+group is tried once at each place of the text, alternative by
+alternative, and each try takes at most as many steps as the expression
+has characters: it cannot go back to an earlier choice, because it has
+none.  So it is run here.  [[ONE_WAY]] recognises it by the characters
+it does not have, [[*]], [[+]], [[?]], [[{]] and [[(]], unless a
+backslash makes them literal; one that holds such a character in
+brackets is taken for one that needs the process, which is only slower.
+The length is limited too, since the steps are the product of the two
+lengths.
+
+Everything that runs an expression a user or a model wrote goes through
+[[run_pattern]]: the text search, and the limit of the TUI and the
+commands for the texts of its other atoms.
+
+<<textsearch regex>>=
+ONE_WAY = re.compile(r"(?:[^\\*+?{(]|\\.){0,200}", re.DOTALL)
+
+
+def run_pattern(
+    regex: re.Pattern, text: str, time: PatternTime, spans: bool = True
+):
+    """The spans of the matches of `regex` in `text` that are not
+    empty, or, without `spans`, whether it matches at all.
+
+    An expression that could take long runs in a process of its own,
+    within `time`; raises `PatternStopped` when it did not end.
+    """
+    if not ONE_WAY.fullmatch(regex.pattern):
+        return time.run(regex, text, spans)
+    if not spans:
+        return regex.search(text) is not None
+    return [
+        match.span()
+        for match in regex.finditer(text)
+        if match.end() > match.start()
+    ]
+@
+
+\paragraph{What is said of a text not searched.}  An expression that was
+stopped tells nothing of the text, so the outcome is
+\enquote{unknown}, never \enquote{absent}, with a reason of its own
+beside those of the texts that cannot be read
+(\cref{sec:textsearch-verdict}).  It is not a fourth verdict: what is
+done with it, setting the record aside for a look, is what
+\enquote{unknown} means everywhere, and a program that knows three
+verdicts would drop the records of a fourth.
+
+<<textsearch regex>>=
+PATTERN_REASONS = {
+    "pattern-too-long": "not searched: the pattern took too long",
+    "pattern-too-large": "not searched: the pattern took too much memory",
+    "pattern-not-run": "not searched: the process that runs patterns "
+    "could not be used",
+}
+@
+
+Let's check that the process gives the matches [[re]] gives, on the
+recorded texts and on characters where another engine differs; that an
+expression that does not end is stopped, in time, while another thread
+runs; and that the next search works.  The bounds are wide: the test's
+expression would not end in a lifetime, so a fast machine cannot pass
+the test by finishing it, and a slow one has ten seconds for the half
+second of the limit.
+
+<<test functions>>=
+SLOW = "(a+)+$"
+SLOW_TEXT = "a" * 60 + "!"
+
+
+@pytest.fixture
+def short_patterns(monkeypatch):
+  """Half a second a text, for tests that wait for a pattern's end."""
+  import scholar.textsearch as textsearch
+  monkeypatch.setattr(textsearch, "PATTERN_SECONDS", 0.5)
+
+
+class TestPatternTime:
+  """An expression is run as `re` runs it, and stopped if it takes long."""
+
+  <<pattern time test methods>>
+<<pattern time test methods>>=
+@pytest.mark.parametrize("pattern", [
+  r"\w+", r"\b\w", r"(?:opus|gpt)[ _.-]?\d(?:\.\d)?", r"(?<![\w.])\d+%",
+  r"model{e}", r"\s+", r"x*", r"d\s*=\s*0?\.\d+", r"(?P<a>\w)(?P=a)+",
+])
+def test_the_matches_are_res(self, pattern):
+  texts = [normalise(path.read_text(encoding="utf-8")).text
+           for path in sorted(RECORDED.glob("*.*"))]
+  texts += ["\u0928\u092e\u0938\u094d\u0924\u0947 i\u0307x \x1c\x85 \ud800",
+            "model{e} mode", "d = .42, D=0.8", "", "a\ufffeb\u00e9 \u5b66"]
+  regex = re.compile(pattern, re.IGNORECASE)
+  for text in texts:
+    expected = [m.span() for m in regex.finditer(text) if m.group()]
+    assert PATTERN_PROCESS.run(regex, text, 60) == expected
+    assert run_pattern(regex, text, PatternTime()) == expected
+    assert run_pattern(regex, text, PatternTime(), spans=False) == bool(
+      regex.search(text))
+
+def test_an_endless_expression_is_stopped_and_others_run(
+    self, short_patterns):
+  import threading
+  import time
+  ticks, done = [], threading.Event()
+  def tick():
+    while not done.wait(0.01):
+      ticks.append(time.monotonic())
+  other = threading.Thread(target=tick)
+  other.start()
+  started = time.monotonic()
+  try:
+    with pytest.raises(PatternStopped, match="took too long") as stopped:
+      run_pattern(re.compile(SLOW), SLOW_TEXT, PatternTime())
+  finally:
+    done.set()
+    other.join()
+  assert stopped.value.reason == "pattern-too-long"
+  assert 0.4 < time.monotonic() - started < 10
+  assert len(ticks) > 5
+  assert run_pattern(re.compile("(a+)"), "baab", PatternTime()) == [(1, 3)]
+
+def test_an_expression_is_given_up_after_some_texts(
+    self, short_patterns, monkeypatch):
+  import scholar.textsearch as textsearch
+  monkeypatch.setattr(textsearch, "PATTERN_STOPS", 2)
+  asked = []
+  real = PATTERN_PROCESS.run
+  monkeypatch.setattr(PATTERN_PROCESS, "run",
+                      lambda *args: asked.append(args[1]) or real(*args))
+  time = PatternTime(None)
+  for _ in range(4):
+    with pytest.raises(PatternStopped, match="took too long"):
+      run_pattern(re.compile(SLOW), SLOW_TEXT, time)
+  assert len(asked) == 2
+  assert run_pattern(re.compile("(b)"), "ab", time) == [(1, 2)]
+
+def test_the_time_in_all_bounds_every_expression_and_text(
+    self, monkeypatch):
+  time = PatternTime(0.6)
+  with pytest.raises(PatternStopped):
+    run_pattern(re.compile(SLOW), SLOW_TEXT, time)
+  assert time.left <= 0
+  monkeypatch.setattr(PATTERN_PROCESS, "run",
+                      lambda *args: pytest.fail("run on no time"))
+  with pytest.raises(PatternStopped, match="took too long"):
+    run_pattern(re.compile("(b)"), "ab", time)
+  assert run_pattern(re.compile("b"), "ab", time) == [(1, 2)]
+
+def test_a_querys_expressions_share_a_bounded_time_by_default(self):
+  first, second = grep_query(None, ["(a)", "(b)"]).groups
+  assert first.terms[0].time is second.terms[0].time
+  assert first.terms[0].time.left == PATTERN_SECONDS_IN_ALL
+  other = grep_query(None, ["(a)"]).groups[0].terms[0]
+  assert other.time is not first.terms[0].time
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS as Linux's")
+def test_an_expression_that_fills_the_memory_is_stopped(self, monkeypatch):
+  import scholar.textsearch as textsearch
+  PATTERN_PROCESS.close()
+  monkeypatch.setattr(
+    textsearch, "PATTERN_WORKER",
+    PATTERN_WORKER.replace(str(PATTERN_MEMORY), str(100 << 20)))
+  with pytest.raises(PatternStopped) as stopped:
+    PATTERN_PROCESS.run(re.compile("((a)|(b)|(c)|(d))*x"),
+                        "abcd" * 1_000_000, 60)
+  assert stopped.value.reason == "pattern-too-large"
+  assert run_pattern(re.compile("(b)"), "ab", PatternTime()) == [(1, 2)]
+  PATTERN_PROCESS.close()
+@
+
+A process that is gone is replaced; one that cannot be had leaves the
+text not searched, with a reason of its own; and an interrupted search
+leaves no answer behind for the next.
+
+<<pattern time test methods>>=
+def test_a_process_killed_from_outside_is_replaced(self):
+  run_pattern(re.compile("(b)"), "ab", PatternTime())
+  PATTERN_PROCESS.process.kill()
+  PATTERN_PROCESS.process.wait()
+  assert run_pattern(re.compile("(b)"), "ab", PatternTime()) == [(1, 2)]
+
+def test_without_a_process_nothing_is_said_of_the_text(self, monkeypatch):
+  PATTERN_PROCESS.close()
+  monkeypatch.setattr(sys, "executable", "/no/such/python")
+  record = grep_record(grep_query(None, ["(opus)"]), "Opus", None,
+                       fields=("title",))
+  assert record.verdict == "unknown"
+  assert [u["reason"] for u in record.unknown] == ["pattern-not-run"]
+
+def test_an_interrupted_search_leaves_no_answer(self, monkeypatch):
+  import marshal
+  import scholar.textsearch as textsearch
+  class Interrupted:
+    dump = staticmethod(marshal.dump)
+    def load(self, file):
+      raise KeyboardInterrupt
+  with monkeypatch.context() as patched:
+    patched.setattr(textsearch, "marshal", Interrupted())
+    with pytest.raises(KeyboardInterrupt):
+      run_pattern(re.compile("(b)"), "ab", PatternTime())
+  assert PATTERN_PROCESS.process is None
+  assert run_pattern(re.compile("(a)"), "ab", PatternTime()) == [(0, 1)]
+@
+
+Which expressions run here: none that has a repeat or a group, and
+those that only name such a character.
+
+<<pattern time test methods>>=
+@pytest.mark.parametrize("pattern, here", [
+  ("privacy", True), (r"^c\+\+ code$", True), ("a|b|c", True),
+  (r"\bnovice[sx]\b", True), (re.escape("(a+)+$ {2}"), True),
+  ("a+", False), ("ab?", False), ("a{2}", False), ("(a)", False),
+  (r"\\+", False), ("[+]", False), ("a" * 201, False),
+])
+def test_only_an_expression_with_one_way_runs_here(
+    self, pattern, here, monkeypatch):
+  import scholar.textsearch as textsearch
+  asked = []
+  monkeypatch.setattr(textsearch.PATTERN_PROCESS, "run",
+                      lambda *args: asked.append(args) or [])
+  run_pattern(re.compile(pattern), "text", PatternTime())
+  assert bool(asked) != here
+@
+
+\paragraph{An expression that matches everywhere.}  Another expression ends
+at once and still costs: [[.]] has as many matches as the text has
+characters, and all of them are passed on.  What is done with the matches
+runs here, where nothing stops it, so it has to grow no faster than their
+number.  It did not: [[passage_spans]] and [[joined_passages]] copied the
+matches of a passage at each match that joined it, and [[.]] on a text of
+84,000 characters, one passage from start to end, took 17 seconds.  Now
+they add to the list, and it takes 0.3.  The test's 200,000 matches had
+not ended after eight minutes before; the bound leaves a slow machine room.
+
+<<pattern time test methods>>=
+def test_a_match_at_every_character_is_not_slow(self):
+  import time
+  text = "a" * 200_000
+  marks = [(at, at + 1, 1) for at in range(len(text))]
+  started = time.monotonic()
+  [(begin, end, held)] = passage_spans(text, marks)
+  assert (begin, end, held) == (0, len(text), marks)
+  parts = [(at, at + 1, [mark]) for at, mark in enumerate(marks)]
+  assert joined_passages(parts, [(0, len(text))]) == [
+    (0, len(text), marks)]
+  assert time.monotonic() - started < 20
+@
+
+In a record, a group whose expression was stopped is unknown in that
+field, with the reason and the group's number, and never absent: not
+with a usable full text, not with a group beside it that matched, and
+not for want of a near place.  Another group that is absent decides the
+record all the same, and a match in another field still is one.
+
+<<pattern time test methods>>=
+def _record(self, query, patterns, title="Opus and code", abstract=SLOW_TEXT,
+            **options):
+  return grep_record(grep_query(query, patterns), title, abstract,
+                     judge_full_text(paper_text(), TITLE), **options)
+
+def test_a_stopped_expression_is_unknown_never_absent(self, short_patterns):
+  record = self._record("opus", ["(a+)+c$"], selectivity=True)
+  assert record.verdict == "unknown"
+  assert [g.outcome for g in record.groups] == ["matched", "unknown"]
+  assert record.groups[1].fields == {
+    "title": "absent", "abstract": "unknown", "fulltext": "absent"}
+  assert record.unknown == [
+    {"field": "abstract", "reason": "pattern-too-long",
+     "message": "not searched: the pattern took too long", "group": 2}]
+  assert (record.alone, record.without) == (
+    ["matched", "unknown"], ["unknown", "matched"])
+
+def test_an_absent_group_still_decides(self, short_patterns):
+  record = self._record("nowhere", ["(a+)+c$"], selectivity=True)
+  assert record.verdict == "absent"
+  assert (record.alone, record.without) == (
+    ["absent", "unknown"], ["unknown", "absent"])
+
+def test_a_match_in_another_field_is_a_match(self, short_patterns):
+  record = self._record(None, ["(o+p?)+us$|(a+)+c$|(op)us"])
+  assert record.verdict == "matched"
+  assert record.groups[0].fields["abstract"] == "unknown"
+  assert [u["group"] for u in record.unknown] == [1]
+
+def test_groups_never_near_where_one_was_not_searched_are_unknown(
+    self, short_patterns):
+  title = "opus " + "word " * 30 + "tasks"
+  near = dict(title=title, near=3, selectivity=True)
+  searched = self._record("opus AND tasks", ["(word)"], abstract="None.",
+                          **near)
+  assert searched.verdict == "absent"
+  stopped = self._record("opus AND tasks", ["(word)|(a+)+c$"], **near)
+  assert [g.outcome for g in stopped.groups] == ["matched"] * 3
+  assert stopped.verdict == "unknown"
+  assert searched.without == ["matched", "matched", "absent"]
+  assert stopped.without == ["matched", "matched", "absent"]
 @
 
 
@@ -3107,6 +3730,7 @@ UNKNOWN_REASONS = {
     "of another work?)",
     "no-stored-title": "no title stored",
     "no-stored-abstract": "no abstract stored",
+    **PATTERN_REASONS,
 }
 @
 
@@ -3529,7 +4153,14 @@ for group in query.groups:
             for term in group.terms
             for start, end in field_text.spans(term)
         ]
-        if group_holds_in(group, [field_text]):
+        reason = field_text.not_searched(group)
+        if reason is not None:
+            per_field[name] = "unknown"
+            unknown.append(
+                {"field": name, "reason": reason,
+                 "message": UNKNOWN_REASONS[reason], "group": group.number}
+            )
+        elif group_holds_in(group, [field_text]):
             per_field[name] = "matched"
             alone.setdefault(name, []).append(group)
         elif holds and places:
@@ -3539,11 +4170,34 @@ for group in query.groups:
         if holds and places:
             true_in.setdefault(name, []).append(group)
             count += len(merged_marks(places))
-    if holds:
-        outcome = "matched"
-    else:
-        outcome = "absent" if complete else "unknown"
-    outcomes.append(GroupOutcome(group.number, outcome, count, per_field))
+    found = GroupOutcome(group.number, "matched", count, per_field)
+    if not holds:
+        found.outcome = (
+            "absent" if settled([found], texts, complete) else "unknown"
+        )
+    outcomes.append(found)
+@
+
+A regular expression that was stopped on a field
+(\cref{sec:textsearch-pattern-time}) leaves the group unknown there, and
+the reason goes to the record's [[unknown]] list with the group's
+number, beside the fields that have no text.  It takes away the right to
+say \enquote{absent} of that group, even where a usable full text was
+searched to its end: the rule that a full text covers the title and the
+abstract is for a field that is missing, not for one that is there and
+was not read.  Another group that is absent still makes the record
+absent, as beside any unknown.
+
+<<textsearch verdict>>=
+def settled(outcomes, texts, complete: bool) -> bool:
+    """Whether the searched texts may say "absent" of the groups of
+    `outcomes`: the coverage is `complete`, and no expression was
+    stopped on one of the known fields `texts`."""
+    return complete and not any(
+        outcome.fields.get(name) == "unknown"
+        for outcome in outcomes
+        for name in texts
+    )
 @
 
 A group holds in some fields when its expression is true with each term
@@ -3738,8 +4392,9 @@ def test_without_passages_the_rest_is_the_same(self, monkeypatch):
 model that reads a whole session with tools (\cref{sec:llmtools-session}
 in the chapter on the model's tools): the same steps, a record's text
 and then its verdict, over many records.  The loop is
-[[grep_decisions]], which both call, so that a query gives the model
-the verdicts it gives the user.  It yields each record as soon as it is
+[[grep_decisions]], which both reach through the options they read
+([[GrepOptions.search_all]], \cref{sec:textsearch-options}), so that a
+query gives the model the verdicts it gives the user.  It yields each record as soon as it is
 searched, rather than a list at the end, because [[sessions grep]]
 prints a record when it is done: a long session shows its first answers
 at once, and a pipe that stops reading ([[head]]) stops the search
@@ -4013,7 +4668,10 @@ or every field searched known, \cref{sec:textsearch-verdict}), as a
 record that lacks a group is: a text that can be trusted to have the
 words if the work had them can be trusted as well to have them near
 each other if the work had them so.  Otherwise it is unknown: the
-missing full text might have the near place.  A group's outcome still
+missing full text might have the near place, and so might a field on
+which one of the expressions was stopped ([[settled]],
+\cref{sec:textsearch-verdict}); no note then says that no field holds
+every group, since that is not known either.  A group's outcome still
 says whether the group holds, and its count is the number of its
 \emph{near matches}, its matches that are part of some near place, so
 that [[-c]] tells how often each group stands near the others.  That is
@@ -4147,13 +4805,19 @@ if near is not None:
     windows = []
     near_places = {n: f for n, f in near_fields.items() if f.windows}
     if verdict == "matched" and not near_places:
-        verdict = "absent" if complete else "unknown"
+        verdict = (
+            "absent" if settled(outcomes, texts, complete) else "unknown"
+        )
     notes += [
         {"kind": "not-near", "field": name, "words": found.nearest}
         for name, found in near_fields.items()
         if not found.windows
     ]
-    if not near_fields and all(o.outcome == "matched" for o in outcomes):
+    if (
+        not near_fields
+        and all(o.outcome == "matched" for o in outcomes)
+        and settled(outcomes, texts, True)
+    ):
         notes.append({"kind": "not-near", "field": None, "words": None})
     if verdict == "matched":
         marks = {name: found.marks for name, found in near_places.items()}
@@ -4859,7 +5523,8 @@ near_somewhere = any(
     for name in texts
 )
 if not near_somewhere:
-    verdict = "absent" if complete else "unknown"
+    left = [outcomes[index] for index in rest]
+    verdict = "absent" if settled(left, texts, complete) else "unknown"
 @
 
 In [[grep_record]] the two lists are kept on the record, [[alone]] and
@@ -4893,7 +5558,10 @@ record can be: absent where it is complete, unknown where it is not, so
 dropping a group either leaves a record's verdict as it was or turns it
 matched.  Equal counts with and without a group therefore mean that no
 record's verdict changed (equal matched counts would already say so;
-the command compares all three, which reads more plainly).
+the command compares all three, which reads more plainly).  An
+expression that was stopped is the exception: its group is unknown where
+the coverage is complete, and with [[near]] the query without that group
+may be absent where the whole query is unknown.
 
 Let's check against the definition: for each record, the verdict of
 each group alone must be [[grep_record]]'s for a query of that group
@@ -5174,12 +5842,9 @@ def passage_spans(
         finish = starts[following] if following < len(starts) else len(text)
         finish = min(finish, end + limit)
         if passages and begin < passages[-1][1]:
-            previous = passages[-1]
-            passages[-1] = (
-                previous[0],
-                max(previous[1], finish),
-                previous[2] + [(start, end, number)],
-            )
+            began, ended, held = passages[-1]
+            held.append((start, end, number))
+            passages[-1] = (began, max(ended, finish), held)
         else:
             passages.append((begin, finish, [(start, end, number)]))
     return joined_passages(passages, joins)
@@ -5198,8 +5863,9 @@ def joined_passages(passages, joins) -> list[tuple]:
         while after < len(joins) and joins[after][0] < finish:
             after += 1
         if joined and after > window and window == shared:
-            previous = joined[-1]
-            joined[-1] = (previous[0], max(previous[1], finish), previous[2] + marks)
+            began, ended, held = joined[-1]
+            held.extend(marks)
+            joined[-1] = (began, max(ended, finish), held)
         else:
             joined.append((begin, finish, list(marks)))
         shared = after - 1 if after > window else None
@@ -5879,6 +6545,565 @@ def test_sentences_are_found_once_per_text(self, monkeypatch):
   assert found_in == [len(text)]
 @
 
+
+\section{The options of a search}
+\label{sec:textsearch-options}
+
+The same search is asked for in many places: on the command line by
+[[sessions grep]], [[llm classify --grep]] and [[sessions decide -i]];
+by a model that reads a paper or a session with tools
+(\cref{sec:llmtools-tools} in the chapter on the model's tools); and in
+the review TUI's limit and the [[--limit]] of the commands
+(\cref{sec:limit-fulltext}).  Until
+\url{https://github.com/dbosk/scholarcli/issues/892} the engine was one
+and the options were not.  A person could ask for a regular expression
+or for two words near each other, and a model that looked for an effect
+size ([[d = 0.4]]) could not, only because nobody had thought of the
+tool when the command got the option.  The maintainer's question was
+\enquote{Shouldn't those be the same anyway?}
+
+So what a search takes is defined here, once.  [[read_grep_options]]
+checks the options and refuses what makes no sense, and the
+[[GrepOptions]] it returns run the search ([[search]] for one paper,
+[[search_all]] for many).  A place that offers a search has its own
+surface, flags or a letter or a tool's arguments, and its own words for
+an error, but it does not check, and it does not call [[grep_record]]:
+an option added to the class is passed on by every place the moment it
+is read.
+
+The options come in two kinds.  The query (with its further
+[[groups]] and [[patterns]]), the [[fields]], [[near]] and
+[[selectivity]] decide what is found.  [[context]], [[per_group]],
+[[max_count]], [[max_chars]] and [[offset]] decide how much of it is
+shown; a caller chooses the passages of a record by them, the
+classifier and the tools with [[grep_passage_page]] (in the LLM review
+module, which owns the choice), the command by taking the first
+[[max_count]].  They are checked here with the rest, so that a surface
+that gets one of them later finds its check.
+
+<<textsearch options>>=
+@dataclass(frozen=True)
+class GrepOptions:
+    """What a text search takes, read and checked by
+    `read_grep_options`; `search` and `search_all` run it.
+
+    `per_group` and `max_count` are the passages shown of a record, per
+    group and in all, `max_chars` their characters, and `offset` those
+    already seen; None is no limit.
+    """
+
+    query: GrepQuery
+    fields: tuple[str, ...] = FIELDS
+    context: int = 1
+    near: int | None = None
+    selectivity: bool = False
+    per_group: int | None = None
+    max_count: int | None = None
+    max_chars: int | None = None
+    offset: int = 0
+
+    def search(
+        self,
+        title: str | None,
+        abstract: str | None,
+        full_text: FullText | None = None,
+        *,
+        passages: bool = True,
+        cut_long: bool = False,
+    ) -> GrepRecord:
+        """The `GrepRecord` of one paper's texts (`grep_record`)."""
+        return grep_record(
+            self.query,
+            title,
+            abstract,
+            full_text,
+            self.fields,
+            self.context,
+            passages=passages,
+            near=self.near,
+            selectivity=self.selectivity,
+            cut_long=cut_long,
+        )
+
+    def search_all(
+        self,
+        decisions,
+        full_text=None,
+        *,
+        passages: bool = True,
+        cut_long: bool = False,
+    ):
+        """Each of `decisions` with its paper's `GrepRecord`, as each is
+        searched (`grep_decisions`); `full_text(paper)` gives a paper's
+        text, by default its cached one, with no download."""
+        return grep_decisions(
+            decisions,
+            self.query,
+            self.fields,
+            self.context,
+            full_text=full_text,
+            passages=passages,
+            near=self.near,
+            selectivity=self.selectivity,
+            cut_long=cut_long,
+        )
+@
+
+An option that cannot be used is a [[GrepOptionError]].  Its text
+stands by itself and names the option as it is named here; [[problem]]
+says what is wrong for a surface that has better words, as a command
+does, which names the flag.
+
+[[read_grep_options]] looks for a group first, since a search without
+one makes every other complaint beside the point, then at the fields
+and the query, and then at the rest.  The [[groups]] are joined to the
+query with AND, each part in parentheses, so that an OR inside one stays
+inside it.  An empty text among them is a slip, but not when it is the
+only one: beside a pattern it is how a caller that fills every argument
+leaves the query out.  [[near]] and [[selectivity]] compare groups, and
+one group has nothing to be compared with.
+
+<<textsearch options>>=
+class GrepOptionError(GrepQueryError):
+    """An option of a text search that cannot be used.
+
+    `problem` is "no-query", "query" or the option's name, and for an
+    option that needs a second group "near-alone" or
+    "selectivity-alone"; `value` is what was given.
+    """
+
+    def __init__(self, problem: str, message: str, value=None) -> None:
+        super().__init__(message)
+        self.problem = problem
+        self.value = value
+
+
+GREP_LEAST = {
+    "context": 0,
+    "near": 1,
+    "per_group": 1,
+    "max_count": 0,
+    "max_chars": 1,
+    "offset": 0,
+}
+
+
+def read_grep_options(
+    query: str | None = None,
+    groups=(),
+    patterns=(),
+    fields=FIELDS,
+    context: int = 1,
+    near: int | None = None,
+    selectivity: bool = False,
+    per_group: int | None = None,
+    max_count: int | None = None,
+    max_chars: int | None = None,
+    offset: int = 0,
+    *,
+    time: PatternTime | None = None,
+) -> GrepOptions:
+    """Read and check what a text search takes; raises `GrepOptionError`.
+
+    `groups` are further groups of words, AND-ed with `query`, and
+    `patterns` regular expressions, one group each; `time` is what the
+    patterns may take in all, `PatternTime()` when not given.
+    """
+    texts = [text for text in (query, *groups) if text is not None]
+    if not any(text.strip() for text in texts) and not any(patterns):
+        raise GrepOptionError("no-query", NO_GROUP)
+    if not fields or set(fields) - set(FIELDS):
+        raise GrepOptionError(
+            "fields", f"fields must be among {', '.join(FIELDS)}", fields
+        )
+    combined = texts[0] if texts else None
+    if len(texts) > 1:
+        combined = " AND ".join(f"({text})" for text in texts)
+    try:
+        read = grep_query(combined, patterns, time)
+    except GrepQueryError as error:
+        raise GrepOptionError(
+            "query", str(error), combined or patterns[0]
+        ) from error
+    shown = {
+        "context": context,
+        "near": near,
+        "per_group": per_group,
+        "max_count": max_count,
+        "max_chars": max_chars,
+        "offset": offset,
+    }
+    for name, least in GREP_LEAST.items():
+        if shown[name] is not None and shown[name] < least:
+            raise GrepOptionError(
+                name, f"{name} must be {least} or more", shown[name]
+            )
+    for name, asked in (("near", near is not None),
+                        ("selectivity", selectivity)):
+        if asked and len(read.groups) < 2:
+            raise GrepOptionError(
+                f"{name}-alone",
+                f"{name} compares groups and needs two or more: join words "
+                "with AND, or add a pattern",
+            )
+    return GrepOptions(
+        read, tuple(fields), selectivity=selectivity, **shown
+    )
+@
+
+\paragraph{The words of a group's part.}  The counts of
+[[--selectivity]] are told in lines, one a group, by the command and by
+the search of a session that a model asks for, and in the same words:
+the marks at the end, \enquote{dropping it changes nothing} and
+\enquote{alone it matches every record}, are what the option is for,
+and are judged in one place.
+
+<<textsearch options>>=
+GREP_VERDICTS = ("matched", "absent", "unknown")
+
+
+class GrepTally:
+    """The verdicts of the records of one search, counted: of the query
+    (`verdicts`), of each group alone and of the query without it."""
+
+    def __init__(self, query: GrepQuery) -> None:
+        self.query = query
+        self.verdicts = Counter()
+        self.alone = [Counter() for _ in query.groups]
+        self.without = [Counter() for _ in query.groups]
+
+    def add(self, found: GrepRecord) -> None:
+        """Count the record `found`."""
+        self.verdicts[found.verdict] += 1
+        for counts, verdict in zip(self.alone, found.alone or ()):
+            counts[verdict] += 1
+        for counts, verdict in zip(self.without, found.without or ()):
+            counts[verdict] += 1
+
+    <<grep tally lines>>
+@
+
+One line per group: its number, a regular expression marked, and its
+text, so that the line can be read without the command line beside it.  A
+group of [[-e]] is read in the parentheses that were put around it, which
+the line leaves out again when they enclose the whole group, as
+[[(code)]] does and [[(a) OR (b)]] does not.  A group is marked redundant
+when the counts without it are the full query's: when a group is dropped
+a record's verdict stays as it was or turns matched
+(\cref{sec:textsearch-selectivity}), so equal counts mean that no record
+changed, and the group removes nothing that the others do not.  It is
+marked as filtering nothing when alone it matches every record searched,
+which an empty search (no record) does not count as.
+
+<<grep tally lines>>=
+def lines(self, label=None) -> list[str]:
+    """A line per group: the verdicts it gives alone and those of the
+    query without it; `label(group)` names it (`grep_group_label`)."""
+    label = label or grep_group_label
+    lines = []
+    for group, alone, without in zip(
+        self.query.groups, self.alone, self.without
+    ):
+        line = (
+            f"group {group.number} ({label(group)}): alone "
+            f"{grep_counts(alone)}; without it {grep_counts(without)}"
+        )
+        marks = []
+        if all(without[v] == self.verdicts[v] for v in GREP_VERDICTS):
+            marks.append("dropping it changes nothing")
+        if alone["matched"] == sum(self.verdicts.values()) > 0:
+            marks.append("alone it matches every record")
+        if marks:
+            line += " (" + "; ".join(marks) + ")"
+        lines.append(line + ".")
+    return lines
+
+def objects(self) -> list[dict]:
+    """The same counts as JSON-ready data, one object per group."""
+    return [
+        {
+            "number": group.number,
+            "kind": group.kind,
+            "text": group.text,
+            "alone": {v: alone[v] for v in GREP_VERDICTS},
+            "without": {v: without[v] for v in GREP_VERDICTS},
+        }
+        for group, alone, without in zip(
+            self.query.groups, self.alone, self.without
+        )
+    ]
+<<textsearch options>>=
+def grep_counts(counts) -> str:
+    """`N matched, N absent, N unknown` of a Counter of verdicts."""
+    return ", ".join(f"{counts[v]} {v}" for v in GREP_VERDICTS)
+
+
+def grep_one_line(text) -> str:
+    """`text` with its white space collapsed, for one line of output."""
+    return " ".join(str(text or "").split())
+
+
+def not_near_words(note: dict) -> str:
+    """A note of kind `not-near` in words, for a line of its own."""
+    if note["field"] is None:
+        return "no single field holds every group, so they are never near"
+    return (
+        f"every group is in the {note['field']}, but no nearer than "
+        f"{note['words']} words"
+    )
+
+
+def grep_group_label(group: GrepGroup) -> str:
+    """A group's text on one line, `-E` before a regular expression, and
+    without the parentheses that `-e` put around the whole of it."""
+    text = grep_one_line(group.text)
+    if group.kind == "regex":
+        return f"-E {text}"
+    return text[1:-1] if grep_enclosed(text) else text
+
+
+def grep_enclosed(text: str) -> bool:
+    """Whether one pair of parentheses encloses the whole of `text`
+    (parentheses between double quotes do not count)."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return False
+    depth, quoted = 0, False
+    for index, character in enumerate(text):
+        if character == '"':
+            quoted = not quoted
+        elif not quoted and character in "()":
+            depth += 1 if character == "(" else -1
+            if depth == 0 and index < len(text) - 1:
+                return False
+    return depth == 0
+@
+
+Let's check the reading: what is joined to what, each refusal with its
+problem, and that the options reach the search.
+
+<<test functions>>=
+class TestGrepOptions:
+  """One definition of a search's options, checked and passed on."""
+
+  <<grep options test methods>>
+<<grep options test methods>>=
+def test_the_parts_of_a_query_are_joined(self):
+  options = read_grep_options("a OR b", ["c OR d"], ["e+"])
+  assert [(g.kind, g.text) for g in options.query.groups] == [
+    ("words", "(a OR b)"), ("words", "(c OR d)"), ("regex", "e+")]
+  assert read_grep_options("a OR b").query == grep_query("a OR b")
+  assert read_grep_options(None, ["x"]).query == grep_query("x")
+  for blank in (None, ""):
+    assert read_grep_options(blank, patterns=["e+"]).query.groups \
+      == grep_query(None, ["e+"]).groups
+
+@pytest.mark.parametrize("given, problem", [
+  ({}, "no-query"),
+  ({"query": ""}, "no-query"),
+  ({"query": " ", "groups": [""]}, "no-query"),
+  ({"patterns": [""]}, "no-query"),
+  ({"query": "a", "patterns": [""]}, "query"),
+  ({"query": "a NOT b"}, "query"),
+  ({"patterns": ["("]}, "query"),
+  ({"query": "a", "fields": []}, "fields"),
+  ({"query": "a", "fields": ["body"]}, "fields"),
+  ({"query": "a", "context": -1}, "context"),
+  ({"query": "a AND b", "near": 0}, "near"),
+  ({"query": "a", "near": 5}, "near-alone"),
+  ({"query": "a", "selectivity": True}, "selectivity-alone"),
+  ({"query": "a", "per_group": 0}, "per_group"),
+  ({"query": "a", "max_count": -1}, "max_count"),
+  ({"query": "a", "max_chars": 0}, "max_chars"),
+  ({"query": "a", "offset": -1}, "offset"),
+])
+def test_what_is_refused(self, given, problem):
+  with pytest.raises(GrepOptionError) as refused:
+    read_grep_options(**given)
+  assert refused.value.problem == problem
+  assert isinstance(refused.value, GrepQueryError)
+
+def test_the_options_reach_the_search(self):
+  from scholar.review import ReviewDecision
+  judged = judge_full_text(
+    paper_text(body="We ran Opus 4.8 on the tasks. It held. " * 30), TITLE)
+  options = read_grep_options("opus-4-8", ["tasks"], ["ta+sks"], ["fulltext"],
+                              context=0, near=4, selectivity=True)
+  found = options.search(TITLE, None, judged, cut_long=True)
+  assert found == grep_record(
+    grep_query("(opus-4-8) AND (tasks)", ["ta+sks"]), TITLE, None, judged,
+    ("fulltext",), 0, near=4, selectivity=True, cut_long=True)
+  assert found.near and found.alone == ["matched"] * 3
+  decision = ReviewDecision(paper=Paper(title=TITLE, authors=[]),
+                            provider="p")
+  [(searched, same)] = options.search_all([decision], lambda paper: judged,
+                                          cut_long=True)
+  assert searched is decision and same == found
+  assert [f for _, f in grep_decisions(
+    [decision], options.query, ("fulltext",), 0, near=4, selectivity=True,
+    cut_long=True, full_text=lambda paper: judged)] == [found]
+  [(_, bare)] = options.search_all([decision], lambda paper: judged,
+                                   passages=False)
+  assert bare.passages == [] and bare.verdict == found.verdict
+@
+
+\paragraph{Every surface, compared.}  What keeps the surfaces from
+drifting apart again is a test that compares them.  It takes the options
+from the signature of [[read_grep_options]], and the options that each
+surface offers from the surface itself: the parameters of a command and
+of a tool, the letters of the limit.  Each option is either offered or
+named in [[DIFFERENCES]] with the reason it is not, and each parameter of
+a surface is an option or named as one of the surface's own.  So an
+option added in one place only fails the test, whichever place it is, and
+the way to make it pass is to offer it everywhere or to write down why
+not.
+
+<<test functions>>=
+OPTIONS_OFFERED = {
+  "sessions grep": {
+    "query": "query", "groups": "group_texts", "patterns": "patterns",
+    "fields": "fields_option", "context": "context", "near": "near",
+    "selectivity": "selectivity", "max_count": "max_count"},
+  "llm classify": {
+    "query": "grep_text", "groups": "grep_groups",
+    "patterns": "grep_patterns", "fields": "grep_fields",
+    "context": "grep_context", "per_group": "grep_per_group",
+    "max_chars": "grep_max_chars"},
+  "sessions decide": {
+    "query": "grep_text", "groups": "grep_groups",
+    "patterns": "grep_patterns", "fields": "grep_fields",
+    "context": "grep_context"},
+  "PaperTools.search_text": {
+    name: name for name in ("query", "patterns", "fields", "context",
+                            "near", "per_group", "offset")},
+  "SessionTools.search_text": {
+    name: name for name in ("query", "patterns", "fields", "context",
+                            "near", "selectivity", "per_group", "offset")},
+  "limit": {"query": "B", "patterns": "E"},
+}
+"""The option of a search -> the parameter (or letter) that takes it."""
+
+NO_SELECTION = ("the command shows every paper it is given, and sessions "
+                "grep -l selects them: ... -l | llm classify --ids -")
+ONE_ANSWER = "one prompt or one screen: there is no second page to ask for"
+ONE_OPERAND = "an atom of the limit is a letter and one operand"
+NOTHING_SHOWN = "the limit asks for the verdict alone, no passage is shown"
+DIFFERENCES = {
+  "sessions grep": {
+    "per_group": "a person reads the passages in order; -m bounds them",
+    "max_chars": "the output is a terminal or a file, not a prompt",
+    "offset": "-m shows as many as asked for, and a pager pages"},
+  "llm classify": {
+    "near": NO_SELECTION, "selectivity": NO_SELECTION,
+    "max_count": "per_group times the groups bounds the passages",
+    "offset": ONE_ANSWER},
+  "sessions decide": {
+    "near": "the papers are named; the search only marks the passages",
+    "selectivity": "as near: it counts records, and one is shown",
+    "per_group": "a few are shown, and v shows all",
+    "max_count": "as per_group", "max_chars": "as per_group",
+    "offset": ONE_ANSWER},
+  "PaperTools.search_text": {
+    "groups": "one query with AND says the same in one argument",
+    "selectivity": "it counts papers, and there is one; the answer gives "
+                   "each group's own outcome",
+    "max_count": "the cap a call is in characters, and offset goes on",
+    "max_chars": "fixed, so that no call can fill the context"},
+  "SessionTools.search_text": {
+    "groups": "one query with AND says the same in one argument",
+    "max_count": "the cap a call is in characters, and offset goes on",
+    "max_chars": "fixed, so that no call can fill the context"},
+  "limit": {
+    "groups": "~B a ~B b", "near": ONE_OPERAND,
+    "selectivity": "it counts records, and a limit selects them",
+    "fields": "~t and ~b are the title and the abstract",
+    "context": NOTHING_SHOWN, "per_group": NOTHING_SHOWN,
+    "max_count": NOTHING_SHOWN, "max_chars": NOTHING_SHOWN,
+    "offset": NOTHING_SHOWN},
+}
+OWN_PARAMETERS = {
+  "sessions grep": {
+    "name", "statuses", "limit_text", "matched_only", "absent_only",
+    "unknown_only", "with_title", "null", "count_only", "json_output",
+    "extract", "no_fetch"},
+  "PaperTools.search_text": {"self"},
+  "SessionTools.search_text": {"self", "paper"},
+}
+
+
+class TestSurfacesOfTheSearch:
+  """Every place that offers a text search offers the same options."""
+
+  <<search surfaces test methods>>
+<<search surfaces test methods>>=
+@staticmethod
+def parameters(surface):
+  """The parameters of `surface`, as its own code declares them."""
+  import inspect
+  import typer
+  from scholar.cli import app
+  from scholar.limit import ATOM_KINDS
+  from scholar.llmtools import PaperTools, SessionTools
+  if surface == "limit":
+    return set(ATOM_KINDS)
+  tools = {"PaperTools": PaperTools, "SessionTools": SessionTools}
+  if surface.split(".")[0] in tools:
+    owner, method = surface.split(".")
+    return set(inspect.signature(getattr(tools[owner], method)).parameters)
+  group, command = surface.split()
+  found = typer.main.get_command(app).commands[group].commands[command]
+  return set(inspect.signature(
+    inspect.unwrap(found.callback)).parameters)
+
+@pytest.mark.parametrize("surface", list(OPTIONS_OFFERED))
+def test_each_option_is_offered_or_its_absence_explained(self, surface):
+  import inspect
+  options = set(inspect.signature(read_grep_options).parameters) - {"time"}
+  offered, missing = OPTIONS_OFFERED[surface], DIFFERENCES[surface]
+  assert set(offered) | set(missing) == options
+  assert not set(offered) & set(missing)
+  assert all(reason.strip() for reason in missing.values())
+  assert set(offered.values()) <= self.parameters(surface)
+
+def test_each_field_of_the_options_is_one_that_is_read(self):
+  import dataclasses
+  import inspect
+  assert {f.name for f in dataclasses.fields(GrepOptions)} \
+    <= set(inspect.signature(read_grep_options).parameters)
+
+@pytest.mark.parametrize("surface", list(OPTIONS_OFFERED))
+def test_each_parameter_is_an_option_or_the_surfaces_own(self, surface):
+  offered = set(OPTIONS_OFFERED[surface].values())
+  given = self.parameters(surface)
+  if surface in OWN_PARAMETERS:
+    assert given == offered | OWN_PARAMETERS[surface]
+  elif surface != "limit":
+    assert {name for name in given if name.startswith("grep_")} == offered
+@
+
+And nothing goes past the definition: outside this module, no module
+calls the engine's functions with options of its own.  The one exception
+is the probe of the classifier's prompt version, which reads a query to
+have groups to show and searches nothing.
+
+<<search surfaces test methods>>=
+def test_no_module_calls_the_engine_past_the_options(self):
+  import ast
+  import scholar.textsearch as textsearch
+  engine = {"grep_query", "grep_record", "grep_decisions",
+            "pattern_normal_spans", "PATTERN_PROCESS"}
+  allowed = {("llm_review.py", "grep_probe_evidence", "grep_query")}
+  found = set()
+  for path in sorted(Path(textsearch.__file__).parent.glob("*.py")):
+    if path.name == "textsearch.py":
+      continue
+    for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+      if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        continue
+      for node in ast.walk(function):
+        if isinstance(node, ast.Name) and node.id in engine:
+          found.add((path.name, function.name, node.id))
+  assert found == allowed
+@
 
 \section{Recorded texts and the acceptance run}
 \label{sec:textsearch-recorded}
