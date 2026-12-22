@@ -23,6 +23,7 @@ MODULES+=	query.py
 MODULES+=	textsearch.py
 MODULES+=	limit.py
 MODULES+=	llmtools.py
+MODULES+=	mcpserver.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
@@ -48,6 +49,7 @@ DOC+=		query.tex
 DOC+=		textsearch.tex
 DOC+=		limit.tex
 DOC+=		llmtools.tex
+DOC+=		mcpserver.tex
 
 .PHONY: all clean distclean
 

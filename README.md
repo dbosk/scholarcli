@@ -340,6 +340,26 @@ llm models default MODEL    # MODEL: one of those
 Lesson `llm-synthesis`; `scholar llm synthesize` writes an overview of
 the kept papers.
 
+## Agents that read a review
+
+```bash
+scholar mcp my-review
+scholar mcp my-review --limit '~s pending' --log reading.jsonl
+scholar mcp my-review --ids sheet-001.tsv --blind
+```
+
+`scholar mcp` loads a session once and serves scholar's reading tools on
+it to agents such as Claude Code and the agents it starts, over the Model
+Context Protocol: the research context, the labels, the papers and their
+full texts, by passage, section or text search. It prints the line that
+adds it to Claude Code, and runs until Ctrl-C. It serves the kept papers,
+or those that `--limit` or `--ids` choose; `--blind` hides what the review
+has decided. It only reads, and downloads a PDF only with `--fetch`. It
+listens on this machine alone (127.0.0.1), and a request needs the token in
+the printed line, which is new at every start unless `SCHOLAR_MCP_TOKEN`
+sets it. A program that runs as you can read that token; and what an agent
+reads goes to its model's provider.
+
 ## Provenance
 
 ```bash

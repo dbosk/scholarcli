@@ -1,0 +1,1383 @@
+\chapter{A server of scholar's tools for agents}
+\label{mcpserver-module}
+
+The tools of \cref{sec:llmtools-session} read a review session: its
+papers, their full texts, its labels and decisions.  They were made for
+conversations that scholar holds itself.  Much of the reading for a
+review is done elsewhere: a coding agent such as Claude Code works on the
+review with its user, and starts several agents of its own that each read
+some papers.  Such agents had to run [[scholar sessions grep]] and other
+commands, each of which loads the whole session, or read the PDFs' texts
+as files.  The maintainer asked for scholar's own tools instead, on a
+session that is loaded once and read by several agents at a time
+(\url{https://github.com/dbosk/scholarcli/issues/893}).
+
+The answer is a server, [[scholar mcp SESSION]].  It speaks the Model
+Context Protocol (MCP), by which a program offers tools to agents: a
+client asks for the list of tools, each with a description and a schema
+of its arguments, and calls them.  The server adds no tool of its own.
+It has three parts, and this chapter takes them in this order.
+\begin{description}
+\item[The readers] (\cref{sec:mcp-readers}): one session, and the tools
+  of each agent that reads it, which must not get in one another's way.
+\item[The protocol] (\cref{sec:mcp-protocol}): the tools offered over
+  HTTP, by the protocol's own library.
+\item[The door] (\cref{sec:mcp-security}): who may ask.  Any program on
+  the machine can connect to a local server, and so can a web page.
+\end{description}
+What the user sees, the options of the command and its lines in the
+terminal, is in \cref{sec:mcp-command} of the command-line chapter.
+
+<<[[mcpserver.py]]>>=
+"""
+A server that gives agents scholar's tools on one review session.
+
+`SharedSession` holds the session and the tools of each agent that reads
+it (`llmtools.ReaderTools`); `mcp_application` offers them over the Model
+Context Protocol, and `serve` runs that on 127.0.0.1 until it is stopped.
+The `mcp` package is imported when a server is made, not with this
+module.
+"""
+<<mcpserver imports>>
+<<mcpserver constants>>
+<<mcpserver definitions>>
+@
+
+<<mcpserver imports>>=
+import contextlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import signal
+import socket
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from scholar.llmtools import (
+    ReaderTools,
+    ToolInputError,
+    ToolLimits,
+    argument_text,
+    call_text,
+)
+from scholar.textsearch import PatternProcess
+<<mcpserver constants>>=
+logger = logging.getLogger(__name__)
+@
+
+The tests read the sessions that the tools' own tests read, so that an
+answer of the server can be compared with the answer of the tool.
+
+<<test [[mcpserver.py]]>>=
+"""Tests for the server of scholar's tools."""
+import asyncio
+import json
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+import requests
+
+from scholar import mcpserver
+from scholar.llmtools import (
+  BLIND_TOOL_NAMES, READER_TOOL_NAMES, ReaderTools, ToolInputError,
+)
+from scholar.mcpserver import *
+from scholar.review import DecisionStatus
+from test_pdf import recorded_hosts  # a fixture
+from test_llmtools import (
+  HIDDEN_WORDS, QUOTED, TITLE, cache_text, everything_asked, kept_session,
+  paper_text, session_with_secrets,
+)
+
+<<test helpers>>
+<<test functions>>
+@
+
+
+\section{The readers of one session}
+\label{sec:mcp-readers}
+
+A [[SharedSession]] is the session, the papers in scope and what the
+readers share: the papers' keys and themes, computed once, and the full
+texts read so far.  The largest session of the maintainer is a file of almost
+900 megabytes, which is why it is loaded once; the texts of a thousand
+papers are some 85 megabytes, by the median of
+\cref{sec:llmtools-limits}, which is why they are read once.
+
+Each agent has its own [[ReaderTools]] on it.  The tools remember things
+for the one they answer: that a paper's text is another version's has been
+said, and what the last search found, so that the same search can go on
+([[records_of]], \cref{sec:llmtools-session}).  Were the tools shared, the
+second agent would never be told of the version, and each agent's search
+would throw away the other's.
+
+\paragraph{Who asks.}  The issue planned one set of tools per session of
+the protocol, by the session's id.  That tells agents apart in neither of
+the cases that matter.  The current revision of the protocol, 2026-07-28,
+has no sessions: its list of changes says \enquote{Remove protocol-level
+sessions and the [[Mcp-Session-Id]] header}, and that a server which
+needs state between calls uses \enquote{explicit, server-minted handles
+passed as ordinary tool arguments}
+(\url{https://modelcontextprotocol.io/specification/2026-07-28/changelog}).
+And the agents that one Claude Code session starts use that session's
+connection to a server configured there
+(\url{https://code.claude.com/docs/en/sub-agents}, \enquote{Scope MCP
+servers to a subagent}), so they had one id between them under the older
+revisions too.  So the agent says who it is: every tool takes one argument
+more, [[agent]], a name that is the agent's own ([[AGENT_ARGUMENT]]).  The
+server adds it to the tools' schemas and takes it off before the tool is
+called, since it says nothing to the tool.  It is one rule for every
+revision and every client.
+
+An agent that gives no name still gets right answers: it is a new reader
+at every call, told of a text's version each time and searching from the
+start each time.  Only the name makes it faster, so the name is asked for
+and not required.  A name proves nothing.  Two agents that give one name
+share a reader, and take turns at it.
+
+\paragraph{How long a reader is kept.}  A reader costs little but for the
+records of its last search, which are about as long as the texts.  At most
+[[READERS_KEPT]] are kept; the one that has been idle longest goes first,
+and one that is being used stays.  An agent that comes back after that is
+a new reader, as above.  The records themselves are kept for the
+[[SEARCHES_KEPT]] readers that asked last ([[forget_search]]); on the
+session measured below they were some 70 megabytes a reader.  An agent
+whose records are gone gets the same answers to the next page of its
+search, only later.
+
+\paragraph{At the same time.}  The tools of one reader are not made for
+two calls at a time, so each reader has a lock, and its calls take turns;
+the calls of different readers run side by side, in threads.  What they
+share is read and not changed: reading changes nothing in the session, the
+keys and themes are made before the first call, and the shared texts are a
+dictionary whose single reads and writes Python does whole.  Two readers
+that read one text for the first time at once read it twice, and one of
+the two is kept.  Python runs one thread at a time, so side by side means
+that a short call does not wait for a long one to end, not that two are
+done in the time of one (\cref{sec:mcp-measured}).
+
+Regular expressions are the exception.  Python does not let another
+thread run while it searches with one, so scholar runs a slow expression
+in a process that can be stopped (\cref{sec:textsearch-pattern-time} in
+the text search chapter).  There was one such process for all of scholar,
+behind a lock: an agent whose expression runs to its five seconds on text
+after text would have kept every other agent's from starting.  So each
+reader has a process of its own ([[PatternProcess]], given to its tools),
+started at its first such expression and ended with the reader.
+
+<<mcpserver constants>>=
+READERS_KEPT = 64
+SEARCHES_KEPT = 8
+AGENT_NAME_MAX = 100
+AGENT_ARGUMENT = {
+    "type": "string",
+    "description": (
+        "Your own name, the same in every call and no other agent's, such "
+        "as reader-2. It keeps your searches apart from the other agents'."
+    ),
+}
+<<mcpserver definitions>>=
+def agent_name(value) -> str | None:
+    """The name an agent gives itself, None when it gives none;
+    `ToolInputError` for what is no name."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str) or not value.isprintable() \
+            or len(value.strip()) > AGENT_NAME_MAX:
+        raise ToolInputError(
+            f"agent is your own name, one line of at most {AGENT_NAME_MAX} "
+            "characters", argument_text(value))
+    return value.strip()
+
+
+@dataclass
+class Reader:
+    """An agent's tools, the lock its calls take turns at, and how many
+    calls use or await them."""
+
+    tools: ReaderTools
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    calls: int = 0
+
+    def close(self) -> None:
+        """End the process of the reader's regular expressions."""
+        self.tools.patterns.close()
+
+
+class SharedSession:
+    """One review session and the agents that read it.
+
+    `decisions` are the papers in scope, the kept ones by default;
+    `blind` readers see no decision (`ReaderTools`). With `fetch` a
+    paper's PDF is downloaded when a tool first reads its text. `tell` is
+    given each `ToolCall` once it is answered.
+    """
+
+    def __init__(
+        self, session, decisions=None, *, blind: bool = False, fetch=None,
+        tell: "Callable[[ToolCall], None] | None" = None,
+    ):
+        self.session = session
+        self.blind = blind
+        self.fetch = fetch
+        self.tell = tell or (lambda call: None)
+        self.texts: dict[str, object] = {}
+        self.readers: OrderedDict[str, Reader] = OrderedDict()
+        self.lock = threading.Lock()
+        self.refusals = 0
+        first = ReaderTools(session, decisions, blind=blind, fetch=fetch)
+        self.guideline = first.guideline()
+        self.decisions = list(first.by_id.values())
+        self.keys = first.keys
+        self.themes = {
+            label: [first.by_id[paper_id] for paper_id in ids]
+            for label, ids in (*first.themes.items(),
+                               *first.inclusion_sections.items())
+        }
+        self.offered = [offered_tool(tool) for tool in first.tools()]
+        self.names = frozenset(tool["name"] for tool in self.offered)
+
+    def new_reader(self) -> Reader:
+        """The tools of one more agent."""
+        return Reader(ReaderTools(
+            self.session, self.decisions,
+            ToolLimits(max_read=None, max_calls=None),
+            themes=self.themes, keys=self.keys, fetch=self.fetch,
+            patterns=PatternProcess(), texts=self.texts, blind=self.blind,
+        ))
+
+    <<shared session methods>>
+
+
+def offered_tool(tool) -> dict:
+    """An `llm` tool as the server offers it: name, description and
+    schema, with the argument `agent`."""
+    schema = dict(tool.input_schema)
+    schema["properties"] = {**schema.get("properties", {}),
+                            "agent": AGENT_ARGUMENT}
+    return {"name": tool.name, "description": tool.description,
+            "input_schema": schema}
+@
+
+[[reader_of]] lends an agent its reader for one call.  The count of calls
+is taken under the lock of the readers, so that a reader is never dropped
+between being found and being used.  A call with no name has a reader of
+its own, dropped with it.  Every call is a turn ([[start_turn]],
+\cref{sec:llmtools-reader}).
+
+<<shared session methods>>=
+@contextlib.contextmanager
+def reader_of(self, name: str | None):
+    """The tools of the agent `name` for one call; a new agent's without
+    a name."""
+    if name is None:
+        reader = self.new_reader()
+        try:
+            yield reader.tools
+        finally:
+            reader.close()
+        return
+    with self.lock:
+        if name not in self.readers:
+            self.readers[name] = self.new_reader()
+        reader = self.readers[name]
+        self.readers.move_to_end(name)
+        reader.calls += 1
+        idle = [held for held, kept in self.readers.items() if not kept.calls]
+        for held in idle[:max(len(self.readers) - READERS_KEPT, 0)]:
+            self.readers.pop(held).close()
+        for held in idle[:max(len(self.readers) - SEARCHES_KEPT, 0)]:
+            if held in self.readers:
+                self.readers[held].tools.forget_search()
+    try:
+        with reader.lock:
+            reader.tools.start_turn()
+            yield reader.tools
+    finally:
+        with self.lock:
+            reader.calls -= 1
+
+
+def close(self) -> None:
+    """Drop every reader, with its process."""
+    with self.lock:
+        while self.readers:
+            self.readers.popitem()[1].close()
+@
+
+\subsection{A call}
+
+A call is answered with the tool's text, or with an error the agent can
+act on, in the form in which the [[llm]] package gives a model a tool's
+error.  The tool frames what it quotes and names no local path
+([[guarded]], \cref{sec:llmtools-tools}); what fails around the tool is
+told as its class alone, for the same reason.  A tool that is not offered
+is [[KeyError]] here, and the protocol's own error to the client.
+
+What is told of a call ([[ToolCall]]) has the answer in it.  A review
+quotes its papers, and the quote is checked against what the agent was
+given; the user who wants that check keeps a log ([[as_json]],
+\cref{sec:mcp-command}), and a log that held only the arguments would need
+the session, the texts and the version of scholar of that day to say what
+was read.
+
+<<mcpserver definitions>>=
+@dataclass(frozen=True)
+class ToolCall:
+    """One call and its answer: who asked for what, when, the answer
+    `text`, whether it is an error, and the seconds it took."""
+
+    agent: str | None
+    tool: str
+    arguments: dict
+    text: str
+    failed: bool
+    seconds: float
+    at: datetime
+
+    def line(self) -> str:
+        """The call as a line of the terminal."""
+        ended = (printable(self.text.split("\n")[0]) if self.failed
+                 else f"{len(self.text):,} characters")
+        return (f"{self.at:%H:%M:%S} {self.agent or '-'}: "
+                f"{call_text(self.tool, self.arguments)} -> {ended}, "
+                f"{self.seconds:.2f} s")
+
+    def as_json(self) -> str:
+        """The call as a line of the log, with the whole answer."""
+        return json.dumps({
+            "at": self.at.astimezone().isoformat(timespec="milliseconds"),
+            "agent": self.agent, "tool": self.tool,
+            "arguments": self.arguments, "error": self.failed,
+            "seconds": round(self.seconds, 3), "answer": self.text,
+        }, ensure_ascii=False)
+
+
+def printable(text: str) -> str:
+    """`text` with what is no printable character left out, since a
+    terminal obeys some of them."""
+    return "".join(c for c in text if c.isprintable())
+<<shared session methods>>=
+def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
+    """Call `tool` as an agent asked: the answer, and whether it is an
+    error. `KeyError` for a tool that is not offered."""
+    if tool not in self.names:
+        raise KeyError(tool)
+    at, started = datetime.now(), time.monotonic()
+    arguments = dict(arguments)
+    agent = arguments.pop("agent", None)
+    try:
+        agent = agent_name(agent)
+        text, failed = self.answer(agent, tool, arguments), False
+    except ToolInputError as error:
+        agent = agent if isinstance(agent, str) else None
+        text, failed = f"Error: {error}", True
+    except Exception as error:
+        logger.debug("The tool %s failed", tool, exc_info=True)
+        text = f"Error: the tool failed ({type(error).__name__})"
+        failed = True
+    self.tell(ToolCall(printable(agent) if agent else None, tool, arguments,
+                       text, failed, time.monotonic() - started, at))
+    return text, failed
+
+
+def answer(self, agent: str | None, tool: str, arguments: dict) -> str:
+    """What the reader's `tool` returns for `arguments`."""
+    with self.reader_of(agent) as tools:
+        return tools.guarded(getattr(tools, tool))(**arguments)
+@
+
+Every tool answers through the server what it answers when it is called
+directly: for each tool offered, and calls that succeed and that fail, the
+two texts are the same but for the frame's random id.  The argument
+[[agent]] is in every schema and required in none.
+
+<<test helpers>>=
+def unframed(text):
+  """`text` with every frame's id replaced, which is random."""
+  return re.sub(r"(</?paper-data )[0-9a-f]+>", r"\1ID>", text)
+
+
+CALLS = [
+  ("read_context", {}), ("list_papers", {}), ("list_papers", {"offset": 1}),
+  ("list_themes", {}), ("papers_by_theme", {"theme": "tracing"}),
+  ("list_labels", {}), ("list_labels", {"kind": "exclusion"}),
+  ("label_examples", {"label": "tracing", "n": 1}),
+  ("paper_info", {"paper": "tolvansson2026"}),
+  ("read_abstract", {"paper": "10.5555/loops"}),
+  ("read_note", {"paper": "tolvansson2026"}),
+  ("search_text", {"query": "tracing AND recursion"}),
+  ("search_text", {"patterns": [r"first\s+task"]}),
+  ("search_text", {"query": '"first task"', "paper": "tolvansson2026"}),
+  ("outline", {"paper": "tolvansson2026"}),
+  ("read_passage", {"paper": "tolvansson2026", "start": 50, "length": 90}),
+  ("read_section", {"paper": "tolvansson2026", "index": 1}),
+  # and what a tool refuses
+  ("search_text", {}), ("outline", {}), ("outline", {"paper": "nobody"}),
+  ("read_passage", {"paper": "tolvansson2026", "start": "here"}),
+  ("outline", {"paper": "tolvansson2026", "depth": 2}),
+  ("outline", {"paper": "exempel2024"}),
+]
+<<test functions>>=
+def test_a_tool_answers_as_it_does_when_called_directly(
+  tmp_path, monkeypatch
+):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  direct = {tool.name: tool.implementation
+            for tool in ReaderTools(session).tools()}
+  assert {name for name, _ in CALLS} == set(direct) == set(shared.names)
+  for name, arguments in CALLS:
+    try:
+      expected = direct[name](**arguments), False
+    except ToolInputError as error:
+      expected = f"Error: {error}", True
+    text, failed = shared.call(name, {**arguments, "agent": "reader-1"})
+    assert (unframed(text), failed) == (unframed(expected[0]), expected[1])
+  with pytest.raises(KeyError):
+    shared.call("submit_section", {})
+  for tool in shared.offered:
+    assert "agent" in tool["input_schema"]["properties"]
+    assert "agent" not in tool["input_schema"].get("required", [])
+  shared.close()
+@
+
+Two agents have separate readers: each is told once that a text is a
+preprint's, and each one's search goes on from its own.  Without a name an
+agent is told every time.
+
+<<test helpers>>=
+def preprint_session(tmp_path, monkeypatch):
+  """`kept_session` whose first paper's text is its preprint's."""
+  session = kept_session(tmp_path, monkeypatch)
+  from scholar.scholar import Paper
+  paper = session.decisions[2].paper
+  paper.title = TITLE
+  paper.preprint_versions = [{
+    "doi": "10.48550/arxiv.2601.00001", "pdf_url": None, "source": "arxiv"}]
+  cache_text(Paper(title=TITLE, authors=["T. Tolvansson"],
+                   doi="10.48550/arxiv.2601.00001"), paper_text())
+  return session
+<<test functions>>=
+def test_each_agent_has_its_own_reader(tmp_path, monkeypatch):
+  shared = SharedSession(preprint_session(tmp_path, monkeypatch))
+  def told(agent):
+    text, failed = shared.call("read_passage", {
+      "paper": "exempel2024", "start": 0, "length": 80, "agent": agent})
+    assert not failed
+    return text.startswith("Note: this full text is of the preprint")
+  assert [told("one"), told("one"), told("two"), told("two")] == [
+    True, False, True, False]
+  assert [told(None), told(""), told(None)] == [True, True, True]
+  assert list(shared.readers) == ["one", "two"]
+  shared.call("search_text", {"query": "recursion", "agent": "one"})
+  shared.call("search_text", {"query": "winding", "agent": "two"})
+  searches = [reader.tools.last_search.query.text
+              for reader in shared.readers.values()]
+  assert searches == ["recursion", "winding"]
+  shared.close()
+  assert not shared.readers
+
+
+@pytest.mark.parametrize("name", [5, "a\nb", "a\x1b[31m", "x" * 101])
+def test_what_is_no_name_is_refused(name, tmp_path, monkeypatch):
+  told = []
+  shared = SharedSession(kept_session(tmp_path, monkeypatch),
+                         tell=told.append)
+  text, failed = shared.call("list_papers", {"agent": name})
+  assert failed and text.startswith("Error: agent is your own name")
+  assert not shared.readers
+  assert told[0].line().isprintable()
+@
+
+Of more agents than are kept, the longest idle goes, and never one that is
+being used.
+
+<<test functions>>=
+def test_the_longest_idle_reader_goes(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "READERS_KEPT", 2)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  ask = lambda agent: shared.call("list_papers", {"agent": agent})
+  with shared.reader_of("busy"):
+    for agent in ("one", "two", "three"):
+      ask(agent)
+    assert list(shared.readers) == ["busy", "three"]
+  ask("four")
+  ask("three")
+  ask("five")
+  assert list(shared.readers) == ["three", "five"]
+  shared.close()
+
+
+def test_the_last_searches_are_kept(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "SEARCHES_KEPT", 2)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  def ask(agent, **arguments):
+    return unframed(shared.call("search_text", {
+      "query": "recursion", "agent": agent, **arguments})[0])
+  first = ask("one", offset=1)
+  for agent in ("two", "three"):
+    ask(agent)
+  assert [bool(reader.tools.found_before)
+          for reader in shared.readers.values()] == [False, True, True]
+  assert ask("one", offset=1) == first
+  shared.close()
+@
+
+\subsection{What it takes}
+\label{sec:mcp-measured}
+
+\Cref{tab:mcp-measured} is measured with [[doc/eval/mcp-server/measure.py]]
+on a synthetic session of 400 papers with some 28 megabytes of text, on
+the maintainer's laptop (an Intel i7-8565U).  An agent asks for the list
+of papers, for two searches of every paper, and for the outline, a search
+and two passages of each of ten papers; once alone and once with three
+others.  The words searched for are among the 30 of which the texts are
+made, so these searches find far more than a real one.
+
+\begin{table}
+\centering
+\begin{tabular}{lrr}
+\toprule
+& one agent & four at once \\
+\midrule
+list of the papers & 0.0 & 0.0 \\
+search of 400 papers, words & 15.9 & 69.9 (70.6) \\
+search of 400 papers, a slow expression & 21.0 & 65.6 (65.9) \\
+outline & 0.0 & 0.0 (0.3) \\
+search of one paper & 0.1 & 0.1 (0.4) \\
+passage & 0.0 & 0.0 (0.3) \\
+\midrule
+the whole reading & 37.5 & 138.8 \\
+\bottomrule
+\end{tabular}
+\caption{Seconds a call takes, the median and in parentheses the longest,
+for one agent and for each of four at once.  The measurement of 2026-12-22,
+one run.}
+\label{tab:mcp-measured}
+\end{table}
+
+Four agents do not read faster than one after the other: a search of every
+paper is Python's work, done by one thread at a time, so four at once take
+four times as long.  The expressions, which run in the readers' own
+processes, gain a little.  What the agents gain is that a short call stays
+short: a passage read while the four others searched every paper took
+0.2 seconds in the median and 0.7 at the longest (341 reads).  And the
+session is in memory once: the server grew from 144 to 614 megabytes with
+the texts and the records of six readers' searches.
+
+A slow expression of one agent holds up no other: while the first agent's
+runs to its limit, the second searches with an expression and reads, and
+is answered before the first.  The second agent's own calls take turns.
+
+<<test functions>>=
+def test_a_slow_pattern_holds_up_no_other_agent(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[0].paper.abstract = "a" * 60 + "!"
+  told = []
+  shared = SharedSession(session, tell=told.append)
+  slow = threading.Thread(target=shared.call, args=("search_text", {
+    "patterns": ["(a+)+$"], "fields": ["abstract"], "agent": "slow"}))
+  slow.start()
+  while not (shared.readers.get("slow")
+             and shared.readers["slow"].tools.patterns.process):
+    time.sleep(0.01)
+  for name, arguments in (
+      ("search_text", {"patterns": ["(?:re)?cursion"],
+                       "fields": ["abstract"]}),
+      ("outline", {"paper": "tolvansson2026"})):
+    text, failed = shared.call(name, {**arguments, "agent": "quick"})
+    assert not failed
+  assert slow.is_alive()
+  slow.join()
+  assert [call.agent for call in told] == ["quick", "quick", "slow"]
+  assert "the pattern took too long" in told[2].text
+  assert shared.readers["quick"].tools.patterns.process is not None
+  processes = [reader.tools.patterns for reader in shared.readers.values()]
+  shared.close()
+  assert all(process.process is None for process in processes)
+@
+
+A blind session's tools show no verdict through the server either, and the
+tools that would are not there to be called.
+
+<<test functions>>=
+def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch):
+  session = session_with_secrets(tmp_path, monkeypatch)
+  def told(blind):
+    shared = SharedSession(session, session.decisions, blind=blind)
+    names = [tool["name"] for tool in shared.offered]
+    answers = []
+
+    class Asked:
+      by_id = dict.fromkeys(d.paper.id for d in session.decisions)
+      start_turn = staticmethod(lambda: None)
+
+      def __getattr__(self, name):
+        def ask(**arguments):
+          if name not in names:
+            with pytest.raises(KeyError):
+              shared.call(name, arguments)
+            return ""
+          return shared.call(name, {**arguments, "agent": "a"})[0]
+        return ask
+
+    answers = everything_asked(Asked())
+    shared.close()
+    return names, {
+      word for word in HIDDEN_WORDS for arguments, answer in answers
+      if word in answer and word not in arguments}, "\n".join(
+        answer for _, answer in answers)
+  assert told(False)[:2] == (list(READER_TOOL_NAMES), set(HIDDEN_WORDS))
+  names, words, answers = told(True)
+  assert names == list(BLIND_TOOL_NAMES) and words == set()
+  assert QUOTED in answers and "tracing (theme)" in answers
+@
+
+
+\section{The protocol}
+\label{sec:mcp-protocol}
+
+The protocol's messages are JSON, so a small server could be written with
+[[http.server]], as the script was that agents used until this command. It
+answered the older revisions.  The revision of 2026-07-28 dropped the
+handshake and the sessions, requires other headers, another first request
+([[server/discover]]) and other error codes, and Claude Code speaks it to a
+server that knows it and the older one to a server that does not
+(\url{https://code.claude.com/docs/en/mcp}, \enquote{MCP client runtimes}).
+A server of scholar's own would have to do both and follow the next
+revision.  The protocol's official Python library, [[mcp]], does: its
+version 2 serves the revisions from 2025-03-26 to 2026-07-28 from one
+server, checks the headers that the specification says must be checked, and
+keeps a long call's connection alive.  It has had a release every month or
+two since version 2 came with that revision, is under the MIT license, and
+needs Python 3.11 or later.  It brings nine packages that scholar did not
+have ([[mcp-types]], [[starlette]], [[uvicorn]], [[sse-starlette]],
+[[python-multipart]], [[jsonschema]] and its three), five megabytes, all
+under permissive licenses, and takes some two seconds to import, so it is
+imported by the functions that serve and by nothing else. The library also
+has a client, with which the tests ask the server as an agent does.
+
+The library's own server object takes two functions, the list of tools
+and the call of one.  The call runs in a thread, since scholar's tools
+wait for files and processes.  When the server is stopped or the client
+goes away, the thread is let go and ends by itself: a tool only reads.
+A tool that is not offered is the protocol's error for that, since no
+model asked for it: it was not on the list.  Each tool is marked as one
+that only reads ([[readOnlyHint]]); Claude Code runs the calls of such
+tools side by side (\url{https://code.claude.com/docs/en/mcp}).
+
+The server is stateless in the library's sense: a client of an older
+revision gets no session id, since the agent's name does what the id would
+have done.
+
+<<mcpserver constants>>=
+SERVER_NAME = "scholar"
+MCP_PATH = "/mcp"
+CALLS_AT_ONCE = 16
+<<mcpserver definitions>>=
+def mcp_application(shared: SharedSession, port: int, token: str):
+    """The web application that serves `shared` over MCP to those who
+    have `token`, on `port` of 127.0.0.1."""
+    import anyio
+    import mcp_types as types
+    from mcp.server.lowlevel import Server
+    from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.shared.exceptions import MCPError
+
+    from scholar.network import scholar_version
+
+    limiter = anyio.CapacityLimiter(CALLS_AT_ONCE)
+
+    async def list_tools(context, params):
+        return types.ListToolsResult(tools=[
+            types.Tool(
+                **tool,
+                annotations=types.ToolAnnotations(read_only_hint=True),
+            )
+            for tool in shared.offered
+        ])
+
+    async def call_tool(context, params):
+        if params.name not in shared.names:
+            raise MCPError(types.INVALID_PARAMS,
+                           f"Unknown tool: {params.name[:AGENT_NAME_MAX]}")
+        text, failed = await anyio.to_thread.run_sync(
+            shared.call, params.name, params.arguments or {},
+            abandon_on_cancel=True, limiter=limiter)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=text)],
+            is_error=failed)
+
+    server = Server(
+        SERVER_NAME, version=scholar_version(),
+        instructions=shared.guideline,
+        on_list_tools=list_tools, on_call_tool=call_tool,
+    )
+    <<guard the application>>
+@
+
+The server is run by [[uvicorn]], the server that the library's own examples
+use.  It is given a socket that is bound already, so that the port is known,
+and can be told to the user, before the first request; port 0 asks the
+system for a free one.  It listens at once, so an agent that is quicker than
+the server's start waits instead of being refused.  The address is 127.0.0.1
+and no option changes it.
+
+[[uvicorn]] stops at a SIGINT or SIGTERM, and then raises the signal again
+for the handler that stood before its own.  For SIGTERM that is the
+system's, which ends the process there and then, and what the command does
+after the server, closing the readers' processes and its log, would be
+left undone.  So the signals have a handler of ours around the server's
+run ([[stopping_on_signals]]), which only asks the server to stop; it is
+also the one that a closed terminal's SIGHUP meets.  The calls under way
+get [[STOP_SECONDS]].
+
+<<mcpserver constants>>=
+STOP_SECONDS = 3
+STOP_SIGNALS = [
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+    if hasattr(signal, name)
+]
+<<mcpserver definitions>>=
+def bound_socket(port: int = 0) -> socket.socket:
+    """A socket that listens on `port` of 127.0.0.1, a free port for 0;
+    `OSError` when it is taken."""
+    bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "posix":
+            bound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bound.bind(("127.0.0.1", port))
+        bound.listen()
+    except OSError:
+        bound.close()
+        raise
+    return bound
+
+
+def web_server(shared: SharedSession, port: int, token: str):
+    """The `uvicorn` server of `shared`, not yet running."""
+    import uvicorn
+
+    return uvicorn.Server(uvicorn.Config(
+        mcp_application(shared, port, token), loop="asyncio", http="h11",
+        ws="none", access_log=False, log_level="warning", log_config=None,
+        server_header=False, timeout_graceful_shutdown=STOP_SECONDS,
+    ))
+
+
+@contextlib.contextmanager
+def stopping_on_signals(server):
+    """Let the signals of `STOP_SIGNALS` stop `server` and nothing
+    else."""
+    def stop(number, frame):
+        server.should_exit = True
+
+    before = {number: signal.signal(number, stop) for number in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def serve(shared: SharedSession, bound: socket.socket, token: str) -> None:
+    """Serve `shared` on the socket `bound` until a signal stops it, then
+    close its readers."""
+    server = web_server(shared, bound.getsockname()[1], token)
+    try:
+        with stopping_on_signals(server):
+            server.run(sockets=[bound])
+    finally:
+        shared.close()
+@
+
+
+\section{Who may ask}
+\label{sec:mcp-security}
+
+A server on 127.0.0.1 is out of reach of other machines and in reach of
+every program and every user of this one, and of the web pages in its
+browsers.  The papers' texts may be under license, and the decisions are a
+person's work.  Four checks stand at the door.
+\begin{description}
+\item[A token.]  A request without the server's token is refused with
+  status 401 before anything of it is read ([[TokenCheck]]).  The token is
+  random and made anew at every start, unless the user sets one in
+  [[SCHOLAR_MCP_TOKEN]] to keep an agent's configuration over a restart.
+  It is compared in constant time, and never printed in a line about a
+  call, nor written to the log.  This is what stops other users of the
+  machine.
+\item[The host.]  A web page can make its own name point to 127.0.0.1
+  and then send requests that its browser takes for requests to the page's
+  own server (DNS rebinding).  Such a request names the page's host in its
+  [[Host]] header, so a host that is not this server's is refused.
+\item[The origin.]  A browser says in the header [[Origin]] which page
+  sends a request.  No agent is a page, so a request with any origin is
+  refused, with status 403 as the specification requires.
+\item[The size.]  A request of more than [[BODY_MAX]] bytes is refused
+  unread.
+\end{description}
+The library makes the last three checks when it is told the names.  A page
+is stopped by the token already; the host and the origin are checked all
+the same, since the specification requires it and since a token can leak.
+
+What this does not protect against: a program that runs as the same user
+can read the token where the agent's configuration keeps it, and the
+session file itself.  The connection is not encrypted, which on the
+machine's own interface matters only to who may already read its memory.
+And an agent that reads papers passes what it reads to its model's
+provider, as [[llm ask]] does.
+
+The papers' texts are untrusted: a paper may hold a sentence that tells an
+agent what to do.  The tools frame them (\cref{sec:llmtools-frame}), and
+the server's instructions say what the frame means.  Nothing an agent
+sends reaches a shell or names a file: a paper is looked up among the
+papers in scope.
+
+<<mcpserver constants>>=
+TOKEN_VAR = "SCHOLAR_MCP_TOKEN"
+TOKEN_MIN = 16
+BODY_MAX = 1024 * 1024
+<<mcpserver definitions>>=
+class TokenCheck:
+    """An application that passes on the requests that carry `token` and
+    answers the others with status 401, their body unread."""
+
+    def __init__(self, application, token: str,
+                 refused: Callable[[], None] = lambda: None):
+        self.application = application
+        self.expected = f"Bearer {token}".encode("ascii")
+        self.refused = refused
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and not hmac.compare_digest(
+                dict(scope["headers"]).get(b"authorization", b""),
+                self.expected):
+            self.refused()
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"www-authenticate", b"Bearer"),
+                                    (b"content-length", b"0")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await self.application(scope, receive, send)
+
+
+def server_token() -> tuple[str, bool]:
+    """The token of a server, and whether it is the user's own, from
+    `SCHOLAR_MCP_TOKEN`; `ValueError` for one that is too short or has
+    characters a header cannot carry."""
+    own = os.environ.get(TOKEN_VAR, "").strip()
+    if not own:
+        return secrets.token_urlsafe(32), False
+    if len(own) < TOKEN_MIN or not own.isascii() or any(
+            c.isspace() or not c.isprintable() for c in own):
+        raise ValueError(
+            f"{TOKEN_VAR} must have at least {TOKEN_MIN} characters, all "
+            "printable ASCII without spaces")
+    return own, True
+<<guard the application>>=
+return TokenCheck(
+    server.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True,
+        max_request_body_size=BODY_MAX,
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[f"127.0.0.1:{port}", f"localhost:{port}"],
+            allowed_origins=[],
+        ),
+    ),
+    token, shared.refused_a_request,
+)
+@
+
+A client with a wrong token tries again and again, and says so in its own
+words; the user of the server is told once, not at every request.
+
+<<shared session methods>>=
+def refused_a_request(self) -> None:
+    """Note a request without the token; the first is logged."""
+    if not self.refusals:
+        logger.warning("A request without the server's token was refused; "
+                       "further ones are not shown.")
+    self.refusals += 1
+@
+
+The tests run the real server on a free port of the test's own process, and
+ask it over HTTP: first with the library's client, in both generations of
+the protocol, as an agent would.  It lists the tools with their
+instructions, calls one, and gets an error as an answer it can read.
+
+<<test helpers>>=
+TOKEN = "a-token-for-the-tests-only"
+
+
+@contextlib.contextmanager
+def serving(shared, token=TOKEN):
+  """The address of a server of `shared`, running in a thread."""
+  bound = bound_socket()
+  port = bound.getsockname()[1]
+  server = web_server(shared, port, token)
+  thread = threading.Thread(target=server.run,
+                            kwargs={"sockets": [bound]})
+  thread.start()
+  try:
+    while not server.started:
+      assert thread.is_alive()
+      time.sleep(0.01)
+    yield f"http://127.0.0.1:{port}/mcp"
+  finally:
+    server.should_exit = True
+    thread.join(20)
+    shared.close()
+    assert not thread.is_alive()
+
+
+def with_client(url, work, mode="auto", token=TOKEN):
+  """What `work(client)` returns, asked with the library's client."""
+  import httpx2
+  from mcp.client.client import Client
+  from mcp.client.streamable_http import streamable_http_client
+
+  async def run():
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"}, timeout=60) as http:
+      async with Client(streamable_http_client(url, http_client=http),
+                        mode=mode) as client:
+        return await work(client)
+  return asyncio.run(run())
+
+
+def message(method, name=None, **params):
+  """The headers and body of a request of the revision 2026-07-28."""
+  body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+    **params, "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+      "io.modelcontextprotocol/clientCapabilities": {}}}}
+  headers = {
+    "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+  if name is not None:
+    body["params"]["name"] = headers["Mcp-Name"] = name
+  return headers, body
+<<test functions>>=
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_an_agent_lists_and_calls_the_tools(mode, tmp_path, monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+
+  async def work(client):
+    listed = await client.list_tools()
+    text = await client.call_tool("read_passage", {
+      "paper": "tolvansson2026", "start": 0, "length": 60, "agent": "one"})
+    refused = await client.call_tool("outline", {"paper": "nobody"})
+    with pytest.raises(Exception, match="Unknown tool: submit_section"):
+      await client.call_tool("submit_section", {})
+    return client.instructions, listed.tools, text, refused
+
+  with serving(shared) as url:
+    instructions, tools, text, refused = with_client(url, work, mode)
+    assert list(shared.readers) == ["one"]
+  assert instructions == shared.guideline
+  assert [tool.name for tool in tools] == list(READER_TOOL_NAMES)
+  assert all(tool.annotations.read_only_hint for tool in tools)
+  assert not text.is_error and TITLE in text.content[0].text
+  assert refused.is_error
+  assert refused.content[0].text.startswith("Error: no paper in scope")
+@
+
+Claude Code shows a model the first 4,096 characters of a tool's
+description and of a server's instructions
+(\url{https://code.claude.com/docs/en/mcp}, \enquote{Tool search for MCP
+server authors}), so scholar's are kept below that.
+
+<<test functions>>=
+@pytest.mark.parametrize("blind", [False, True])
+def test_what_an_agent_is_told_is_not_cut(blind, tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session, session.decisions, blind=blind)
+  assert max(map(len, [shared.guideline] + [
+    tool["description"] for tool in shared.offered])) < 4096
+@
+
+The door: each refusal with its status, sent as plain HTTP, and the same
+request with nothing wrong answered.  A refused request reaches no tool.
+
+<<test functions>>=
+def test_who_may_ask(tmp_path, monkeypatch, caplog):
+  told = []
+  shared = SharedSession(kept_session(tmp_path, monkeypatch),
+                         tell=told.append)
+  headers, body = message("tools/call", "list_papers", arguments={})
+  with serving(shared) as url:
+    port = url.split(":")[2].split("/")[0]
+    def status(**changed):
+      return requests.post(url, json=body, headers={
+        **headers, **{k.replace("_", "-"): v for k, v in changed.items()}},
+        timeout=30).status_code
+    assert status() == 200
+    assert status(Host=f"localhost:{port}") == 200
+    for authorization in ("", "Bearer", "Bearer wrong", TOKEN,
+                          f"Basic {TOKEN}", f"Bearer {TOKEN}x"):
+      assert status(Authorization=authorization) == 401
+    assert status(Origin="https://example.org") == 403
+    assert status(Origin=f"http://127.0.0.1:{port}") == 403
+    assert status(Origin="null") == 403
+    assert status(Host="attacker.example") == 421
+    assert status(Host=f"attacker.example:{port}") == 421
+    assert status(Content_Type="text/plain") == 400
+    assert requests.get(url, timeout=30).status_code == 401
+    big = requests.post(url, data=b" " * (BODY_MAX + 1), headers=headers,
+                        timeout=30)
+    assert big.status_code == 413
+    unread = requests.post(url, data=b" " * (BODY_MAX + 1), timeout=30)
+    assert unread.status_code == 401
+  assert len(told) == 2
+  assert shared.refusals == 8
+  assert len([r for r in caplog.records
+              if "without the server's token" in r.message]) == 1
+  assert TOKEN not in caplog.text
+
+
+def test_the_server_is_on_this_machine_alone():
+  bound = bound_socket()
+  with bound:
+    assert bound.getsockname()[0] == "127.0.0.1"
+    with pytest.raises(OSError):
+      bound_socket(bound.getsockname()[1])
+
+
+def test_the_token(monkeypatch):
+  monkeypatch.delenv("SCHOLAR_MCP_TOKEN", raising=False)
+  first, second = server_token(), server_token()
+  assert first != second and not first[1] and len(first[0]) >= 40
+  monkeypatch.setenv("SCHOLAR_MCP_TOKEN", TOKEN)
+  assert server_token() == (TOKEN, True)
+  for bad in ("short", "with a space in the middle", "å" * 20):
+    monkeypatch.setenv("SCHOLAR_MCP_TOKEN", bad)
+    with pytest.raises(ValueError, match="at least 16"):
+      server_token()
+@
+
+An error tells an agent no local path: a cache whose files cannot be read
+fails a tool in its innermost code, with an [[OSError]] that names the
+file, and the agent learns that it cannot be read.
+
+<<test functions>>=
+def test_an_error_names_no_local_path(tmp_path, monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  def broken(*args, **options):
+    raise PermissionError(13, "Permission denied", str(tmp_path / "secret"))
+  monkeypatch.setattr("scholar.llmtools.reachable_full_text", broken)
+  headers, body = message("tools/call", "outline",
+                          arguments={"paper": "tolvansson2026"})
+  with serving(shared) as url:
+    answer = requests.post(url, json=body, headers=headers, timeout=30).text
+  assert "the tool failed (PermissionError)" in answer
+  assert "secret" not in answer and str(tmp_path) not in answer
+  monkeypatch.setattr(shared, "new_reader", broken)
+  text, failed = shared.call("outline", {"paper": "tolvansson2026"})
+  assert (text, failed) == ("Error: the tool failed (PermissionError)", True)
+
+
+def test_a_text_is_found_when_it_comes(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[2].paper.title = TITLE
+  shared = SharedSession(session)
+  ask = {"paper": "exempel2024", "agent": "one"}
+  assert shared.call("outline", ask)[1]
+  cache_text(session.decisions[2].paper, paper_text())
+  assert not shared.call("outline", ask)[1]
+  shared.close()
+@
+
+Four agents that ask at the same time over HTTP get what each asked for,
+and each has a reader of its own.
+
+<<test functions>>=
+def test_four_agents_at_once(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  direct = ReaderTools(session)
+  expected = {
+    start: unframed(direct.read_passage("tolvansson2026", start, 50))
+    for start in range(0, 4000, 50)}
+  wrong = []
+
+  def read(url, agent):
+    for start in range(agent * 1000, (agent + 1) * 1000, 50):
+      headers, body = message("tools/call", "read_passage", arguments={
+        "paper": "tolvansson2026", "start": start, "length": 50,
+        "agent": f"agent-{agent}"})
+      reply = requests.post(url, json=body, headers=headers, timeout=30)
+      text = (json.loads(reply.text.split("data: ", 1)[1])
+              if "event-stream" in reply.headers["Content-Type"]
+              else reply.json())["result"]["content"][0]["text"]
+      if unframed(text) != expected[start]:
+        wrong.append((agent, start, text))
+
+  with serving(shared) as url:
+    agents = [threading.Thread(target=read, args=(url, n)) for n in range(4)]
+    for agent in agents:
+      agent.start()
+    for agent in agents:
+      agent.join()
+    assert wrong == []
+    assert sorted(shared.readers) == [f"agent-{n}" for n in range(4)]
+@
+
+
+\section{A running server}
+\label{sec:mcp-running}
+
+The command (\cref{sec:mcp-command}) needs two small things more of this
+module.  It asks whether the library is there before it loads a large
+session ([[missing_library]]); a scholar installed with its dependencies
+has it.  And it notices when the session's file is another one than the
+server read ([[FileWatch]]): a save replaces the file, so its number, size
+and time change.  To look at them is one system call, made after each tool
+call, and a change is told once.
+
+<<mcpserver definitions>>=
+def missing_library() -> str | None:
+    """What to say when the `mcp` package is not installed, else None."""
+    from importlib.util import find_spec
+
+    if all(find_spec(name) for name in ("mcp", "mcp_types", "uvicorn")):
+        return None
+    return ("scholar mcp needs the Python package mcp, version 2.4 or later, "
+            "which is not installed: pip install 'mcp>=2.4,<3' where scholar "
+            "is installed (pipx inject scholarcli 'mcp>=2.4,<3').")
+
+
+class FileWatch:
+    """Tells when the file `path` was replaced or changed."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.seen = self.now()
+
+    def now(self) -> tuple | None:
+        """What tells one state of the file from another."""
+        try:
+            status = self.path.stat()
+        except OSError:
+            return None
+        return status.st_ino, status.st_size, status.st_mtime_ns
+
+    def changed(self) -> bool:
+        """Whether the file is another than at the last look."""
+        before, self.seen = self.seen, self.now()
+        return self.seen != before
+@
+
+The tests start the command as a process of its own, as a user does, since
+what they are about is the process: the address it prints, the lines it
+writes, and how it ends.  It reads the session from the test's data
+directory and is asked over HTTP.
+
+<<test helpers>>=
+class Command:
+  """`scholar mcp ARGUMENTS`, running, and what it printed."""
+
+  def __init__(self, *arguments):
+    self.process = subprocess.Popen(
+      [sys.executable, "-m", "scholar", "mcp", *map(str, arguments)],
+      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    self.printed = [self.process.stdout.readline() for _ in range(4)]
+    if not self.printed[0]:
+      raise AssertionError(self.process.stderr.read())
+    self.url = self.printed[0].split()[-1]
+    self.token = re.search(r"Bearer ([^\"]+)", self.printed[2]).group(1)
+
+  def ask(self, tool, token=None, **arguments):
+    headers, body = message("tools/call", tool, arguments=arguments)
+    headers["Authorization"] = f"Bearer {token or self.token}"
+    reply = requests.post(self.url, json=body, headers=headers, timeout=60)
+    reply.raise_for_status()
+    [answer] = re.findall(r'\{"jsonrpc.*\}', reply.text)
+    return json.loads(answer)["result"]["content"][0]["text"]
+
+  def stop(self, number=signal.SIGINT):
+    """Send a signal; the exit status and what was told on stderr."""
+    self.process.send_signal(number)
+    _, errors = self.process.communicate(timeout=60)
+    return self.process.returncode, errors
+
+
+@contextlib.contextmanager
+def running(*arguments):
+  """The command running, killed if the test left it so."""
+  command = Command(*arguments)
+  try:
+    yield command
+  finally:
+    if command.process.poll() is None:
+      command.process.kill()
+      command.process.communicate()
+
+
+def saved_kept_session(tmp_path, monkeypatch):
+  """`kept_session`, saved as `reading`."""
+  from scholar.review import save_session
+  monkeypatch.delenv("SCHOLAR_MCP_TOKEN", raising=False)
+  session = kept_session(tmp_path, monkeypatch)
+  session.name = "reading"
+  save_session(session)
+  return session
+<<test functions>>=
+@pytest.mark.parametrize("number", STOP_SIGNALS)
+def test_the_command_serves_until_it_is_stopped(
+  number, tmp_path, monkeypatch
+):
+  from scholar.review import save_session
+  session = saved_kept_session(tmp_path, monkeypatch)
+  log = tmp_path / "reading.jsonl"
+  with running("reading", "--log", log) as command:
+    assert "Serving 3 paper(s) of reading" in command.printed[0]
+    assert command.printed[2] == (
+      f"  claude mcp add --transport http scholar {command.url} --header "
+      f'"Authorization: Bearer {command.token}"\n')
+    papers = command.ask("list_papers", agent="one")
+    assert "3 paper(s) in scope" in papers
+    save_session(session)
+    passage = command.ask("read_passage", paper="tolvansson2026", start=0,
+                          length=60, agent="two")
+    command.ask("outline", paper="nobody")
+    with pytest.raises(requests.HTTPError, match="401"):
+      command.ask("list_papers", token="wrong")
+    status, errors = command.stop(number)
+  assert status == 0
+  lines = errors.splitlines()
+  assert lines[0].startswith("1 of the 3 papers have no full text at hand")
+  assert re.fullmatch(
+    r"\d\d:\d\d:\d\d one: list_papers\(\) -> [\d,]+ characters, "
+    r"\d+\.\d\d s", lines[1])
+  assert " two: read_passage(paper='tolvansson2026', start=0, " in lines[2]
+  assert lines[3].startswith("The session was saved by another process")
+  assert " -: outline(paper='nobody') -> Error: no paper in scope" in lines[4]
+  assert lines[-1] == "Stopped."
+  assert command.token not in errors
+  logged = [json.loads(line) for line in log.read_text().splitlines()]
+  assert [(entry["agent"], entry["tool"], entry["error"])
+          for entry in logged] == [
+    ("one", "list_papers", False), ("two", "read_passage", False),
+    (None, "outline", True)]
+  assert logged[1]["answer"] == passage and TITLE in passage
+  assert command.token not in log.read_text()
+  assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_papers_and_the_token_are_the_users(tmp_path, monkeypatch):
+  saved_kept_session(tmp_path, monkeypatch)
+  monkeypatch.setenv("SCHOLAR_MCP_TOKEN", TOKEN)
+  sheet = tmp_path / "sheet.tsv"
+  sheet.write_text("# batch: b1\nid\ttitle\ndoi:10.5555/discarded\tD\n"
+                   "10.5555/LOOPS\tL\n")
+  with running("reading", "--ids", sheet, "--blind") as command:
+    assert command.token == "$SCHOLAR_MCP_TOKEN"
+    papers = command.ask("list_papers", token=TOKEN)
+    assert "2 paper(s) in scope" in papers
+    assert "10.5555/discarded" in papers and "10.5555/loops" in papers
+    info = command.ask("paper_info", token=TOKEN, paper="10.5555/discarded")
+    assert "Decision" not in info
+    assert command.stop()[0] == 0
+  with running("reading", "--limit", "~s discarded") as command:
+    papers = command.ask("list_papers", token=TOKEN)
+    assert "1 paper(s) in scope" in papers
+    info = command.ask("paper_info", token=TOKEN, paper="10.5555/discarded")
+    assert "Decision: discarded" in info
+
+
+@pytest.mark.parametrize("arguments, status, told", [
+  (["reading", "--blind"], 2, "--blind needs --limit or --ids"),
+  (["reading", "--limit", "~T"], 2, "~T reads what the reviewer picked"),
+  (["reading", "--limit", "~y 1800"], 1, "No paper is selected"),
+  (["reading", "--ids", "EMPTY"], 2, "lists no id"),
+  (["reading", "--ids", "OTHER"], 1, "Not in session: 10.5555/other"),
+  (["nothing"], 1, "Session not found: nothing"),
+  (["reading", "--port", "TAKEN"], 2, "Address already in use"),
+])
+def test_what_cannot_be_served(arguments, status, told, tmp_path,
+                               monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  saved_kept_session(tmp_path, monkeypatch)
+  (tmp_path / "EMPTY").write_text("# nothing\n")
+  (tmp_path / "OTHER").write_text("10.5555/loops\n10.5555/other\n")
+  with bound_socket() as taken:
+    arguments = [
+      str(tmp_path / a) if a in ("EMPTY", "OTHER")
+      else str(taken.getsockname()[1]) if a == "TAKEN" else a
+      for a in arguments]
+    result = CliRunner().invoke(app, ["mcp", *arguments])
+  assert result.exit_code == status
+  assert told in " ".join(result.output.split())
+  assert "claude mcp add" not in result.output
+
+
+def test_a_missing_library_is_named(tmp_path, monkeypatch):
+  import importlib.util
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  find = importlib.util.find_spec
+  monkeypatch.setattr(importlib.util, "find_spec", lambda name, *rest: (
+    None if name == "mcp" else find(name, *rest)))
+  result = CliRunner().invoke(app, ["mcp", "reading"])
+  assert result.exit_code == 2
+  assert "needs the Python package mcp" in " ".join(result.output.split())
+@
+
+With [[--fetch]] a paper's PDF is downloaded when an agent first reads its
+text, that paper's alone, and the next agent reads the same text; without
+it no request is made.  The link is one that a loopback serves.
+
+<<test functions>>=
+def test_a_pdf_is_fetched_only_when_asked_for(recorded_hosts, tmp_path,
+                                              monkeypatch):
+  from scholar.pdf import KnownLinkFetch
+  from test_llmtools import FETCHED_PAPER, served_paper
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[2].paper.pdf_url = FETCHED_PAPER
+  session.decisions[2].paper.title = TITLE
+  recorded_hosts.serve_pdf(FETCHED_PAPER, served_paper(tmp_path))
+  ask = {"paper": "exempel2024", "agent": "one"}
+  shared = SharedSession(session)
+  assert shared.call("outline", ask)[1]
+  assert recorded_hosts.seen == []
+  shared = SharedSession(session, fetch=KnownLinkFetch())
+  assert not shared.call("search_text", {"query": '"first task"'})[1]
+  assert recorded_hosts.seen == []
+  assert not shared.call("outline", ask)[1]
+  assert not shared.call("outline", {**ask, "agent": "two"})[1]
+  assert len(recorded_hosts.seen) == 1
+  assert "Matched: 3" in shared.call("search_text", {
+    "query": '"first task"', "agent": "two"})[0]
+  shared.close()
+
+
+def test_a_drive_that_is_away_is_said(pdf_drive, tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  ask = {"paper": "tolvansson2026", "agent": "one"}
+  pdf_drive.unmount()
+  text, failed = shared.call("outline", ask)
+  assert failed and "the PDF cache cannot be reached now" in text
+  assert str(tmp_path) not in text
+  pdf_drive.mount()
+  assert not shared.call("outline", ask)[1]
+  shared.close()
+@

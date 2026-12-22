@@ -2224,7 +2224,8 @@ takes what `sessions grep` takes, read by the same `read_grep_options`
 options", which also says how a new option is added everywhere).
 
 - `patterns` (list of regular expressions, one group each, AND-ed; `query`
-  may be ""), `near` (words between the groups), `per_group` (1 to
+  may then be left out, #893; without either the shared refusal of
+  `read_grep_options`), `near` (words between the groups), `per_group` (1 to
   `SEARCH_PER_GROUP_MAX` = 10, clamped; 3 for one paper, 1 a paper in a
   session search), `offset`. `selectivity` in `SessionTools` only,
   without `paper`: a line per group (`GrepTally.lines(group_name)`), no
@@ -2250,7 +2251,9 @@ options", which also says how a new option is added everywhere).
   never that near: KEY (N words), ..." (nearest first). A phrase's `~N`
   and a short wildcard are remarked on, as on the command's stderr.
 - **Time**: a call's patterns share `PATTERN_SECONDS_IN_ALL` = 30 s
-  (`PatternTime()`), 5 s a text.
+  (`PatternTime()`), 5 s a text. They run in the tools' own
+  `patterns` (a `PatternProcess`) when given one, else the shared
+  `PATTERN_PROCESS`; `scholar mcp` gives each agent one (mcp-server.md).
 - **The same search goes on** (`SessionTools.records_of`): the records of
   the last search of every paper are kept (`last_search`, `found_before`;
   same = equal `GrepOptions` but for `offset` and `per_group`; a paper
@@ -2276,7 +2279,30 @@ options", which also says how a new option is added everywhere).
   request. Whether models use the options, and what it costs, is not
   measured.
 
+**Pins moved by #893** (the query optional in `search_text`; the
+session's tools also `list_labels` and `label_examples`): tools
+4f5629f442d07ae1 -> 31949e1143df15ae, with new tags 90bae2d517f24d7b ->
+ab599b87109f37a9, proposal 45ee9b6d48c921d4 -> 00cce2e6f7d5c65f, session
+fa3bb9fcf2c5f253 -> ca0b5844aaef3034. Plain and `--grep` pins stand; the
+synthesis cache with tools is written anew once more.
+
 ## Tools that read a whole session (#808)
+
+**Labels, readers and blindness (#893)**: `LabelTools(TurnTools)` holds
+what is about labels and not about a paper (`examples_of_label`,
+`meaning_withheld`, `told_meaning`, `proposal_shown`, and `own_works()`,
+the works never shown); `PaperTools` and `SessionTools` are both one.
+`SessionTools.list_labels(kind, offset)` lists `cli.kind_listing` (the
+list of `sessions labels`), `label_examples(label, n)` is the paper's
+tool without a paper. `SessionTools(blind=True)`: no themes, no examples,
+`note_of` None, `search_notes` nothing, `paper_info` only the paper's own
+details, `list_labels` without counts, by the alphabet and without labels
+known only from decisions. Never make a reader blind by replacing a
+method from outside. `texts=` shares the full texts read between readers;
+`forget_search()` drops `found_before`. `ReaderTools` (tools
+`READER_TOOL_NAMES`/`BLIND_TOOL_NAMES`, `read_context`, `list_papers`,
+`guideline()`): mcp-server.md. Lists make a line only for the page shown
+(`listed_page(..., line=)`), and a text is paged by `text_page`.
 
 llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
 `sec:llmtools-tools`). The first step of the tool-based synthesis
