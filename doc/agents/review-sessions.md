@@ -1916,7 +1916,7 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 2026-01-05, ch. 4 sec. 3 (patterns), sec. 2 (regex, smart case).
 
 - Atoms (`ATOM_KINDS`): paper `~A`, `~t` title, `~a` an author, `~v`
-  venue, `~y` year, `~b` abstract, `~B` cached full text, `~p`
+  venue, `~y` year, `~b` abstract, `~B` cached full text, `~E` the same by a regex, `~p`
   provider, `~i` DOI or `Paper.id`, `~T` picked (#639; the row's
   `LimitRow.picked`, allowed in blind mode), `~W` part of a collapsed
   work of 2+ copies (#749: mutt's `~v`, "messages part of a collapsed
@@ -1945,11 +1945,43 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - No unescaped `~ = %` -> simple search = the list's `/`
   (`paper_matches`, moved here from tui.nw; tui imports it); `all`,
   `.`, `^` = `~A`.
-- `~B QUERY`: `grep_query` + `grep_record(fields=("fulltext",),
-  passages=False)` on `cached_full_text(paper)` (no fetch, no extract:
+- `~B QUERY` and `~E REGEX` (#892: the counterpart of `sessions grep
+  -E`; the case is the text search's, none): `read_grep_options(...,
+  fields=("fulltext",))` and `.search(passages=False)` on `cached_full_text(paper)` (no fetch, no extract:
   a cached PDF without text is unknown); `=B` = `~B`; grep refusals
-  (NOT, field codes) -> `LimitError`. Verdict cached per (operand,
-  paper id) in `Limit.verdicts` for the limit's life.
+  (NOT, field codes) -> `LimitError`. `GrepRecord` cached per
+  ((letter, operand), paper id) in `Limit.verdicts` for the limit's life.
+  `--near` has no atom (one operand; `DIFFERENCES` in test_textsearch.py).
+- **A regular expression that does not end** (#892; text-search.md, "A
+  pattern is stopped"): text atoms (`text_test`) and `~E` run through
+  `run_pattern`. A stopped one leaves the row unknown (unless another
+  text of the atom matched); `Limit.stopped` {paper id: message};
+  `unknown_texts` (count) and `unknown_patterns` (messages) split
+  `Limit.unknown`; `Selection.stopped`; `unknown_patterns_notice(said,
+  left_out)` (a part per reason) in the TUI's notice and
+  `limit_selection_lines`. Answers of a text atom's slow expressions are
+  kept under a SHA-256 of the text (none for `ONE_WAY` words, none for
+  `pattern-no-time`), so a redraw does not wait again.
+- **What to know of a pattern** (`Limit.remarks`, `Selection.remarks`): a
+  single backslash that the reader took from a letter or digit of a
+  regular expression's escape (`~E '\bcode\b'` is read as `bcodeb`), and a
+  `~E` range that does not find a member. Said once by the TUI
+  (`say_unknown_texts`) and by `limit_selection_lines`.
+- **Matched off the event loop** (#892 review; tui.nw
+  `sec:tui-limit-ahead`, limit.nw `sec:limit-ahead`):
+  `App.answer_ahead(limit, decisions, then)` has `limit.ahead()`, a limit
+  of its own (same pattern, copies of the answers, no time in all, its own
+  `PatternProcess`), judge the rows in a thread (`LimitRun`,
+  `Limit.answer_ahead(rows, stop)`), waits `MATCH_AT_ONCE` = 0.2 s, else
+  shows `MatchingScreen` ("Matching PATTERN: N of M papers. Escape
+  stops."), and gives `then` the judged limit (`for_the_list`) or None when
+  stopped. Used by `l`, `P`/unpick, `f` and `F` (`change_filter`, which
+  sets the filter only when the rows are judged). The thread never touches
+  the list's own limit: sharing it let a redraw run a slow pattern on the
+  loop for 29 s. The loop itself has `DRAWING_SECONDS` = 2 s for new texts.
+  Never call a new limit's `matches` over many rows on the loop.
+  TUI tests that limit by `~B`/`~E` or a slow pattern wait with
+  `until_matched`. A command has no total (`command_limit`).
 - A PDF cache on an absent drive (#883): a command's `~B` raises
   (`command_limit` reads with `cached_full_text`); the TUI gives
   `Limit` `reachable_full_text`, whose `cache-unreachable` is unknown,
@@ -1958,7 +1990,8 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   says "PDF: not known. The PDF cache ...; text: not known", `p` says
   "No PDF opened: ..." and fetches nothing, `?` says why the pane stays
   shut.
-- Three values (Kleene): only `~B` can be unknown; `!unknown` unknown;
+- Three values (Kleene): only `~B`, `~E` and an atom whose expression was
+  stopped can be unknown; `!unknown` unknown;
   AND false if a part is false else unknown; OR true if a part is true;
   `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
   Shown = True only. `Limit.unknown` = paper ids whose WHOLE pattern was unknown (added in `matches` when the value is None, not by the `~B` atom: `~B x | ~y 2020` on a 2020 paper is not counted; PR #738 review).

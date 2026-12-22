@@ -17,7 +17,7 @@ read, and two write for the review's author:
 \begin{description}
 \item[ [[outline()]] ] the paper's length, its pages, its headings and
   where its references begin, so that the model knows where to look;
-\item[ [[search_text(query, fields, context)]] ] the text search of
+\item[ [[search_text(query, ...)]] ] the text search of
   [[sessions grep]] (\cref{textsearch-module}), with the same query
   syntax, returning passages with their positions;
 \item[ [[read_passage(start, length)]] ] the text from a position on,
@@ -118,6 +118,8 @@ from scholar.llm_review import (
     is_unreviewed_machine,
     response_usage,
     same_work_keys,
+    grep_passage_page,
+    repeats_only,
     select_grep_passages,
     source_value,
     usage_left_by_failure,
@@ -139,14 +141,24 @@ from scholar.pdf import PDFCacheUnreachable
 from scholar.textsearch import (
     FIELDS,
     CACHE_UNREACHABLE,
+    PATTERN_NOT_TRIED,
+    PATTERN_REASONS,
+    PATTERN_SECONDS,
+    PATTERN_SECONDS_IN_ALL,
+    PATTERN_STOPS,
     UNKNOWN_REASONS,
+    EATEN_IN_A_QUERY,
+    GrepOptionError,
     GrepQueryError,
+    GrepTally,
     cached_full_text,
     fetched_in_the_run,
-    grep_query,
-    grep_record,
+    grep_one_line,
     links_to_fetch,
     locator,
+    not_near_words,
+    read_grep_options,
+    refuse_control_characters,
     reachable_full_text,
     reference_span,
     version_words,
@@ -450,7 +462,7 @@ def as_dict(self, open_labels: bool = False) -> dict:
         "max_tool_calls": self.max_calls,
         "max_read": self.max_read,
         "read_per_call": [READ_PER_CALL, READ_LENGTH],
-        "search": [GREP_PER_GROUP, GREP_MAX_CHARS, SEARCH_CONTEXT_MAX],
+        "search": SEARCH_BOUNDS,
         "outline_headings": OUTLINE_MAX_HEADINGS,
         "label_examples": [
             LABEL_EXAMPLES,
@@ -761,8 +773,9 @@ You are helping with a systematic literature review, reading one paper \
 with tools:
 - outline(): the paper's length, pages, headings, and where its \
 references begin;
-- search_text(query, fields, context): passages that match a query, each \
-with its start position;
+- search_text(query, fields, context, patterns, near, per_group, offset): \
+passages that match words or regular expressions, each with its start \
+position;
 - read_passage(start, length): the text from a start position on;
 - read_section(index): the section an outline entry heads;
 - label_examples(label, n): decided papers of the review that carry a \
@@ -1591,17 +1604,37 @@ def test_the_version_note_waits_for_the_full_text():
 
 
 \subsection{Searching the text}
+\label{sec:llmtools-search}
 
 [[search_text]] is the text search of [[sessions grep]] and of
-[[llm classify --grep]], called with the same parts in the same order:
-[[grep_query]] reads the query, [[grep_record]] gives the verdict and
-the passages, and [[select_grep_passages]] chooses at most
-[[GREP_PER_GROUP]] passages a group and [[GREP_MAX_CHARS]] characters in
-all, the groups taking turns and the body before the references, as the
-classifier's search does (\cref{sec:grep-evidence}).  So a query behaves
-for the model as it does for the user, and its refusals (a [[NOT]], a
-short wildcard inside a word) come back as an error the model can act
-on.
+[[llm classify --grep]].  What a search takes is defined and checked in
+one place for all of them ([[read_grep_options]],
+\cref{sec:textsearch-options} in the text search chapter), and the tool
+gives it to the model under the same names: words in the query, regular
+expressions ([[patterns]]), words of one group near those of another
+([[near]]).  So a search behaves for the model as it does for the user,
+and its refusals (a [[NOT]], a short wildcard inside a word) come back as
+an error the model can act on.  Until
+\url{https://github.com/dbosk/scholarcli/issues/892} the tool read the
+query alone, and a model that looked for an effect size, \enquote{d =
+0.4}, had no way to say so.
+
+The passages shown are chosen by [[grep_passage_page]]
+(\cref{sec:grep-evidence} in the LLM review module): [[GREP_PER_GROUP]] a
+group unless the model asks for more, and [[GREP_MAX_CHARS]] characters
+in all, the groups taking turns and the body before the references, as
+the classifier's search chooses.  The rest is not lost: the answer says
+how many more there are and the [[offset]] that shows the next ones, as
+the long lists of the tools do.  Pages rather than a higher limit,
+because the model then pays for the second page only when the first did
+not answer it.
+
+An expression of the model's is stopped when it does not end
+(\cref{sec:textsearch-pattern-time} in the text search chapter), and a
+search as a whole has [[PATTERN_SECONDS_IN_ALL]] for its expressions.
+The answer says of a group whose expression was stopped that the text was
+not searched, never that the group is absent.  These bounds are in the
+tools' version with the others ([[SEARCH_BOUNDS]]).
 
 What the model needs beyond [[sessions grep]] is where each passage
 begins, to read on from it with [[read_passage]]; the passages keep
@@ -1613,7 +1646,7 @@ out: the model has both in its prompt.  The context, in sentences around
 a match, is capped at [[SEARCH_CONTEXT_MAX]], beyond which a read is the
 better tool.  The passages shown count against the turn's read budget
 (\cref{sec:llmtools-limits}), each time in full, since they are short
-and chosen anew for every query.  Passages that do not fit in what the
+and chosen for every call.  Passages that do not fit in what the
 budget has left are not shown, the first of them and all after it,
 and the result says how many; the turn is then cut short.  So a search
 never returns more than the budget allows, and a passage is shown
@@ -1623,33 +1656,61 @@ a read is.  The stretches of the full text the passages show are kept
 
 <<llmtools constants>>=
 SEARCH_CONTEXT_MAX = 3
+SEARCH_PER_GROUP_MAX = 10
+SEARCH_BOUNDS = [
+    GREP_PER_GROUP,
+    GREP_MAX_CHARS,
+    SEARCH_CONTEXT_MAX,
+    SEARCH_PER_GROUP_MAX,
+    PATTERN_SECONDS,
+    PATTERN_STOPS,
+    PATTERN_SECONDS_IN_ALL,
+]
 <<paper tools methods>>=
 def search_text(
-    self, query: str, fields: list[str] = ["fulltext"], context: int = 1
+    self,
+    query: str,
+    fields: list[str] = ["fulltext"],
+    context: int = 1,
+    patterns: list[str] = [],
+    near: int | None = None,
+    per_group: int = GREP_PER_GROUP,
+    offset: int = 0,
 ) -> str:
-    """Search this paper for a query, as a literature search would.
+    r"""Search this paper for a query, as a literature search would.
 
     query: words and "quoted phrases"; words side by side must all
     occur; OR joins alternatives; groups in parentheses joined by AND
     must each occur; a word ending in * matches any ending. NOT is not
     allowed. fields: any of "title", "abstract", "fulltext". context:
-    sentences shown around each match (0 to 3). Returns whether each
-    group was found, and passages with their page and start position
-    (for read_passage); matched words stand between **.
+    sentences shown around each match (0 to 3). The rest is for what
+    words alone cannot say; leave it out otherwise. patterns: regular
+    expressions (Python's, case ignored), each one group more that must
+    occur; with them the query may be "": patterns
+    ["\bd\s*=\s*-?\d?\.\d+"] finds effect sizes such as d = 0.4 (in JSON,
+    write each backslash twice). near: how many words apart the groups may stand, in one field: query
+    "novices AND (error OR misconception)", near 10. per_group: passages
+    shown of each group (1 to 10). offset: passages to skip, to go on
+    from an answer that says there are more: offset 6. Returns whether
+    each group was found, and passages with their page and start
+    position (for read_passage); matched words stand between **.
     """
-    parsed, wanted, context = search_arguments(query, fields, context)
+    options = search_options(
+        query, fields, context, patterns, near, per_group, offset
+    )
     if self.read_left() == 0:
         raise ToolInputError(self.budget_spent())
     lines = []
-    if "fulltext" in wanted:
+    if "fulltext" in options.fields:
         self.reach_full_text()
-    if "fulltext" in wanted and not self.full_text.usable:
-        wanted.remove("fulltext")
+    if "fulltext" in options.fields and not self.full_text.usable:
+        options = replace(options, fields=tuple(
+            name for name in options.fields if name != "fulltext"))
         lines.append(
             "The full text cannot be searched: "
             f"{unreadable_reason(self.full_text)}."
         )
-        if not wanted:
+        if not options.fields:
             return framed("\n".join(lines), self.frame_id)
     <<search the paper and list the groups and passages>>
     return framed("\n".join(lines), self.frame_id)
@@ -1659,78 +1720,194 @@ The arguments are checked, and the query read, before anything is
 charged, by a function that the search over a whole session
 (\cref{sec:llmtools-session}) calls too.
 
+What is the tool's own is what a model does with arguments: it sends
+[[null]] or an empty list for what it does not use, a number as
+[[3.0]], and more context than is offered, which is cut to
+[[SEARCH_CONTEXT_MAX]] as [[per_group]] is to [[SEARCH_PER_GROUP_MAX]],
+since the answer is then still the one asked for.  What a search takes
+beyond that is checked where every search is.  The arguments come through
+JSON, where [[\theta]] with one backslash is a tab and [[heta]]; a query
+where such a word would have begun is refused, straight before a letter, at
+the start or after a space, a quote or a bracket
+([[EATEN_IN_A_QUERY]]).  Straight after a word it is a line end or a tab of
+the model's own, and stands; a line that ends in a space cannot be told
+apart from [[\nabla]], and the error says how to write either.  The commands
+and the limit read files and shells, which eat no backslash, and do not ask
+this.  An error quotes the
+model's own text in a frame, and scholar's words outside it.
+
 <<llmtools definitions>>=
-def search_arguments(query, fields, context) -> tuple:
-    """The query read, the fields asked for in their order, and the
-    context, of a call of `search_text`; `ToolInputError` for
-    arguments it cannot use."""
-    query = text_argument(query, "query")
-    context = whole_number(context, "context")
-    if not isinstance(fields, list) or not all(
-        isinstance(name, str) for name in fields
-    ):
-        raise ToolInputError(
-            "fields must be a list of texts", argument_text(fields)
-        )
-    wanted = [name for name in FIELDS if name in fields]
-    if not wanted or len(wanted) != len(set(fields)):
-        raise ToolInputError(
-            f"fields must be among {', '.join(FIELDS)}", argument_text(fields)
-        )
+def search_options(
+    query, fields, context, patterns=(), near=None, per_group=GREP_PER_GROUP,
+    offset=0, selectivity=False,
+) -> "GrepOptions":
+    """The text search that a call of `search_text` asks for;
+    `ToolInputError` for arguments it cannot use."""
+    query = text_argument("" if query is None else query, "query")
     try:
-        parsed = grep_query(query)
+        refuse_control_characters("query", query, EATEN_IN_A_QUERY)
     except GrepQueryError as error:
         raise ToolInputError("the query cannot be used", str(error)) from None
-    return parsed, wanted, context
+    fields = text_list(fields, "fields")
+    wanted = [name for name in FIELDS if name in fields]
+    if len(wanted) != len(set(fields)):
+        wanted = fields
+    try:
+        return read_grep_options(
+            query,
+            patterns=[p for p in text_list(patterns, "patterns") if p],
+            fields=wanted,
+            context=min(max(whole_number(context, "context"), 0),
+                        SEARCH_CONTEXT_MAX),
+            near=None if near is None else whole_number(near, "near"),
+            selectivity=bool(selectivity),
+            per_group=min(max(whole_number(per_group, "per_group"), 1),
+                          SEARCH_PER_GROUP_MAX),
+            max_chars=GREP_MAX_CHARS,
+            offset=whole_number(offset, "offset"),
+        )
+    except GrepOptionError as error:
+        if error.problem == "query":
+            raise ToolInputError(
+                "the query cannot be used", str(error)) from None
+        quoted = None if error.value is None else argument_text(error.value)
+        raise ToolInputError(str(error), quoted) from None
+
+
+def text_list(value, name: str) -> list[str]:
+    """`value` if it is a list of texts, [] for None; else
+    `ToolInputError`."""
+    if value is None:
+        return []
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return value
+    raise ToolInputError(
+        f"{name} must be a list of texts", argument_text(value)
+    )
+<<llmtools imports>>=
+from scholar.textsearch import GrepOptions
 @
 
 The result names the fields searched, the verdict, each group's outcome
 and number of matches, and the passages chosen, each headed by its
-field, page, place (body, references or appendix) and start.  The count
-of passages left out tells the model that more is there.
+field, page, place (body, references or appendix) and start.  A group
+whose expression was stopped on a field says so on its line, and what
+the query asks for that the search does not do as written (the [[~N]] of
+a phrase, a wildcard on a letter or two) is said after the groups, as the
+command says it.  With [[near]], the fields that hold every group but
+never near each other are named with the distance, which tells the model
+what number to try.  The count of passages left out tells the model that
+more is there, and the [[offset]] how to see it; passages that only
+repeat the title or the abstract are counted apart, on the first page,
+since no offset shows them.
 
 <<search the paper and list the groups and passages>>=
-record = grep_record(
-    parsed,
-    self.paper.title,
-    self.paper.abstract,
-    self.full_text if "fulltext" in wanted else None,
-    fields=tuple(wanted),
-    context=min(max(context, 0), SEARCH_CONTEXT_MAX),
+record = options.search(
+    self.paper.title, self.paper.abstract,
+    self.full_text if "fulltext" in options.fields else None,
     cut_long=True,
 )
 repeats = ()
-if wanted == ["fulltext"]:
+if options.fields == ("fulltext",):
     repeats = (
         self.paper.title or "",
         (self.paper.abstract or "")[:MAX_ABSTRACT_CHARS],
     )
-chosen = select_grep_passages(
-    record.passages,
-    parsed.groups,
-    GREP_PER_GROUP,
-    GREP_MAX_CHARS,
-    repeats=repeats,
-).passages
+chosen, left_out = grep_passage_page(record.passages, options, repeats)
+first = chosen[0] if chosen else None
 <<keep the passages that fit in the budget>>
-lines.append(f"Searched: {', '.join(wanted)}. Verdict: {record.verdict}.")
-for group, outcome in zip(parsed.groups, record.groups):
-    lines.append(
-        f"Group {outcome.number} ({group.text}): {outcome.outcome}, "
-        f"{outcome.count} match(es)"
-    )
+lines.append(
+    f"Searched: {', '.join(options.fields)}. Verdict: {record.verdict}."
+)
+lines += group_lines(options, record)
+lines += search_remarks(options, record)
 lines += passage_lines(chosen)
-left_out = len(record.passages) - len(chosen) - over_budget
+repeated = sum(repeats_only(p.text, repeats) for p in record.passages)
+if repeated and not options.offset:
+    lines.append(
+        f"{repeated} passage(s) left out that only repeat the title or the "
+        "abstract."
+    )
+if options.offset and not chosen and not over_budget:
+    lines.append(f"No passage from offset {options.offset} on.")
 if over_budget:
     lines.append(
         f"{over_budget} more passage(s) not shown: they do not fit in what "
         "is left of this request's read budget."
     )
-if left_out > 0:
+    if not chosen:
+        lines.append(too_large_line(first, self.read_left()))
+if left_out:
     lines.append(
         f"{left_out} more passage(s) not shown: search more narrowly, "
         "or read on from a start."
     )
+if first and (over_budget or left_out):
+    lines.append(
+        "The same search with offset="
+        f"{options.offset + max(len(chosen), 1)} shows the next ones."
+    )
+<<llmtools definitions>>=
+def too_large_line(passage, left: int) -> str:
+    """How to go on from `passage`, which alone is longer than the
+    `left` characters of the read budget."""
+    line = (f"The first of them alone has {len(passage.text):,} characters, "
+            f"and {left:,} are left")
+    if passage.field == "fulltext":
+        return (f"{line}: read a part of it with read_passage(start="
+                f"{passage.start}, length={left}).")
+    return f"{line}: it is in the {passage.field}, from {passage.start} on."
+
+
+def group_name(group) -> str:
+    """A group of a search as the model wrote it, a regular expression
+    called a pattern."""
+    text = grep_one_line(group.text)
+    return f"the pattern {text}" if group.kind == "regex" else text
+
+
+def group_lines(options: "GrepOptions", record) -> list[str]:
+    """A line per group: its outcome and matches in `record`, and the
+    fields it was not searched in."""
+    lines = []
+    for group, outcome in zip(options.query.groups, record.groups):
+        line = (
+            f"Group {outcome.number} ({group_name(group)}): "
+            f"{outcome.outcome}, {outcome.count} match(es)"
+        )
+        for unknown in record.unknown:
+            if unknown.get("group") == outcome.number:
+                line += f"; {unknown['field']} {unknown['message']}"
+        lines.append(line)
+    return lines
+
+
+def search_remarks(options: "GrepOptions", record=None) -> list[str]:
+    """What to know of a search beside its groups: what its query asks
+    for that is not done, and, of one `record`, that its groups stand
+    too far apart."""
+    lines = [
+        f"{written}: the ~N is not applied, the phrase is searched as "
+        "written; near says how far apart groups may stand."
+        for written in options.query.phrase_proximities()
+    ] + [
+        f"{term.written} finds every word starting with "
+        f"{term.tokens[0].text!r}."
+        for term in options.query.short_wildcards()
+    ] + [
+        f"{remark[0].upper()}{remark[1:]}."
+        for remark in options.query.pattern_remarks()
+    ]
+    for note in record.notes if record is not None else ():
+        if note["kind"] == "not-near":
+            said = not_near_words(note)
+            lines.append(f"{said[0].upper()}{said[1:]}.")
+    if record is not None and any(
+        unknown["reason"] == "pattern-no-time" for unknown in record.unknown
+    ):
+        lines.append("Search for fewer patterns or in fewer fields at a "
+                     "time.")
+    return lines
 @
 
 Each passage is headed by where it stands, in words the search over
@@ -1806,6 +1983,17 @@ def test_a_search_gives_passages_with_their_start():
   text = full_text().text
   assert "winding phase" in text[start:start + 200]
   assert "p.3, body" in output
+
+
+def test_what_repeats_the_title_is_counted_apart():
+  _, decision = session_with_paper()
+  tools = PaperTools(None, decision, full_text=full_text())
+  answer = tools.search_text('"tracing recursion"')
+  assert "matched, 1 match(es)" in answer and "start " not in answer
+  assert ("1 passage(s) left out that only repeat the title or the "
+          "abstract.") in answer
+  assert "more passage" not in answer
+  assert "left out that" not in tools.search_text('"winding phase"')
 
 
 def test_a_bad_query_is_an_error_for_the_model():
@@ -6647,12 +6835,21 @@ in the guideline and in [[define_label]]'s description
 (\enquote{When a new label is due}, \cref{sec:llmtools-frame}), and
 its prompt has the rule of the open themes (\cref{sec:open-themes} in
 the LLM review module); its version is pinned too.  Before the issue,
-the version of that run was [[0b37748afbade60c]].
+the version of that run was [[0b37748afbade60c]].  Issue~\#892 moved
+both, from [[b93a057f86ca096c]] and [[e5261d7367fd7c31]]: [[search_text]]
+takes regular expressions, a distance between groups, passages per group
+and an offset, its description, its schema and the guideline's line on it
+say so, and its bounds ([[SEARCH_BOUNDS]]) are in the procedure; the
+review of it had the description say that JSON wants a backslash twice.  The
+plain classifier and a run with [[--grep]] are asked what they were
+asked, and their versions stand.  Decisions stored under the old versions
+keep them, as after any such change: a version says how a decision was
+made, and nothing is classified again because it moved.
 
 <<test functions>>=
 class TestToolsVersionPinned:
-  PINNED = "b93a057f86ca096c"
-  PINNED_NEW_TAGS = "e5261d7367fd7c31"
+  PINNED = "4f5629f442d07ae1"
+  PINNED_NEW_TAGS = "90bae2d517f24d7b"
 
   def test_the_tools_procedure_with_new_tags_is_the_one_pinned(self):
     from scholar.llm_review import classification_prompt_version
@@ -7476,10 +7673,12 @@ tools' descriptions changed as above.  Issue~\#872 left it as it was:
 a question about the paper is told when a label is due as before, since
 the reviewer is there to accept or reject what the model proposes
 (\enquote{When a new label is due}, \cref{sec:llmtools-frame}).
+Issue~\#892 moved it from [[d07fc50890eb9704]], with the tools'
+version it holds.
 
 <<test functions>>=
 class TestProposalVersionPinned:
-  PINNED = "d07fc50890eb9704"
+  PINNED = "45ee9b6d48c921d4"
 
   def test_the_proposal_procedure_is_the_one_pinned(self):
     assert proposal_version(
@@ -9655,7 +9854,7 @@ of them reading and none writing:
 \item[ [[read_abstract(paper)]] ] the whole stored abstract;
 \item[ [[read_note(paper, offset)]] ] the note of the review's author
   on the paper, a page at a time;
-\item[ [[search_text(query, paper, fields, context)]] ] the search of
+\item[ [[search_text(query, paper, ...)]] ] the search of
   \cref{sec:llmtools-tools}, in the paper named, or without a paper in
   every paper whose full text is at hand, and in the notes of the
   review's author on the papers searched;
@@ -9827,6 +10026,8 @@ class SessionTools(TurnTools):
         <<gather the themes of the papers in scope>>
         self.paper_tools: dict[str, PaperTools] = {}
         self.cached_texts: dict[str, object] = {}
+        self.last_search: GrepOptions | None = None
+        self.found_before: dict[str, tuple] = {}
         self.searched: dict[str, list] = {}
         self.versions_told: set[str] = set()
 
@@ -11289,7 +11490,7 @@ def test_a_name_of_no_paper_is_an_error(tmp_path, monkeypatch):
 
 [[search_text]] with a paper is the paper's own search.  Without one
 it searches every paper in scope, with the loop of [[sessions grep]]
-([[grep_decisions]], \cref{sec:textsearch-each-record} in the text
+([[GrepOptions.search_all]], \cref{sec:textsearch-options} in the text
 search chapter), so that a query gives the model the verdicts it gives
 the user.  It reads only the texts at hand ([[text_at_hand]]): a search
 over a whole session that downloaded every missing text would make one
@@ -11321,6 +11522,32 @@ those that use the words throughout are more likely about them than
 those that name them once.  The papers that do not fit are named by
 key, with what to do; when the budget, not the search's own cap,
 stopped them, the turn is cut short, as for the paper's own search.
+The next papers come with [[offset]], which counts papers here, as it
+counts passages in one paper: each answer says how to go on.  A model
+that asks for more passages a group gets as many times the characters a
+paper, up to the paper's own search's; the 20,000 of the call stay, so
+that it sees more of fewer papers.
+
+A search of every paper keeps the record of each paper it searched
+([[found_before]]), for the last search asked for.  The next page of an
+answer, and the same search asked again, take a paper from there, unless
+its title, abstract or text is another by now.  That is what lets a slow
+regular expression get through a large session: a call has
+[[PATTERN_SECONDS_IN_ALL]], and an ordinary expression at 54 milliseconds a
+text spends them on some five hundred texts (\cref{sec:textsearch-pattern-time}
+in the text search chapter).  The papers not reached are named as not
+tried, with the advice to ask the same search again: it goes on with them
+and has its time for them alone.  A paper the expression was stopped on is
+kept as searched, since trying it again would stop again.  Only one search
+is kept, as its passages are about as long as the texts.
+
+A search of every paper also takes [[selectivity]]: the papers each
+group matches alone, and those the query matches without it
+(\cref{sec:textsearch-selectivity} in the text search chapter).  A model
+that finds too few papers learns from it which group to widen, without a
+search per group.  It is a line a group, so its cost is small whatever
+the session's size, and it comes in place of the passages, as on the
+command line.
 The passages are charged to the budget, and the stretches they showed
 are kept per paper ([[searched]]) for a record of what was read.
 
@@ -11342,8 +11569,13 @@ def search_text(
     paper: str | None = None,
     fields: list[str] = ["fulltext"],
     context: int = 1,
+    patterns: list[str] = [],
+    near: int | None = None,
+    per_group: int | None = None,
+    offset: int = 0,
+    selectivity: bool = False,
 ) -> str:
-    """Search the papers for a query, as a literature search would.
+    r"""Search the papers for a query, as a literature search would.
 
     query: words and "quoted phrases"; words side by side must all
     occur; OR joins alternatives; groups in parentheses joined by AND
@@ -11355,25 +11587,53 @@ def search_text(
     searched are searched too, their hits shown apart, as the note's,
     with their start in the note (for read_note). fields: any of
     "title", "abstract", "fulltext". context: sentences shown around
-    each match (0 to 3). Returns per paper whether each group was
-    found, and passages with their page and start position in that
-    paper (for read_passage); matched words stand between **.
+    each match (0 to 3). The rest is for what words alone cannot say;
+    leave it out otherwise. patterns: regular expressions (Python's,
+    case ignored), each one group more that must occur; with them the
+    query may be "": patterns ["\bd\s*=\s*-?\d?\.\d+"] finds effect
+    sizes such as d = 0.4 (in JSON, write each backslash twice). near: how
+    many words apart the groups may
+    stand, in one field: query "novices AND (error OR misconception)",
+    near 10. per_group: passages shown of each group (1 to 10; 3 with
+    paper, 1 a paper without). offset: what to skip, to go on from an
+    answer that says there are more: passages with paper, papers
+    without: offset 6. selectivity: true, without paper, gives in place
+    of passages how many papers each group matches alone and how many
+    the query matches without it, to see which group finds too little.
+    Returns per paper whether each group was found, and passages with
+    their page and start position in that paper (for read_passage);
+    matched words stand between **.
     """
+    asked = dict(query=query, fields=fields, context=context,
+                 patterns=patterns, near=near, offset=offset)
     if paper is not None and not (isinstance(paper, str)
                                   and not paper.strip()):
         paper_id = self.paper_named(paper)
-        own = self.on_paper(paper, "search_text", query=query,
-                            fields=fields, context=context)
-        parsed, _, context = search_arguments(query, fields, context)
-        return own + "\n" + self.search_notes(
-            [paper_id], parsed, context, SESSION_SEARCH_MAX_CHARS)
-    parsed, wanted, context = search_arguments(query, fields, context)
+        if selectivity:
+            raise ToolInputError(
+                "selectivity counts papers: leave paper out")
+        asked["per_group"] = (GREP_PER_GROUP if per_group is None
+                              else per_group)
+        own = self.on_paper(paper, "search_text", **asked)
+        options = search_options(**asked)
+        return "\n".join([own] + self.search_notes(
+            [paper_id], options, SESSION_SEARCH_MAX_CHARS))
+    options = search_options(
+        **asked, selectivity=selectivity,
+        per_group=(SESSION_SEARCH_PER_GROUP if per_group is None
+                   else per_group))
     if self.read_left() == 0:
         raise ToolInputError(self.budget_spent())
     <<search every paper in scope>>
+    if selectivity:
+        lines += tally.lines(group_name)
+        lines += search_remarks(options)
+        <<say which papers were not searched>>
+        return framed("\n".join(lines), self.frame_id)
+    lines += search_remarks(options)
     <<show the matched papers that fit>>
-    noted = self.search_notes(list(self.by_id), parsed, context, room)
-    return "\n".join([framed("\n".join(lines), self.frame_id), noted]
+    return "\n".join([framed("\n".join(lines), self.frame_id)]
+                     + self.search_notes(list(self.by_id), options, room)
                      + notes)
 @
 
@@ -11394,32 +11654,75 @@ as the papers' are ([[fitting_blocks]]): one passage a group, at most
 [[SESSION_SEARCH_PAPER_CHARS]] a note, within what is left of the
 search's [[SESSION_SEARCH_MAX_CHARS]] and of the budget, and the notes
 that do not fit named by key.  A note says nothing of the paper's
-version, so a hit in it adds no version note.
+version, so a hit in it adds no version note.  The notes are searched
+for the first page of an answer; the next ones ([[offset]]) go on with
+the papers alone.
 
 A paper given as [[""]] is taken for none: a model that fills every
 argument sends it so.  The papers are searched in the scope's order;
 the counts of the verdicts and the reasons of the papers not searched
 are gathered on the way, the matched papers kept for the next step.
 
+A paper on which an expression was stopped is named with the group it was
+not searched for, apart from those whose text cannot be read; and with
+[[near]], the papers that hold every group, but never near each other,
+are named with the fewest words, nearest first, since they are the ones a
+larger number would find.
+
 <<search every paper in scope>>=
-verdicts, unsearched, matched = Counter(), {}, []
-for decision, found in grep_decisions(
-    self.by_id.values(), parsed, wanted,
-    min(max(context, 0), SEARCH_CONTEXT_MAX),
-    full_text=self.text_at_hand, cut_long=True,
-):
+tally = GrepTally(options.query)
+unsearched, stopped, far, matched = {}, {}, {}, []
+for decision, found in self.records_of(options):
     paper_id = get_paper_id(decision.paper)
-    verdicts[found.verdict] += 1
+    key = self.keys[paper_id]
+    tally.add(found)
     if found.full_text is not None and not found.full_text.usable:
         unsearched.setdefault(
-            unreadable_reason(found.full_text), []).append(self.keys[paper_id])
+            unreadable_reason(found.full_text), []).append(key)
+    for why in {(unknown["group"], unknown["reason"])
+                for unknown in found.unknown if "group" in unknown}:
+        stopped.setdefault(why, []).append(key)
+    distances = [note["words"] for note in found.notes
+                 if note["kind"] == "not-near" and note["words"] is not None]
+    if distances and found.verdict != "matched":
+        far[key] = min(distances)
     if found.verdict == "matched":
         matched.append((paper_id, decision.paper, found))
 lines = [
-    f"Searched: {', '.join(wanted)}, in {len(self.by_id)} paper(s). "
-    f"Matched: {verdicts['matched']}; absent: {verdicts['absent']}; "
-    f"unknown: {verdicts['unknown']}."
+    f"Searched: {', '.join(options.fields)}, in {len(self.by_id)} paper(s). "
+    f"Matched: {tally.verdicts['matched']}; "
+    f"absent: {tally.verdicts['absent']}; "
+    f"unknown: {tally.verdicts['unknown']}."
 ]
+@
+
+The papers of a search, from the one before where it was the same.  Two
+searches are the same when what is found is, whatever is shown of it: the
+offset and the passages a group are left out of the comparison.
+
+<<session tools methods>>=
+def records_of(self, options):
+    """Yield each decision in scope with its `GrepRecord` for `options`,
+    from the last search where it was the same and tried the paper."""
+    same = replace(options, offset=0, per_group=None)
+    if self.last_search != same:
+        self.last_search, self.found_before = same, {}
+    for paper_id, decision in self.by_id.items():
+        paper = decision.paper
+        read = (paper.title, paper.abstract,
+                self.text_at_hand(paper) if "fulltext" in options.fields
+                else None)
+        held = self.found_before.get(paper_id)
+        if held is not None and held[0][:2] == read[:2] \
+                and held[0][2] is read[2]:
+            yield decision, held[1]
+            continue
+        found = options.search(*read, cut_long=True,
+                               passages=not options.selectivity)
+        if not any(unknown["reason"] in PATTERN_NOT_TRIED
+                   for unknown in found.unknown):
+            self.found_before[paper_id] = (read, found)
+        yield decision, found
 @
 
 Each matched paper's passages are chosen, and its block is shown whole
@@ -11429,10 +11732,12 @@ or not at all; the first that does not fit ends the blocks.
 blocks, shown, left_out, by_budget, room = self.fitting_blocks(
     [(paper_id, f"{self.keys[paper_id]} ({record.title})", found,
       (record.title or "", (record.abstract or "")[:MAX_ABSTRACT_CHARS])
-      if wanted == ["fulltext"] else ())
+      if options.fields == ("fulltext",) else ())
      for paper_id, record, found in matched],
-    parsed, SESSION_SEARCH_MAX_CHARS)
+    options, SESSION_SEARCH_MAX_CHARS)
 lines += blocks
+if options.offset and options.offset >= len(matched):
+    lines.append(f"No matched paper from offset {options.offset} on.")
 notes = []
 for paper_id, chosen, found in shown:
     self.searched.setdefault(paper_id, []).extend(
@@ -11452,32 +11757,40 @@ for paper_id, chosen, found in shown:
 The blocks of the matched papers, and of the matched notes, are chosen
 by one method: the most matches first, each block whole or not at all,
 the first that does not fit in the room left or in the budget ending
-the blocks.  It charges what it shows and returns the papers shown with
+the blocks.  The passages of the papers after it are not chosen: the
+choice compares each with the title and the abstract, which on 1,300
+papers took longer than the search ([[repeats_only]]; the review of
+\url{https://github.com/dbosk/scholarcli/issues/892}).  It charges what it shows and returns the papers shown with
 their passages, for what the caller keeps of them.
 
 <<session tools methods>>=
-def fitting_blocks(self, matched, parsed, room: int, field_name: str = ""):
+def fitting_blocks(self, matched, options, room: int, field_name: str = ""):
     """The blocks of `matched` (paper id, heading, `GrepRecord`,
     texts its passages must not repeat) that fit in `room` and in the
-    turn's budget, the most matches first, charged; with `field_name`, the
-    passages are named so. Returns the lines, the (paper id, passages,
+    turn's budget, the most matches first, from `options.offset` on,
+    charged; with `field_name`, the passages are named so. Returns the lines, the (paper id, passages,
     record) shown, the keys left out, whether the budget stopped them,
     and the room left."""
     matched = sorted(matched, key=lambda item: -sum(
-        group.count for group in item[2].groups))
+        group.count for group in item[2].groups))[options.offset:]
+    characters = min(
+        SESSION_SEARCH_PAPER_CHARS * options.per_group, GREP_MAX_CHARS)
     budget_room = self.read_left()
     lines, shown, left_out, by_budget = [], [], [], False
     for paper_id, heading, found, repeats in matched:
+        if left_out:
+            left_out.append(self.keys[paper_id])
+            continue
         chosen = select_grep_passages(
-            found.passages, parsed.groups, SESSION_SEARCH_PER_GROUP,
-            SESSION_SEARCH_PAPER_CHARS, repeats=repeats,
+            found.passages, options.query.groups, options.per_group,
+            characters, repeats=repeats,
         ).passages
         if field_name:
             chosen = [replace(passage, field=field_name)
                       for passage in chosen]
         size = sum(len(passage.text) for passage in chosen)
-        if left_out or size > min(room, budget_room):
-            by_budget = by_budget or (not left_out and size > budget_room)
+        if size > min(room, budget_room):
+            by_budget = size > budget_room
             left_out.append(self.keys[paper_id])
             continue
         room, budget_room = room - size, budget_room - size
@@ -11497,26 +11810,34 @@ searched, and how many, is what tells the model that an absence is
 not for want of a note.
 
 <<session tools methods>>=
-def search_notes(self, paper_ids, parsed, context: int, room: int) -> str:
-    """The notes of `paper_ids` searched for `parsed`: a frame with the
-    counts and the blocks that fit in `room` and the budget, charged,
-    and the notes left out by key."""
-    matched, searched = [], 0
+def search_notes(self, paper_ids, options, room: int) -> list[str]:
+    """The notes of `paper_ids` searched with `options`: a frame with
+    the counts and the blocks that fit in `room` and the budget, charged,
+    and the notes left out by key; nothing for a later page."""
+    if options.offset:
+        return []
+    matched, searched, stopped = [], 0, Counter()
+    options = replace(options, fields=("abstract",),
+                      per_group=SESSION_SEARCH_PER_GROUP)
     for paper_id in paper_ids:
         note = self.note_of(paper_id)
         if note is None:
             continue
+        found = options.search(None, note, cut_long=True)
+        reasons = [unknown["message"] for unknown in found.unknown
+                   if "group" in unknown]
+        if reasons:
+            stopped[reasons[0]] += 1
+            continue
         searched += 1
-        found = grep_record(parsed, None, note, None, ("abstract",),
-                            min(max(context, 0), SEARCH_CONTEXT_MAX),
-                            cut_long=True)
         if found.verdict == "matched":
             matched.append((paper_id, f"{self.keys[paper_id]}'s note",
                             found, ()))
     lines = [f"Notes of the review's author searched: {searched}; "
              f"matched: {len(matched)}."]
+    lines += [f"{count} note(s) {why}." for why, count in stopped.items()]
     blocks, _, left_out, by_budget, _ = self.fitting_blocks(
-        matched, parsed, room, "note")
+        matched, options, room, "note")
     lines += blocks
     if left_out:
         if by_budget:
@@ -11526,7 +11847,7 @@ def search_notes(self, paper_ids, parsed, context: int, room: int) -> str:
         lines.append(f"{len(left_out)} more matched note(s) not shown "
                      f"({why}): {keys_line(left_out)}. Read one with "
                      "read_note(paper=KEY).")
-    return framed("\n".join(lines), self.frame_id)
+    return [framed("\n".join(lines), self.frame_id)]
 @
 
 The papers left out and those not searched are named by key, at most
@@ -11541,6 +11862,13 @@ the cap a line of keys stays a few hundred characters long.
 
 <<llmtools constants>>=
 SESSION_NAMES_SHOWN = 30
+PATTERN_ADVICE = {
+    "pattern-no-time": " Ask the same search again: it goes on with these, "
+    "and keeps what it found. Or search one paper with paper=KEY, or for a "
+    "narrower pattern.",
+    "pattern-given-up": " Write the pattern without a repeat inside a "
+    "repeat, as in (a+)+, or search one paper with paper=KEY.",
+}
 <<llmtools definitions>>=
 def keys_line(keys: list[str]) -> str:
     """`keys`, at most `SESSION_NAMES_SHOWN`, then the number of the
@@ -11561,13 +11889,24 @@ if left_out:
     lines.append(
         f"{len(left_out)} more matched paper(s) not shown ({why}): "
         f"{keys_line(left_out)}. Search one with search_text(query, "
-        "paper=KEY).")
+        "paper=KEY)"
+        + (f", or see the next ones with offset={options.offset + len(shown)}"
+           if shown else "") + ".")
+if far:
+    nearest = [f"{key} ({words} words)" for key, words in
+               sorted(far.items(), key=lambda item: item[1])]
+    lines.append("Every group is there, but never that near: "
+                 f"{keys_line(nearest)}.")
+<<say which papers were not searched>>
+<<say which papers were not searched>>=
+for (number, reason), keys in stopped.items():
+    lines.append(f"Group {number} {PATTERN_REASONS[reason]}, in "
+                 f"{len(keys):,} paper(s): {keys_line(keys)}."
+                 + PATTERN_ADVICE.get(reason, ""))
 for reason, keys in unsearched.items():
     lines.append(f"Full text not searched ({reason}): {keys_line(keys)}.")
 <<llmtools imports>>=
 from collections import Counter
-
-from scholar.textsearch import grep_decisions, grep_record
 @
 
 The test searches the session of the tests above, whose third paper
@@ -11784,6 +12123,468 @@ def test_the_papers_with_most_matches_come_first(tmp_path, monkeypatch):
   assert tools.turn_read == sum(len(passage) for passage in passages)
 @
 
+\subsection{The same search as the command's}
+
+What the maintainer asked for is that a model gets what a person at the
+command line gets.  So each option is given to [[sessions grep]] and to
+the tools, on the same session, and the answers are compared: the
+verdict of each paper, each group's outcome and count, and every passage,
+read page by page with [[offset]] until the tool says there is no more.
+All three fields are searched, since a search of the full text alone
+leaves out what repeats the title or the abstract.  One difference is
+meant: the command shows a passage whole, and the tools leave out the
+middle of a very long one and say how much
+(\cref{sec:textsearch-passages} in the text search chapter).
+
+<<test functions>>=
+SAME_SEARCHES = [
+  (dict(query='"winding phase" OR loop'), ['"winding phase" OR loop']),
+  (dict(query="task AND (winding OR loops)", context=0),
+   ["task AND (winding OR loops)", "-C", "0"]),
+  (dict(query="", patterns=[r"\b(un)?winding\s+phase"]),
+   ["-E", r"\b(un)?winding\s+phase"]),
+  (dict(query="students", patterns=[r"first\s+task", r"trac(ed|ing)"]),
+   ["students", "-E", r"first\s+task", "-E", r"trac(ed|ing)"]),
+  (dict(query="task AND traced", near=2), ["task AND traced", "--near", "2"]),
+  (dict(query="task AND unwinding", near=2),
+   ["task AND unwinding", "--near", "2"]),
+  (dict(query="task", patterns=["un?winding"], near=12),
+   ["task", "-E", "un?winding", "--near", "12"]),
+  (dict(query="nowhere"), ["nowhere"]),
+  (dict(query="recursion", patterns=["(a+)+zz$"], context=3),
+   ["recursion", "-E", "(a+)+zz$", "-C", "3"]),
+]
+
+
+class TestTheToolsSearchAsTheCommandDoes:
+  """`search_text` and `sessions grep` answer the same, option by option."""
+
+  <<same search test methods>>
+<<same search test methods>>=
+def command_output(self, session, *arguments):
+  """The JSON objects of `sessions grep`: the records by DOI, the summary."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import save_session
+  session.name = "same"
+  save_session(session)
+  result = CliRunner().invoke(
+    app, ["sessions", "grep", "same", *arguments, "--status", "kept",
+          "--no-fetch", "-m", "100000", "--json"])
+  assert result.exit_code in (0, 1), result.output
+  objects = [json.loads(line) for line in result.stdout.splitlines()]
+  return ({o["doi"]: o for o in objects if o["type"] == "record"},
+          objects[-1])
+
+@staticmethod
+def shown(answer):
+  """The passages of an answer: field, page and text."""
+  lines, found = answer.split("\n"), []
+  for number, line in enumerate(lines):
+    where = re.fullmatch(
+      r"\[(title|abstract|fulltext)(?:, p\.(\d+))?.*, start \d+\]", line)
+    if where:
+      page = where.group(2)
+      found.append((where.group(1), page and int(page), lines[number + 1]))
+  return found
+
+@staticmethod
+def compare(found, expected):
+  """The tool's passages are the command's; one that is long has a
+  middle left out, and says so."""
+  assert len(found) == len(expected)
+  for ours, theirs in zip(sorted(found), sorted(expected)):
+    assert ours[:2] == theirs[:2]
+    head, *tail = re.split(r" \[\.\.\. [^\]]* left out \.\.\.\] ", ours[2])
+    assert theirs[2].startswith(head) and theirs[2].endswith(
+      tail[-1] if tail else head)
+    assert tail or ours[2] == theirs[2]
+
+def pages(self, search, **asked):
+  """The first answer, and the passages of it and all that follow it."""
+  first = answer = search(**asked)
+  found = self.shown(answer)
+  while (more := re.search(r"offset=(\d+) shows the next", answer)):
+    assert int(more.group(1)) == len(found) > 0
+    answer = search(**asked, offset=int(more.group(1)))
+    assert self.shown(answer)
+    found += self.shown(answer)
+  assert not re.search(r"more passage\(s\)", answer)
+  return first, found
+
+@pytest.mark.parametrize("asked, arguments", SAME_SEARCHES)
+def test_one_paper_and_every_paper(self, tmp_path, monkeypatch, asked,
+                                   arguments):
+  session = kept_session(tmp_path, monkeypatch)
+  records, summary = self.command_output(session, *arguments)
+  asked = dict(asked, fields=["title", "abstract", "fulltext"])
+  tools = SessionTools(session, limits=ToolLimits(max_read=None))
+  for key, doi in (("tolvansson2026", "10.5555/tracing"),
+                   ("tolvansdotter2025", "10.5555/loops")):
+    record = records[doi]
+    decision = next(d for d in session.decisions if d.paper.doi == doi)
+    alone = PaperTools(session, decision, limits=ToolLimits(max_read=None))
+    for search in (
+        lambda **more: alone.search_text(**more),
+        lambda **more: tools.search_text(paper=key, per_group=1, **more)):
+      first, found = self.pages(search, **asked)
+      assert f"Verdict: {record['verdict']}." in first
+      for group in record["groups"]:
+        assert re.search(
+          rf"^Group {group['number']} \(.*\): {group['outcome']}, "
+          rf"{group['count']} match\(es\)", first, re.MULTILINE), first
+      self.compare(found, [(p["field"], p["page"], p["text"])
+                           for p in record["passages"]])
+  every = tools.search_text(**asked)
+  assert (f"Matched: {summary['matched']}; absent: {summary['absent']}; "
+          f"unknown: {summary['unknown']}.") in every
+  matched = {doi for doi, record in records.items()
+             if record["verdict"] == "matched"}
+  assert {doi for key, doi in (
+    ("tolvansson2026", "10.5555/tracing"),
+    ("tolvansdotter2025", "10.5555/loops"),
+    ("exempel2024", "10.5555/no-text"))
+    if re.search(rf"^{key} \(", every, re.MULTILINE)} == matched
+
+def test_selectivity_counts_as_the_command_does(self, tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  _, summary = self.command_output(
+    session, "task", "-e", "winding", "-E", "recurs(ion|ive)",
+    "--selectivity")
+  tools = SessionTools(session)
+  asked = dict(query="task AND winding", patterns=["recurs(ion|ive)"],
+               fields=["title", "abstract", "fulltext"], selectivity=True)
+  answer = tools.search_text(**asked)
+  lines = [line for line in answer.split("\n") if line.startswith("group ")]
+  assert len(lines) == len(summary["groups"]) == 3
+  def counts(verdicts):
+    return ", ".join(f"{verdicts[v]} {v}"
+                     for v in ("matched", "absent", "unknown"))
+  for line, group in zip(lines, summary["groups"]):
+    assert (f"alone {counts(group['alone'])}; without it "
+            f"{counts(group['without'])}") in line
+  assert "the pattern recurs(ion|ive)" in lines[2]
+  assert "[" not in answer and tools.turn_read == 0
+  with pytest.raises(ToolInputError, match="leave paper out"):
+    tools.search_text(**asked, paper="tolvansson2026")
+@
+
+The example expression of the tools' descriptions does what it says.
+
+<<same search test methods>>=
+def test_the_example_of_the_description_works(self):
+  import inspect
+  for tools in (PaperTools, SessionTools):
+    described = " ".join(inspect.getdoc(tools.search_text).split())
+    [pattern] = re.findall(r'patterns \["(.*?)"\]', described)
+    from scholar.textsearch import read_grep_options
+    options = read_grep_options(patterns=[pattern], fields=["title"])
+    for text, found in (("an effect of d = 0.4 here", "d = 0.4"),
+                        ("Cohen's D=.37", "D=.37"), ("d = -1.2", "d = -1.2"),
+                        ("grid = 0.4", None)):
+      marked = re.findall(r"\*\*(.*?)\*\*", " ".join(
+        p.text for p in options.search(text, None).passages))
+      assert marked == ([found] if found else [])
+@
+
+\paragraph{What the tools say of themselves.}  An answer names every way
+in which it is not the whole: a group whose expression was stopped, the
+papers that hold the groups too far apart, a proximity the search did not
+apply, and what stands on the next page.  No surface takes a search for
+nothing.
+
+<<test functions>>=
+@pytest.fixture
+def short_patterns(monkeypatch):
+  """Half a second a text, for tests that wait for a pattern's end."""
+  import scholar.textsearch as textsearch
+  monkeypatch.setattr(textsearch, "PATTERN_SECONDS", 0.5)
+
+
+def slow_session(tmp_path, monkeypatch):
+  """The kept session, with a run of letters in the first abstract."""
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[0].paper.abstract = "loops " + "a" * 60 + "!"
+  return session
+
+
+def test_a_stopped_pattern_is_said_and_is_not_absent(
+    tmp_path, monkeypatch, short_patterns):
+  session = slow_session(tmp_path, monkeypatch)
+  tools = SessionTools(session)
+  asked = dict(query="loops", patterns=["(a+)+$"], fields=["abstract"])
+  one = tools.search_text(paper="tolvansson2026", **asked)
+  assert "Verdict: unknown." in one
+  assert ("Group 2 (the pattern (a+)+$): unknown, 0 match(es); abstract not "
+          "searched: the pattern took too long") in one
+  assert "absent" not in one
+  every = tools.search_text(**asked)
+  assert "Matched: 0; absent: 2; unknown: 1." in every
+  assert ("Group 2 not searched: the pattern took too long, in 1 "
+          "paper(s): tolvansson2026.\n") in every
+  from scholar.notes import save_note
+  save_note(session.decisions[0].paper, "loops " + "a" * 60 + "!", session)
+  noted = tools.search_text(paper="tolvansson2026", **asked)
+  assert ("Notes of the review's author searched: 0; matched: 0.\n"
+          "1 note(s) not searched: the pattern took too long.") in noted
+
+
+def test_a_session_is_searched_within_the_patterns_time(
+    tmp_path, monkeypatch):
+  import scholar.textsearch as textsearch
+  session = slow_session(tmp_path, monkeypatch)
+  for decision in session.decisions[1:3]:
+    decision.paper.abstract = session.decisions[0].paper.abstract
+  asked = []
+  real = textsearch.PATTERN_PROCESS.run
+  def run(regex, text, seconds, spans):
+    asked.append(seconds)
+    return real(regex, text, seconds, spans)
+  monkeypatch.setattr(textsearch.PATTERN_PROCESS, "run", run)
+  monkeypatch.setattr(textsearch.PatternTime.__init__, "__defaults__",
+                      (0.6, None))
+  tools = SessionTools(session)
+  answer = tools.search_text("", patterns=["(a+)+$"], fields=["abstract"])
+  assert "Matched: 0; absent: 0; unknown: 3." in answer
+  assert len(asked) == 1 and asked[0] <= 0.6
+  assert ("Group 1 not searched: the pattern took too long, in 1 paper(s): "
+          "tolvansson2026.") in answer
+  assert ("Group 1 not tried: the time for patterns was spent on other "
+          "texts, in 2 paper(s): tolvansdotter2025, exempel2024. Ask the "
+          "same search again") in answer
+
+
+def test_the_same_search_goes_on_where_it_ended(tmp_path, monkeypatch):
+  import scholar.textsearch as textsearch
+  from scholar.notes import save_note
+  session = kept_session(tmp_path, monkeypatch)
+  for decision, abstract in zip(session.decisions, ("(b)", "ab", "b")):
+    decision.paper.abstract = abstract
+  save_note(session.decisions[2].paper, "A note with b.", session)
+  now, asked = [0.0], []
+  real = textsearch.PATTERN_PROCESS.run
+  def run(regex, text, seconds, spans):
+    asked.append(text)
+    now[0] += 20
+    return real(regex, text, seconds, spans)
+  monkeypatch.setattr(textsearch.PATTERN_PROCESS, "run", run)
+  class Clock:
+    monotonic = staticmethod(lambda: now[0])
+  monkeypatch.setattr(textsearch, "clock", Clock)
+  tools = SessionTools(session)
+  search = dict(query="", patterns=["(b)"], fields=["abstract"])
+  first = tools.search_text(**search)
+  assert "Matched: 2; absent: 0; unknown: 1." in first
+  assert "in 1 paper(s): exempel2024. Ask the same search again" in first
+  assert "1 note(s) not tried: the time for patterns was spent" in first
+  second = tools.search_text(**search)
+  assert "Matched: 3; absent: 0; unknown: 0." in second
+  assert "not tried" not in second
+  assert asked == ["(b)", "ab", "b", "a note with b."]
+  for key in ("tolvansson2026", "tolvansdotter2025", "exempel2024"):
+    assert re.search(rf"^{key} \(", second, re.MULTILINE)
+  # another page, or more passages, is the same search; other fields,
+  # another pattern or a changed abstract are not
+  asked.clear()
+  tools.search_text(**search, offset=1)
+  tools.search_text(**search, offset=1, per_group=5)
+  assert asked == []
+  session.decisions[1].paper.abstract = "bb"
+  tools.search_text(**search, offset=1)
+  assert asked == ["bb"]
+  tools.search_text(**dict(search, patterns=["(b)b"]), offset=1)
+  assert len(asked) == 3
+
+
+def test_a_pattern_given_up_is_told_apart(tmp_path, monkeypatch,
+                                          short_patterns):
+  import scholar.textsearch as textsearch
+  monkeypatch.setattr(textsearch, "PATTERN_STOPS", 1)
+  session = slow_session(tmp_path, monkeypatch)
+  answer = SessionTools(session).search_text(
+    "", patterns=["(a+)+$"], fields=["abstract"])
+  assert "took too long, in 1 paper(s): tolvansson2026." in answer
+  assert re.search(
+    r"Group 1 not tried: the pattern was given up after being stopped on "
+    r"\d other texts, in 2 paper\(s\): tolvansdotter2025, exempel2024\. "
+    r"Write the pattern without a repeat inside a repeat", answer)
+
+
+def test_a_blank_note_is_not_a_stopped_pattern(tmp_path, monkeypatch):
+  from scholar.notes import save_note
+  session = kept_session(tmp_path, monkeypatch)
+  save_note(session.decisions[0].paper, " \n ", session)
+  answer = SessionTools(session).search_text("task")
+  assert "Notes of the review's author searched: 1; matched: 0." in answer
+  assert "note(s)" not in answer
+
+
+def test_a_passage_longer_than_the_budget_can_be_read_on():
+  _, decision = session_with_paper()
+  tools = PaperTools(None, decision, limits=ToolLimits(max_read=60),
+                     full_text=full_text())
+  answer = tools.search_text('"winding phase"')
+  told = re.search(
+    r"The first of them alone has [\d,]+ characters, and 60 are left: read "
+    r"a part of it with read_passage\(start=(\d+), length=(\d+)\)", answer)
+  start, length = map(int, told.groups())
+  assert length == 60
+  assert full_text().text[start:start + 60] in tools.read_passage(
+    start, length)
+  tools = PaperTools(None, decision, limits=ToolLimits(max_read=5),
+                     full_text=full_text())
+  answer = tools.search_text("novice", fields=["abstract"])
+  assert "it is in the abstract, from 0 on." in answer
+
+
+@pytest.mark.parametrize("arrived, words", [
+  (dict(query="", patterns=["\bcode\b"]), "a backslash is written twice"),
+  (dict(query="\frac"), "a backslash is written twice"),
+  (dict(query="angle \theta"), "a backslash is written twice"),
+  (dict(query="\theta"), r"\\\\t for \\t"),
+  (dict(query="div OR \nabla"), r"\\\\n for \\n"),
+  (dict(query='"\nabla u"'), "a backslash is written twice"),
+  (dict(query="(\tau OR x)"), "a backslash is written twice"),
+  (dict(query="\right"), r"\\\\r for \\r"),
+  (dict(query="", patterns=["(?x) stra\u00dfe # ["]), "query cannot be used"),
+])
+def test_an_escape_eaten_by_json_is_refused(tmp_path, monkeypatch, arrived,
+                                            words):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  for paper in ("tolvansson2026", None):
+    with pytest.raises(ToolInputError, match=words):
+      tools.search_text(paper=paper, **arrived)
+
+
+def test_passages_are_chosen_for_the_papers_shown(tmp_path, monkeypatch):
+  import scholar.llmtools as llmtools
+  from scholar.textsearch import FullText
+  session = kept_session(tmp_path, monkeypatch)
+  tools = SessionTools(session, limits=ToolLimits(max_read=10))
+  chosen = []
+  real = llmtools.select_grep_passages
+  monkeypatch.setattr(llmtools, "select_grep_passages",
+                      lambda *args, **more: chosen.append(args)
+                      or real(*args, **more))
+  answer = tools.search_text("a* OR n*", fields=["abstract", "title"])
+  shown = [key for key in ("tolvansson2026", "tolvansdotter2025",
+                           "exempel2024") if f"{key} (" in answer]
+  assert "more matched paper(s) not shown (they do not fit" in answer
+  assert len(chosen) == len(shown) + 1 < 3
+
+
+def test_a_query_with_line_ends_of_its_own_is_searched(tmp_path,
+                                                       monkeypatch):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  for query in ("task AND\nwinding", "task\r\nAND winding",
+                "\n (task OR x)\n\nAND\twinding\n"):
+    for paper in ("tolvansson2026", None):
+      answer = tools.search_text(query, paper=paper)
+      assert "atched" in answer.split("\n")[1] and "absent: 3" not in answer
+
+
+def test_a_text_fetched_meanwhile_is_searched_again(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  tools = SessionTools(session)
+  search = dict(query="", patterns=["(first) task"])
+  before = tools.search_text(**search)
+  assert "Matched: 2; absent: 0; unknown: 1." in before
+  third = session.decisions[2].paper
+  third.title = TITLE
+  tools.search_text(**search)
+  cache_text(third, paper_text())
+  tools.outline("exempel2024")
+  assert "Matched: 3; absent: 0; unknown: 0." in tools.search_text(**search)
+
+
+def test_too_far_apart_is_said_with_the_distance(tmp_path, monkeypatch):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  asked = dict(query="task AND unwinding", near=2)
+  one = tools.search_text(paper="tolvansson2026", **asked)
+  assert "Verdict: absent." in one
+  assert ("Every group is in the fulltext, but no nearer than 11 words."
+          in one)
+  assert ("Every group is there, but never that near: tolvansson2026 "
+          "(11 words).") in tools.search_text(**asked)
+  assert "Verdict: matched." in tools.search_text(
+    paper="tolvansson2026", **dict(asked, near=11))
+
+
+def test_what_the_query_asks_for_in_vain_is_said(tmp_path, monkeypatch):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  for paper in ("tolvansson2026", None):
+    answer = tools.search_text('"first task"~3 OR z*', paper=paper)
+    assert '"first task"~3: the ~N is not applied' in answer
+    assert "z* finds every word starting with 'z'." in answer
+
+
+@pytest.mark.parametrize("asked, words", [
+  (dict(query=""), "nothing to search for"),
+  (dict(query="", patterns=[]), "nothing to search for"),
+  (dict(query="", patterns=[""]), "nothing to search for"),
+  (dict(query="a", patterns=["("]), "the query cannot be used"),
+  (dict(query="a", patterns="b"), "patterns must be a list of texts"),
+  (dict(query="a", near=3), "near compares groups"),
+  (dict(query="a AND b", near=0), "near must be 1 or more"),
+  (dict(query="a AND b", near="3"), "near must be a whole number"),
+  (dict(query="a", offset=-1), "offset must be 0 or more"),
+  (dict(query="a", per_group="many"), "per_group must be a whole number"),
+])
+def test_the_tools_refuse_what_makes_no_search(tmp_path, monkeypatch, asked,
+                                               words):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  for paper in ("tolvansson2026", None):
+    with pytest.raises(ToolInputError, match=words):
+      tools.search_text(paper=paper, **asked)
+  assert tools.turn_read == 0
+
+
+def test_what_a_model_leaves_open_is_the_default(tmp_path, monkeypatch):
+  tools = SessionTools(kept_session(tmp_path, monkeypatch))
+  for paper in ("tolvansson2026", None):
+    plain = tools.search_text("winding", paper=paper)
+    assert tools.search_text(
+      "winding", paper=paper, patterns=None, near=None, per_group=None,
+      offset=0.0, selectivity=False) == plain
+    assert tools.search_text("winding", paper=paper, patterns=[""]) == plain
+
+
+def test_the_next_papers_come_with_an_offset(tmp_path, monkeypatch):
+  import scholar.llmtools as llmtools
+  from scholar.notes import save_note
+  session = kept_session(tmp_path, monkeypatch)
+  save_note(session.decisions[0].paper, "The first task matters.", session)
+  tools = SessionTools(session)
+  asked = dict(query='"first task"')
+  whole = tools.search_text(**asked)
+  size = max(len(text) for _, _, text in
+             TestTheToolsSearchAsTheCommandDoes.shown(whole))
+  monkeypatch.setattr(llmtools, "SESSION_SEARCH_MAX_CHARS", size)
+  first = tools.search_text(**asked)
+  assert "1 more matched paper(s) not shown" in first
+  assert "or see the next ones with offset=1." in first
+  assert "tolvansson2026 (" in first and "Notes of the review" in first
+  second = tools.search_text(**asked, offset=1)
+  assert "tolvansdotter2025 (" in second
+  assert "tolvansson2026 (" not in second
+  assert "more matched" not in second and "Notes of the review" not in second
+  assert "No matched paper from offset 2 on." in tools.search_text(
+    **asked, offset=2)
+
+
+def test_more_passages_a_group_and_no_more_than_the_cap(
+    tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  tools = SessionTools(session)
+  count = lambda **asked: len(TestTheToolsSearchAsTheCommandDoes.shown(
+    tools.search_text(r"", patterns=[r"course \d*[05]\."], context=0,
+                      **asked)))
+  one = dict(paper="tolvansson2026")
+  assert [count(**one), count(**one, per_group=1), count(**one, per_group=5),
+          count(**one, per_group=500)] == [3, 1, 5, 10]
+  assert [count(), count(per_group=3)] == [2, 6]
+@
+
 \subsection{The guideline and the version}
 \label{sec:llmtools-session-version}
 
@@ -11810,8 +12611,9 @@ author wrote on it;
 - read_abstract(paper): a paper's stored abstract;
 - read_note(paper, offset): the note the review's author wrote on a \
 paper, a page at a time;
-- search_text(query, paper, fields, context): passages that match a \
-query in one paper and in the note of the review's author on it, each \
+- search_text(query, paper, fields, context, patterns, near, per_group, \
+offset, selectivity): passages that match words or regular expressions \
+in one paper and in the note of the review's author on it, each \
 with its start position; without a paper, in every paper whose full \
 text is at hand and in the note of the review's author on every \
 paper; the notes' hits are shown apart;
@@ -11855,7 +12657,7 @@ def session_tools_procedure(limits: ToolLimits | None = None) -> dict:
         "max_tool_calls": limits.max_calls,
         "max_read": limits.max_read,
         "read_per_call": [READ_PER_CALL, READ_LENGTH],
-        "search": [GREP_PER_GROUP, GREP_MAX_CHARS, SEARCH_CONTEXT_MAX],
+        "search": SEARCH_BOUNDS,
         "session_search": [
             SESSION_SEARCH_PER_GROUP,
             SESSION_SEARCH_PAPER_CHARS,
@@ -11898,8 +12700,15 @@ cut where one read ends ([[LINE_CUT_MARK]]) and a guideline that says
 which notes a search reads, every one in scope, as the search always
 did ([[5dfbc13b6464fd0a]]).  The sections of the inclusion labels
 (\url{https://github.com/dbosk/scholarcli/issues/860}) changed what
-[[list_themes]] and [[papers_by_theme]] say they list; that gives the
-value below.  The sets before \#816's were used by no
+[[list_themes]] and [[papers_by_theme]] say they list
+([[8669de11d76db59f]]).  The value below is that of the search with the
+options of the command
+(\url{https://github.com/dbosk/scholarcli/issues/892}).  A synthesis
+written with tools keys its cache by its tools' version
+([[writing_tools_version]]), so the sections and conclusions cached
+under the old tools are not found again: the next synthesis with tools
+writes them anew, and its estimate counts them.  One without tools
+([[--no-tools]]) keeps its cache.  The sets before \#816's were used by no
 conversation of a synthesis, so no synthesis record names them; the
 grouping conversation of [[llm themes]] has a tool set of its own.
 
@@ -11937,7 +12746,7 @@ def test_the_session_tools_enter_their_procedure(monkeypatch):
 
 
 class TestSessionToolsVersionPinned:
-  PINNED = "8669de11d76db59f"
+  PINNED = "fa3bb9fcf2c5f253"
 
   def test_the_session_tools_are_the_ones_pinned(self):
     assert session_tools_version() == self.PINNED
