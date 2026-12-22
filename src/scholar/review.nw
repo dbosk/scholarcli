@@ -25572,7 +25572,10 @@ first save of a new session makes no copy of nothing.
 
 <<review constants>>=
 RUN_COPIES_KEPT = 3  # copies from before a run, per session and label
-RUN_COPY_SUFFIXES = (".bak.gz", ".bak")  # the new form, the old one
+RUN_COPY_SHAPE = re.compile(  # .bak.gz, and .bak from before December 2026
+    r"(?P<session>.+\.json)\.(?P<label>[^.]+)-(?P<time>\d{8}T\d{6}Z)"
+    r"\.bak(\.gz)?"
+)
 <<review session functions>>=
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -25583,17 +25586,11 @@ def run_copies(path: Path, label: str) -> list[Path]:
 
     Both forms count: `.bak.gz` and the older uncompressed `.bak`.
     """
-    shape = re.compile(
-        re.escape(f"{path.name}.{label}-")
-        + r"(\d{8}T\d{6}Z)("
-        + "|".join(re.escape(s) for s in RUN_COPY_SUFFIXES)
-        + ")"
-    )
     found = []
     for candidate in path.parent.glob(f"{glob.escape(path.name)}.*"):
-        match = shape.fullmatch(candidate.name)
-        if match:
-            found.append((match.group(1), candidate.name, candidate))
+        match = RUN_COPY_SHAPE.fullmatch(candidate.name)
+        if match and (match["session"], match["label"]) == (path.name, label):
+            found.append((match["time"], candidate.name, candidate))
     return [candidate for _, _, candidate in sorted(found)]
 
 
@@ -25660,6 +25657,171 @@ except OSError as error:
     raise refusal_before_changes(
         error, path, "The copy, before the run, of the session file"
     ) from error
+@
+
+\paragraph{All the copies of all sessions.}
+\label{sec:session-copies-listed}
+Each rule above bounds the copies of one kind for one session, and none
+bounds the whole: a directory of 204 sessions held 4.0\,GB of session
+files, 3.8\,GB of [[.bak]] files and 2.5\,GB of copies before runs
+(\url{https://github.com/dbosk/scholarcli/issues/871}).  Scholar does
+not delete across labels, or by age, by itself.  The copies are the
+user's ways back, and which of them still matter depends on what the user
+means to undo, which no rule here knows.  So [[session_copies]] says
+what there is, for a command that lists it and deletes what its user
+names (\cref{sec:sessions-copies} in the command-line chapter).
+
+A copy is recognised by its name alone, as the pruning does it, so
+listing reads no session.  Three shapes are known: the [[.bak]], the
+copy before a run under its label, and the file that keeps a refused
+save ([[UNSAVED_MARK]]).  A file of any other name, such as one the user
+made by hand, is nobody's copy and is not listed.  The copies of a
+session whose own file is gone are listed: nothing else would ever
+name them again.  The time is the one in the name, and for a [[.bak]]
+the file's, which is when that version was saved.
+
+<<review session functions>>=
+@dataclass(frozen=True)
+class SessionCopy:
+    """A copy of a session file: `kind` is `bak`, `unsaved` or the label
+    of the run it was made before, `session` the session file's name."""
+
+    path: Path
+    session: str
+    kind: str
+    made: datetime
+    size: int
+    identity: tuple
+
+    @property
+    def is_run_copy(self) -> bool:
+        return self.kind not in (BAK_KIND, UNSAVED_KIND)
+
+
+def session_copies() -> list[SessionCopy]:
+    """The copies in the sessions directory, by session, kind and time."""
+    copies = []
+    for path in _get_sessions_dir().iterdir():
+        recognised = copy_of_name(path.name)
+        if recognised is None:
+            continue
+        session, kind, stamp = recognised
+        try:
+            identity = file_identity(path)
+        except FileNotFoundError:
+            continue  # a save or a run replaced it meanwhile
+        made = (
+            datetime.fromtimestamp(identity[3] / 1e9, timezone.utc)
+            if stamp is None
+            else datetime.strptime(stamp, "%Y%m%dT%H%M%SZ")
+            .replace(tzinfo=timezone.utc)
+        )
+        copies.append(
+            SessionCopy(path, session, kind, made, identity[2], identity)
+        )
+    return sorted(copies, key=lambda c: (c.session, c.kind, c.made,
+                                         c.path.name))
+
+
+def copy_of_name(name: str) -> tuple[str, str, str | None] | None:
+    """The session file, kind and time in the name of a copy; None for a
+    name that is no copy's."""
+    if match := UNSAVED_SHAPE.fullmatch(name):
+        return match["session"], UNSAVED_KIND, match["time"]
+    if match := RUN_COPY_SHAPE.fullmatch(name):
+        return match["session"], match["label"], match["time"]
+    if name.endswith(f".json{BACKUP_SUFFIX}"):
+        return name.removesuffix(BACKUP_SUFFIX), BAK_KIND, None
+    return None
+
+
+def delete_session_copy(copy: SessionCopy) -> bool:
+    """Delete `copy` if it still is the file that was listed; whether it
+    did. A kept file goes through `discard_unsaved_session`, which takes
+    its lock and may raise what that raises."""
+    try:
+        if file_identity(copy.path) != copy.identity:
+            return False
+        if copy.kind == UNSAVED_KIND:
+            discard_unsaved_session(copy.path)
+        else:
+            copy.path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+<<review constants>>=
+BAK_KIND = "bak"
+UNSAVED_KIND = "unsaved"
+UNSAVED_SHAPE = re.compile(
+    r"(?P<session>.+\.json)\.unsaved-(?P<time>\d{8}T\d{6}Z)-[^.]+"
+)
+<<review imports>>=
+from scholar.utils import BACKUP_SUFFIX, file_identity
+@
+
+[[delete_session_copy]] deletes only the very file that was listed.
+Between the listing and the user's answer a save may have put a new
+[[.bak]] under the same name, which the user has not seen; its inode,
+size or time differ, and it stays.
+
+The tests make one file of each shape, and of names that come close.
+
+<<test functions>>=
+class TestCopiesOfSessions:
+  """session_copies knows a copy by its name (#871)."""
+
+  AT = "20261101T101500Z"
+
+  def _files(self, tmp_path, monkeypatch, names):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    from scholar.review import _get_sessions_dir
+    for name in names:
+      (_get_sessions_dir() / name).write_text(name)
+    return _get_sessions_dir()
+
+  def test_each_shape(self, tmp_path, monkeypatch):
+    import os
+    self._files(tmp_path, monkeypatch, [
+      "a.json", "a.json.bak", f"a.json.pre-enrich-{self.AT}.bak.gz",
+      f"a.json.pre-rest-sample-{self.AT}.bak",
+      f"a.json.unsaved-{self.AT}-x_1y", "b c.json.json.bak",
+    ])
+    [bak] = [c for c in session_copies() if c.path.name == "a.json.bak"]
+    os.utime(bak.path, (1_700_000_000, 1_700_000_000))
+    when = datetime(2026, 11, 1, 10, 15, tzinfo=timezone.utc)
+    copies = session_copies()
+    assert [(c.session, c.kind) for c in copies] == [
+      ("a.json", "bak"), ("a.json", "pre-enrich"),
+      ("a.json", "pre-rest-sample"), ("a.json", "unsaved"),
+      ("b c.json.json", "bak"),
+    ]
+    assert [c.made for c in copies[:4]] == [
+      datetime.fromtimestamp(1_700_000_000, timezone.utc), when, when, when]
+    assert [c.is_run_copy for c in copies] == [False, True, True, False,
+                                               False]
+    assert copies[0].size == len("a.json.bak")
+
+  def test_other_names_are_no_copies(self, tmp_path, monkeypatch):
+    self._files(tmp_path, monkeypatch, [
+      "a.json", f"a.json.pre-enrich-{self.AT}.json", ".a.json.lock",
+      f".a.json.unsaved-{self.AT}-xy.lock", ".a.json.bak.12ab.tmp",
+      "a.json.before-restore", "a.json.bak.gz", "a.json.pre-enrich.bak",
+      f"a.json.pre-enrich-{self.AT}.bak.gz.tmp", "notes.bak",
+      f"a.json.pre-enrich-{self.AT}", "a.json.unsaved-by-hand",
+    ])
+    assert session_copies() == []
+
+  def test_only_the_file_listed_is_deleted(self, tmp_path, monkeypatch):
+    from scholar.utils import atomic_write_text
+    where = self._files(tmp_path, monkeypatch,
+                        ["a.json", "a.json.bak", "b.json.bak"])
+    a, b = session_copies()
+    atomic_write_text(where / "a.json", "a later save", backup=True)
+    assert not delete_session_copy(a)
+    assert (where / "a.json.bak").read_text() == "a.json"
+    assert delete_session_copy(b) and not delete_session_copy(b)
+    assert sorted(p.name for p in where.iterdir()) == ["a.json",
+                                                       "a.json.bak"]
 @
 
 <<review session functions>>=
@@ -26730,8 +26892,10 @@ class TestSaveThatCannotBeWritten:
     assert error.cause == "disk-full" and not error.interrupted
     assert "could not be written (No space left on device), so nothing " \
       "was written to it" in str(error)
-    assert "once there is room on the disk, merge it in with: scholar " \
-      f"sessions recover {error.unsaved}" in str(error)
+    assert "once there is room on the disk (`scholar sessions copies` " \
+      in str(error)
+    assert f"merge it in with: scholar sessions recover {error.unsaved}" \
+      in str(error)
     after = self._files(path)
     after.pop(error.unsaved.name)
     assert after == before
@@ -35188,7 +35352,10 @@ SAVE_RETRY_WHEN = {
     "unreadable": "once the file can be read",
     "newer-format": "with a newer scholar",
     "merge-failed": "with a scholar without the fault",
-    "disk-full": "once there is room on the disk",
+    "disk-full": (
+        "once there is room on the disk (`scholar sessions copies` lists "
+        "the copies of sessions, and what they take)"
+    ),
     "not-written": "once the file can be written",
     "fault": "once the fault is fixed",
 }

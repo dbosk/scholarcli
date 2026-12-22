@@ -789,6 +789,20 @@ SIGTERM, turned into `KeyboardInterrupt` while the loop runs, so the
 atexit cache save still happens) prints `Interrupted: saved K of N
 papers; run again to continue` and exits 130.
 
+**Listing and deleting copies**
+(`sessions copies`, #871, review.nw `sec:session-copies-listed`, cli.nw
+`sec:sessions-copies`): `review.session_copies()` recognises copies by
+name alone (`copy_of_name`; kinds `bak`, `unsaved`, a run label; reads no
+session; copies of a session file that is gone are listed). The options
+`--kind` (repeatable; `runs` = every label), `--older-than DAYS`,
+`--keep N` (newest N per session and kind, counted before the age) and
+session names select; `--delete` deletes the selection, needs `--kind`,
+asks (no terminal = no), `--yes`, `--dry-run`. `unsaved` only by that
+name. `delete_session_copy` deletes only the very file listed
+(`file_identity`), kept files through `discard_unsaved_session`. Scholar
+never deletes across labels or by age by itself. A `.bak`'s time is its
+mtime (when that version was saved).
+
 `load_session(..., strict=True)` raises `SessionFileError` for a file
 that exists but does not parse. `create_review_session` uses it, so
 `search -n`/`--review`/`rq` stop with one line instead of rebuilding over
