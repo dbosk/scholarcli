@@ -53,6 +53,15 @@ the prompt cache, as the estimate is; the cache's tokens are shown
 apart. The logs of the runs are SCRATCH/tools/run.log and
 SCRATCH/plain/run.log.
 
+The downloads of the run with tools are scholar's own (#843): a link a
+publisher refuses with a plain HTTP 403 is tried once more with the
+User-Agent of the setting pdf.retry_user_agent (or the variable
+SCHOLAR_PDF_RETRY_USER_AGENT), if one is set, and never after a bot
+protection. Both runs inherit this process's environment and read the
+configuration file as scholar does, so the script needs no option for
+it. The column "fetched by the retry" counts the texts read whose
+download needed that agent (the record's `fetched_with`).
+
 Offline it sends nothing; the runs send what the synthesis sends, to
 the model and for the full texts. The tests run `table` and `plain-run`
 on scripted runs (scholar's llm_review.nw, sec:synthesis-measured-run).
@@ -301,8 +310,16 @@ def refusal_counts(record: dict) -> list[str]:
 
 HEADER = ["arm", "part", "tokens in", "tokens out", "cache read",
           "cache written", "cost", "model calls", "tool calls",
-          "full texts read", *(f"refused: {kind}" for kind in REFUSAL_KINDS),
+          "full texts read", "fetched by the retry",
+          *(f"refused: {kind}" for kind in REFUSAL_KINDS),
           "stop reached", "estimate floor", "estimate ceiling"]
+
+
+def retried(read_from: dict) -> set:
+    """The papers of `read_from` (a conversation's texts read) whose
+    text the retry's User-Agent (pdf.retry_user_agent) downloaded."""
+    return {key for key, entry in read_from.items()
+            if entry.get("fetched_with")}
 
 
 def table(evidence: dict, plain: dict | None, prices=None) -> str:
@@ -317,7 +334,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
     totals = {"input": None, "output": None, "cache_read": None,
               "cache_written": None}
     calls = tools = 0
-    texts = set()
+    texts, by_retry = set(), set()
     refused = [0] * len(REFUSAL_KINDS)
     stops = []
     for record in records:
@@ -330,6 +347,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
             *(number(tokens[name]) for name in totals),
             dollars(cost(tokens, prices)), str(record["model_calls"]),
             str(len(record["calls"])), str(len(record["read_from"])),
+            str(len(retried(record["read_from"]))),
             *counts, record.get("told_to_submit") or "no", "", ""])
         if reused:
             continue
@@ -339,6 +357,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
         calls += record["model_calls"]
         tools += len(record["calls"])
         texts.update(record["read_from"])
+        by_retry.update(retried(record["read_from"]))
         refused = [total + (int(count) if count != "?" else 0)
                    for total, count in zip(refused, counts)]
         if record.get("told_to_submit"):
@@ -348,7 +367,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
         rows.append(["tools", "report abstract",
                      *(number(tokens[name]) for name in totals),
                      dollars(cost(tokens, prices)),
-                     str(evidence["abstract"]["model_calls"]), "0", "0",
+                     str(evidence["abstract"]["model_calls"]), "0", "0", "0",
                      *["0"] * len(REFUSAL_KINDS), "no", "", ""])
         for name in totals:
             if tokens[name] is not None:
@@ -365,7 +384,8 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
     rows.append(["tools", "total paid", *(number(totals[name])
                                           for name in totals),
                  dollars(cost(totals, prices)), str(calls), str(tools),
-                 str(len(texts)), *(str(n) for n in refused),
+                 str(len(texts)), str(len(by_retry)),
+                 *(str(n) for n in refused),
                  ", ".join(sorted(set(stops))) or "no",
                  bound("floor"), bound("ceiling")])
     if plain is not None:
@@ -373,7 +393,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
         rows.append(["no tools", "total paid",
                      *(number(tokens[name]) for name in totals),
                      dollars(cost(tokens, prices)),
-                     str(plain["model_calls"]), "0", "0",
+                     str(plain["model_calls"]), "0", "0", "0",
                      *["-"] * len(REFUSAL_KINDS), "no", "", ""])
     lines = ["| " + " | ".join(HEADER) + " |",
              "|" + "---|" * len(HEADER)]

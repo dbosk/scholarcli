@@ -28,9 +28,13 @@ Scholar named); K links failed (--unknown --json ...); Semantic
 Scholar named no link for D DOIs; Semantic Scholar could not be asked
 about F DOIs", parts only when non-zero), printed when `fetch_tried`
 (a download, a failure or a lookup); `--json` summary
-`fetched`/`fetch_failed`/`fetched_via` ({route: n}) and, when DOIs were
-looked up, `s2_no_link`/`s2_failed`; record `fulltext.fetched` and
-`fulltext.fetched_via` only when something was tried/fetched. A fetched
+`fetched`/`fetch_failed`/`fetched_via` ({route: n}),
+`fetched_with_retry` (PDFs the retry of `pdf.retry_user_agent` got,
+#843, only when > 0; the line adds "(N with the retry's User-Agent,
+after the publisher refused scholar's own)") and, when DOIs were
+looked up, `s2_no_link`/`s2_failed`; record `fulltext.fetched`,
+`fulltext.fetched_via` and `fulltext.fetched_with` only when
+something was tried/fetched (and, for the last, retried). A fetched
 text is extracted whatever `--extract`. Otherwise only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
 the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
