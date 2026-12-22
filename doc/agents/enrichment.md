@@ -849,6 +849,46 @@ against `enrich.ENRICHMENT_FIELD_NAMES` (unknown name: exit 2);
 leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 (`--fields abstract` is the cheap run). The Crossref check always runs.
 
+**One lookup for a session's records (#845, enrich.nw
+`sec:enrich-decisions`).** `enrich.enrich_decisions(session, decisions,
+fields, **options)` is what every place that looks up a session's
+records calls; it never chooses the decisions, saves or prints (#844
+will hand it one request's worth). Two halves:
+`look_up_decisions(decisions, ...)` / `look_up_papers(papers, ...)`
+asks and returns a `PaperLookup` (`before`, `after`, `outcomes`,
+`judged`, `lacked`, `at`, `titles_wanted`, `titles_withheld`), changing
+nothing (safe in a thread); `apply_lookup(session, decisions, lookup)`
+writes it: papers, a DOI found by title (`sec:title-doi`),
+`record_rename`, `keep_abstract_lookups` (+ `doi_held`),
+`note_abstract_origin` (`abstract_fetched`), and returns
+`EnrichedDecisions` (`lookup`, `changes` = `IdentityChange(old, new,
+by_title)`, `held`). Every abstract is judged except a hand-given one.
+| Entry point | Call | Fields | By title |
+|---|---|---|---|
+| `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
+| `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced) | abstract | at most 50 |
+| TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
+| `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
+| TUI `a`/`A` (4 places) | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
+For the last two no decision exists at the lookup:
+`keep_lookup_of_papers(session, lookup, stored=)` matches by paper id
+and writes only where the decision holds the text the lookup left, never
+over a later record, nor over any record when nothing was asked
+(`no-doi`); idempotent. References that `G` fetched carry their lookups
+in `LookupOutcome.links` (kept in `app.link_lookups`); references read
+from a session file or the enrichment cache of an earlier run have none.
+The Crossref check is NOT part of it (another question, one request per
+DOI): only `scholar enrich` and `scholar verify` make it.
+**Ids change over the call**, so hold decisions, not ids:
+`llm_review.under_current_ids(copies)` rekeys the classifier's and the
+second screen's copy groups, `PaperTools.paper` is a property of the
+decision, `keeping_the_row` keeps the TUI's cursor.
+Tests: `TestEveryLookupRecordsTheSame` (cli.nw `sec:enrich-one-path`:
+ten entry points on recorded HTTP answers, with request counts, and the
+held ids), `TestLookUpDecisions`, `TestApplyLookup`,
+`TestKeepLookupOfPapers` (enrich.nw),
+`test_a_lookup_keeps_the_row_under_the_cursor` (tui.nw).
+
 Selection (#373, cli.nw `sec:enrich-selection`): `--top K`,
 `--min-providers N` (without `--pending-only` the tier can hold
 decided papers, which classify's tier, drawn from pending ones, never
@@ -873,8 +913,8 @@ enrich.` and exits 0 (classify exits 1 on an empty tier).
 
 Title lookup (#373, enrich.nw `sec:enrich-title-lookup`, providers.nw
 `sec:openalex-title-search`, cli.nw `sec:enrich-title-doi`):
-`enrich_paper(..., title_lookup=True)` (only `scholar enrich` passes
-it; TUI and `search --enrich` never) looks a paper up in OpenAlex when
+`enrich_paper(..., title_lookup=True)` (who asks for it: the table
+above) looks a paper up in OpenAlex when
 `wants_title_lookup` (no DOI, none from an arXiv link, lacks the
 abstract judged as usual, title has a letter/digit) and `providers` is
 None or names `openalex`: `OpenAlexProvider.search_by_title(title,
@@ -905,30 +945,31 @@ chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
 (`title_none_taken` since #395, before: not asked) know them; the record adds `by: "title"`, `doi`,
-`candidates`, and `doi_held` (cli). CLI (`--title-lookup/--no-title-lookup`, three
+`candidates`, and `doi_held`. CLI (`--title-lookup/--no-title-lookup`, three
 states, decided once per run before the chunks over `wants_title_lookup`
 papers of `selected`, by id): `--no-title-lookup` none, silent;
 `--enrich-providers` without openalex: none, dim line `N papers without
 a DOI could be looked up by title with openalex among
 --enrich-providers.`; given: all; neither: all if <=
-`cli.TITLE_LOOKUP_UNASKED_MAX` = 50 (half the $0.10 no-key day, 1/20 of
+`utils.TITLE_LOOKUP_UNASKED_MAX` (one for all commands) = 50 (half the $0.10 no-key day, 1/20 of
 the keyed $1), else none and a yellow line naming the price relative to
 a list request and `--title-lookup`. The rule is
 `enrich.title_lookup_withheld(wanting, providers, asked, limit)` ->
-None (made) or "none"/"providers"/"too-many"; `llm classify`'s lookups
-(`llm_review.fill_missing_abstracts(title_lookup_max=)`) follow it with
-the same limit (#404). `no-doi` thus means "no DOI and no
-title lookup made". The command gives the DOI after `enrich_papers`,
-before the Crossref check, unless a decision of ANOTHER paper holds
+None (made) or "none"/"providers"/"too-many"; `look_up_papers` applies
+it with the same limit for every caller that does not say (#404, #845).
+`no-doi` thus means "no DOI and no
+title lookup made". `apply_lookup` gives the DOI after the lookup
+(in `scholar enrich` before the Crossref check), unless a decision of ANOTHER paper holds
 that id (then `doi_held`, id kept, yellow line) or the id changed
 (preprint). Copies under the same old hash id are one paper: all get
-the DOI (`title_dois_by_old_id`, or `session.renamed[old] == new`), the
+the DOI (or `session.renamed[old] == new`), the
 session's other decisions of that id (later chunks, unselected) get it
-at once; the chunk's adoption step runs `record_rename` once (no
+at once, unless they are namesakes (`plausibly_same_work`, years; since
+#845, before every decision under the hash id got it); `apply_lookup` runs `record_rename` once (no
 note/store move since #495 phase 1; the note is found under the hash
 id through the rename) and prints `Found by its title: DOI ... (was
-hash:...)` once per paper (`title_dois_said`, the first copy in the
-chunk, #395). A copy outside the run gets the DOI only, not the filled
+hash:...)` once per paper (`changes` lists the first copy in the
+batch, #395). A copy outside the run gets the DOI only, not the filled
 gaps (left so, #395). Unpaywall sees the new DOI on the next run. Tally: two
 indented misses lines and `Matched by title: N papers without a DOI
 matched one work in openalex, K with an abstract.` Every count line of
@@ -938,8 +979,8 @@ the Crossref failure line (per decision checked). Stand-ins for
 
 Lookup tally (#259, enrich.nw `sec:enrich-lookup-outcomes`, cli.nw
 `sec:enrich-lookup-tally`): `enrich_paper(..., outcome=LookupOutcome())`
-/ `enrich_papers(..., outcomes=[])` (optional; TUI and `search
---enrich` pass none, return types unchanged) record per paper the
+/ `enrich_papers(..., outcomes=[])` (optional; `look_up_papers` always
+collects them) record per paper the
 providers asked, the failed ones with reasons, the declined ones
 (`LookupOutcome.declined`, not in `asked`) and the Unpaywall failure.
 `scholar enrich` collects them per chunk and, when `abstract`
@@ -953,8 +994,8 @@ unavailable" / one info line per declined `provider not asked: reason
 plus "Run again to retry the failed lookups." only when something
 failed. After the `Open access:` line, `open_access_tally_lines` splits
 unknown statuses into without a DOI / not in Unpaywall / failed (per
-reason). Existing lines unchanged. Nothing is stored in the session
-(the outcome is the run's). Stand-ins for `enrich_papers` must accept
+reason). Existing lines unchanged. What is stored of it is the dated
+`abstract_lookup` record. Stand-ins for `enrich_papers` must accept
 `outcomes=` (or `**kwargs`).
 
 **Batched OpenAlex DOI lookups.** `OpenAlexProvider.prefetch_dois(dois)`
@@ -1273,9 +1314,10 @@ line, a table fragment, ... Flag, never drop.
 - **enrich** (`sec:replace-doubtful-abstract`): `needs_enrichment(p,
   fields, judge_abstract=False)`, `enrich_paper(..., judge_abstract=
   False)`, `enrich_papers(..., judge_abstracts=[bool per paper])`.
-  Judging is opt-in: only `scholar enrich` turns it on, per paper
+  Off by default in these; `look_up_papers`/`look_up_decisions` (every
+  lookup of a session's records, #845) turn it on, per paper
   `not review.hand_given_abstract(d)` (a hand-given abstract, #258, is
-  never judged or replaced); TUI and `search --enrich` unchanged. When
+  never judged or replaced). When
   judged, a doubtful abstract counts as missing (further sources incl.
   Crossref/Europe PMC are asked, OpenAlex prefetch includes it); the
   first non-doubtful abstract from a later source replaces it (merge
@@ -1303,8 +1345,9 @@ line, a table fragment, ... Flag, never drop.
 - **Origin** (review.nw `sec:fetched-abstract`):
   `ReviewDecision.abstract_fetched` = `[{"at", "from", "chars",
   "digest", "replaced"}]` (`replaced` = `{"text", "reason", "from"}`
-  of the doubtful text it replaced), written by `scholar enrich` per
-  chunk via `note_fetched_abstract(decision, source, at, replaced)`.
+  of the doubtful text it replaced), written by every lookup of a
+  session's records (#845) via `note_abstract_origin` ->
+  `note_fetched_abstract(decision, source, at, replaced)`.
   On the decision like `abstract_set` (no paper-merge rule): saved only
   when non-empty, old files `[]`, append copy, united by
   `merge_concurrent_changes` and by both folds, not in
@@ -1315,7 +1358,8 @@ line, a table fragment, ... Flag, never drop.
   `fetched_abstract_source(d)` name the source only while the paper
   still holds that text; old data
   and changed abstracts show nothing. Search ingest records no source
-  (the merged paper's abstract provider is unknown there).
+  (the merged paper's abstract provider is unknown there), except for an
+  abstract `search --enrich` then looked up.
 - **Display**: `review.abstract_doubt(d)` (None for a hand-given
   abstract) is computed when shown, nothing stored. `sessions show`:
   "(doubtful abstract: REASON[, from SOURCE])" after the title
