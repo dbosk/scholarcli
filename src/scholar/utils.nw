@@ -1236,7 +1236,7 @@ import shutil
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 BACKUP_SUFFIX = ".bak"
 
@@ -1264,15 +1264,8 @@ def atomic_write_text(
     is left as it was and the temporary file is removed.
     """
     return atomic_write_bytes(path, text.encode(encoding), backup=backup)
-@
 
-Not every file worth protecting is text: the provider caches were
-pickles, which several processes read and wrote at once, until they
-became SQLite stores (\cref{sec:cache-concurrency}).
-[[atomic_write_bytes]] therefore holds the procedure, and
-[[atomic_write_text]] above only encodes the text first.
 
-<<utils functions>>=
 def atomic_write_bytes(
     path: str | os.PathLike, data: bytes, *, backup: bool = False
 ) -> Path | None:
@@ -1280,8 +1273,31 @@ def atomic_write_bytes(
 
     Works like `atomic_write_text`, for bytes.
     """
+    return atomic_write_pieces(path, (data,), backup=backup)
+@
+
+Not every file worth protecting is text: the provider caches were
+pickles, which several processes read and wrote at once, until they
+became SQLite stores (\cref{sec:cache-concurrency}).  Nor should all of
+it have to be in memory at once: a session is written as it is
+serialised (\cref{sec:json-in-pieces}), and the copy before a run as it
+is compressed.  [[atomic_write_pieces]] therefore holds the procedure
+and takes the content in pieces; the two functions above only give it
+theirs.  A failure while a piece is made is a failure of the write: the
+target stays and the temporary file goes.
+
+<<utils functions>>=
+def atomic_write_pieces(
+    path: str | os.PathLike, pieces: Iterable[bytes], *, backup: bool = False
+) -> Path | None:
+    """Replace `path` with `pieces`, joined, so readers never see a
+    partial file.
+
+    Works like `atomic_write_text`. An exception that `pieces` raises
+    is passed on, and `path` is left as it was.
+    """
     path = Path(path)
-    tmp = _write_temp_beside(path, data)
+    tmp = _write_temp_beside(path, pieces)
     try:
         bak = _keep_backup(path) if backup else None
         os.replace(tmp, path)
@@ -1297,15 +1313,16 @@ dot and the target's name, so a leftover from a killed process is both
 hidden and recognisable.
 
 <<utils functions>>=
-def _write_temp_beside(path: Path, data: bytes) -> Path:
-    """Write `data` to a new temporary file next to `path`, synced."""
+def _write_temp_beside(path: Path, pieces: Iterable[bytes]) -> Path:
+    """Write `pieces` to a new temporary file next to `path`, synced."""
     fd, name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
     )
     tmp = Path(name)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            for piece in pieces:
+                f.write(piece)
             f.flush()
             os.fsync(f.fileno())
         _copy_permissions(path, tmp)
@@ -1330,7 +1347,8 @@ def _keep_backup(path: Path) -> Path | None:
     if not path.exists():
         return None
     bak = backup_path(path)
-    tmp = _write_temp_beside(bak, path.read_bytes())
+    with open(path, "rb") as f:
+        tmp = _write_temp_beside(bak, iter(lambda: f.read(1 << 20), b""))
     try:
         os.replace(tmp, bak)
     except BaseException:
@@ -1408,6 +1426,92 @@ class TestAtomicWriteText:
             atomic_write_text(target, "new")
         assert target.read_text() == "old"
         assert [p.name for p in out_dir.iterdir()] == ["s.json"]
+
+    def test_pieces_that_fail_leave_the_target_untouched(self, out_dir):
+        target = out_dir / "s.json"
+        target.write_text("old")
+
+        def pieces():
+            yield b"half of "
+            raise ValueError("no second half")
+
+        with pytest.raises(ValueError):
+            atomic_write_pieces(target, pieces(), backup=True)
+        assert target.read_text() == "old"
+        assert [p.name for p in out_dir.iterdir()] == ["s.json"]
+@
+
+A file that must not replace any other, such as the one that keeps a
+refused save (\cref{sec:session-lock} in the review chapter), gets a name
+of its own from [[tempfile.mkstemp]], which creates it exclusively.
+[[write_unique_file]] asks for that name only when the content is
+written: a file under it is then always a whole one, but for the moment
+between the two last steps, and a process killed while it writes leaves
+only a hidden temporary file.  The file is private to its user, as
+[[mkstemp]] makes it.
+
+<<utils functions>>=
+def write_unique_file(
+    prefix: str | os.PathLike, pieces: Iterable[bytes]
+) -> Path:
+    """Write `pieces` to a new file, the path `prefix` with a random
+    ending, that replaces no other; return its path.
+
+    On error no file is left.
+    """
+    prefix = Path(prefix)
+    tmp = _write_temp_beside(prefix, pieces)
+    unique = None
+    try:
+        fd, unique = tempfile.mkstemp(dir=prefix.parent, prefix=prefix.name)
+        os.close(fd)
+        shutil.copymode(unique, tmp)
+        os.replace(tmp, unique)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        if unique is not None:
+            Path(unique).unlink(missing_ok=True)
+        raise
+    _fsync_directory(prefix.parent)
+    return Path(unique)
+@
+
+<<test functions>>=
+class TestWriteUniqueFile:
+    """Tests for write_unique_file."""
+
+    def test_two_files_of_one_prefix(self, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir()
+        first = write_unique_file(out / "kept-", [b"on", b"e"])
+        second = write_unique_file(out / "kept-", [b"two"])
+        assert first != second
+        assert first.name.startswith("kept-")
+        assert (first.read_bytes(), second.read_bytes()) == (b"one", b"two")
+        assert first.stat().st_mode & 0o777 == 0o600
+        assert len(list(out.iterdir())) == 2
+
+    def test_a_failure_leaves_no_file(self, tmp_path, monkeypatch):
+        import scholar.utils as utils
+
+        out = tmp_path / "out"
+        out.mkdir()
+
+        def pieces():
+            yield b"half"
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            write_unique_file(out / "kept-", pieces())
+        assert list(out.iterdir()) == []
+
+        def no_replace(source, target):
+            raise OSError("no rename")
+
+        monkeypatch.setattr(utils.os, "replace", no_replace)
+        with pytest.raises(OSError):
+            write_unique_file(out / "kept-", [b"whole"])
+        assert list(out.iterdir()) == []
 @
 
 \subsection{Several files, all or nothing}
@@ -3656,6 +3760,300 @@ class TestRequiredFileLock:
         with file_lock(target, required=True):
             assert lock.stat().st_ino == inode
         assert lock.stat().st_ino == inode
+@
+
+
+\section{Large JSON files, read and written in pieces}
+\label{sec:json-in-pieces}
+
+A session of a large review is a JSON file of hundreds of megabytes, and
+the obvious way to read one, [[json.loads(f.read())]], needs several
+times the file's size in memory
+(\url{https://github.com/dbosk/scholarcli/issues/880}).  The reason is
+how Python stores a string: every character takes one, two or four
+bytes, as the string's widest character demands
+(\url{https://peps.python.org/pep-0393/}).  One emoji in one abstract
+makes the text of the whole file four bytes per character, and the
+standard library's parser takes its input as one string.
+Reading in binary changes nothing, since [[json.loads]] decodes the bytes
+to that same string first.
+
+We compared three ways around it that need nothing but the standard
+library, on an invented session of 51\,MB of words in Latin letters with
+one emoji (\cref{tab:json-parse}; December 2026, Python~3.13; the
+script is \texttt{doc/\allowbreak eval/\allowbreak
+session-memory/\allowbreak parse.py} in Scholar's repository).
+\begin{table}
+\caption{Parsing a session file of 51\,MB into its [[dict]]: the growth
+of the process's memory at its peak, as a multiple of the file's size,
+and the time (the fastest of five runs).  In the second file the titles
+and abstracts are Cyrillic letters.}
+\label{tab:json-parse}
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{Latin, one emoji}
+& \multicolumn{2}{c}{Cyrillic, one emoji} \\
+Way & Peak & Time & Peak & Time \\
+\midrule
+[[json.loads]] of the text & 5.6 & 0.50\,s & 4.4 & 0.63\,s \\
+wide characters escaped, then [[json.loads]] & 2.6 & 0.33\,s & 4.4 & 1.64\,s \\
+[[raw_decode]], one decision at a time & 2.3 & 0.36\,s & 2.1 & 0.64\,s \\
+the same, with the keys interned & 1.7 & 0.43\,s & 1.6 & 0.72\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+The last two walk the outermost object themselves and give the parser
+one element of a list at a time, so the text is never held whole.  That
+is the lowest peak of the parse alone, but it is not the peak of a
+load: building the papers and decisions from the [[dict]] takes the
+process as high, and a whole load of the first file peaked at the same
+171\,MB with the second way and with the fourth.  So we take the second.
+The walk would be a JSON parser of our own for the file that holds the
+review, with every malformed file to refuse as [[json]] refuses it, in
+exchange for nothing on such a file.  The price is seen in the second
+column: a session mostly in another script than the Latin one gains
+no memory over the plain parse and takes a second longer per 50\,MB.
+
+The second way uses a freedom of JSON: a character may be written as
+itself or as an escape, [[\u]] and four hexadecimal digits (two such
+escapes for a character outside the Basic Multilingual Plane), with the
+same meaning
+(\url{https://www.rfc-editor.org/rfc/rfc8259#section-7}).  So we
+read the file a piece at a time and escape each character that would
+make the string wider than one byte per character, which is every one
+after U+00FF.  Such a character is legal only inside a string, so the
+escaped text parses to the same object.  Outside a string it is an error
+before and after; only the column in the error's message can differ,
+counted in the escaped text, while the line stays right.
+[[WIDE_RUN]] matches from the first wide character of a string to its
+last, not one word at a time: each match costs a call, and on the
+Cyrillic file reading and escaping took 3.0\,s with a match per word and
+0.8\,s with a match per run.  A run holds no quote, backslash or control
+character, so what [[json.dumps]] changes in it is only the characters
+beyond ASCII.
+
+A wide character right after a backslash is left as it is.  In a file
+damaged to hold a backslash and then, say, an emoji, escaping the emoji
+would put a second backslash after the first, and the two would read as
+an escaped backslash: the damaged file would be accepted, with another
+text than it holds.  Left alone, the pair is refused as [[json]] refuses
+it.  Where the backslash is itself escaped, the character is legal and
+only costs its width.  The pattern can see that backslash only in the
+same piece, so a piece that ends in one is read on.  It looks back
+after it has found a wide character, not before: a pattern that begins
+with the look back is tried at every character of the file, which added
+a second to the load of the file above.  A piece that is all ASCII needs
+no search, and asking that is nearly free where the search of the whole
+file took 0.3\,s.  The pieces are short, so that most are: a megabyte of
+a real session would seldom be without a typographic quote.
+
+Some callers also need the digest of the text (\cref{sec:file-as-loaded}
+in the review chapter).  A [[digest]] given to [[load_json_file]] is fed
+each piece as it is read, before the escaping, so nobody has to hold the
+text for it.  The file is opened in text mode, so the digest is the one
+of the text with universal newlines, as it was when the whole text was
+read at once.
+
+<<utils functions>>=
+import json
+
+JSON_PIECE = 1 << 13  # characters read at a time
+WIDE_RUN = re.compile(
+    r'[^\x00-\xff](?<!\\.)(?:[^\x00-\x1f"\\]*[^\x00-\xff])?'
+)
+
+
+def load_json_file(path: str | os.PathLike, digest=None) -> Any:
+    """Return the object the UTF-8 JSON file `path` holds.
+
+    Like `json.loads` of the file's text, but without holding that text
+    at more than one byte per character. `digest`, a `hashlib` object,
+    is updated with the text (newlines as Python's text mode reads
+    them). Raises what opening, decoding and `json.loads` raise.
+    """
+    pieces = []
+    with open(path, "r", encoding="utf-8") as f:
+        while piece := f.read(JSON_PIECE):
+            while piece.endswith("\\") and (more := f.read(1)):
+                piece += more
+            if digest is not None:
+                digest.update(piece.encode("utf-8"))
+            if not piece.isascii():
+                piece = WIDE_RUN.sub(
+                    lambda run: json.dumps(run[0])[1:-1], piece
+                )
+            pieces.append(piece)
+    text = "".join(pieces)
+    del pieces
+    return json.loads(text)
+@
+
+Writing has the same trouble twice: [[json.dumps]] returns one string,
+four bytes per character with that emoji, and encoding it makes another
+copy.  [[json_file_pieces]] gives the bytes of the same text piece by
+piece: the members of the outermost object, and for a list, such as a
+session's decisions, one element at a time.  Each piece is made by
+[[json.dumps]] and moved to its depth by indenting its lines; that is
+exact, because a line end inside a string is always written as an
+escape, so every line end in the piece is one of the layout.
+The encoder's own [[iterencode]] also gives pieces, but took twice as
+long as [[json.dumps]] on the same file (0.96\,s against 0.46\,s), since
+it yields every bracket and comma by itself; the pieces here took
+0.49\,s.
+
+<<utils functions>>=
+def json_file_pieces(data: dict) -> Iterator[bytes]:
+    """The UTF-8 text of `data` as JSON with an indent of 2, in pieces.
+
+    Together they are `json.dumps(data, indent=2, ensure_ascii=False)`.
+    The keys of `data` itself must be strings.
+    """
+    def indented(value: Any, depth: int) -> str:
+        text = json.dumps(value, indent=2, ensure_ascii=False)
+        return text.replace("\n", "\n" + "  " * depth)
+
+    if not data:
+        yield b"{}"
+        return
+    before = "{\n  "
+    for key, value in data.items():
+        yield f"{before}{indented(key, 0)}: ".encode("utf-8")
+        before = ",\n  "
+        if not isinstance(value, list) or not value:
+            yield indented(value, 1).encode("utf-8")
+            continue
+        opening = "[\n    "
+        for item in value:
+            yield f"{opening}{indented(item, 2)}".encode("utf-8")
+            opening = ",\n    "
+        yield b"\n  ]"
+    yield b"\n}"
+@
+
+Let's verify both against the standard library.  The values are random
+nestings with the characters that could go wrong: quotes, backslashes and
+control characters beside wide ones, a line separator, and empty
+containers, and apart from them a lone surrogate written as an escape
+before an emoji.  The pieces read are made five characters long, so that
+their borders fall everywhere.  Then the texts are damaged, a character
+put in, taken out or replaced at random: what [[json]] refuses must be
+refused, and what it reads must be read as the same.
+
+<<test functions>>=
+class TestJsonInPieces:
+    """load_json_file and json_file_pieces do as `json` does (#880)."""
+
+    ALPHABET = ['"', "\\", "\n", "\t", "\x7f", "a", " ", "\xe9", "\xff",
+                "\u0100", "\u2019", "\u2028", "\u5b66", "\uf080",
+                "\U0001f9ee", "\\n", "/", "{", "]"]
+
+    def _value(self, rnd, depth=0):
+        kind = rnd.randrange(8 if depth < 4 else 5)
+        if kind < 3:
+            return "".join(rnd.choices(self.ALPHABET, k=rnd.randrange(9)))
+        if kind == 3:
+            return rnd.choice([None, True, False, 0, -7, 2.5, 1e300])
+        if kind == 4:
+            return rnd.choice([[], {}, ""])
+        if kind == 5:
+            return [self._value(rnd, depth + 1)
+                    for _ in range(rnd.randrange(4))]
+        return self._object(rnd, depth + 1)
+
+    def _object(self, rnd, depth=0):
+        return {"".join(rnd.choices(self.ALPHABET, k=3)):
+                self._value(rnd, depth) for _ in range(rnd.randrange(5))}
+
+    def test_random_objects(self, tmp_path, monkeypatch):
+        import json
+        import random
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", 5)
+        path = tmp_path / "random.json"
+        for seed in range(300):
+            data = self._object(random.Random(seed))
+            text = json.dumps(data, indent=2, ensure_ascii=False)
+            assert b"".join(json_file_pieces(data)) == text.encode(), seed
+            for written in (text, json.dumps(data),
+                            json.dumps(data, ensure_ascii=False)):
+                path.write_text(written, encoding="utf-8")
+                assert load_json_file(path) == data, seed
+
+    def test_damaged_texts(self, tmp_path, monkeypatch):
+        import json
+        import random
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", 5)
+        path = tmp_path / "damaged.json"
+        refused = 0
+        for seed in range(3000):
+            rnd = random.Random(seed)
+            text = json.dumps(self._object(rnd), ensure_ascii=False)
+            at = rnd.randrange(len(text) + 1)
+            char = rnd.choice([*self.ALPHABET, "", ",", "\r"])
+            text = text[:at] + char + text[at + rnd.randrange(2):]
+            path.write_text(text, encoding="utf-8", newline="")
+            try:
+                expected = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                refused += 1
+                with pytest.raises(ValueError):
+                    load_json_file(path)
+            else:
+                assert load_json_file(path) == expected, seed
+        assert 500 < refused < 2500
+
+    def test_a_lone_surrogate_before_a_wide_character(self, tmp_path):
+        import json
+
+        path = tmp_path / "s.json"
+        text = '["\\ud83e\U0001f9ee", "\\ud83e\u2019", "\\\\\u2019"]'
+        path.write_text(text, encoding="utf-8")
+        assert load_json_file(path) == json.loads(text)
+
+    def test_the_digest_is_of_the_text_read(self, tmp_path, monkeypatch):
+        """With universal newlines, wherever a piece ends."""
+        import hashlib
+        import scholar.utils as utils
+
+        path = tmp_path / "s.json"
+        content = '{"a":\r\n "\U0001f9ee\u2019\xe9",\r"b": 1}\r\n'.encode()
+        path.write_bytes(content)
+        for size in range(1, len(content) + 1):
+            monkeypatch.setattr(utils, "JSON_PIECE", size)
+            digest = hashlib.sha256()
+            assert load_json_file(path, digest)["b"] == 1
+            text = path.read_text(encoding="utf-8")
+            assert "\r" not in text
+            assert digest.hexdigest() \
+                == hashlib.sha256(text.encode()).hexdigest()
+
+    @pytest.mark.parametrize("content", [
+        b"", b"{", b'{"a": 1,}', b'{"a": 1} x', b'{"a" 1}', b"[1 2]",
+        '{"a": \u2019}'.encode(), '{"a": "\u2019}'.encode(),
+        '{"a": "\\\u2019"}'.encode(), b'{"a": "\xff"}', b'{"a": "\n"}',
+        "\ufeff{}".encode(),
+    ])
+    @pytest.mark.parametrize("size", [1, 2, 7, 8, 1000])
+    def test_a_malformed_file_is_refused_as_json_refuses_it(
+        self, tmp_path, monkeypatch, content, size
+    ):
+        import json
+        import scholar.utils as utils
+
+        monkeypatch.setattr(utils, "JSON_PIECE", size)
+
+        path = tmp_path / "s.json"
+        path.write_bytes(content)
+        with pytest.raises(ValueError) as expected:
+            json.loads(path.read_text(encoding="utf-8"))
+        with pytest.raises(ValueError) as raised:
+            load_json_file(path)
+        assert type(raised.value) is type(expected.value)
+        if isinstance(raised.value, json.JSONDecodeError):
+            assert raised.value.lineno == expected.value.lineno
 @
 
 

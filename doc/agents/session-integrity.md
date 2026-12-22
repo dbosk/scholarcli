@@ -262,8 +262,10 @@ context (#107). `review.save_session` now:
   no verdict counts as unchanged: the file copy's verdict is taken.
   **File as loaded** (review.nw `sec:file-as-loaded`, #535):
   `ReviewSession._file_digest` = SHA-256 of the text read with
-  universal newlines (`read_session_file`, also on the save's re-read)
-  or last written (`save_session`); carried by a same-file append
+  universal newlines (`read_session_file`, also on the save's re-read;
+  fed piece by piece by `utils.load_json_file(path, digest)`)
+  or last written (`save_session`, `session_file_pieces(session,
+  digest)`); carried by a same-file append
   (`TestFileAsLoaded`), None after a recovery and for built sessions.
   When the file's digest equals ours (`file_as_loaded`) no decision
   takes anything from its file copy (`theirs = None`: no verdict, no
@@ -408,8 +410,10 @@ context (#107). `review.save_session` now:
   from `BASELINE_ENUMS` = DecisionStatus, ReviewSource; leaves str,
   int, float, bool, null); `baseline_from_data` checks tags, field
   names and types, else `ValueError` -> `SessionFileError`.
-  The text is `kept_session_text(session, session_path, baseline=None)`
-  (`baseline` = precomputed `baseline_data`, else computed).
+  The text is `kept_session_pieces(session, session_path,
+  baseline=None)` (`baseline` = precomputed `baseline_data`, else
+  computed), written in pieces; `kept_session_text` is the same text
+  whole, for the TUI's comparison.
   `rewrite_kept_session(unsaved, text)` (#633) writes a later state of
   the same process's session over its kept file (atomic): the baseline
   is not renewed after a refusal (only a successful save or a load
@@ -453,8 +457,10 @@ context (#107). `review.save_session` now:
   `read_kept_file` accepts it; else exit 2); every refused save leaves
   one full copy, never removed automatically. Crafted kept files
   (deep nesting -> `RecursionError`, non-string `baseline_keys`) are
-  one-line refusals. The keep serialises first and creates the file
-  only to write it (an interrupted keep leaves no file), and holds
+  one-line refusals. The keep writes a hidden temporary file first and
+  asks for the kept file's name only then (`utils.write_unique_file`:
+  mkstemp's exclusive name, mode 0600; an interrupted keep leaves no
+  file), and holds
   back SIGINT while keeping (`InterruptHeldBack`, main thread only;
   the command then exits 130); an interrupt that still stops it gives
   "... could not be kept ..., so its changes are lost". SIGTERM is no
@@ -492,7 +498,7 @@ context (#107). `review.save_session` now:
   scholar sessions recover X"), file unchanged, exit 1, no report
   prompt (before: saved what the crash left, exit 0). A run that
   changed nothing keeps no file (`review.session_unchanged_since_read`:
-  digest of `session_file_text(session_file_data(s))`, the save's own
+  digest of `session_file_pieces(s, digest)`, the save's own
   text function, equals `_file_digest`; no digest or another writer's
   format counts as changed): `SessionNotSaved(path, None, reason,
   cause="fault")`, "Nothing was changed; ...", still exit 1. The
@@ -558,8 +564,33 @@ context (#107). `review.save_session` now:
   compare on the #228 scenarios (run without identities:
   `pairing_checked` replaces `assign_decision_ids` by a no-op) and 400
   seeded random cases (built in memory, no identities).
-- **writes atomically**: `utils.atomic_write_text` (temp file in the
-  same directory, fsync, `os.replace`), keeping the previous file as
+- **memory** (#880 step 1, review.nw `sec:session-memory`, utils.nw
+  `sec:json-in-pieces`): the text of a session file is never held at its
+  own width (one emoji = 4 bytes per character for the whole text).
+  `utils.load_json_file(path, digest=None)` is the one reader of a whole
+  session file's JSON (`read_session_file`, `session_file_format`,
+  `_stored_identity`, `read_kept_file`, `list_sessions`,
+  `read_label_vocabulary`, `read_model_writing`): it reads 8 K
+  characters at a time, escapes characters above U+00FF (`WIDE_RUN`;
+  never one right after a backslash, else a damaged backslash + emoji would
+  read as an escaped backslash) and joins, so `json.loads` gets one byte
+  per character; same values, same refusals (only an error's column may
+  differ). Text mostly in another script than Latin gains no memory and
+  reads about 1 s per 50 MB slower. `utils.json_file_pieces(data)` =
+  the bytes of `json.dumps(data, indent=2, ensure_ascii=False)` in
+  pieces, for `atomic_write_pieces` / `write_unique_file`. The loader
+  drops the parsed decisions as it builds them (`consumed`), and a save
+  drops the file's copy (`on_disk = None`) before it writes. 51 MB
+  session with an emoji: load 396 -> 171 MB, save 676 -> 335 MB, no
+  slower. Bounded by `TestSessionMemory` (tracemalloc, multiples of the
+  file size); scripts in `doc/eval/session-memory/`. The save's re-read
+  is NOT left out when the file is as loaded: the merge also folds
+  labels, feeds the dropped-decisions warning and puts back records,
+  rounds and samples lost here (tried; two of these are shown by tests).
+  What is left: a load holds the session, a save two.
+- **writes atomically**: `utils.atomic_write_pieces` (temp file in the
+  same directory, fsync, `os.replace`; `atomic_write_text`/`_bytes` go
+  through it), keeping the previous file as
   `<name>.json.bak` (one generation).
 - **refuses an unreadable or newer file** (#495 phase 1, review.nw
   `sec:session-format`): the save's re-read raising `SessionFileError`
