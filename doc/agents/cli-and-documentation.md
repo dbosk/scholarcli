@@ -107,7 +107,7 @@ a model judge; its figures are copied from a private results draft of
 aggregates, none recomputed; the evaluation's scripts, without paths or
 session names, are in `doc/methods/local-model/`, outside the test
 paths and `METHODS_TEX`'s wildcard, and are run by hand only; it
-also inputs, last, `tier-miss.tex`, section `sec:measured-tier-miss`,
+also inputs `tier-miss.tex`, section `sec:measured-tier-miss`,
 #433: what the tier and the rest sample of the broad session
 `insecure-code-newer` did not find that the named-model session
 `insecure-code-recent` found, classes A-D, causes of D, the who-gains
@@ -138,7 +138,29 @@ the query-label file is written by `insecure-code-newer-queries.sh
 --print` at c7a7de9 (the command is in `miss.py`'s header);
 the count of 148 records naming a model is the report's (its script
 read the broad session and is not published);
-`procedure.tex`'s "Sample the rest" points to it),
+`procedure.tex`'s "Sample the rest" points to it; and, last,
+`open-reviews.tex`, section `sec:measured-open`, #891: what three
+reviews of open questions for one book (dbosk/introagents, branch
+`studying-workshop`, 862a841) taught: queries that name the expected
+ways, known studies outside them, a trial of the criteria with two
+models, the check of the usage reports, rounds with a sample by rank
+(the review's own draw, before `--sample-ranks`), themes, bearing
+against direction, imports; the figures are recomputed read-only from
+the review's unpublished working files by
+`doc/methods/open-reviews/recount.py DIR` (prints each with its file;
+the header comment of `open-reviews.tex` lists them), the rest are
+attributed to the record (`Introagents*2026` `@online` entries); its
+limits: one author, one field, agents and a classifier as screeners,
+no decision reviewed by a person, the uniform and the rank samples from
+different searches, agents and `llm classify` never on the same
+records. `procedure.tex` gained the steps "An open question or a
+claim", "Context, criteria and themes" (links to `llm context`,
+`sessions labels`, `llm themes`), "Decide what to extract", "Try the
+criteria first", "Check who screened" and "Abstracts for the tier,
+verdicts in few imports", and "Sample the rest" says what the report
+by rank is for and when one uniform sample is enough; the literature
+behind them (Munn2018, Chang2018, ThomasHarden2008, Carroll2013,
+Lefebvre2025, Whaley2020, Ahern2026) is cited in the steps themselves),
 `search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim
 (`stopping.tex`, `abbreviated.tex`, `databases.tex`,
