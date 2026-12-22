@@ -2719,7 +2719,6 @@ class TestSearchCommand:
             return list(papers)
 
         monkeypatch.setattr(enrich_mod, "enrich_papers", fake_enrich)
-        monkeypatch.setattr(enrich_mod, "needs_enrichment", lambda p, f: True)
 
         result = runner.invoke(
             app, ["search", "q", "--no-dedup", "--enrich", "--format", "csv"]
@@ -2797,7 +2796,7 @@ if preprint_search and not enrich:
     )
 
 if enrich and merged_results:
-    from scholar.enrich import enrich_papers, needs_enrichment
+    from scholar.enrich import look_up_papers, needs_enrichment
     from rich.progress import Progress
 
     enrich_fields = ["abstract", "pdf_url", "keywords"]
@@ -2818,15 +2817,33 @@ if enrich and merged_results:
             def update_progress(current: int, total: int, _task=task) -> None:
                 progress.update(_task, completed=current)
 
-            enriched = enrich_papers(
+            lookup = look_up_papers(
                 papers,
-                fields=enrich_fields,
+                enrich_fields,
                 providers=providers_for_enrich,
                 progress_callback=update_progress,
                 preprint_search=preprint_search,
+                title_lookup=False,
             )
-            merged_results[i] = dataclasses.replace(result, papers=enriched)
+            merged_results[i] = dataclasses.replace(
+                result, papers=lookup.after, lookup=lookup
+            )
 @
+
+The lookup is made as for the records of a session
+([[look_up_papers]], \cref{sec:look-up-papers} in the enrichment module),
+but no decision holds the papers yet.  So the result carries it
+([[lookup]], \cref{sec:search-result-lookup} in the [[scholar]] module),
+and [[create_review_session]] writes it on the decisions it makes of the
+papers, for [[-n]] and for [[--review]] alike.  A paper that no service
+has an abstract for is then not asked about again by the classifier.
+A doubtful abstract is not looked into here, whether the search or the
+lookup brought it, since that would ask every service about results that
+lack nothing; [[scholar enrich]] and the TUI do it for the records they
+are given (\cref{sec:look-up-papers} there).
+None of the papers is looked up by title: an answer can hold many
+without a DOI, and nobody has screened them yet.  Their records say that no such
+lookup was made, and the classifier or [[scholar enrich]] makes it.
 
 Enrichment changes the papers and nothing else, so the result is copied
 with [[dataclasses.replace]] rather than rebuilt field by field: a
@@ -3179,8 +3196,10 @@ left_out_line = refused_left_out_line(session.decisions, RQ_RETRY_REFUSED)
 if left_out_line:
     console.print(f"[yellow]{escape(left_out_line)}[/yellow]",
                   soft_wrap=True)
+from scholar.llm_review import TitleLookupTally
 from scholar.pdf import reader_fetch
 
+title_lookups = TitleLookupTally()
 try:
     batch = classify_papers_with_llm(
         session=session,
@@ -3191,6 +3210,7 @@ try:
         use_fulltext=full_text,
         fulltext_fetch=reader_fetch(no_fetch),
         without_abstract=True,
+        title_lookups=title_lookups,
     )
     updated = apply_llm_decisions(session, batch)
 except ValueError as e:
@@ -3228,6 +3248,7 @@ print_refused_papers(console, session, batch.refused,
                      remedy=RQ_RETRY_REFUSED,
                      recorded=recorded_refusals(session, batch))
 print_abstract_gap(updated, session, "decided", pending=False)
+<<say the lookups by title the run withheld>>
 print_run_cost(console, batch)
 @
 
@@ -4703,7 +4724,8 @@ Each run makes a new timestamped copy and the newest three are kept
 ([[RUN_COPIES_KEPT]]), so that continuing an interrupted run does not
 overwrite the original.
 The copy covers the session file only, and that is all a run changes:
-an adoption moves no note and no decision record (below), so restoring
+an adoption moves no note and no decision record
+(\cref{sec:apply-lookup} in the enrichment module), so restoring
 the copy leaves the notes under the ids the restored session holds.
 The final report and the interrupt message both name it, with the path
 written out so that it can be pasted into a [[cp]] command.
@@ -4717,86 +4739,97 @@ if pre_run_copy is not None:
     )
 @
 
-Within a chunk the order matters: the Crossref check reads the DOI the
-enrichment settled on (an adopted preprint's, if any), and the renames
-are recorded before the save, so that the file that names a new id
-also records the id it replaced.
+The records of a chunk are looked up and written by the function that
+does it everywhere ([[enrich_decisions]], \cref{sec:enrich-decisions} in
+the enrichment module): it judges each abstract not given by hand, gives
+a paper the DOI its title was matched to, records the ids that changed
+and keeps on each decision the record of its lookup and the origin of its
+abstract.  The command adds what is its own: the choice of the papers,
+the batched DOI lookups of the whole run with the first chunk, the
+progress, the lines about what happened, the Crossref check and the save.
+The check comes after the writing because it reads the DOI the lookup
+settled on (an adopted preprint's, or the one found by title), and before
+the save, which holds its findings.
 
 <<enrich, check and save one chunk>>=
-from scholar.enrich import enrich_papers
 from scholar.crossref import annotate_papers, noting_failures
-from scholar.review import record_rename, save_session
+from scholar.enrich import enrich_decisions
+from scholar.review import save_session
 
-before = [decision.paper for decision in chunk]
-judged = [not hand_given_abstract(d) for d in chunk]
-run_prefetch = (
-    [(d.paper, not hand_given_abstract(d)) for d in selected]
-    if start == 0 else []
-)
-lacked_abstract = [
-    needs_enrichment(p, ["abstract"], judge)
-    for p, judge in zip(before, judged)
-]
-chunk_outcomes: list = []
-after = enrich_papers(
-    before,
-    fields=enrich_fields,
+enriched_chunk = enrich_decisions(
+    session_data,
+    chunk,
+    enrich_fields,
     providers=providers_for_enrich,
     progress_callback=lambda current, _total: progress.update(
         task, completed=start + current
     ),
     preprint_search=preprint_search,
-    outcomes=chunk_outcomes,
-    judge_abstracts=judged,
     title_lookup=title_lookup_made,
-    prefetch_for=run_prefetch,
+    prefetch_for=(
+        [(d.paper, not hand_given_abstract(d)) for d in selected]
+        if start == 0 else []
+    ),
 )
-<<give the papers matched by title their DOI>>
-after = annotate_papers(
-    after, progress_callback=noting_failures(crossref_failures)
+<<say which papers got another id, and which DOIs were held>>
+checked = annotate_papers(
+    [decision.paper for decision in chunk],
+    progress_callback=noting_failures(crossref_failures),
 )
-for decision, paper in zip(chunk, after):
+for decision, paper in zip(chunk, checked):
     decision.paper = paper
-<<keep the abstract lookup on each decision>>
-<<record preprint adoptions during enrich>>
-<<record where the stored abstracts came from>>
 save_session(session_data)
-originals.extend(before)
-processed.extend(after)
-lookup_outcomes.extend(chunk_outcomes)
+originals.extend(enriched_chunk.lookup.before)
+processed.extend(checked)
+lookup_outcomes.extend(enriched_chunk.lookup.outcomes)
+@
+
+A changed id is said, since the paper is from now on found under
+another: the DOI found by the paper's title with the id it had, or the
+preprint adopted for want of a readable PDF (\cref{preprint-module}) with
+both DOIs, so that the substitution is transparent in the terminal
+transcript and not only in the session file.  So is a DOI that was
+found but not given, because another record of the session holds it.
+The rules are in \cref{sec:apply-lookup,sec:title-doi} of the enrichment
+module.
+
+<<say which papers got another id, and which DOIs were held>>=
+for paper in enriched_chunk.held.values():
+    console.print(
+        f"[yellow]{escape(paper.title_preview())}: DOI "
+        f"{escape(paper.doi)}, found by its title, is held by another "
+        "record of the session; this one keeps its id.[/yellow]",
+        soft_wrap=True,
+    )
+for change in enriched_chunk.changes:
+    title_said = (
+        f"\N{LEFT DOUBLE QUOTATION MARK}"
+        f"{escape(change.new.title_preview())}"
+        f"\N{RIGHT DOUBLE QUOTATION MARK}"
+    )
+    if change.by_title:
+        console.print(
+            f"[cyan]Found by its title: DOI {escape(change.new.doi)} for "
+            f"{title_said} (was {get_paper_id(change.old)}).[/cyan]",
+            soft_wrap=True,
+        )
+    else:
+        console.print(
+            f"[cyan]Adopted preprint {change.new.doi} for {title_said} "
+            f"(published DOI {change.old.doi} kept for provenance).[/cyan]"
+        )
 @
 
 Each decision whose paper lacked an abstract before the chunk, when
 the abstract is among [[--fields]], keeps what the run found
-([[abstract_lookup_record]], \cref{sec:enrich-lookup-record} in the
-enrichment module), so that a screener can later tell a record no
+(\cref{sec:enrich-lookup-record} in the enrichment module), so that a
+screener can later tell a record no
 source has an abstract for from one nobody asked about
-(\url{https://github.com/dbosk/scholarcli/issues/293}).  Whether the
-paper lacked one is taken before the enrichment, which may fill the
-field of the very object it was given.  A doubtful abstract the run
-judges (\cref{sec:doubtful-abstracts} in the enrichment module) counts
-as lacking, with the same [[judged]] list the enrichment gets, so a
-text given by hand is never looked up here either; whether a source
+(\url{https://github.com/dbosk/scholarcli/issues/293}).  A doubtful
+abstract counts as lacking, unless it was given by hand; whether a source
 replaced it decides between [[found]] and the sources' answer.  A
 paper that already had an abstract was not asked about, and its
-record, if any, stays.  [[abstract_fetched]] is set by the chunk
-below, once per abstract stored; the two records differ as the review
-module explains (\cref{sec:abstract-lookup}).  The
-outcomes are matched to the decisions by position in
-[[keep_abstract_lookups]] (\cref{sec:enrich-lookup-record} in the
-enrichment module), which [[llm classify]] calls too.
-
-<<keep the abstract lookup on each decision>>=
-if "abstract" in enrich_fields:
-    from scholar.enrich import keep_abstract_lookups
-
-    keep_abstract_lookups(
-        chunk, chunk_outcomes, lacked=lacked_abstract, judged=judged
-    )
-    for index in sorted(title_dois_held):
-        if lacked_abstract[index] and index < len(chunk_outcomes):
-            chunk[index].abstract_lookup["doi_held"] = True
-@
+record, if any, stays.
 
 Let's check it through the real command and the real enrichment, with
 the stand-ins of the tally tests above: a lookup refused by the
@@ -4857,96 +4890,15 @@ import contextlib
 import signal
 @
 
-When the preprint fallback (\cref{preprint-module}) adopted a preprint,
-the paper's identity changed---and the notes and decision stores are
-keyed by identity.  Adoption is detectable by comparing ids across the
-enrichment: [[enrich_paper]] is the only enrichment step that can
-change [[Paper.id]].  For each adoption we record the rename in the
-session ([[record_rename]], \cref{sec:session-renames} in the review
-chapter), so that the samples drawn before it still find the paper and
-a lookup of its note reads the old id too ([[paper_keys]],
-\cref{sec:notes-paper-keys} in the notes chapter), and tell the user
-what was swapped, naming both DOIs so the substitution is transparent
-in the terminal transcript, not only in the session file.  The notes
-and decision records stay under the old id.  Until December 2026 the
-run moved them to the new id ([[migrate_paper_id]]), and the move took
-a note from every other session that still held the old id
-(\url{https://github.com/dbosk/scholarcli/issues/488}); the lookups
-over every key make the move unneeded, and [[sessions reconcile]],
-which asks the other sessions first, joins the notes later where it
-may.
-
-<<record preprint adoptions during enrich>>=
-for index, (orig, new) in enumerate(zip(before, after)):
-    if get_paper_id(orig) == get_paper_id(new):
-        continue
-    record_rename(session_data, get_paper_id(orig), get_paper_id(new))
-    if index in title_dois_given:
-        if index in title_dois_said:
-            <<say which DOI a paper got by its title>>
-        continue
-    console.print(
-        f"[cyan]Adopted preprint {new.doi} for "
-        f"\N{LEFT DOUBLE QUOTATION MARK}{escape(new.title_preview())}"
-        f"\N{RIGHT DOUBLE QUOTATION MARK} "
-        f"(published DOI {orig.doi} kept for provenance).[/cyan]"
-    )
-@
-
 \subsection{A DOI found by title}
 \label{sec:enrich-title-doi}
 
 A paper without a DOI that lacks its abstract can be looked up by its
 title (\cref{sec:enrich-title-lookup} in the enrichment module).  The
-lookup fills the gaps but leaves the DOI it found in the
-outcome, because the paper's id is a hash of its title and first
-author until it has a DOI, and a new id must reach the notes, the
-decision records and the session's samples as an adopted preprint's
-does.  So the command gives the DOI here, after the enrichment and
-before the Crossref check (which then checks the work by its DOI), and
-the adoption step below sees an id that changed and does what it does
-for an adoption: it records the rename ([[record_rename]],
-\cref{sec:session-renames} in the review chapter), so that a sample
-drawn before still finds the paper and its note is still found under
-the hash id.  The message names the DOI and the old id instead of a preprint.
-Unpaywall, which answers by DOI, is asked about the paper on the next
-run.
-
-The DOI is not given when a decision of the session holds it already,
-as another record of the same work: the paper would then have the id of
-that record, two decisions under one id, which the session's rules
-leave to [[sessions reconcile]] and not to an enrichment
-(\cref{sec:session-copies} in the review module: a DOI-less decision
-met by its DOI copy is no rename).  The paper then keeps its id and its
-gaps filled; the record of the lookup names the DOI and says, in
-[[doi_held]], why it was not given.  Nor is it given when the
-enrichment changed the id itself, by adopting a preprint: the preprint's
-DOI stands.  The ids of the session are read only for a chunk with a
-DOI to give, since reading them costs a hash per paper without a DOI.
-
-A DOI held by a decision that holds the paper itself is another matter.
-Two decisions can hold one paper under one hash id
-(\cref{sec:session-copies} in the review module), and those are one
-paper: giving the DOI to the first and calling it held for the second
-would split them, the second keeping the hash id while the session's
-renames send that id to the DOI.  So a DOI is held only by a decision
-of another paper.  Within a chunk, the copies of a paper that got its
-DOI get the same one ([[title_dois_by_old_id]]); a DOI the session's
-renames already give the paper's id, from an earlier chunk or run, is
-the paper's own.  The decisions of the paper outside the chunk, in a
-later chunk or not selected at all (a decided copy under
-[[--pending-only]]), get the DOI at once, so that no decision keeps an
-id the renames have sent elsewhere; the rename itself is recorded once,
-by the chunk's adoption step, and a later chunk looks its copy up by
-the DOI.  A copy outside the run gets the DOI and nothing else: the
-abstract and the other gaps the lookup filled are written to the papers
-of the run, so such a copy differs from its pending copy in them.  That
-is left as it is (\url{https://github.com/dbosk/scholarcli/issues/395}):
-the copy keeps the id the renames point to, which is what the session's
-rules need.  The line that names the DOI is said once per paper, for
-its first copy in the chunk ([[title_dois_said]]): the copies are one
-paper, and a line per copy read as so many papers matched.  A copy in a
-later chunk holds the DOI already and is not said again.
+paper then gets the DOI of the work its title matched, and with it
+another id, unless another record of the session holds that DOI
+(\cref{sec:title-doi} there).  The command says both, naming the DOI
+once per paper, and decides whether to make these lookups at all.
 
 \paragraph{Whether the run looks papers up at all.}
 Each lookup is one search request to OpenAlex, which it prices at ten
@@ -4980,10 +4932,12 @@ that was not asked to spend that leaves room for the day's searches.
 Above it, the person decides.  The count
 covers the papers of the run's selection only, so a run narrowed to a
 tier or to named papers usually stays under it.  The rule itself is
-[[title_lookup_withheld]] in the enrichment module, since the lookups
-of [[llm classify]] follow it too, with this limit
-(\cref{sec:fill-missing-abstracts} in the LLM review module); the
-command says what it did.
+[[title_lookup_withheld]] in the enrichment module, and the limit is
+everyone's (\cref{sec:title-lookup-limit} in the utilities), since the
+other places that look up a session's records follow them too
+(\cref{sec:look-up-papers} in the enrichment module).  They decide for one
+batch; this command decides here, for a run of many chunks, and passes
+its decision on.
 
 <<enrich title lookup option>>=
 title_lookup: Annotated[
@@ -5000,8 +4954,8 @@ title_lookup: Annotated[
              "need one.",
     ),
 ] = None,
-<<constants>>=
-TITLE_LOOKUP_UNASKED_MAX = 50  # papers looked up by title unless asked
+<<cli imports>>=
+from scholar.utils import TITLE_LOOKUP_UNASKED_MAX
 <<decide whether the run looks papers up by title>>=
 from scholar.enrich import (
     TITLE_LOOKUP_SOURCE, title_lookup_withheld, wants_title_lookup,
@@ -5046,50 +5000,6 @@ def print_title_lookups_withheld(console, count: int, remedy: str) -> None:
         f"{escape(remedy)} makes them.[/yellow]",
         soft_wrap=True,
     )
-<<give the papers matched by title their DOI>>=
-from dataclasses import replace
-
-title_dois_given: set[int] = set()
-title_dois_said: set[int] = set()
-title_dois_held: set[int] = set()
-if any(o is not None and o.title_doi for o in chunk_outcomes):
-    held_ids = {d.paper.id for d in session_data.decisions}
-    title_dois_by_old_id: dict[str, str] = {}
-    for index, outcome in enumerate(chunk_outcomes):
-        old_id = before[index].id
-        found = title_dois_by_old_id.get(
-            old_id, outcome.title_doi if outcome is not None else None)
-        if not found or after[index].doi or after[index].id != old_id:
-            continue
-        with_doi = replace(after[index], doi=found)
-        own_doi = (title_dois_by_old_id.get(old_id) == found
-                   or session_data.renamed.get(old_id) == with_doi.id)
-        if with_doi.id in held_ids and not own_doi:
-            title_dois_held.add(index)
-            console.print(
-                f"[yellow]{escape(with_doi.title_preview())}: DOI "
-                f"{escape(found)}, found by its title, is held by another "
-                "record of the session; this one keeps its id.[/yellow]",
-                soft_wrap=True,
-            )
-            continue
-        after[index] = with_doi
-        held_ids.add(with_doi.id)
-        if old_id not in title_dois_by_old_id:
-            title_dois_said.add(index)
-        title_dois_by_old_id[old_id] = found
-        title_dois_given.add(index)
-    for decision in session_data.decisions:
-        if decision.paper.id in title_dois_by_old_id:
-            decision.paper = replace(
-                decision.paper, doi=title_dois_by_old_id[decision.paper.id])
-<<say which DOI a paper got by its title>>=
-console.print(
-    f"[cyan]Found by its title: DOI {escape(new.doi)} for "
-    f"\N{LEFT DOUBLE QUOTATION MARK}{escape(new.title_preview())}"
-    f"\N{RIGHT DOUBLE QUOTATION MARK} (was {get_paper_id(orig)}).[/cyan]",
-    soft_wrap=True,
-)
 @
 
 Let's verify it through the real command and the real enrichment, with
@@ -5475,35 +5385,9 @@ for line in doubtful_tally_lines(lookup_tally):
     console.print(escape(line), style="yellow", soft_wrap=True)
 @
 
-Each paper's outcome also names the source whose abstract the run
-stored, which the decision keeps ([[note_fetched_abstract]],
-\cref{sec:fetched-abstract} in the review module), with the doubtful
-abstract it replaced, if it replaced one.
-The records are written before the chunk is saved, with one time per
-chunk.
-An outcome is matched to its decision by position, as
-[[enrich_papers]] appends them; a stand-in that appends none records
-nothing.
-
-<<record where the stored abstracts came from>>=
-from scholar.review import note_fetched_abstract
-from scholar.utils import utc_now_iso
-
-fetched_at = utc_now_iso()
-for decision, outcome in zip(chunk, chunk_outcomes):
-    if outcome.abstract_from is None:
-        continue
-    replaced = None
-    if outcome.doubtful_replaced:
-        replaced = {
-            "text": outcome.doubtful_text,
-            "reason": outcome.doubtful,
-            "from": outcome.doubtful_from,
-        }
-    note_fetched_abstract(
-        decision, outcome.abstract_from, fetched_at, replaced=replaced
-    )
-@
+Which source supplied each abstract, and the doubtful text it replaced,
+is on the decision by then (\cref{sec:apply-lookup} in the enrichment
+module).
 
 Let's verify it through the real command and the real enrichment, with
 one provider whose answer is a real-looking abstract (an invented one)
@@ -5999,6 +5883,521 @@ enriched_count = sum(
 )
 console.print(f"[green]Enriched {enriched_count} papers.[/green]")
 <<say where the pre-run copy is>>
+@
+
+
+\subsection{One lookup, whoever starts it}
+\label{sec:enrich-one-path}
+
+A reviewer can start the lookup of a session's records with several
+commands and keys, and what is on a record afterwards must not depend on
+which
+(\cref{sec:enrich-decisions} in the enrichment module,
+\url{https://github.com/dbosk/scholarcli/issues/845}).  The test below
+runs the same three works through every one of them, by the key or the
+command a reviewer uses, down to the HTTP requests, and compares what the
+session file holds.
+
+The answers are recorded ones, of other tests: OpenAlex's work
+\href{https://doi.org/10.7717/peerj.4375}{10.7717/peerj.4375}
+([[RECORDED_OPENALEX_WORK]]) and its search for the title \enquote{Array
+programming with NumPy} ([[RECORDED_TITLE_SEARCH]],
+\cref{sec:openalex-title-search} in the providers module), and Crossref's
+record of the first work ([[RECORDED_WORK_WITH_ABSTRACT]] in the Crossref
+module).  Semantic Scholar's batch answers [[null]] for a DOI it does not
+know, Europe PMC with no hits, and everything else with a 404.
+The recording of the OpenAlex work has its abstract cut to eight words,
+which makes it what the test needs: a text too short to be an abstract,
+from the first service that has one, where a later service has the real
+abstract.
+
+The three records are that work without its abstract; the NumPy paper
+without a DOI, under another spelling of its title; and a work under a
+DOI that no service knows.  What is recorded is the same but for what
+was asked, which depends on whose papers they are:
+\begin{description}
+\item[Records of the session] ([[scholar enrich]], [[llm classify]],
+  [[rq]], [[llm synthesize]] and the paper screen's key) have the short
+  text replaced, and the paper without a DOI looked up by its title: it
+  gets the DOI and, with the DOI, another id.
+\item[Papers not in the session yet] (search results, references and
+  citations) are not judged and not looked up by title
+  (\cref{sec:look-up-papers,sec:keep-lookup-of-papers} in the enrichment
+  module).  They keep the short text, with its origin, and the record of
+  the paper without a DOI says that nobody could be asked.
+\item[Works the reviewer names by DOI] ([[sessions add]]) are judged.  The
+  paper without a DOI is not looked up at all, since [[sessions add]]
+  looks up a DOI only; it stands in the session before the run.
+\end{description}
+
+<<test functions>>=
+class RecordedLookupServices:
+  """Answers the lookup services' requests with recorded bodies; `sent`
+  lists each request by method, host and kind."""
+
+  def __init__(self, monkeypatch):
+    import requests.adapters
+
+    self.sent = []
+    recorder = self
+
+    def send(adapter, request, **kwargs):
+      body = recorder.answer(request)
+      response = requests.Response()
+      response.status_code = 404 if body is None else 200
+      response.headers["Content-Type"] = "application/json"
+      response._content = json.dumps(body or {}).encode()
+      response.url, response.request = request.url, request
+      if isinstance(body, list):
+        response._content = json.dumps(body).encode()
+      return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+
+  def answer(self, request):
+    from urllib.parse import parse_qs, unquote, urlsplit
+    from test_crossref import RECORDED_WORK_WITH_ABSTRACT
+    from test_providers import RECORDED_TITLE_SEARCH
+
+    known = "10.7717/peerj.4375"
+    url = urlsplit(request.url)
+    path, query = unquote(url.path), parse_qs(url.query)
+    if url.hostname == "api.semanticscholar.org" \
+        and request.method == "POST":
+      self.sent.append("s2 batch")
+      return [None] * len(json.loads(request.body)["ids"])
+    if url.hostname == "api.openalex.org" and "filter" in query:
+      kind = query["filter"][0].partition(":")[0]
+      self.sent.append(f"openalex {kind}")
+      if kind == "title.search":
+        return RECORDED_TITLE_SEARCH
+      works = [RECORDED_OPENALEX_WORK] if known in query["filter"][0] else []
+      return {"meta": {"count": len(works)}, "results": works}
+    self.sent.append(url.hostname)
+    if url.hostname == "api.openalex.org" and known in path:
+      return RECORDED_OPENALEX_WORK
+    if url.hostname == "api.crossref.org" and known in path:
+      return {"message": RECORDED_WORK_WITH_ABSTRACT}
+    if url.hostname == "www.ebi.ac.uk":
+      return {"hitCount": 0, "resultList": {"result": []}}
+    return None
+
+
+class TestEveryLookupRecordsTheSame:
+  """Whoever looks records up, they hold the same afterwards (#845)."""
+
+  NUMPY = "10.1038/s41586-020-2649-2"
+
+  <<every lookup records the same methods>>
+<<every lookup records the same methods>>=
+@staticmethod
+def _papers():
+  return [
+    Paper(title="The state of OA", authors=["Author A"],
+          doi="10.7717/peerj.4375", sources=["m"]),
+    Paper(title="ARRAY programming with NumPy.",
+          authors=["C. R. Harwood"], sources=["m"]),
+    Paper(title="An unknown work", authors=["Ada Lovelace"],
+          doi="10.5555/unknown-work", sources=["m"]),
+  ]
+
+def _save(self, tmp_path, monkeypatch, papers=None, kept=False, **fields):
+  from scholar import isolated_registry
+  from scholar.review import (
+    DecisionStatus, ReviewDecision, ReviewSession, save_session,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  verdict = (dict(status=DecisionStatus.KEPT, tags=["recursion"])
+             if kept else {})
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["m"], timestamp=datetime(2026, 12, 21),
+      name="path", research_context="Do novices misread recursion?",
+      label_kinds=dict(TEST_LABEL_KINDS),
+      decisions=[ReviewDecision(paper=paper, provider="m", **verdict)
+                 for paper in papers or self._papers()], **fields))
+
+@staticmethod
+def _saved():
+  from scholar import isolated_registry
+  from scholar.review import load_session
+
+  with isolated_registry():
+    return load_session("path")
+
+@staticmethod
+def _model(monkeypatch):
+  """The classifier's stand-in, which also writes a synthesis."""
+  model = TestClassifierRunCostLine._model()
+  TestClassifierRunCostLine()._install(monkeypatch, model)
+  return model
+
+@staticmethod
+def _press(*keys):
+  """Press `keys` in the review TUI, waiting after each for what it
+  looks up, and save the session as the TUI's end does."""
+  import asyncio
+  from scholar.review import load_session, save_session
+  from scholar.tui import PaperReviewApp
+  from test_tui import record_notices
+
+  session = load_session("path")
+  tui = PaperReviewApp(session)
+  notices = record_notices(tui)
+
+  async def drive():
+    async with tui.run_test() as pilot:
+      await pilot.pause()
+      for key in keys:
+        shown = len(notices)
+        await pilot.press(key)
+        await pilot.pause()
+        done = {"G": 2, "a": 1, "A": 1}.get(key, 0)
+        for _ in range(500):
+          told = [m for m, _ in notices[shown:]]
+          if len(told) >= done and (key not in "aA"
+                                    or "Added" in told[-1]):
+            break
+          await pilot.pause(0.02)
+      await pilot.pause()
+
+  asyncio.run(drive())
+  save_session(session)
+  return [message for message, _ in notices]
+@
+
+Each entry point is a method that starts with nothing saved and ends with
+the session saved by the program.
+
+<<every lookup records the same methods>>=
+def _enrich(self, tmp_path, monkeypatch):
+  self._save(tmp_path, monkeypatch)
+  return runner.invoke(app, ["enrich", "path", "--fields", "abstract"])
+
+def _classify(self, tmp_path, monkeypatch):
+  self._save(tmp_path, monkeypatch)
+  self._model(monkeypatch)
+  return runner.invoke(app, ["llm", "classify", "--no-tools", "path",
+                             "--no-examples"])
+
+def _synthesize(self, tmp_path, monkeypatch):
+  self._save(tmp_path, monkeypatch, kept=True)
+  self._model(monkeypatch)
+  return runner.invoke(app, ["llm", "synthesize", "path", "--no-tools",
+                             "-m", "stub-model"])
+
+def _paper_screen(self, tmp_path, monkeypatch):
+  self._save(tmp_path, monkeypatch)
+  self._press("enter", "G", "J", "G", "J", "G")
+
+def _search(self, tmp_path, monkeypatch):
+  from scholar import providers
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  provider = Mock(MAX_LIMIT=None)
+  provider.name = "m"
+  provider.search.return_value = self._papers()
+  monkeypatch.setattr(providers, "PROVIDERS",
+                      {**providers.PROVIDERS, "m": provider})
+  return runner.invoke(app, ["search", "q", "-p", "m", "--enrich",
+                             "-n", "path", "-f", "csv"])
+
+def _rq(self, tmp_path, monkeypatch):
+  from types import SimpleNamespace
+  from scholar import providers
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  provider = Mock(MAX_LIMIT=None)
+  provider.name = "fake"  # the stand-in model writes its query
+  provider.search.return_value = self._papers()
+  monkeypatch.setattr(providers, "PROVIDERS",
+                      {**providers.PROVIDERS, "fake": provider})
+  model = self._model(monkeypatch)
+  monkeypatch.setitem(sys.modules, "llm",
+                      SimpleNamespace(get_model=lambda *_: model))
+  return runner.invoke(app, [
+    "rq", "Do novices misread recursion?", "--provider", "fake",
+    "--count", "3", "-n", "path"])
+
+def _links(self, tmp_path, monkeypatch, *keys):
+  for fetch in ("fetch_references", "fetch_citations"):
+    monkeypatch.setattr(f"scholar.providers.{fetch}",
+                        lambda doi, limit=100: self._papers())
+  self._save(tmp_path, monkeypatch, kept=True, papers=[Paper(
+    title="The source", authors=["Grace Hopper"], doi="10.5555/source",
+    abstract="An invented abstract of the source, long enough to be taken "
+             "for one by the check of abstracts, so that nothing is asked.")])
+  self._press(*keys)
+
+def _references(self, *where):
+  self._links(*where, "enter", "a")
+
+def _citations(self, *where):
+  self._links(*where, "enter", "A")
+
+def _all_references(self, *where):
+  self._links(*where, "a")
+
+def _all_citations(self, *where):
+  self._links(*where, "A")
+
+def _references_fetched_before(self, *where):
+  self._links(*where, "enter", "G", "a")
+
+def _sessions_add(self, tmp_path, monkeypatch):
+  known, numpy, unknown = self._papers()
+  self._save(tmp_path, monkeypatch, papers=[numpy])
+  add = ["sessions", "add", "path", "--found-via", "a tip", "--doi"]
+  first = runner.invoke(app, [*add, known.doi])
+  assert first.exit_code == 0, first.output
+  return runner.invoke(app, [*add, unknown.doi, "--title", unknown.title,
+                             "--author", unknown.authors[0]])
+
+ENTRY_POINTS = {  # name: whose papers it looks up
+  "enrich": "session", "classify": "session", "rq": "session",
+  "synthesize": "session", "paper_screen": "session",
+  "search": "new", "references": "new", "citations": "new",
+  "all_references": "new", "all_citations": "new",
+  "references_fetched_before": "new", "sessions_add": "named",
+}
+
+@pytest.mark.parametrize("entry_point", list(ENTRY_POINTS))
+def test_the_records_are_the_same(self, entry_point, tmp_path,
+                                  monkeypatch):
+  services = RecordedLookupServices(monkeypatch)
+  result = getattr(self, f"_{entry_point}")(tmp_path, monkeypatch)
+  assert result is None or result.exit_code == 0, result.output
+  session = self._saved()
+  papers = self._papers()
+  known, unknown = (
+    next(d for d in session.decisions if d.paper.doi == paper.doi)
+    for paper in (papers[0], papers[2]))
+  numpy = next(d for d in session.decisions
+               if d.paper.title == papers[1].title)
+  whose = self.ENTRY_POINTS[entry_point]
+
+  def lookup(decision):
+    return {key: value for key, value in decision.abstract_lookup.items()
+            if key != "at"}
+
+  short = "Despite growing interest in Open Access (OA) to"
+  [origin] = known.abstract_fetched
+  if whose == "new":
+    assert known.paper.abstract == short
+    assert lookup(known) == {
+      "outcome": "found", "asked": ["s2", "arxiv", "openalex"]}
+    assert (origin["from"], origin.get("replaced")) == ("openalex", None)
+  else:
+    assert known.paper.abstract.startswith(f"{short} scholarly literature, ")
+    assert lookup(known) == {
+      "outcome": "found", "asked": ["s2", "arxiv", "openalex", "crossref"]}
+    assert origin["from"] == "crossref"
+    assert origin["replaced"] == {
+      "text": short, "reason": "fewer than 100 characters",
+      "from": "openalex"}
+  assert lookup(unknown) == {
+    "outcome": "none-found",
+    "asked": ["s2", "arxiv", "openalex", "crossref", "europepmc"]}
+  assert (unknown.paper.abstract, unknown.abstract_fetched) == (None, [])
+  old_id = papers[1].id
+  if whose == "session":
+    assert numpy.paper.doi == self.NUMPY
+    assert session.renamed == {old_id: f"doi:{self.NUMPY}"}
+    assert numpy.paper.abstract.startswith("Array programming provides")
+    assert lookup(numpy) == {"outcome": "found", "asked": ["openalex"],
+                             "by": "title", "doi": self.NUMPY}
+    assert [r["from"] for r in numpy.abstract_fetched] == ["openalex"]
+  else:
+    assert (numpy.paper.id, numpy.paper.abstract) == (old_id, None)
+    if whose == "new":
+      assert lookup(numpy) == {"outcome": "no-doi"}
+    else:
+      assert numpy.abstract_lookup is None
+    assert session.renamed == {}
+  <<check that the lookups were as few as they can be>>
+@
+
+A lookup must not cost more because it records more.  The two DOIs are
+asked about in one batch at Semantic Scholar and one at OpenAlex, each
+that still lacks an abstract is asked about once at Crossref, and a paper
+without a DOI costs one
+title search or nothing.  Some have more to ask, and the
+numbers say so: [[scholar enrich]] checks at Crossref whether the works
+have been retracted, one more request for the paper matched by its title
+and none for the two whose records it has read or knows to be missing;
+and the paper screen and [[sessions add]] ask about one paper at a time,
+without batches.
+
+<<check that the lookups were as few as they can be>>=
+one_by_one = entry_point in ("paper_screen", "references_fetched_before",
+                             "sessions_add")
+assert services.sent.count("s2 batch") == (0 if one_by_one else 1)
+assert services.sent.count("openalex doi") == (0 if one_by_one else 1)
+assert services.sent.count("openalex title.search") \
+  == (whose == "session")
+if entry_point != "references_fetched_before":
+  assert services.sent.count("api.crossref.org") \
+    == (3 if entry_point == "enrich" else 1 if whose == "new" else 2)
+  assert services.sent.count("www.ebi.ac.uk") == 1
+@
+
+Results and references that lack nothing cost nothing, however short
+their abstracts: here five, each with a DOI, a PDF link, keywords and an
+abstract too short to be one.  None gets a record of a lookup, since
+nothing was asked.
+
+<<every lookup records the same methods>>=
+@pytest.mark.parametrize("entry_point", [
+  "search", "references", "citations", "all_references", "all_citations"])
+def test_a_doubtful_abstract_not_screened_yet_costs_nothing(
+  self, entry_point, tmp_path, monkeypatch
+):
+  papers = [
+    Paper(title=f"Complete {n}", authors=["Ada Lovelace"], year=2024,
+          venue="A Journal", doi=f"10.5555/complete-{n}",
+          abstract="Too short.", keywords=["loops"],
+          pdf_url=f"https://example.org/{n}.pdf", sources=["m"])
+    for n in range(5)]
+  monkeypatch.setattr(type(self), "_papers", staticmethod(lambda: papers))
+  services = RecordedLookupServices(monkeypatch)
+  result = getattr(self, f"_{entry_point}")(tmp_path, monkeypatch)
+  assert result is None or result.exit_code == 0, result.output
+  added = [d for d in self._saved().decisions
+           if d.paper.title.startswith("Complete")]
+  assert len(added) == 5
+  assert {(d.paper.abstract, d.abstract_lookup) for d in added} \
+    == {("Too short.", None)}
+  assert services.sent == []
+@
+
+A further way to look papers up would have to be added to these tests by
+hand, so another one looks for it: no module but the enrichment itself may
+call the functions that ask the services about a paper.
+
+<<every lookup records the same methods>>=
+def test_no_other_module_enriches_papers_itself(self):
+  import ast
+  import scholar
+
+  callers = []
+  for path in sorted(Path(scholar.__file__).parent.glob("*.py")):
+    if path.name == "enrich.py":
+      continue
+    for node in ast.walk(ast.parse(path.read_text())):
+      if isinstance(node, ast.FunctionDef):
+        callers += [
+          (path.name, node.name) for call in ast.walk(node)
+          if isinstance(call, ast.Call) and getattr(
+            call.func, "id", getattr(call.func, "attr", None)
+          ) in ("enrich_paper", "enrich_papers")]
+  assert callers == []
+@
+
+\paragraph{Ids held over the lookup.}
+A paper that gets its DOI in the lookup has another id afterwards, so
+every place that chose or grouped papers by id before it has to find them
+again.  The classifier groups the copies of a paper before the lookup and
+applies the model's answer by id after it.  Here the NumPy paper is
+pending twice, as two providers returned it, and is named by the id it has
+before the run, in a list of ids: the answer must reach both copies, and
+nothing of the list may be left.  A second screen and a run with tools
+group the copies in the same way.
+
+<<every lookup records the same methods>>=
+def _two_copies(self, tmp_path, monkeypatch, **options):
+  numpy = self._papers()[1]
+  self._save(tmp_path, monkeypatch, papers=[numpy, numpy], **options)
+  RecordedLookupServices(monkeypatch)
+  return numpy.id
+
+def test_a_verdict_reaches_the_paper_that_got_its_doi(
+  self, tmp_path, monkeypatch
+):
+  old_id = self._two_copies(tmp_path, monkeypatch)
+  self._model(monkeypatch)
+  result = runner.invoke(app, [
+    "llm", "classify", "--no-tools", "path", "--no-examples", "--ids", "-",
+  ], input=f"{old_id}\n")
+  assert result.exit_code == 0, result.output
+  assert "Classified 1 papers" in result.output
+  assert "Left of the list" not in result.output
+  assert [(d.paper.doi, d.status.value) for d in self._saved().decisions] \
+    == [(self.NUMPY, "kept")] * 2
+
+def test_a_verdict_read_with_tools_reaches_it(self, tmp_path, monkeypatch):
+  from types import SimpleNamespace
+  import scholar.llm_review as llm_review
+  from test_llmtools import ScriptedModel
+
+  self._two_copies(tmp_path, monkeypatch)
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  model = ScriptedModel([json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept", "tags": ["supports-claim"],
+    "confidence": 0.7, "reasoning": "On arrays."}]})])
+  monkeypatch.setattr(llm_review, "llm",
+                      SimpleNamespace(get_model=lambda *_: model),
+                      raising=False)
+  result = runner.invoke(app, ["llm", "classify", "path", "--no-examples",
+                               "--no-fetch"])
+  assert result.exit_code == 0, result.output
+  assert "Not applied" not in result.output
+  assert [(d.paper.doi, d.status.value) for d in self._saved().decisions] \
+    == [(self.NUMPY, "kept")] * 2
+
+def test_a_second_screen_is_recorded_on_it(self, tmp_path, monkeypatch):
+  self._two_copies(tmp_path, monkeypatch, kept=True)
+  self._model(monkeypatch)
+  result = runner.invoke(app, [
+    "llm", "classify", "--no-tools", "path", "--no-examples",
+    "--second-screen", "--over", "all"])
+  assert result.exit_code == 0, result.output
+  assert "Left to screen: 0" in result.output
+  assert [(d.paper.doi, [x["name"] for x in d.screenings
+                         if x["kind"] == "llm"])
+          for d in self._saved().decisions] \
+    == [(self.NUMPY, ["stub-model"])] * 2
+@
+
+The synthesis cites a paper under the DOI it got, and finds the sections
+it has cached on the next run, which asks the model nothing.
+
+<<every lookup records the same methods>>=
+def test_a_synthesis_cites_it_by_its_doi(self, tmp_path, monkeypatch):
+  self._save(tmp_path, monkeypatch, papers=self._papers()[1:2], kept=True)
+  services = RecordedLookupServices(monkeypatch)
+  model = self._model(monkeypatch)
+  command = ["llm", "synthesize", "path", "--no-tools", "-m", "stub-model"]
+  first = runner.invoke(app, command)
+  assert first.exit_code == 0, first.output
+  assert f"DOI: {self.NUMPY}" in first.stdout
+  said = "Looked up by title in OpenAlex: 1 kept paper without a DOI."
+  assert said in first.stderr and said not in first.stdout
+  asked, sent = len(model.prompts), list(services.sent)
+  again = runner.invoke(app, command)
+  assert again.exit_code == 0, again.output
+  assert (len(model.prompts), services.sent) == (asked, sent)
+  assert "Looked up by title" not in again.stderr
+@
+
+More kept papers without a DOI than the limit are not looked up by title,
+and the synthesis says so and how to do it.
+
+<<every lookup records the same methods>>=
+def test_a_synthesis_says_what_it_did_not_look_up(self, tmp_path,
+                                                   monkeypatch):
+  monkeypatch.setattr("scholar.cli.TITLE_LOOKUP_UNASKED_MAX", 1)
+  papers = [Paper(title=title, authors=["Ada Lovelace"], sources=["m"])
+            for title in ("First of two", "Second of two")]
+  self._save(tmp_path, monkeypatch, papers=papers, kept=True)
+  services = RecordedLookupServices(monkeypatch)
+  self._model(monkeypatch)
+  result = runner.invoke(app, ["llm", "synthesize", "path", "--no-tools",
+                               "-m", "stub-model"])
+  assert result.exit_code == 0, result.output
+  assert services.sent == []
+  assert "2 papers without a DOI were not looked up by title" \
+    in " ".join(result.stderr.split())
 @
 
 
@@ -34006,8 +34405,8 @@ question: the title looked relevant, and the record was dropped because
 nothing more could be read.  [[llm classify]] does not get there,
 since it looks a missing abstract up itself before it asks the model
 (unless [[--no-enrich]]) and keeps the record of that lookup as
-[[scholar enrich]] does ([[keep_abstract_lookups]], in the LLM review
-module), and since
+[[scholar enrich]] does (\cref{sec:fill-missing-abstracts} in the LLM
+review module), and since
 \url{https://github.com/dbosk/scholarcli/issues/404} it leaves a record
 pending that still has neither an abstract nor a completed lookup
 (\cref{sec:classify-needs-a-lookup} there); an agent that records its
@@ -51258,6 +51657,10 @@ def sessions_add(
         decision, new = add_found_work(session, work_to_add, origin)
     except SameIdWorkError as refused:
         <<refuse a work under the id of another record>>
+    if lookup_made is not None:
+        from scholar.enrich import keep_lookup_of_papers
+
+        keep_lookup_of_papers(session, lookup_made)
     save_session(session)
     held = f"{decision.paper.id} ({decision.paper.title})"
     if new:
@@ -51335,9 +51738,9 @@ if problems:
 
 The work given is a [[Paper]] of what the options say.  With a DOI the
 session is asked first: a work it holds under that DOI needs no lookup,
-and only gets the entry.  Otherwise the DOI is looked up as
-[[scholar enrich]] looks one up ([[enrich_paper]],
-\cref{enrich-module}), the providers in
+and only gets the entry.  Otherwise the DOI is looked up as the records
+of a session are ([[look_up_papers]], \cref{sec:look-up-papers} in the
+enrichment module), the providers in
 [[ENRICHMENT_PROVIDERS]] in turn until the title, authors, year, venue
 and abstract are filled; given values fill what the lookup left empty.
 The PDF link is not asked for: it brings Unpaywall and the preprint
@@ -51354,13 +51757,22 @@ then nothing to store, and the command stops with exit status~1 and
 the reasons the services gave; with it, the given values are stored,
 and a line says that the lookup failed.
 
+What the lookup asked and found is written on the new record
+([[keep_lookup_of_papers]], \cref{sec:keep-lookup-of-papers} there), as
+it would be had [[scholar enrich]] made it: the service the abstract came
+from, and, for a DOI no service has an abstract for, that they were asked,
+so that the classifier does not ask them again.  A doubtful abstract is
+judged and a better one looked for, since the reviewer named this one
+work.  It is one DOI, so no batch is made of it.
+
 <<describe the work to add>>=
 work_to_add = Paper(
     title=title or "", authors=authors, year=year, doi=given_doi,
     venue=venue, url=url,
 )
+lookup_made = None
 if given_doi is not None and find_session_work(session, work_to_add) is None:
-    found, failure = _work_by_doi(given_doi)
+    found, failure, lookup_made = _work_by_doi(given_doi)
     if found is not None:
         work_to_add = found.merge_with(work_to_add)
     elif title is None:
@@ -51378,29 +51790,31 @@ if given_doi is not None and find_session_work(session, work_to_add) is None:
             soft_wrap=True,
         )
 <<sessions command>>=
-def _work_by_doi(doi: str) -> tuple["Paper | None", str]:
+def _work_by_doi(doi: str) -> tuple["Paper | None", str, Any]:
     """Look `doi` up as `scholar enrich` does, without the PDF link.
 
-    Returns the work, or None and why the lookup failed.
+    Returns the work, or None and why the lookup failed, and the lookup
+    (`PaperLookup`).
     """
-    from scholar.enrich import ENRICHABLE_FIELDS, LookupOutcome, enrich_paper
+    from scholar.enrich import ENRICHABLE_FIELDS, look_up_papers
     from scholar.scholar import Paper
 
-    outcome = LookupOutcome()
-    found = enrich_paper(
-        Paper(title="", authors=[], doi=doi),
-        fields=[field for field in ENRICHABLE_FIELDS if field != "pdf_url"],
-        outcome=outcome,
+    lookup = look_up_papers(
+        [Paper(title="", authors=[], doi=doi)],
+        [field for field in ENRICHABLE_FIELDS if field != "pdf_url"],
+        judged=[True], prefetch_for=[],
     )
+    [found], [outcome] = lookup.after, lookup.outcomes
     if (found.title or "").strip():
-        return found, ""
+        return found, "", lookup
+    failure = "no service could be asked"
     if outcome.failed:
-        return None, "; ".join(
+        failure = "; ".join(
             f"{source}: {reason}" for source, reason in outcome.failed.items()
         )
-    if outcome.asked:
-        return None, f"no service knows it (asked {', '.join(outcome.asked)})"
-    return None, "no service could be asked"
+    elif outcome.asked:
+        failure = f"no service knows it (asked {', '.join(outcome.asked)})"
+    return None, failure, lookup
 @
 
 A work that the session does not take for one it holds, but that has
@@ -64264,7 +64678,10 @@ def llm_synthesize(
         sections=sections,
     )
 
+    from scholar.llm_review import TitleLookupTally
     from scholar.review import save_session
+
+    title_lookups = TitleLookupTally()
     <<save the lookups before the model is asked>>
     <<prepare the reading with tools>>
     try:
@@ -64281,11 +64698,14 @@ def llm_synthesize(
             bib_name=bib_name,
             after_lookups=save_the_lookups,
             reading=reading,
+            title_lookup_max=TITLE_LOOKUP_UNASKED_MAX,
+            title_lookups=title_lookups,
         )
 
         if dry_run:
             console.print("[bold]Prompt (dry run):[/bold]")
             console.print(result)
+            <<say the lookups by title of a synthesis>>
             return
 
         # Persist any automatic enrichment (abstracts) to disk so later
@@ -64327,6 +64747,7 @@ def llm_synthesize(
         else:
             # Plain write: Rich would wrap long LaTeX lines when piped.
             sys.stdout.write(synthesis_text)
+        <<say the lookups by title of a synthesis>>
 
     except SynthesisFailed as e:
         console.print(
@@ -65596,6 +66017,26 @@ def test_a_model_without_tools_is_refused(self, tmp_path, monkeypatch):
   assert result.exit_code == 2
   assert "--no-tools writes the synthesis without tools" \
     in " ".join(result.output.split())
+@
+
+The kept papers without a DOI are looked up by title, as the
+classification looks its papers up (\cref{sec:fill-missing-abstracts} in
+the LLM review module), up to the same limit, and the command says how
+many were, or that they were too many.  It says so on standard error when
+the synthesis goes to standard output, where a line of its own would end
+up in the text.
+
+<<say the lookups by title of a synthesis>>=
+said_on = console if output or dry_run else Console(stderr=True)
+if title_lookups.made:
+    said_on.print(
+        "Looked up by title in OpenAlex: "
+        f"{_counted(title_lookups.made, 'kept paper', 'kept papers')} "
+        "without a DOI.", soft_wrap=True,
+    )
+if title_lookups.withheld:
+    print_title_lookups_withheld(said_on, title_lookups.withheld,
+                                 "scholar enrich --title-lookup")
 @
 
 <<save the lookups before the model is asked>>=

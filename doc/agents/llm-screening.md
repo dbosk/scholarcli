@@ -520,7 +520,7 @@ A human review leaves them untouched (they are the model's record).
 Its own abstract lookup before the prompt (`classify_papers_with_llm`,
 `enrich_missing`, i.e. not `--no-enrich`) leaves `abstract_lookup` on
 each decision it asked for, as `scholar enrich` does, through
-`enrich.keep_abstract_lookups` (#374: otherwise `sessions screen --as
+`enrich.enrich_decisions` (#845; #374: otherwise `sessions screen --as
 agent` refused a record the classifier had found nothing for); the
 record is set before the model answers and saved with the run, not on
 a dry run. Since #395 `classify_papers_with_llm(after_lookups=)` and
@@ -540,11 +540,14 @@ lookups. A run that fails or is interrupted before any screening makes
 no copy. Test: `TestLookupsSavedFirst` (second-screen methods).
 Tests: `TestClassifyLooksFurther` (llm_review.nw),
 `TestLookupsSavedFirst` (cli.nw). Test: `TestVerdictsNeedALookup` in cli.nw. The lookup and
-the record are one function, `fill_missing_abstracts(decisions,
+the record are one function, `fill_missing_abstracts(session, decisions,
 purpose)` (llm_review.nw `sec:fill-missing-abstracts`), which `llm
 synthesize` (`generate_literature_synthesis`) calls too, for its kept
 papers without an abstract after `--max-papers` (#391; before, it kept
-no record). Doubtful abstracts are not judged by either caller. Tests:
+no record). It chooses the papers (no abstract, no completed lookup) and
+hands them to `enrich.enrich_decisions` (#845, enrichment.md "One lookup
+for a session's records"): origin, rename and doubtful abstracts as
+`scholar enrich`. A held doubtful abstract is not chosen. Tests:
 `TestSynthesisKeepsItsLookups` (llm_review.nw),
 `test_llm_synthesize_keeps_its_lookups` (cli.nw).
 **Records nobody could read (#404, llm_review.nw
@@ -561,11 +564,15 @@ looks up only records WITHOUT a completed lookup (a completed record
 is kept as is and sent on its title) and makes the title lookup under
 `enrich.title_lookup_withheld(wanting, providers, asked, limit)`, the
 rule `scholar enrich` uses unasked; the limit is a parameter
-(`title_lookup_max`, default 0 = no title lookup), which `llm
-classify` passes as `cli.TITLE_LOOKUP_UNASKED_MAX` (also second
-screen); `rq` and `llm synthesize` pass none. Unlike `scholar
-enrich`, a title match fills the abstract and the record's `doi` but
-does not give the paper the DOI (no rename in a classify run). The
+(`title_lookup_max`, default `utils.TITLE_LOOKUP_UNASKED_MAX` = 50 for
+`llm classify`, the second screen, `llm synthesize` and `rq`; until #845
+the default was 0 and the last two made none). A title match gives the
+paper its DOI and a rename, as in `scholar enrich` (#845), so its id
+changes during the run: `under_current_ids` rekeys the copies grouped
+before the lookups (`LLMBatchResult.copies`, `record_answers`, the count
+of papers left), and the run's fetch is told the papers again. `llm
+synthesize` says "Looked up by title in OpenAlex: N kept papers without a
+DOI." or that they were withheld (stderr when the synthesis is on stdout). The
 caller's `TitleLookupTally` (`made`, `withheld`) counts them;
 `LLMBatchResult.title_lookups` adds "; looked up by title in
 OpenAlex: N" to `run_cost_line` when N > 0, and `llm classify` prints

@@ -330,13 +330,14 @@ would make a published version years younger than its adopted
 preprint a namesake. `record_rename(session, old, new)` (drops a
 reverse entry, then `repoint_paper_ids`) is called by the append's
 renamed branch (homonym number, surname first) and its adoption
-branch (`replaced`), by `scholar enrich`'s adoption (also a DOI found
-by title, #373: hash id -> doi id, see enrichment.md "Title lookup")
-and by the TUI's enrichment `finish()`. A DOI-less decision met by its
+branch (`replaced`), and by `enrich.apply_lookup` for an adoption or a
+DOI found by title (#373: hash id -> doi id, see enrichment.md "Title
+lookup"), whoever made the lookup: `scholar enrich`, `llm classify`,
+`llm synthesize`, `rq`, the TUI's `G` (#845). A DOI-less decision met by its
 DOI copy is no rename (the append keeps both; reconcile folds); so the
 title lookup does not give a DOI a decision of another paper already
 holds (`doi_held` in the lookup record); copies under the paper's own
-old hash id all get it. `current_paper_id
+old hash id all get it, a namesake there (years apart) does not (#845). `current_paper_id
 (session, id, held)` follows `folded` (wins) then `renamed`, cycle
 guard; an id a decision still holds is its own (so a copy kept apart,
 or a stale process's write-back, keeps its sample entry).

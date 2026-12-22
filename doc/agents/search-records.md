@@ -559,8 +559,9 @@ provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
 (`--doi` must match `pdf.DOI_PATTERN` after `Paper._normalize_doi`;
 `--by` only as given, never a login, as in relabel/decide); with
 `--doi` the session is asked first (held: no lookup), else
-`_work_by_doi` = `enrich_paper` without `pdf_url` (no Unpaywall, no
-preprint adoption), given values fill gaps; no title found = failed:
+`_work_by_doi` = `look_up_papers` without `pdf_url` (no Unpaywall, no
+preprint adoption; its record and the abstract's origin are kept on the
+new decision, #845), given values fill gaps; no title found = failed:
 exit 1, or with `--title` the given values are stored and a yellow line
 says so. An answer under another DOI is refused by `merge_with` inside
 `enrich_paper`, so it counts as failed (stand-in provider test). No

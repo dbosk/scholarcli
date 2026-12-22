@@ -206,7 +206,7 @@ from scholar.utils import backup_path
 from scholar.review import (
     DecisionStatus, ReviewDecision, ReviewSession, ReviewSource,
     create_review_session, former_paper_ids, record_human_decision,
-    record_rename, save_session,
+    save_session,
     escape_latex, filter_decisions,
     generate_csv_report, generate_latex_report,
 )
@@ -772,6 +772,11 @@ class AbstractScreen(PagedScreen):
         if len(paper.title or "") > 30:
             title_preview += "..."
         
+        if paper.id in self.app.looking_up:
+            self.notify(f"Still enriching '{title_preview}'",
+                        severity="warning", markup=False)
+            return
+        self.app.looking_up.add(paper.id)
         self.notify(f"Enriching '{title_preview}'", severity="information")
         self._do_enrich()
     
@@ -787,51 +792,51 @@ class AbstractScreen(PagedScreen):
         app = self.app  # Capture app reference
         screen = self  # Capture screen reference for refresh
         paper = decision.paper
-        
+
         # Brief title preview for notifications
         title_preview = (paper.title or "")[:30]
         if len(paper.title or "") > 30:
             title_preview += "..."
-        
-        def enrich_thread():
-            from scholar.enrich import enrich_paper
-            enriched = enrich_paper(paper, fetch_refs_cites=True)
-            
-            # Check what was enriched
-            enriched_fields = []
-            if enriched.abstract and enriched.abstract != paper.abstract:
-                enriched_fields.append("abstract")
-            if enriched.pdf_url and enriched.pdf_url != paper.pdf_url:
-                enriched_fields.append("PDF URL")
-            if enriched.references is not None and paper.references is None:
-                enriched_fields.append(f"{len(enriched.references)} refs")
-            if enriched.citations is not None and paper.citations is None:
-                enriched_fields.append(f"{len(enriched.citations)} cites")
 
-            # The preprint fallback may have replaced the entry with a
-            # preprint version (a new identity); finish() records the
-            # rename, and the notes stay under the ids they have.
-            if enriched.id != paper.id:
-                enriched_fields.append(
-                    f"adopted preprint {enriched.doi}"
+        looked_up_id = paper.id
+
+        def failed(why: str) -> None:
+            app.looking_up.discard(looked_up_id)
+            app.notify(f"Could not enrich '{title_preview}': {why}",
+                       severity="error", markup=False)
+
+        def enrich_thread():
+            from scholar.enrich import apply_lookup, look_up_decisions
+
+            try:
+                lookup = look_up_decisions(
+                    [decision], fetch_refs_cites=True, prefetch_for=[]
                 )
-            
+            except Exception as error:
+                app.call_from_thread(failed, fault_text(error))
+                return
+
             # Update decision and notify from main thread
             def finish():
-                if enriched_fields:
-                    old_id = decision.paper.id
-                    decision.paper = enriched
-                    if enriched.id != old_id:
-                        record_rename(app.session, old_id, enriched.id)
-                    app.notify(f"'{title_preview}': {', '.join(enriched_fields)}", severity="information")
-                    # Refresh screen if still mounted
-                    if screen.is_mounted:
-                        screen.refresh(recompose=True)
-                else:
-                    app.notify(f"'{title_preview}' already enriched", severity="information")
-            
+                app.looking_up.discard(looked_up_id)
+                for outcome in lookup.outcomes:
+                    app.link_lookups.extend(outcome.links)
+                done = app.keeping_the_row(
+                    lambda: apply_lookup(app.session, [decision], lookup)
+                )
+                gained = enriched_words(
+                    lookup.before[0], decision.paper, done)
+                app.notify(
+                    f"'{title_preview}': {', '.join(gained)}" if gained
+                    else f"'{title_preview}' already enriched",
+                    severity="information",
+                )
+                # Refresh screen if still mounted
+                if screen.is_mounted:
+                    screen.refresh(recompose=True)
+
             app.call_from_thread(finish)
-        
+
         thread = threading.Thread(target=enrich_thread, daemon=True)
         thread.start()
     
@@ -878,11 +883,10 @@ class AbstractScreen(PagedScreen):
 
             self.notify("Fetching references...", severity="information")
             from scholar.providers import fetch_references
-            from scholar.enrich import enrich_papers
 
             try:
                 refs = fetch_references(paper.doi)
-                refs = enrich_papers(refs)
+                refs = self.app.links_looked_up(refs)
                 # Store on the paper object
                 self.decision.paper = Paper(
                     title=paper.title,
@@ -916,6 +920,7 @@ class AbstractScreen(PagedScreen):
             source_paper_ids=[source_id],
             direction="references",
         )
+        self.app.keep_link_lookups()
         self.notify(f"Added {added} new papers from references", severity="information")
 
     def action_add_citations(self) -> None:
@@ -930,11 +935,10 @@ class AbstractScreen(PagedScreen):
 
             self.notify("Fetching citing papers...", severity="information")
             from scholar.providers import fetch_citations
-            from scholar.enrich import enrich_papers
 
             try:
                 cites = fetch_citations(paper.doi)
-                cites = enrich_papers(cites)
+                cites = self.app.links_looked_up(cites)
                 # Store on the paper object
                 self.decision.paper = Paper(
                     title=paper.title,
@@ -968,6 +972,7 @@ class AbstractScreen(PagedScreen):
             source_paper_ids=[source_id],
             direction="citations",
         )
+        self.app.keep_link_lookups()
         self.notify(f"Added {added} new papers from citations", severity="information")
 
     def action_keep(self) -> None:
@@ -1121,6 +1126,242 @@ version's was cached.  The fetch still hands the whole paper to
 [[get_pdf]] (through [[fetch_pdf]]), so a paper with a DOI and no PDF
 link is tried at its DOI's sources.  It is tested with the list's keys
 (\cref{sec:tui-list-keys}).
+
+\subsection{Looking papers up}
+\label{sec:tui-lookups}
+
+[[G]] on the paper screen looks the paper up as every lookup of a
+session's records is made (\cref{sec:enrich-decisions} in the enrichment
+module), and leaves the same on the record: the abstract with the service
+it came from, a doubtful abstract replaced, the DOI found by the title,
+and, when nothing was found, that it was looked up.  Before
+\url{https://github.com/dbosk/scholarcli/issues/845} the key kept only
+what it had found, so a paper that no service has an abstract for counted
+as one nobody had asked about, and the classifier asked again.
+
+The lookup and the writing are apart.  [[look_up_decisions]] waits for the
+services in a thread, and changes nothing; [[apply_lookup]] changes the
+session, so it runs in the application's thread, as every change to it
+does.  A paper without a DOI is looked up by its title: one search
+request, for a paper the reviewer asked about, under the limit that lets
+[[scholar enrich]] make fifty.  The DOI lookups are not made in batches
+([[prefetch_for=[] ]]): for a single paper a batch saves nothing, and it
+asks OpenAlex even when Semantic Scholar has everything.
+
+A paper is looked up once at a time.  [[G]] pressed again before its lookup
+has ended made a second one, with a second title search for the same
+answer; it is refused with a notice ([[looking_up]]).  The papers being
+looked up are held by the id they had when the key was pressed, which the
+lookup may change, and a copy of the paper is refused too.  A lookup that
+raises gives the paper free again and says why.
+
+The notification says what the paper gained, and what became of its
+identity.
+
+<<tui abstract helpers>>=
+def enriched_words(before: Paper, after: Paper, done) -> list[str]:
+    """What the lookup of one paper brought, as the parts of a sentence;
+    `done` is what `apply_lookup` returned."""
+    words = []
+    if after.abstract and after.abstract != before.abstract:
+        words.append("abstract")
+    if after.pdf_url and after.pdf_url != before.pdf_url:
+        words.append("PDF URL")
+    if after.references is not None and before.references is None:
+        words.append(f"{len(after.references)} refs")
+    if after.citations is not None and before.citations is None:
+        words.append(f"{len(after.citations)} cites")
+    for change in done.changes:
+        words.append(
+            f"DOI {change.new.doi} found by its title" if change.by_title
+            else f"adopted preprint {change.new.doi}")
+    for paper in done.held.values():
+        words.append(f"DOI {paper.doi} found by its title is held by "
+                     "another record")
+    return words
+@
+
+\paragraph{The row under the cursor.}
+A new id can change the list.  Its rows gather the copies of a work
+(\cref{sec:tui-threads}), and a paper that adopts a preprint the session
+holds joins that preprint's row, so every row below moves up one.  The
+list keeps the cursor as a row number.  The rows are computed afresh for
+each key, but drawn only when something redraws them, and the lookup may
+end when the reviewer has gone back to the list: the highlighted row then
+showed one paper, and a key acted on another.  So the change is made by
+[[keeping_the_row]], which notes the decision under the cursor, not its
+id, draws the list again and puts the cursor on the row that has the
+decision now.
+
+<<app methods for the lookups>>=
+def keeping_the_row(self, change):
+    """Run `change`, which may give papers another id, and draw the list
+    again with the cursor on the decision it was on; return what
+    `change` returns."""
+    row = self.get_current_row()
+    result = change()
+    if row is not None:
+        self.current_index = next(
+            (i for i, now in enumerate(self.list_rows())
+             if any(copy is row.decision for copy in now.copies)),
+            self.current_index)
+    self._refresh_list()
+    self._update_status()
+    return result
+@
+
+\paragraph{References and citations.}
+[[a]] and [[A]], on the paper screen and in the list, look up a paper's
+references or citations before they are added to the session, so no
+decision holds them yet.  The application keeps these lookups, and those
+that [[G]] made of the references it fetched, and writes them on the
+decisions once there are any ([[keep_lookup_of_papers]],
+\cref{sec:keep-lookup-of-papers} in the enrichment module).  It keeps them
+for the whole run, since [[a]] adds the references [[G]] has fetched
+without looking them up again; writing one twice changes nothing.  The
+references that a session file or the cache of an earlier run holds were
+looked up then, and what was found has not been kept: such a record has no
+lookup, and the classifier makes one.  None is looked up by title, as in
+[[search --enrich]].
+
+<<app state for the lookups>>=
+self.link_lookups: list = []
+self.looking_up: set[str] = set()
+<<app methods for the lookups>>=
+def links_looked_up(self, papers: list[Paper]) -> list[Paper]:
+    """`papers`, references or citations not in the session yet, with
+    what the services add to them; the lookup is kept for their
+    decisions (`keep_link_lookups`)."""
+    from scholar.enrich import look_up_papers
+
+    lookup = look_up_papers(papers, ["abstract", "pdf_url"],
+                            title_lookup=False)
+    self.link_lookups.append(lookup)
+    return lookup.after
+
+
+def keep_link_lookups(self) -> None:
+    """Write the lookups made of references and citations on the
+    decisions that hold them by now."""
+    from scholar.enrich import keep_lookup_of_papers
+
+    for lookup in self.link_lookups:
+        keep_lookup_of_papers(self.session, lookup)
+@
+
+The lookup of the next test is held up in the same way: [[G]] three times
+asks once, the paper can be looked up again when the first has ended, and
+also after one that failed.
+
+<<test functions>>=
+def test_a_paper_is_looked_up_once_at_a_time(monkeypatch):
+  import asyncio
+  import threading
+
+  session = ReviewSession(
+    query="q", providers=["m"], timestamp=datetime(2026, 12, 22),
+    decisions=[ReviewDecision(provider="m", paper=Paper(
+      title="Pressed twice", authors=["Ada Lovelace"],
+      doi="10.5555/tui-twice"))])
+  go_on = threading.Event()
+  asked = []
+
+  def look_up(paper, **kwargs):
+    asked.append(paper.doi)
+    assert go_on.wait(10)
+    if len(asked) == 2:
+      raise RuntimeError("it broke")
+    return paper
+
+  monkeypatch.setattr("scholar.enrich.enrich_paper", look_up)
+  app = PaperReviewApp(session)
+  notices = record_notices(app)
+
+  async def told(pilot, words):
+    for _ in range(200):
+      await pilot.pause(0.02)
+      if words in notices[-1][0]:
+        return
+    raise AssertionError(notices)
+
+  async def drive():
+    async with app.run_test() as pilot:
+      await pilot.pause()
+      await pilot.press("enter", "G", "G", "G")
+      await pilot.pause()
+      go_on.set()
+      await told(pilot, "already enriched")
+      await pilot.press("G")
+      await told(pilot, "Could not enrich 'Pressed twice'")
+      await pilot.press("G")
+      await told(pilot, "already enriched")
+
+  asyncio.run(drive())
+  assert asked == ["10.5555/tui-twice"] * 3
+  assert [m for m, _ in notices].count("Still enriching 'Pressed twice'") \
+    == 2
+  assert any("RuntimeError: it broke" in m for m, _ in notices)
+@
+
+That every key leaves the same on the records as the commands do is
+tested with them, on recorded answers (\cref{sec:enrich-one-path} in the
+CLI module).  Here is the row under the cursor, in the real application.
+The session holds a preprint, a published paper and two more.  The
+reviewer presses [[G]] on the published paper, goes back to the list and
+moves on to the paper below it while the lookup, held up by the test,
+still runs.  Then the paper adopts the preprint, and every row below it
+moves up one: the cursor must still be on the paper the reviewer chose, in
+the list as drawn and for the keys.
+
+<<test functions>>=
+def test_a_lookup_keeps_the_row_under_the_cursor(monkeypatch):
+  import asyncio
+  import threading
+  from dataclasses import replace
+
+  def paper(title, doi):
+    return Paper(title=title, authors=["Ada Lovelace"], doi=doi,
+                 abstract="An abstract.")
+
+  papers = [paper("The preprint", "10.48550/tui-row-pre"),
+            paper("The published paper", "10.5555/tui-row-pub"),
+            paper("Another", "10.5555/tui-row-other"),
+            paper("The last", "10.5555/tui-row-last")]
+  session = ReviewSession(
+    query="q", providers=["m"], timestamp=datetime(2026, 12, 22),
+    decisions=[ReviewDecision(paper=p, provider="m") for p in papers])
+  go_on = threading.Event()
+
+  def adopt(found, **kwargs):
+    assert go_on.wait(10)
+    return replace(found, doi=papers[0].doi, published_versions=[
+      {"doi": found.doi, "relation": "preprint-of"}])
+
+  monkeypatch.setattr("scholar.enrich.enrich_paper", adopt)
+  app = PaperReviewApp(session)
+  notices = record_notices(app)
+  seen = {}
+
+  async def drive():
+    async with app.run_test() as pilot:
+      await pilot.pause()
+      await pilot.press("down", "enter", "G", "q", "down")
+      await pilot.pause()
+      seen["before"] = app.get_current_decision().paper.title
+      go_on.set()
+      await settle_after_enrichment(pilot, notices)
+      seen["after"] = app.get_current_decision().paper.title
+      rows = app.query_one("#paper-list", ListView)
+      seen["drawn"] = [item.decision.paper.title
+                       for item in rows.query(PaperListItem)]
+      seen["highlighted"] = rows.highlighted_child.decision.paper.title
+
+  asyncio.run(drive())
+  assert seen == {
+    "before": "Another", "after": "Another",
+    "drawn": ["The preprint", "Another", "The last"],
+    "highlighted": "Another"}
+@
 
 \section{Paging without the mouse}
 \label{sec:tui-paging}
@@ -4414,6 +4655,7 @@ class PaperReviewApp(ChatHost, App):
         self.search_query = ""
         <<app state for the limit>>
         <<app state for the threads>>
+        <<app state for the lookups>>
         <<app state for the model>>
     
     def compose(self) -> ComposeResult:
@@ -4495,6 +4737,7 @@ class PaperReviewApp(ChatHost, App):
     <<app methods for a human's decision>>
     <<app methods for the model>>
     <<app methods for the list's keys>>
+    <<app methods for the lookups>>
 
     def _refresh_list(self) -> None:
         """Refresh the paper list display."""
@@ -4767,7 +5010,6 @@ class PaperReviewApp(ChatHost, App):
             return
 
         from scholar.providers import fetch_references
-        from scholar.enrich import enrich_papers
         from scholar.review import get_paper_id
 
         self.notify(
@@ -4789,7 +5031,7 @@ class PaperReviewApp(ChatHost, App):
                     if not doi:
                         continue
                     refs = fetch_references(doi)
-                    refs = enrich_papers(refs)
+                    refs = self.links_looked_up(refs)
                     paper.references = refs
                 
                 all_refs.extend(refs)
@@ -4811,6 +5053,7 @@ class PaperReviewApp(ChatHost, App):
                 source_paper_ids=source_ids,
                 direction="references",
             )
+            self.keep_link_lookups()
             self.notify(
                 f"Added {added} new papers from {len(all_refs)} references",
                 severity="information"
@@ -4838,7 +5081,6 @@ class PaperReviewApp(ChatHost, App):
             return
 
         from scholar.providers import fetch_citations
-        from scholar.enrich import enrich_papers
         from scholar.review import get_paper_id
 
         self.notify(
@@ -4860,7 +5102,7 @@ class PaperReviewApp(ChatHost, App):
                     if not doi:
                         continue
                     cites = fetch_citations(doi)
-                    cites = enrich_papers(cites)
+                    cites = self.links_looked_up(cites)
                     paper.citations = cites
                 
                 all_cites.extend(cites)
@@ -4882,6 +5124,7 @@ class PaperReviewApp(ChatHost, App):
                 source_paper_ids=source_ids,
                 direction="citations",
             )
+            self.keep_link_lookups()
             self.notify(
                 f"Added {added} new papers from {len(all_cites)} citations",
                 severity="information"
@@ -13119,9 +13362,9 @@ preprint in its place, a new id.  It moves no note: a note stays under
 the id it was written under, since another session may still hold
 that id (\url{https://github.com/dbosk/scholarcli/issues/488}).  The
 adoption is recorded in the session as a rename when the enriched
-paper replaces the decision's ([[record_rename]],
-\cref{sec:session-renames}), on the main thread like every other
-change to the session, so the samples drawn before it still find the
+paper replaces the decision's ([[apply_lookup]],
+\cref{sec:apply-lookup} in the enrichment module), on the main thread
+like every other change to the session, so the samples drawn before it still find the
 paper, and the TUI's lookups find the note through it: the paper list
 and the detail screen read every key the paper has had, its former ids
 in this session among them ([[paper_keys]], \cref{sec:notes-paper-keys}
