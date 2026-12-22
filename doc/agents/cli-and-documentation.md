@@ -107,7 +107,7 @@ a model judge; its figures are copied from a private results draft of
 aggregates, none recomputed; the evaluation's scripts, without paths or
 session names, are in `doc/methods/local-model/`, outside the test
 paths and `METHODS_TEX`'s wildcard, and are run by hand only; it
-also inputs, last, `tier-miss.tex`, section `sec:measured-tier-miss`,
+also inputs `tier-miss.tex`, section `sec:measured-tier-miss`,
 #433: what the tier and the rest sample of the broad session
 `insecure-code-newer` did not find that the named-model session
 `insecure-code-recent` found, classes A-D, causes of D, the who-gains
@@ -138,7 +138,37 @@ the query-label file is written by `insecure-code-newer-queries.sh
 --print` at c7a7de9 (the command is in `miss.py`'s header);
 the count of 148 records naming a model is the report's (its script
 read the broad session and is not published);
-`procedure.tex`'s "Sample the rest" points to it),
+`procedure.tex`'s "Sample the rest" points to it; and, last,
+`open-reviews.tex`, section `sec:measured-open`, #891: what three
+reviews of open questions for one book (dbosk/introagents, branch
+`studying-workshop`, b286d09) taught: queries that name the expected
+ways, known studies outside them, a trial of the criteria with two
+models, the check of the usage reports, rounds with a sample by rank
+(the review's own draw, before `--sample-ranks`), themes, bearing
+against direction, imports; the figures are recomputed read-only from
+the review's unpublished working files by
+`doc/methods/open-reviews/recount.py DIR` (prints each with its file;
+the header comment of `open-reviews.tex` lists them), the rest are
+attributed to the record (`Introagents*2026` `@online` entries); its
+limits: one author, one field, agents and a classifier as screeners,
+no decision reviewed by a person, the uniform and the rank samples from
+different searches, agents and `llm classify` never on the same
+records. `procedure.tex` gained the steps "An open question or a
+claim", "Context, criteria and themes" (links to `llm context`,
+`sessions labels`, `llm themes`; Scholar cannot yet merge labels,
+#823), "Decide what to extract", "Try the criteria first" and "Check
+who screened" (after the tier); "Screen in tiers" looks up the tier's
+abstracts first and imports a round's verdicts at once; "Sample the
+rest" says what the report by rank is for and when one uniform sample
+is enough; "Several wordings" asks for wordings of every required group
+(the review's "learn" gap), "The named studies must come back" names
+`sessions explain-miss` and says that passing does not show that
+nothing is missed, and "Write what was done" asks for a reading of the
+finished text by someone who did not write it. The procedure stays
+short (about 2,000 words after #891's review: one number per new step,
+the stories in `open-reviews.tex`). Literature in the steps: Munn2018,
+ThomasHarden2008, Carroll2013, Buechter2020, Levac2010, Lefebvre2025;
+the Munn and Chang2018 quotes are in `open-reviews.tex`),
 `search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim
 (`stopping.tex`, `abbreviated.tex`, `databases.tex`,
