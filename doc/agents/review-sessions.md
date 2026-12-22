@@ -1962,15 +1962,24 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   `limit_selection_lines`. Answers of a text atom's slow expressions are
   kept under a SHA-256 of the text (none for `ONE_WAY` words, none for
   `pattern-no-time`), so a redraw does not wait again.
+- **What to know of a pattern** (`Limit.remarks`, `Selection.remarks`): a
+  single backslash that the reader took from a letter or digit of a
+  regular expression's escape (`~E '\bcode\b'` is read as `bcodeb`), and a
+  `~E` range that does not find a member. Said once by the TUI
+  (`say_unknown_texts`) and by `limit_selection_lines`.
 - **Matched off the event loop** (#892 review; tui.nw
   `sec:tui-limit-ahead`, limit.nw `sec:limit-ahead`):
-  `App.answer_ahead(limit, decisions, then)` runs
-  `Limit.answer_ahead(rows, stop)` in a thread (`LimitRun`, no limit of
-  time in all), waits `MATCH_AT_ONCE` = 0.2 s for it, else shows
-  `MatchingScreen` ("Matching PATTERN: N of M papers. Escape stops.").
-  Used by `l`, `P`/unpick, `f` and `F` (`after_a_filter`; stopped = the
-  old filter back). The loop itself has `DRAWING_SECONDS` = 2 s for new
-  texts. Never call a new limit's `matches` over many rows on the loop.
+  `App.answer_ahead(limit, decisions, then)` has `limit.ahead()`, a limit
+  of its own (same pattern, copies of the answers, no time in all, its own
+  `PatternProcess`), judge the rows in a thread (`LimitRun`,
+  `Limit.answer_ahead(rows, stop)`), waits `MATCH_AT_ONCE` = 0.2 s, else
+  shows `MatchingScreen` ("Matching PATTERN: N of M papers. Escape
+  stops."), and gives `then` the judged limit (`for_the_list`) or None when
+  stopped. Used by `l`, `P`/unpick, `f` and `F` (`change_filter`, which
+  sets the filter only when the rows are judged). The thread never touches
+  the list's own limit: sharing it let a redraw run a slow pattern on the
+  loop for 29 s. The loop itself has `DRAWING_SECONDS` = 2 s for new texts.
+  Never call a new limit's `matches` over many rows on the loop.
   TUI tests that limit by `~B`/`~E` or a slow pattern wait with
   `until_matched`. A command has no total (`command_limit`).
 - A PDF cache on an absent drive (#883): a command's `~B` raises

@@ -79,7 +79,11 @@ unchanged.
   `NOT_IN_A_PATTERN` (C0 and DEL but tab, line feed, VT, FF, CR, whose
   escapes mean the same character to JSON and to `re`); queries:
   `NOT_IN_A_QUERY` (VT, FF and a CR not before a line feed too: `\frac`,
-  `\right`). The message says to write the backslash twice.
+  `\right`; a tab or line feed straight before a letter, at the start or
+  after a space, quote or bracket: `\theta`, `\nabla`; straight after a
+  word it is a line end of a file and stands). `ControlCharacter` (a
+  `GrepQueryError`, `.held`): the message says to write the backslash
+  twice in JSON; the limit has its own words.
 - **A pattern is written for the normalised text** (`NormalPattern`,
   textsearch.nw `sec:textsearch-normal-pattern`): its literal non-ASCII
   characters (also `\xdf`, `\u00df`, `\N{...}`, octal) go through
@@ -89,7 +93,10 @@ unchanged.
   stands beside a set (`(?:ss|[a])`). Refused: a set that EXCLUDES a
   character the text has as several, a range whose end does not stay one
   character, a pattern of soft hyphens alone, a look-behind that gets two
-  lengths. A range that keeps its ends but holds such a member
+  lengths. A verbose pattern (`(?x)`, also scoped) is never rewritten:
+  refused when a character of it would have to be (also in a comment), else
+  taken as it is; any other error of the rewriting is a `GrepQueryError`
+  too (`pattern_term`). A range that keeps its ends but holds such a member
   (U+00C0-U+00FF holds the sharp s) stays, with a remark
   (`GrepQuery.pattern_remarks`: stderr of the commands, a line of the
   tools' answer). `GrepPattern.written` is what outputs show. Before, a

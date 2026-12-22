@@ -2256,8 +2256,11 @@ options", which also says how a new option is added everywhere).
   same = equal `GrepOptions` but for `offset` and `per_group`; a paper
   only while its title, abstract and `FullText` object are the same),
   except those with a `PATTERN_NOT_TRIED` reason. So the same call again
-  spends its 30 s on the rest (54 ms a text x 1,175 texts = three calls),
-  and a next page (`offset`) searches nothing again.
+  spends its 30 s on the rest, and a next page (`offset`) searches nothing
+  again. Passages are chosen only until the first paper that does not fit
+  (`fitting_blocks`). Measured on 1,300 papers of `make_session.py 1300
+  0.92 12` with `(?:\w+\s+){3}model`: calls 58, 39 and 0.8 s, next page
+  0.5 s; before, 68, 56, 22 and 24 s.
 - **Same answers as the command**: `TestTheToolsSearchAsTheCommandDoes`
   runs each option through `sessions grep --json` and both tools and
   compares verdicts, outcomes, counts and every page's passages.
