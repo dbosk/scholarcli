@@ -36,6 +36,31 @@ account of it.
   now exits 1 with "Download failed: ..." when no PDF could be had; it
   used to print "No candidate passages found." and exit 0, but a failed
   download is not an empty result.
+- **A link to an absent drive** (#883, pdf.nw `sec:pdf-cache-drive`):
+  `pdfs` may be a link to a folder on an external drive.
+  `get_pdf_cache_dir`, the only way to the directory, raises
+  `PDFCacheUnreachable` (neither an `OSError` nor a `PDFDownloadError`,
+  so that no per-file or per-paper handler takes it for a missing
+  text) when the link leads to no folder; it never creates the target
+  and never replaces the link. A link should name a folder ON the
+  drive: one to the mount point itself cannot be told from a new empty
+  cache. `cli.main` prints one line and exits **2** (`sessions grep`'s
+  1 means no match). `cached_full_text` lets it through: `pdf *`,
+  `sessions grep`, `--limit ~B`, `llm classify` (tools, `--grep`,
+  `--full-text`), `llm ask`, `llm synthesize`, `prov check --quotes`
+  stop; classify and synthesize ask for the cache before their
+  lookups. `sessions export` says it in its own "Export failed" line,
+  exit 1. Readers that go on use `textsearch.reachable_full_text`
+  (unknown reason `cache-unreachable`): the TUI, the session's tools,
+  a paper's tools once the conversation has begun. `sessions show` goes
+  on with a line on stderr and JSON `quotes_not_checked` (paper ids).
+  **A new `except Exception` between a reader and the cache must let it
+  through.** No setting `pdf.cache_dir`: see configuration.md. Tests:
+  the conftest's `pdf_drive` fixture (`unmount()` moves the test's cache
+  to a drive and leaves the dangling link, `mount()`; its teardown
+  checks the link and the empty mount point), cli.nw
+  `test_an_absent_drive_stops_what_needs_the_texts` (add a command that
+  reads texts there) and `..._stops_nothing_else`.
 - **Import**: where a publisher answers with a bot check (scholar stops
   there, see Network), `scholar pdf import FILE (--url URL | --doi DOI)
   [--from TEXT] [--replace]` (FILE takes the positional slot of
