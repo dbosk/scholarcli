@@ -286,6 +286,18 @@ papers that group's searches found, all in one export; a paper drawn
 for both groups is listed and screened once and counts in both rates,
 and `sessions tier-sample` says how many drawn papers the groups share.
 
+```bash
+scholar sessions export my-review -f screen-sheet --pending --top 100 --rest-sample 60 --seed 7 --sample-ranks 300,1000 -o ranks
+scholar sessions tier-sample my-review --report
+```
+
+`--sample-ranks` cuts the rest by each paper's best place in a
+relevance-ordered answer instead (here 101 to 300, 301 to 1000, after
+1000, and the papers without a place) and draws a sample from each group.
+Once the samples are screened, `sessions tier-sample --report` says how
+many bearing records each group had left, what the groups together show
+of the whole rest, and which group has the highest share.
+
 ## The classifier and second screens
 
 ```bash

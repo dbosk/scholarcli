@@ -271,7 +271,8 @@ Part of the documents of a double screen (screenings-agreement.md,
   keys were rejected too (about 5.1 vs 0.4 shared of 120 on the
   issue's numbers, and each draw would depend on the others). An
   older Scholar saving the session drops the group keys of a draw,
-  which then reads as a pooled sample of `rest` papers. Overlap rule as read here: a
+  which then reads as a pooled sample of `rest` papers, unless its id
+  names the group (draws since #889, `lost_group` below). Overlap rule as read here: a
   paper in both pools is drawn per draw; drawn for both -> listed once
   on the sheet (union in draw order), screened once, counted in BOTH
   draws' rates (counts go by the paper's decision); drawn for one ->
@@ -314,3 +315,75 @@ Part of the documents of a double screen (screenings-agreement.md,
   withholding for smallness (the modified Wilson interval is the
   small-sample choice; its width carries it; a census is exact); the
   pooled sentence is unchanged.
+- **Sample of the rest per group of ranks** (#889, review.nw
+  `sec:tier-sample-ranks`; llm_review.nw `draw_rank_samples` and
+  `sec:tier-sample-whole`; cli.nw `sec:rest-sample-sheet`,
+  `sec:sessions-tier-sample`). `--rest-sample N --seed S --sample-ranks
+  300,1000` cuts the rest by `relevance_place` (the tier's own place, of
+  the copy the tier went by) into `rank_groups(bounds, top)`: with
+  `--top 100` places 101-300, 301-1000, after 1000, and no place (its own
+  group: never ranked is not ranked low, and no `--top` reaches it);
+  without `--top` the first group begins at place 1. One draw per group
+  that holds a paper, stream `draw_stream(seed, group.key)`
+  (`ranks=101-300`, `ranks=1001-`, `ranks=none`), so a group's draw depends on
+  the seed, its places and its papers only. Exit 2 before loading
+  (`rank_bounds`): not whole numbers by commas, not ascending, first not
+  above `--top` (or < 1), without `--rest-sample`, or with
+  `--sample-group` (pools of searches overlap, so the ranks would not
+  divide the rest, and "best place" would be ambiguous). With `--year`
+  the years come first and the groups divide the rest of those years.
+  All draws of the rest go through `tier_draw_population` and
+  `record_tier_draw`.
+  Record: `TierSample.ranks` = {`set` (id the export's draws share),
+  `bounds`, `first`, `last` (None = open; both None = no place), `sizes`
+  (of ALL groups when drawn, 0 for an empty one, which has no draw)},
+  written only for such a draw; `rest`/`rest_digest` are the group's;
+  `TierSample.population` = the rest (of the years) before any group. An
+  older Scholar's save drops `ranks` (and #651's `group`), but not the
+  `sample_id`, which names the group (`.../rest/ranks=101-300/seed=7/...`,
+  `.../rest/group=counter/seed=...`; ids drawn before name none):
+  `lost_group(sample)` = named by the id and gone from the record. Then
+  every output says so, no rate or interval is given, `population` is
+  None, and the JSON has `lost_group`. The sheet lists the union in a
+  seeded random order (`SHEET_ORDER`, a stream of its own), since the
+  order of the draws would tell the screener the rank; the sheets of
+  groups of searches keep the order of the draws (a repeated seed would
+  otherwise change handed-out batch ids). `BASE-tier.json`: `rest_samples` list always. Words
+  for either kind of group: `pool_words(sample)`.
+  Report (`WholeRestReport`, `whole_rest_reports`, from
+  `rank_draw_sets`): per group `not_drawn`, `expected_left` = rate x not
+  drawn, and its interval by `bearing_left`: (N - e)[L, U] - x cut to [0,
+  N - n], with x the bearing records drawn and e those set aside
+  (excluded without a judgement). NOT (N - n)[L, U]: fewer found than
+  usual means more left, and that interval held the number left in 88 %
+  of samples of 60 from 200 (62 % of 150 from 200) where this holds it in
+  97 % and more. The whole likewise: the interval of all bearing records
+  less those drawn, so it agrees with the share printed. The share takes
+  a group's judged records to stand for its excluded ones, also in a
+  census, and the sentence says so (`set_aside`). The whole = `stratified_estimate`
+  (weights = sizes when drawn), withheld with the group named while any
+  non-empty group has no rate or no draw. Interval of the whole and of
+  all its bearing records: `recovered_interval`, the method of variance estimates
+  recovery (Price & Bonett 2015 eq. 2, after Zou et al.; Tang 2021;
+  Escudeiro et al. 2017; entries in `doc/bibliography.bib`) from the
+  groups' own modified Wilson intervals; a census adds nothing to it.
+  Chosen by `doc/eval/rank-sample/measure.py` (41 cases, 10,000 each):
+  lowest coverage 90.5 % (score 86.2 %, adjusted Wald 87.2 %), and at
+  most 1.3 % of its intervals lay below the true share (adjusted Wald
+  12.4 %). Never average the groups' intervals. The confidence bands of
+  `llm sample` still give no interval for the whole.
+  `next_tier_line`: the group with the highest rate among those with
+  records pending NOW (`pending_places`), with `sessions export` for the
+  first tier's own rule with `--top LAST` (its other options kept,
+  `tier_rule_flags`, now in review.nw) and how many records that selects
+  (`screening_tier`); "after 1000" uses the deepest
+  pending place; "no place" gives the sheet without a tier; none when no
+  drawn record bore; ties go to the group nearest the top. Rates and
+  sizes are those of the draw and do not move when the tier grows.
+  Shown by `sessions tier-sample --report`: a table per set
+  (`rank_groups_table`), `whole_rest_sentence`, the next line; JSON per
+  draw `expected_left`, `expected_left_interval`, `pending_now`,
+  `whole_rest` (the same object in each draw of the set). `sessions show`
+  gives a line per draw, without rates, as for the other draws; the LaTeX
+  report the sentences, without the next line. `llm classify
+  --tier-sample ID` takes one group's draw.
