@@ -137,6 +137,7 @@ from scholar.review import (
 )
 from scholar.textsearch import (
     FIELDS,
+    CACHE_UNREACHABLE,
     UNKNOWN_REASONS,
     GrepQueryError,
     cached_full_text,
@@ -145,6 +146,7 @@ from scholar.textsearch import (
     grep_record,
     links_to_fetch,
     locator,
+    reachable_full_text,
     reference_span,
     version_words,
 )
@@ -1226,14 +1228,31 @@ fetch that came only after it was over.  The commands' line watcher
 does not take it: their lines follow one another on a terminal, and
 the tool's result comes on the next line anyway.
 
+\paragraph{A drive that is not mounted.}  A conversation about a paper
+begins with its text, and does not begin when the PDF cache is on a
+drive that is not mounted ([[PDFCacheUnreachable]],
+\cref{sec:pdf-cache-drive} in the PDF module): [[llm ask]] and a
+classification stop there, before a request is paid for, and the TUI's
+pane says why it stays shut.  Once it runs, a conversation goes on
+without the drive, as do the session's tools
+(\cref{sec:llmtools-session}), which begin without any text: they read
+with [[reachable_full_text]], and the model is told that the cache
+cannot be reached now, so that whether there is a text is not known.
+That must not read as \enquote{no full text}, from which a model may
+conclude something about the paper.  The state is not kept: the next
+read looks again, so that a drive mounted during a conversation serves
+its next question.
+
 <<paper tools methods>>=
 def reach_full_text(self):
     """The full text, after downloading it when nothing is cached and a
-    link is known or the DOI may be looked up (only with a `fetch`)."""
-    if self.fetch is not None and self.full_text.reason == "no-pdf":
+    link is known or the DOI may be looked up (only with a `fetch`), and
+    after another look at a cache that could not be reached."""
+    if self.full_text.reason == CACHE_UNREACHABLE or (
+            self.fetch is not None and self.full_text.reason == "no-pdf"):
         if self.fetchable():
             self.watcher.tell("fetching")
-        self.full_text = cached_full_text(
+        self.full_text = reachable_full_text(
             self.paper, pdf_sha256=False, fetch=self.fetch
         )
     return self.full_text
@@ -9758,8 +9777,13 @@ def paper_named(self, paper) -> str:
 def tools_of(self, paper_id: str) -> PaperTools:
     """The tools of the paper `paper_id`, made at the first use."""
     if paper_id not in self.paper_tools:
+        decision = self.by_id[paper_id]
         tools = PaperTools(
-            self.session, self.by_id[paper_id], self.limits,
+            self.session, decision, self.limits,
+            full_text=fetched_in_the_run(
+                reachable_full_text(decision.paper, pdf_sha256=False),
+                self.fetch,
+            ),
             frame_id=self.frame_id, watcher=self.watcher,
             fetch=self.fetch, budget=self.budget,
         )
@@ -10033,17 +10057,21 @@ The text at hand is the one the paper's tools hold, when they were
 made, since it may have been downloaded in the conversation; else the
 cached one, judged once and kept, read without a request.  A cached
 text does not change while a model reads, and a session's texts are
-many.
+many.  A cache that could not be reached is not such a text, and is
+asked again.
 
 <<session tools methods>>=
 def text_at_hand(self, paper):
     """The paper's full text as it is now, without a download."""
     paper_id = get_paper_id(paper)
     if paper_id in self.paper_tools:
-        return self.paper_tools[paper_id].full_text
-    if paper_id not in self.cached_texts:
-        self.cached_texts[paper_id] = cached_full_text(paper, pdf_sha256=False)
-    return self.cached_texts[paper_id]
+        text = self.paper_tools[paper_id].full_text
+    else:
+        text = self.cached_texts.get(paper_id)
+    if text is None or text.reason == CACHE_UNREACHABLE:
+        text = reachable_full_text(paper, pdf_sha256=False)
+        self.cached_texts[paper_id] = text
+    return text
 @
 
 Let's check the themes on a session of three kept papers and one
@@ -10194,6 +10222,64 @@ def test_the_themes_and_their_papers(tmp_path, monkeypatch):
   assert tools.turn_read == sum(len(body) - len(framed("", "f1"))
                                 for body in bodies)
   assert tools.turn_calls == 6
+@
+
+On a drive that is not mounted the texts are neither read nor called
+absent.  Every tool that says anything of a text says that the cache
+cannot be reached, without the path, which is the user's and not the
+model's; the record's own text is still searched.  The drive is mounted
+before the second turn, and the same conversation reads.
+
+<<test functions>>=
+def test_the_model_is_told_of_an_absent_drive(
+  tmp_path, monkeypatch, pdf_drive
+):
+  from scholar.pdf import KnownLinkFetch
+  tools = SessionTools(kept_session(tmp_path, monkeypatch), frame_id="f1",
+                       fetch=KnownLinkFetch(by_doi=True))
+  reading = [
+    call("papers_by_theme", theme="tracing"),
+    call("outline", paper="tolvansson2026"),
+    call("search_text", query="winding"),
+    call("search_text", query="winding", paper="tolvansson2026"),
+  ]
+  chat = SessionChat(tools, [
+    [*reading, call("search_text", query="recursion", fields=["abstract"])],
+    "Cannot be reached.", reading, "Read."])
+  pdf_drive.unmount()
+  assert chat.turn() == "Cannot be reached."
+  *of_texts, abstracts = chat.outputs(1)
+  for output in of_texts:
+    assert ("the PDF cache cannot be reached now, so whether there is a "
+            "full text is not known") in output, output
+    assert "no cached" not in output and str(tmp_path) not in output
+  assert "Matched: 0; absent: 0; unknown: 3." in of_texts[2]
+  assert "Matched: 2" in abstracts
+  pdf_drive.mount()
+  assert chat.turn() == "Read."
+  listed, outline, everywhere, one = chat.outputs(3)
+  assert listed.count("Full text: yes") == 2
+  assert "cannot be reached" not in listed + outline + everywhere + one
+  assert "Matched: 1" in everywhere or "Matched: 2" in everywhere
+
+
+def test_a_conversation_does_not_begin_without_the_drive(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """A paper's conversation reads its text first: no request is paid
+  for one whose text is on an absent drive. One that has begun is told,
+  and its record says why it read nothing."""
+  from scholar.pdf import KnownLinkFetch, PDFCacheUnreachable
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  model, conversation = fetching_conversation(
+    [[call("outline")], "From the abstract."], KnownLinkFetch())
+  pdf_drive.unmount()
+  with pytest.raises(PDFCacheUnreachable):
+    fetching_conversation([], KnownLinkFetch())
+  assert conversation.ask("Q?").text == "From the abstract."
+  [told] = tool_outputs(model.prompts[1])
+  assert "the PDF cache cannot be reached now" in told
+  assert conversation.tools.record()["unknown"] == "cache-unreachable"
 @
 
 The default grouping is the synthesis's, on the session the review of

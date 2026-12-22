@@ -1562,7 +1562,14 @@ second screen's leftover count passes no fetch);
 **Just in time (#672)**: `PaperTools(fetch=)` / `PaperConversation(fetch=)`
 / `ReadingWithTools.fetch`; `reach_full_text()` (called by
 `usable_text` and `search_text` with fulltext) downloads while the
-text is `no-pdf` (its outcome replaces it, so no second try; no flag); `fetchable()` (no
+text is `no-pdf` (its outcome replaces it, so no second try; no flag),
+and looks again while it is `cache-unreachable` (#883: the PDF cache's
+drive is not mounted; `PaperTools.__init__` raises
+`PDFCacheUnreachable` instead, so no conversation begins without the
+drive, and `classify` stops at the next paper with the earlier ones
+saved; `classify_papers_with_llm` and `generate_literature_synthesis`
+ask for the cache before their lookups; `_gather_supporting_quotes`
+re-raises it); `fetchable()` (no
 request; since #692 also true for a DOI when `looks_up_doi()`: the
 fetch's `by_doi` and `pdf.paper_doi`) makes `llm ask`'s prompt say "Full text: not downloaded yet;
 reading or searching it with the tools downloads it first, from a
@@ -2299,7 +2306,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   makes a paper's tools already told when the search told it.
 - **Search of every paper** (`paper` None or `""`): `grep_decisions`
   over the scope with `text_at_hand` (the paper's tools' text if made,
-  else `cached_full_text(pdf_sha256=False)` kept in `cached_texts`; no
+  else `reachable_full_text(pdf_sha256=False)` kept in `cached_texts`,
+  a `cache-unreachable` asked again; no
   fetch, so no download in that call); per paper
   `select_grep_passages(..., SESSION_SEARCH_PER_GROUP=1,
   SESSION_SEARCH_PAPER_CHARS=1500)`; in all `SESSION_SEARCH_MAX_CHARS =

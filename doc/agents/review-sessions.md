@@ -1950,6 +1950,14 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   a cached PDF without text is unknown); `=B` = `~B`; grep refusals
   (NOT, field codes) -> `LimitError`. Verdict cached per (operand,
   paper id) in `Limit.verdicts` for the limit's life.
+- A PDF cache on an absent drive (#883): a command's `~B` raises
+  (`command_limit` reads with `cached_full_text`); the TUI gives
+  `Limit` `reachable_full_text`, whose `cache-unreachable` is unknown,
+  not kept in `verdicts`, and its words in `Limit.unreachable`, which
+  the notice shows in place of the advice to fetch. The paper screen
+  says "PDF: not known. The PDF cache ...; text: not known", `p` says
+  "No PDF opened: ..." and fetches nothing, `?` says why the pane stays
+  shut.
 - Three values (Kleene): only `~B` can be unknown; `!unknown` unknown;
   AND false if a part is false else unknown; OR true if a part is true;
   `AllOf`/`AnyOf` short-circuit, so cheap atoms first spare text reads.
