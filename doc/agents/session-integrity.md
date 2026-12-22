@@ -600,6 +600,24 @@ context (#107). `review.save_session` now:
   is in place (and after a crash there) both names are one inode, so
   nothing may ever write a session, `paper_notes.json` or a `.bak` in
   place; nothing does. The `.bak` has the old file's mode and mtime.
+- **refuses when it cannot write** (#871, review.nw `sec:disk-full`,
+  utils.nw `sec:room-for-a-file`): an `OSError` of the write (never
+  after the replace) is a refused save: session file and `.bak` as they
+  were, no temporary file, the session put back as before the merge
+  (`restore()`, as for a failed merge, else the file's values would win
+  as ours at recovery) and kept as `.json.unsaved-*`; causes `disk-full`
+  (ENOSPC, EDQUOT) and `not-written` (the rest). Where the kept file
+  fails too: "... so its changes are lost" (`unsaved` None; enrich says
+  "could not be kept"). Before the write `ensure_room(directory,
+  pieces, expected)` raises `DiskTooFull` ("it needs 411.0 MB and its
+  disk has 274.5 MB free"): the pieces are counted (one more
+  serialisation) only when less than twice `expected_size` (the present
+  file, or 128 MB for a new one) is free, so nothing is refused on an
+  estimate. The keep asks the same, with twice that. The copy before a
+  run that cannot be written is `refusal_before_changes`: nothing
+  changed, the command stops. Tested with `/dev/full` behind the
+  temporary file and with RLIMIT_FSIZE on the real command (no mount
+  without root here).
 - **refuses an unreadable or newer file** (#495 phase 1, review.nw
   `sec:session-format`): the save's re-read raising `SessionFileError`
   (cannot be opened; not JSON, an empty file included; not an object;

@@ -134,8 +134,8 @@ from scholar.utils import (
     clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     given_name_first, legacy_hash_paper_id, strip_dblp_homonym_number,
     atomic_write_text, atomic_write_pieces,
-    backup_path, file_lock, json_file_pieces, load_json_file,
-    lock_path, LOCK_TIMEOUT, LockNotTaken, rename_into_place,
+    backup_path, ensure_room, file_lock, json_file_pieces,
+    load_json_file, lock_path, LOCK_TIMEOUT, LockNotTaken, rename_into_place,
     write_unique_file,
 )
 
@@ -24187,7 +24187,7 @@ class TestSessionCopies:
 
     with monkeypatch.context() as patched:
       patched.setattr(scholar.review, "atomic_write_pieces", fail)
-      with pytest.raises(OSError):
+      with pytest.raises(SessionNotSaved, match="disk full"):
         reconcile_session("copies")
     assert self._noted_ids() == {bare.id}
     assert len(self._saved_papers()) == 2
@@ -25614,10 +25614,7 @@ def keep_copy_before_run(
             if not path.exists():
                 return None
             content = open(path, "rb")
-        with content:  # slow: no lock held
-            packed = write_unique_file(
-                path.with_name(f".{path.name}.{label}-"), gzipped(content)
-            )
+        <<compress the open file [[content]] into [[packed]]>>
         try:
             shutil.copymode(path, packed)
             with session_lock(path, hint=NOTHING_CHANGED_HINT):
@@ -25647,6 +25644,24 @@ import zlib
 from typing import BinaryIO
 @
 
+A disk too full for the copy stops the command before it has changed
+anything, as a refused lock does, and with the same kind of line
+(\cref{sec:session-lock}): nothing was changed, run it again once there
+is room.  A run without its copy would be a run without its way back, so
+it does not go on.
+
+<<compress the open file [[content]] into [[packed]]>>=
+try:
+    with content:  # slow: no lock held
+        packed = write_unique_file(
+            path.with_name(f".{path.name}.{label}-"), gzipped(content)
+        )
+except OSError as error:
+    raise refusal_before_changes(
+        error, path, "The copy, before the run, of the session file"
+    ) from error
+@
+
 <<review session functions>>=
 def save_session(session: ReviewSession, *, backup: bool = True) -> Path:
     """
@@ -25672,9 +25687,10 @@ def save_session(session: ReviewSession, *, backup: bool = True) -> Path:
             process held it for `SESSION_LOCK_TIMEOUT` seconds, the lock
             file cannot be opened, or the wait was interrupted), the
             file cannot be read or was written in a newer format
-            (`SESSION_FORMAT`), or the merge with it failed; nothing was
-            written to the file, and the session is kept beside it
-            where the directory allows.
+            (`SESSION_FORMAT`), the merge with it failed, or the file
+            could not be written (a full disk); nothing was written to
+            the file, and the session is kept beside it where the
+            directory allows.
     """
     session_path = session_file_path(session)
     logger.info("Saving session to %s", session_path)
@@ -26581,10 +26597,234 @@ dropped).
 <<warn if the save drops decisions>>
 on_disk = None  # its memory is needed for the new text
 digest = hashlib.sha256()
-atomic_write_pieces(
-    session_path, session_file_pieces(session, digest), backup=backup
-)
+<<write the text, or keep the session when it cannot be written>>
 session._file_digest = digest.hexdigest()
+@
+
+\paragraph{When the file cannot be written.}
+\label{sec:disk-full}
+The write can fail, most often because the disk is full.  Until December
+2026 the [[OSError]] then went up through the command, and the session it
+had changed was lost with it: two commands of a review were run again for
+that (\url{https://github.com/dbosk/scholarcli/issues/871}).  So the
+write ends as the other refusals do ([[refused_save]],
+\cref{sec:session-lock}): the session file and its [[.bak]] are as they
+were, the session is kept beside the file where there is room for it,
+the command exits with 1, and the line says why.  The session kept is
+the one from before the merge, for the reason given at a merge that fails
+(\cref{sec:merge-fails}): what the merge took from the file must not
+count as ours at the recovery.
+
+Before the write, [[ensure_room]] (\cref{sec:room-for-a-file}) asks
+whether the text fits, so that a save which cannot succeed does not first
+fill the disk, and so that the line can say how much is needed and how
+much is free.  The text of a session that replaces a file is expected to
+be about as large as that file, and that of a new one to be no larger
+than [[NEW_SESSION_SIZE]] ([[expected_size]]), which few are; where that
+is wrong, the write's own error is still there.
+
+What is kept holds the session and its baseline, so it is larger than the
+file, and on the disk that has no room for the one it mostly fails too.
+It is tried all the same: between the two there may be room (another
+program freed some), and a write can fail for other reasons.  When it fails the
+line says that the changes are lost.
+
+<<write the text, or keep the session when it cannot be written>>=
+try:
+    ensure_room(
+        session_path.parent,
+        lambda: json_file_pieces(session_file_data(session)),
+        expected_size(session_path),
+    )
+    atomic_write_pieces(
+        session_path, session_file_pieces(session, digest), backup=backup
+    )
+except OSError as error:
+    if restore is not None:
+        restore()
+    raise refused_save(session, session_path, error) from error
+<<review constants>>=
+NEW_SESSION_SIZE = 128 * 2**20  # bytes; more than most sessions take
+<<review session functions>>=
+def expected_size(session_path: Path) -> int:
+    """About how many bytes a save to `session_path` writes."""
+    try:
+        return session_path.stat().st_size
+    except FileNotFoundError:
+        return NEW_SESSION_SIZE
+@
+
+The errors in the tests are real ones where that can be had.  A small
+file system to fill would need a mount, which an ordinary user may not
+make everywhere; but Linux has a file on which every write fails for want
+of space, [[/dev/full]]
+(\url{https://man7.org/linux/man-pages/man4/full.4.html}).
+The tests put it behind the first temporary files that the code opens, as
+many as each test asks for, so the error comes from the
+system at the lowest write.  Another test limits the size of the files a
+process may write ([[RLIMIT_FSIZE]]) and runs the real command in it.
+Only the numbers for the free space, a quota and an unwritable file are
+put in by hand.
+
+The first test is the one that matters most.  Another process decided
+two papers meanwhile, and our save, which had merged them, fails.  Then
+one of the two is decided again.  The recovery must bring in our change
+and nothing of the merge that failed: the later verdict stands.
+
+<<test functions>>=
+class TestSaveThatCannotBeWritten:
+  """A save that cannot be written keeps the session (#871)."""
+
+  @staticmethod
+  def _fill(monkeypatch, files):
+    """Let every write to the next `files` temporary files fail."""
+    import os
+    import scholar.utils as utils
+    if not os.path.exists("/dev/full"):
+      pytest.skip("no /dev/full here")
+    real, left = utils.tempfile.mkstemp, [files]
+
+    def mkstemp(*args, **kwargs):
+      fd, name = real(*args, **kwargs)
+      if left[0] > 0:
+        left[0] -= 1
+        full = os.open("/dev/full", os.O_WRONLY)
+        os.dup2(full, fd)
+        os.close(full)
+      return fd, name
+
+    monkeypatch.setattr(utils.tempfile, "mkstemp", mkstemp)
+
+  @staticmethod
+  def _decide(session, index, tag):
+    session.decisions[index].status = DecisionStatus.KEPT
+    session.decisions[index].tags = [tag]
+
+  def _ready(self, tmp_path, monkeypatch):
+    """Our changed session, and the files of its directory after another
+    process saved; there is a .bak."""
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      ours = load_session("held")
+      other = load_session("held")
+    self._decide(ours, 0, "ours")
+    self._decide(other, 1, "theirs")
+    self._decide(other, 2, "theirs")
+    save_session(other)
+    return path, ours, self._files(path)
+
+  @staticmethod
+  def _files(path):
+    return {p.name: p.read_bytes() for p in path.parent.iterdir()}
+
+  def test_the_session_is_kept_as_before_the_merge(
+    self, tmp_path, monkeypatch
+  ):
+    from scholar.scholar import isolated_registry
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    self._fill(monkeypatch, 1)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    error = raised.value
+    assert error.cause == "disk-full" and not error.interrupted
+    assert "could not be written (No space left on device), so nothing " \
+      "was written to it" in str(error)
+    assert "once there is room on the disk, merge it in with: scholar " \
+      f"sessions recover {error.unsaved}" in str(error)
+    after = self._files(path)
+    after.pop(error.unsaved.name)
+    assert after == before
+
+    with isolated_registry():
+      later = load_session("held")
+    later.decisions[1].status = DecisionStatus.DISCARDED
+    later.decisions[1].tags = ["later"]
+    save_session(later)
+    with isolated_registry():
+      recover_unsaved_session(error.unsaved)
+    with isolated_registry():
+      merged = load_session("held")
+    assert [(d.status.value, d.tags) for d in merged.decisions] == [
+      ("kept", ["ours"]), ("discarded", ["later"]), ("kept", ["theirs"])]
+
+  def test_the_same_session_can_be_saved_again(self, tmp_path, monkeypatch):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    with monkeypatch.context() as patched:
+      self._fill(patched, 1)
+      with pytest.raises(SessionNotSaved):
+        save_session(ours)
+    save_session(ours)
+    assert [d.tags for d in ours.decisions] == [["ours"], ["theirs"],
+                                                ["theirs"]]
+    assert backup_path(path).read_bytes() == before[path.name]
+
+  def test_no_room_for_the_kept_file_either(self, tmp_path, monkeypatch):
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    self._fill(monkeypatch, 2)
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert raised.value.unsaved is None
+    assert "Keeping this process's session beside it failed too (No space " \
+      "left on device), so its changes are lost." in str(raised.value)
+    assert self._files(path) == before
+
+  def test_what_does_not_fit_is_not_begun(self, tmp_path, monkeypatch):
+    import types
+    import scholar.utils as utils
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    free = path.stat().st_size - 100
+    monkeypatch.setattr(utils.shutil, "disk_usage", lambda where:
+                        types.SimpleNamespace(total=1 << 40, free=free))
+    monkeypatch.setattr(utils.tempfile, "mkstemp",
+                        Mock(side_effect=AssertionError("a write began")))
+    with pytest.raises(SessionNotSaved) as raised:
+      save_session(ours)
+    assert raised.value.cause == "disk-full"
+    assert raised.value.unsaved is None
+    assert f"its disk has {utils.size_words(free)} free" in str(raised.value)
+    assert self._files(path) == before
+
+  @pytest.mark.parametrize("code, cause", [
+    ("EDQUOT", "disk-full"), ("EACCES", "not-written"),
+    ("EIO", "not-written"),
+  ])
+  def test_other_errors(self, tmp_path, monkeypatch, code, cause):
+    import errno
+    import os
+    import scholar.review as review
+    path, ours, before = self._ready(tmp_path, monkeypatch)
+    number = getattr(errno, code)
+    monkeypatch.setattr(review, "atomic_write_pieces", Mock(
+      side_effect=OSError(number, os.strerror(number))))
+    with pytest.raises(SessionNotSaved, match=os.strerror(number)) as raised:
+      save_session(ours)
+    assert raised.value.cause == cause and raised.value.unsaved.exists()
+
+  def test_the_command_says_it_in_one_line(self, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    import textwrap
+    pytest.importorskip("resource")
+    path = TestSaveWhenTheLockIsHeld._make(tmp_path, monkeypatch)
+    before = self._files(path)
+    run = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
+      import resource, sys
+      from scholar.cli import main
+      limit = {path.stat().st_size - 100}
+      resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+      sys.argv = ["scholar", "sessions", "decide", "held", "--doi",
+                  "10.5555/held-1", "--keep", "--source", "agent",
+                  "--reason", "On the subject.", "--without-abstract",
+                  "--tag", "supports-claim"]
+      main()
+    """)], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 1, run.stderr
+    assert "Traceback" not in run.stderr
+    [line] = [line for line in run.stderr.splitlines()
+              if "could not be written" in line]
+    assert "(File too large)" in line and "its changes are lost" in line
+    assert self._files(path) == before
 @
 
 The object written is built by a function of its own, since the save
@@ -33663,7 +33903,7 @@ above), which [[scholar enrich]] saves after every fifty papers, some
 two hundred times in a full run.
 
 <<merge changes other processes saved>>=
-on_disk = None
+on_disk = restore = None
 if session_path.exists():
     try:
         on_disk = read_session_file(
@@ -34900,10 +35140,13 @@ the exit status: [[held]] (another process holds the lock),
 [[lock-file]] (the lock file cannot be opened) or [[interrupted]], and
 three causes that come after the lock is taken, when the save reads the
 file and merges it (\cref{sec:session-format}): [[unreadable]],
-[[newer-format]] and [[merge-failed]], and one that comes before any
-save, [[fault]] (below: a run that ended on an error keeps its session
-rather than save it).
-These four are no matter of waiting, so the kept file is to be merged
+[[newer-format]] and [[merge-failed]]; two of the write
+(\cref{sec:disk-full}), [[disk-full]] (no space, or a quota used up) and
+[[not-written]] (any other error of the system); and one that comes
+before any save, [[fault]] (below: a run that ended on an error keeps its
+session rather than save it).
+An unreadable file, a newer format, a failed merge and a fault are no
+matter of waiting, so the kept file is to be merged
 in after the file is put right, scholar upgraded or the fault fixed,
 and the words say that instead of when to retry
 ([[SAVE_MERGE_AFTER]]).  An unreadable file
@@ -34934,6 +35177,8 @@ SAVE_REFUSALS = {
         "could not be merged with this process's session ({reason}), "
         "a fault in scholar"
     ),
+    "disk-full": "could not be written ({reason})",
+    "not-written": "could not be written ({reason})",
     "fault": "was not saved after an error ended the run ({reason})",
 }
 SAVE_RETRY_WHEN = {
@@ -34943,6 +35188,8 @@ SAVE_RETRY_WHEN = {
     "unreadable": "once the file can be read",
     "newer-format": "with a newer scholar",
     "merge-failed": "with a scholar without the fault",
+    "disk-full": "once there is room on the disk",
+    "not-written": "once the file can be written",
     "fault": "once the fault is fixed",
 }
 SAVE_MERGE_AFTER = {
@@ -34971,7 +35218,8 @@ def restore_clause(session_path: Path) -> str:
 
 class SessionNotSaved(Exception):
     """A session could not be saved: its file's lock was not taken, or
-    the file cannot be read or was written in a newer format.
+    the file cannot be read, was written in a newer format or could not
+    be written.
 
     `path` is the session file, left as it was; `unsaved` the file that
     holds this process's session instead (None if there is none);
@@ -35014,6 +35262,7 @@ class SessionNotSaved(Exception):
             message += f" Nothing was changed; run the command again {when}."
         super().__init__(message)
 <<review imports>>=
+import errno
 import shlex
 @
 
@@ -35039,6 +35288,12 @@ def save_refusal_cause(error: BaseException) -> tuple[str, str]:
         if isinstance(error.cause, KeyError):
             return "unreadable", f"it has no {error.cause.args[0]!r}"
         return "unreadable", str(error.cause)
+    if isinstance(error, OSError):
+        full = error.errno in (
+            errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)
+        )
+        return ("disk-full" if full else "not-written",
+                error.strerror or str(error))
     return ("held" if error.held else "lock-file"), error.reason
 
 
@@ -35047,8 +35302,16 @@ def lock_refusal(
 ) -> SessionNotSaved:
     """The error of a command refused its lock before changing anything;
     `what` names the file, a kept file's lock being refused too."""
+    return refusal_before_changes(error, error.path, what)
+
+
+def refusal_before_changes(
+    error: LockNotTaken | OSError, path: Path, what: str
+) -> SessionNotSaved:
+    """The error of a command stopped by `error` before it changed
+    anything; `what` names the file `path`."""
     cause, reason = save_refusal_cause(error)
-    return SessionNotSaved(error.path, None, reason, cause=cause, what=what)
+    return SessionNotSaved(path, None, reason, cause=cause, what=what)
 
 
 def refused_save(
@@ -35057,8 +35320,9 @@ def refused_save(
     """Keep `session` beside `session_path` where possible; return the
     `SessionNotSaved` to raise for `error` (a `LockNotTaken` or a
     `KeyboardInterrupt` during the wait, the `SessionFileError` of a
-    file the save cannot read or must not write, or the
-    `SessionMergeFailed` of a merge that raised)."""
+    file the save cannot read or must not write, the
+    `SessionMergeFailed` of a merge that raised, or the `OSError` of a
+    write that failed)."""
     cause, reason = save_refusal_cause(error)
     directory = session_path.parent
     if not os.access(directory, os.W_OK):
@@ -35073,7 +35337,7 @@ def refused_save(
     except OSError as write_error:
         return SessionNotSaved(
             session_path, None, reason, cause=cause,
-            keep_error=str(write_error),
+            keep_error=write_error.strerror or str(write_error),
         )
     except KeyboardInterrupt:
         refusal = SessionNotSaved(
@@ -35259,9 +35523,15 @@ def keep_unsaved_session(session: ReviewSession, session_path: Path) -> Path:
     Returns the new file, `<name>.json.unsaved-<UTC time>-<random>`.
     """
     written = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+    baseline = baseline_data(session._baseline)
+
+    def pieces() -> Iterator[bytes]:
+        return kept_session_pieces(session, session_path, baseline)
+
+    ensure_room(session_path.parent, pieces, 2 * expected_size(session_path))
     return write_unique_file(
         session_path.with_name(f"{session_path.name}{UNSAVED_MARK}{written}-"),
-        kept_session_pieces(session, session_path),
+        pieces(),
     )
 
 
@@ -36652,7 +36922,7 @@ decompresses to exactly the file's bytes (also bytes that are not valid
 text), it is written under the [[.bak.gz]] name that the function
 returns, and no temporary file stays behind.  The header's time is
 zero, so equal files give equal copies.  When the write fails (a full
-disk), the error reaches the caller, no copy is left and none of the
+disk), the caller gets a refusal that says so, no copy is left and none of the
 older copies has been pruned: the prune must follow the write, or a full
 disk would cost the very copies that were meant to be kept.
 
@@ -36726,9 +36996,11 @@ class TestRunCopyIsCompressed:
       raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr("scholar.review.write_unique_file", disk_full)
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(SessionNotSaved, match="No space left") as raised:
       keep_copy_before_run(session, "pre-enrich")
-    assert raised.value.errno == errno.ENOSPC
+    assert raised.value.cause == "disk-full"
+    assert "Nothing was changed; run the command again once there is room" \
+      in str(raised.value)
     after = {p.name: p.read_bytes() for p in path.parent.iterdir()}
     assert after == before
     assert len(run_copies(path, "pre-enrich")) == 3
@@ -38155,8 +38427,9 @@ temporary volume left three copied sessions with more search records
 than before (73 became 85 in one), which did not happen again on a
 clean run.  Let's verify what a full disk does to a save: the write
 fails part-way (the temporary file is written, its [[fsync]] reports
-[[ENOSPC]]), the error reaches the caller, the session file is
-byte for byte what it was, no temporary file is left, and neither a
+[[ENOSPC]]), the caller gets a refusal that names the error
+(\cref{sec:disk-full}; here the kept file fails too), the session file is
+byte for byte what it was, no other file is left, and neither a
 second save of the same session object nor a fresh append of the same
 search adds a record or a paper that a clean run would not.  The
 records are compared with what a clean run produces.
@@ -38208,11 +38481,13 @@ class TestSaveOnAFullDisk:
         )
         with monkeypatch.context() as patched:
             self._full_disk(patched)
-            with pytest.raises(OSError) as raised:
+            with pytest.raises(SessionNotSaved) as raised:
                 save_session(appended)
-        assert raised.value.errno == errno.ENOSPC
+        assert raised.value.__cause__.errno == errno.ENOSPC
+        assert raised.value.unsaved is None
         assert path.read_bytes() == before
         assert not list(path.parent.glob(".full.json.*.tmp"))
+        assert not list(path.parent.glob("full.json.unsaved-*"))
 
         save_session(appended)
         save_session(create_review_session(
