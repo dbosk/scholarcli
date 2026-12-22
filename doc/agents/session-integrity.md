@@ -584,7 +584,7 @@ context (#107). `review.save_session` now:
   this no save of it could be encoded) is written as its JSON escape. The loader
   drops the parsed decisions as it builds them (`consumed`), and a save
   drops the file's copy (`on_disk = None`) before it writes. 51 MB
-  session with an emoji: load 396 -> 171 MB, save 676 -> 335 MB, no
+  session with an emoji: load 396 -> 171 MB, save 676 -> 339 MB, no
   slower. Bounded by `TestSessionMemory` (tracemalloc, multiples of the
   file size); scripts in `doc/eval/session-memory/`. The save's re-read
   is NOT left out when the file is as loaded: the merge also folds
