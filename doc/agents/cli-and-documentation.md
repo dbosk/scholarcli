@@ -141,7 +141,7 @@ read the broad session and is not published);
 `procedure.tex`'s "Sample the rest" points to it; and, last,
 `open-reviews.tex`, section `sec:measured-open`, #891: what three
 reviews of open questions for one book (dbosk/introagents, branch
-`studying-workshop`, 862a841) taught: queries that name the expected
+`studying-workshop`, b286d09) taught: queries that name the expected
 ways, known studies outside them, a trial of the criteria with two
 models, the check of the usage reports, rounds with a sample by rank
 (the review's own draw, before `--sample-ranks`), themes, bearing
