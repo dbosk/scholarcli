@@ -2239,21 +2239,32 @@ options", which also says how a new option is added everywhere).
   a session search 1,500 x `per_group`, at most 6,000, a paper and 20,000
   in all).
 - **Said in the answer**: `Group 2 (the pattern X): unknown, 0 match(es);
-  fulltext not searched: the pattern took too long`; in a session
-  `Group 2 not searched: the pattern took too long, in: KEYS.`; notes not
-  searched for that reason are counted apart. `near`: "Every group is in
+  fulltext not searched: the pattern took too long`; in a session, by
+  reason, `Group 2 not searched: the pattern took too long, in N
+  paper(s): KEYS.` and `Group 2 not tried: ...` with what to do
+  (`PATTERN_ADVICE`); notes `N note(s) not searched: ...` (only unknowns
+  with a `group`: a blank note is not one). A first passage longer than
+  the budget left is told with `read_passage(start=S, length=LEFT)`, and
+  offset + 1 passes it over. `near`: "Every group is in
   the fulltext, but no nearer than N words." / "Every group is there, but
   never that near: KEY (N words), ..." (nearest first). A phrase's `~N`
   and a short wildcard are remarked on, as on the command's stderr.
 - **Time**: a call's patterns share `PATTERN_SECONDS_IN_ALL` = 30 s
   (`PatternTime()`), 5 s a text.
+- **The same search goes on** (`SessionTools.records_of`): the records of
+  the last search of every paper are kept (`last_search`, `found_before`;
+  same = equal `GrepOptions` but for `offset` and `per_group`; a paper
+  only while its title, abstract and `FullText` object are the same),
+  except those with a `PATTERN_NOT_TRIED` reason. So the same call again
+  spends its 30 s on the rest (54 ms a text x 1,175 texts = three calls),
+  and a next page (`offset`) searches nothing again.
 - **Same answers as the command**: `TestTheToolsSearchAsTheCommandDoes`
   runs each option through `sessions grep --json` and both tools and
   compares verdicts, outcomes, counts and every page's passages.
 - **Pins moved** (docstring, schema, guideline line, `SEARCH_BOUNDS` in
-  `search` of `as_dict`): tools b93a057f86ca096c -> 313404e39eec7051, with new
-  tags e5261d7367fd7c31 -> 05df1a17591261b0, proposal d07fc50890eb9704 ->
-  94319742d8ce66d2, session 8669de11d76db59f -> 53dfd60a92dc3b74. Plain and `--grep`
+  `search` of `as_dict`): tools b93a057f86ca096c -> 4f5629f442d07ae1, with new
+  tags e5261d7367fd7c31 -> 90bae2d517f24d7b, proposal d07fc50890eb9704 ->
+  45ee9b6d48c921d4, session 8669de11d76db59f -> fa3bb9fcf2c5f253. Plain and `--grep`
   pins stand. Stored decisions keep their `llm_prompt_version`; nothing
   is classified again. The synthesis cache with tools is keyed by
   `writing_tools_version`, so its cached sections and conclusions are
@@ -2392,7 +2403,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `53dfd60a92dc3b74` since #892 (the
+  `TestSessionToolsVersionPinned`: `fa3bb9fcf2c5f253` since #892 (the
   search's options); before it `8669de11d76db59f` since #860
   (`list_themes` and `papers_by_theme` docstrings name the inclusion
   sections); before it `5dfbc13b6464fd0a` since #816 (line

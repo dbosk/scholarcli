@@ -4671,14 +4671,14 @@ class PaperReviewApp(ChatHost, App):
         self._refresh_list()
         self._update_status()
     
-    def view_decisions(self) -> list[ReviewDecision]:
+    def view_decisions(self, limited: bool = True) -> list[ReviewDecision]:
         """Get decisions filtered by current status filter and search filters.
 
         This method applies both the status filter (all/kept/discarded/pending
         plus LLM-specific filters), any paper-level filters (year, venue,
         etc.) and the limit's pattern, each decision judged alone. The
         list's rows are made of these (`list_rows`, which gathers the
-        copies of a work).
+        copies of a work). Without `limited`, the limit is left out.
 
         Returns:
             List of ReviewDecision objects matching current filters.
@@ -5164,12 +5164,11 @@ class PaperReviewApp(ChatHost, App):
         When changing filters, we reset to the first item in the filtered list
         to avoid index-out-of-bounds issues and give users a clear starting point.
         """
-        if result:
-            self.current_filter = result
-            self.current_index = 0
-            self._refresh_list()
-            self._update_status()
         self.query_one("#paper-list", ListView).focus()
+        if result:
+            before, self.current_filter = self.current_filter, result
+            self.after_a_filter(
+                lambda: setattr(self, "current_filter", before))
     
     <<search filters action>>
 @
@@ -5395,6 +5394,7 @@ from scholar.textsearch import (
     PATTERN_REASONS,
     reachable_full_text,
 )
+import threading
 @
 
 \paragraph{Still to be screened.}  Tab goes to the next paper the
@@ -6418,7 +6418,7 @@ select the same records.
 self.limit: Limit | None = None
 self.limit_typed = ""
 <<keep the rows the limit's pattern lets through>>=
-if self.limit is not None:
+if limited and self.limit is not None:
     decisions = self.limit.select(
         decisions, picked=lambda d: id(d) in self.picked,
         collapsed=self.collapsed_test())
@@ -6453,14 +6453,30 @@ def take_limit(self, text: str | None) -> None:
         self.limit = None
         if not self.blind:
             self.current_filter = "all"
-    else:
-        before, self.limit = self.limit, limit
-        if not self.get_filtered_decisions():
-            self.limit = before
-            self.notify(f"No paper in the list matches {limit.text}; the "
-                        "limit stays as it was.", markup=False)
-            self.say_unknown_texts(limit)
-            return
+        self.show_limited(limit)
+        return
+    self.answer_ahead(
+        limit, self.view_decisions(limited=False),
+        lambda answered: self.apply_limit(limit, answered))
+
+def apply_limit(self, limit: Limit, answered: bool) -> None:
+    """Make `limit`, whose answers are there, the list's, if it matches
+    a paper; not `answered`: the reviewer stopped it."""
+    if not answered:
+        self.limit_typed = limit.text
+        self.notify("Stopped: the limit stays as it was.", markup=False)
+        return
+    before, self.limit = self.limit, limit
+    if not self.get_filtered_decisions():
+        self.limit = before
+        self.notify(f"No paper in the list matches {limit.text}; the "
+                    "limit stays as it was.", markup=False)
+        self.say_unknown_texts(limit)
+        return
+    self.show_limited(limit)
+
+def show_limited(self, limit: Limit) -> None:
+    """Draw the list from its top, and say what `limit` left unknown."""
     self.current_index = 0
     self._refresh_list()
     self._update_status()
@@ -6489,6 +6505,143 @@ def limit_status(self, shown: int) -> str:
         return ""
     return (f" | [yellow]Limit: {as_plain_markup(' and '.join(parts))} "
             f"({shown})[/yellow]")
+@
+
+\paragraph{Off the event loop.}
+\label{sec:tui-limit-ahead}
+A pattern that reads the full texts, or runs a regular expression over
+every abstract, takes seconds on a session of thousands, and what runs on
+Textual's event loop stops every key: Ctrl-C is only a key there.  An
+expression that does not end is stopped (\cref{sec:limit-stopped}), but
+after five seconds a text, five texts long.  The first version matched on
+the event loop, and [[~b '(a+)+c$']] on twenty such abstracts froze the
+TUI for 25 seconds (the review of
+\url{https://github.com/dbosk/scholarcli/issues/892}).
+
+So [[answer_ahead]] has the limit judge the rows in a thread
+([[Limit.answer_ahead]], \cref{sec:limit-ahead} in the limit's chapter),
+which keeps the answers, and the list is drawn when they are there.  Most
+patterns are done at once: the TUI waits [[MATCH_AT_ONCE]] for the thread,
+a fifth of a second, and shows nothing.  After that a dialog says how far
+it has come ([[MatchingScreen]]), and Escape stops it.  The dialog looks
+at the thread; the thread touches nothing of the TUI.  Escape does not
+wait for it: the thread ends before its next row, at the latest when the
+expression it runs is stopped, and its answers are dropped with it.  The
+rows are listed before the thread starts, with their picks, so that a
+paper that comes in meanwhile does not disturb it.
+
+The status filter and the search filters bring other rows into the list,
+which the limit has not judged; they go the same way
+([[after_a_filter]]), and stopping one brings the old filter back.
+
+<<app methods for the list's keys>>=
+def answer_ahead(self, limit: Limit, decisions, then) -> None:
+    """Have `limit` judge `decisions` off the event loop, and call
+    `then(True)`, or `then(False)` when the reviewer stopped it."""
+    collapsed = self.collapsed_test()
+    run = LimitRun(limit, [(d, id(d) in self.picked, collapsed(d))
+                           for d in decisions])
+    run.thread.start()
+    run.thread.join(MATCH_AT_ONCE)
+    if run.over:
+        then(run.result())
+    else:
+        self.push_screen(MatchingScreen(run), then)
+
+def after_a_filter(self, undo, then=lambda: None) -> None:
+    """Draw the list after a filter changed, from its top, and call
+    `then`; with a limit, once it judged the rows, or call `undo` when
+    the reviewer stopped it."""
+    def draw(answered: bool) -> None:
+        if not answered:
+            undo()
+            self.notify("Stopped: the filter stays as it was.",
+                        markup=False)
+            return
+        self.current_index = 0
+        self._refresh_list()
+        self._update_status()
+        then()
+
+    if self.limit is None:
+        draw(True)
+    else:
+        self.answer_ahead(self.limit, self.view_decisions(limited=False),
+                          draw)
+<<tui data structures>>=
+MATCH_AT_ONCE = 0.2
+
+
+class LimitRun:
+    """A limit that judges rows in a thread: `over` when it has ended,
+    `stop` set to end it before its next row."""
+
+    def __init__(self, limit: Limit, rows: list) -> None:
+        self.limit, self.rows = limit, rows
+        self.stop = threading.Event()
+        self.answered = self.error = None
+        self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def work(self) -> None:
+        """Judge the rows; an error is kept for `result`."""
+        try:
+            self.answered = self.limit.answer_ahead(
+                self.rows, self.stop.is_set)
+        except Exception as error:
+            self.error = error
+
+    @property
+    def over(self) -> bool:
+        return self.answered is not None or self.error is not None
+
+    def result(self) -> bool:
+        """Whether every row was judged; raises the thread's error."""
+        if self.error is not None:
+            raise self.error
+        return self.answered
+<<tui decide mode>>=
+class MatchingScreen(TakesOneAnswer, ModalScreen[bool]):
+    """Say how far a `LimitRun` has come until it is over (True), or
+    Escape stops it (False)."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Stop", id="cancel"),
+        Binding("ctrl+g", "cancel", "Stop", show=False, id="abort"),
+    ]
+    DEFAULT_CSS = """
+    MatchingScreen { align: center middle; }
+    #matching {
+        width: 80%; height: auto; border: thick $primary;
+        background: $surface; padding: 1 2;
+    }
+    """
+
+    def __init__(self, run: LimitRun) -> None:
+        super().__init__()
+        self.matching = run
+
+    def words(self) -> Text:
+        """How far it has come."""
+        return Text(f"Matching {self.matching.limit.text}: "
+                    f"{self.matching.limit.answered:,} of "
+                    f"{len(self.matching.rows):,} papers. Escape stops.")
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.words(), id="matching")
+
+    def on_mount(self) -> None:
+        self.set_interval(0.1, self.look)
+
+    def look(self) -> None:
+        """Say how far it has come, or leave when it is over."""
+        if self.matching.over:
+            self.dismiss(self.matching.result())
+        else:
+            self.query_one("#matching", Static).update(self.words())
+
+    def action_cancel(self) -> None:
+        self.matching.stop.set()
+        self.dismiss(False)
 @
 
 The pattern is shown in the status bar, whose text is Textual's markup,
@@ -6654,7 +6807,8 @@ def test_the_full_text_is_the_cached_one(self, tmp_path, monkeypatch):
     encoding="utf-8")
   seen = {}
   app = self.run(["l", TestDecideInTheTUI.line('~B "Opus 4.8"'),
-                  self.note(seen, "text")], session=session)
+                  self.until_matched, self.note(seen, "text")],
+                 session=session)
   assert seen["text"][0] == [TITLE]
   assert any(message.startswith("3 papers have no cached full text the "
                                 "text search can use")
@@ -6668,6 +6822,29 @@ is unknown; it is not mixed with the advice to fetch texts.  The passages
 of [[sessions decide -i]] say the same of the paper on the screen.
 
 <<limit in the TUI test methods>>=
+@staticmethod
+async def until_matched(app, pilot):
+  """Wait until no limit is being matched."""
+  import asyncio
+  for _ in range(3000):
+    await pilot.pause()
+    if not isinstance(app.screen, MatchingScreen):
+      return
+    await asyncio.sleep(0.01)
+  raise AssertionError("the matching did not end")
+
+@staticmethod
+def slow_list(count, title="Slow"):
+  """A session of `count` papers, each with an abstract of its own that
+  `(a+)+c$` does not end on."""
+  return ReviewSession(
+    query="q", providers=["openalex"], timestamp=datetime(2026, 12, 22),
+    decisions=[ReviewDecision(
+      paper=Paper(title=f"{title} {n}", authors=["Ada Lovelace"],
+                  doi=f"10.5555/slow-{n}",
+                  abstract=f"{n} " + "a" * 60 + "!"),
+      provider="openalex", status=DecisionStatus.KEPT) for n in range(count)])
+
 def test_a_pattern_that_does_not_end_is_stopped(self, monkeypatch):
   import scholar.textsearch as textsearch
   monkeypatch.setattr(textsearch, "PATTERN_SECONDS", 0.5)
@@ -6678,9 +6855,11 @@ def test_a_pattern_that_does_not_end_is_stopped(self, monkeypatch):
   session.decisions[0].paper.abstract = "a" * 60 + "!"
   everything = [d.paper.title for d in session.decisions]
   seen = {}
-  app = self.run(["l", line("~t s ~b '(a+)+c$'"), self.note(seen, "none"),
+  app = self.run(["l", line("~t s ~b '(a+)+c$'"), self.until_matched,
+                  self.note(seen, "none"),
                   "l", line("~b '(a+)+c$|(!)' | ~t '^Pend(ing)'"),
-                  self.note(seen, "one")], session=session)
+                  self.until_matched, self.note(seen, "one")],
+                 session=session)
   assert seen["none"][0] == everything
   assert seen["one"][0] == ["Pending stacks"]
   notices = [message for message, _ in app.notices
@@ -6700,6 +6879,86 @@ def test_the_passages_of_a_stopped_pattern(self):
     GrepEvidence(options, False, reason, PATTERN_REASONS[reason]), 3)
   assert (line.plain, more) == (
     "Not searched: the pattern took too long.", 0)
+@
+
+The review's case, with the limits as they are: twenty abstracts that an
+expression does not end on.  The keys work all the while, which the test
+sees by a clock of the event loop's own: nothing holds it for half of
+what one stopped text takes.  The dialog counts, Escape brings the list
+back as it was at once, for a limit, for picks and for a filter, and the
+session can be left with the thread still running.
+
+<<limit in the TUI test methods>>=
+def test_the_keys_work_while_a_limit_is_matched(self):
+  import asyncio
+  import time
+  from scholar.textsearch import PATTERN_SECONDS
+  assert PATTERN_SECONDS == 5
+  line = TestDecideInTheTUI.line
+  session = self.slow_list(20)
+  session.decisions[-1].status = DecisionStatus.DISCARDED
+  session.decisions[-1].paper.abstract = None
+  ticks, dialogs, seen = [], [], {}
+
+  async def ticking(app, pilot):
+    async def tick():
+      while True:
+        ticks.append(time.monotonic())
+        await asyncio.sleep(0.05)
+    app.ticker = asyncio.create_task(tick())
+
+  async def stop(app, pilot):
+    for _ in range(4):
+      await asyncio.sleep(0.1)
+      await pilot.pause()
+    assert isinstance(app.screen, MatchingScreen)
+    dialogs.append(app.screen.words().plain)
+    pressed = time.monotonic()
+    await pilot.press("escape")
+    await pilot.pause()
+    assert not isinstance(app.screen, MatchingScreen)
+    assert time.monotonic() - pressed < PATTERN_SECONDS / 2
+
+  async def keep_a_limit(app, pilot):
+    app.limit = Limit("~b '(a+)+c$' | ~s discarded")
+    app.current_filter = "discarded"
+    app._refresh_list()
+
+  app = self.run([ticking,
+                  "l", line("~b '(a+)+c$'"), stop, self.note(seen, "limit"),
+                  "P", line("~b '(a+)+c$'"), stop, self.note(seen, "picks"),
+                  keep_a_limit, "f", "a", stop, self.note(seen, "filter")],
+                 session=session)
+  assert max(b - a for a, b in zip(ticks, ticks[1:])) < PATTERN_SECONDS / 2
+  assert dialogs[0] == (
+    "Matching ~b '(a+)+c$': 0 of 20 papers. Escape stops.")
+  assert seen["limit"][0] == seen["picks"][0] == [
+    d.paper.title for d in session.decisions]
+  assert seen["filter"][0] == ["Slow 19"]
+  assert not app.picked and app.current_filter == "discarded"
+  said = [message for message, _ in app.notices]
+  assert "Stopped: the limit stays as it was." in said
+  assert "Nothing picked: stopped." in said
+  assert "Stopped: the filter stays as it was." in said
+
+def test_what_a_filter_brings_is_judged_before_it_is_drawn(
+    self, monkeypatch):
+  import scholar.textsearch as textsearch
+  session = self.slow_list(4)
+  session.decisions[0].status = DecisionStatus.DISCARDED
+  threads, seen = [], {}
+  real = textsearch.PATTERN_PROCESS.run
+  def run(*args):
+    threads.append(threading.current_thread() is threading.main_thread())
+    return real(*args)
+  monkeypatch.setattr(textsearch.PATTERN_PROCESS, "run", run)
+  self.run(["f", "d", "l", TestDecideInTheTUI.line("~b '(a+)!'"),
+            self.until_matched, self.note(seen, "one"),
+            "f", "a", self.until_matched, self.note(seen, "all")],
+           session=session)
+  assert seen["one"][0] == ["Slow 0"]
+  assert seen["all"][0] == [f"Slow {n}" for n in range(4)]
+  assert threads == [False] * 4
 @
 
 With the cache on a drive that is not mounted ([[pdf_drive]] of the test
@@ -6723,7 +6982,8 @@ def test_an_absent_drive_is_said_and_stops_nothing(self, pdf_drive,
         return
       await asyncio.sleep(0.01)
 
-  app = self.run(["l", line("~B loops"), self.note(seen, "limit"),
+  app = self.run(["l", line("~B loops"), self.until_matched,
+                  self.note(seen, "limit"),
                   "p", until_said, self.note(seen, "after")],
                  session=session)
   everything = [d.paper.title for d in session.decisions]
@@ -6896,8 +7156,17 @@ def take_pick_pattern(self, text: str | None, pick: bool) -> None:
         return
     if self.refuses_a_decision_limit(limit, refused=nothing):
         return
+    rows = self.list_rows()
+    self.answer_ahead(
+        limit, [copy for row in rows for copy in row.shown],
+        lambda answered: self.pick_matched(limit, rows, pick)
+        if answered else self.notify(f"{nothing}: stopped.", markup=False))
+
+def pick_matched(self, limit: Limit, rows, pick: bool) -> None:
+    """Pick (or unpick) those of `rows` that `limit`, whose answers are
+    there, matches; say how many."""
     collapsed = self.collapsed_test()
-    matched = {id(d) for row in self.list_rows()
+    matched = {id(d) for row in rows
                if any(limit.matches(c, picked=id(c) in self.picked,
                                     collapsed=collapsed(c))
                       for c in row.shown)
@@ -14044,21 +14313,22 @@ def _on_search_filters_closed(self, result: SearchFilters | None) -> None:
         return
     
     # Update filters and refresh display
-    self.search_filters = result
-    self.current_index = 0
-    self._refresh_list()
-    self._update_status()
-    
+    self.query_one("#paper-list", ListView).focus()
+    before, self.search_filters = self.search_filters, result
+
     # Notify user about filter status
-    if result.is_empty():
-        self.notify("Filters cleared", severity="information")
-    else:
+    def say() -> None:
+        if result.is_empty():
+            self.notify("Filters cleared", severity="information")
+            return
         filtered = self.get_filtered_decisions()
         self.notify(
             f"Showing {len(filtered)} of {len(self.session.decisions)} papers",
             severity="information"
         )
-    self.query_one("#paper-list", ListView).focus()
+
+    self.after_a_filter(
+        lambda: setattr(self, "search_filters", before), say)
 @
 
 \subsubsection{Applying Local Filters}
@@ -25233,10 +25503,10 @@ def passage_lines(evidence, per_group: int | None) -> tuple[list, int]:
     """A paper's text search as lines, at most `per_group` passages a
     group (None: all), and how many passages that left out."""
     if not evidence.usable:
-        why = f"the full text is unknown ({evidence.message})"
+        said = f"Not searched: the full text is unknown ({evidence.message})"
         if evidence.reason in PATTERN_REASONS:
-            why = evidence.message.removeprefix("not searched: ")
-        return [Text(f"Not searched: {why}.", style="dim")], 0
+            said = evidence.message[0].upper() + evidence.message[1:]
+        return [Text(f"{said}.", style="dim")], 0
     lines: list = []
     more = 0
     for (number, listed), count in zip(evidence.selection.blocks,

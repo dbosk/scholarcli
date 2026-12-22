@@ -70,7 +70,30 @@ unchanged.
   command and the session tool. **No group at all** (None, "", blanks,
   no pattern) is refused, in `grep_query` too (`NO_GROUP`): it used to
   match every record (`sessions grep S ''`). An empty pattern is
-  refused (it called every record absent).
+  refused (it called every record absent; "the regular expression is
+  empty").
+- **Control characters are refused** (`refuse_control_characters`,
+  shared by `grep_query`, `pattern_term` and the limit's text atoms via
+  `read_expression`): `\b` is a JSON escape, so a model's `["\bcode\b"]`
+  arrives as backspaces and every text was "absent". Patterns:
+  `NOT_IN_A_PATTERN` (C0 and DEL but tab, line feed, VT, FF, CR, whose
+  escapes mean the same character to JSON and to `re`); queries:
+  `NOT_IN_A_QUERY` (VT, FF and a CR not before a line feed too: `\frac`,
+  `\right`). The message says to write the backslash twice.
+- **A pattern is written for the normalised text** (`NormalPattern`,
+  textsearch.nw `sec:textsearch-normal-pattern`): its literal non-ASCII
+  characters (also `\xdf`, `\u00df`, `\N{...}`, octal) go through
+  `normalise` one by one with their accents; escapes, group names and
+  comments are copied; an ASCII pattern is returned as it is (tested on
+  random patterns). `ss` for a sharp s is grouped before a repeat, and
+  stands beside a set (`(?:ss|[a])`). Refused: a set that EXCLUDES a
+  character the text has as several, a range whose end does not stay one
+  character, a pattern of soft hyphens alone, a look-behind that gets two
+  lengths. A range that keeps its ends but holds such a member
+  (U+00C0-U+00FF holds the sharp s) stays, with a remark
+  (`GrepQuery.pattern_remarks`: stderr of the commands, a line of the
+  tools' answer). `GrepPattern.written` is what outputs show. Before, a
+  pattern with a sharp s, a ligature or U+0130 was a silent false absent.
 - **A pattern is stopped** (#892; textsearch.nw
   `sec:textsearch-pattern-time`): `run_pattern(regex, text, time,
   spans=True)` is the one way a user's or model's expression is run
@@ -86,14 +109,21 @@ unchanged.
   An expression without `*+?{(` (`ONE_WAY`, at most 200 characters)
   runs in place. Limits: `PATTERN_SECONDS` = 5 a text; given up after
   `PATTERN_STOPS` = 5 stopped texts; `PatternTime(in_all)`: 30 s for a
-  whole search by default (tools, TUI), none for the commands
-  (`PatternTime(None)`). A stopped expression: `PatternStopped(reason)`;
+  whole search by default (tools), none for the commands
+  (`PatternTime(None)`) and for the TUI's `answer_ahead`; 2 s for what
+  the TUI's drawing itself runs (`DRAWING_SECONDS`). A session tool's
+  same search again goes on with the texts not tried (llm-screening.md).
+  One process behind one lock: in a server (#893) one agent's slow
+  pattern makes the others' patterns wait up to 5 s a text. A stopped expression: `PatternStopped(reason)`;
   the group is `unknown` in that field, never absent, not even with a
   usable full text (`settled`); `GrepRecord.unknown` gets `{field,
   reason, message, group}` (`group` only there), reasons
   `PATTERN_REASONS`: `pattern-too-long` "not searched: the pattern took
   too long", `pattern-too-large` (memory), `pattern-not-run` (no
-  process). It is the verdict `unknown` with its own reason, not a
+  process), and for a text never looked at (`PATTERN_NOT_TRIED`)
+  `pattern-given-up` "not tried: the pattern was given up after being
+  stopped on 5 other texts" and `pattern-no-time` "not tried: the time
+  for patterns was spent on other texts". It is the verdict `unknown` with its own reason, not a
   fourth verdict. In `sessions grep`: counted in the summary's reasons,
   `--unknown --with-title`, a "note: group N in the FIELD: ..." line of
   a matched record. In `llm classify --grep` and `decide -i` the

@@ -1954,14 +1954,25 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   `--near` has no atom (one operand; `DIFFERENCES` in test_textsearch.py).
 - **A regular expression that does not end** (#892; text-search.md, "A
   pattern is stopped"): text atoms (`text_test`) and `~E` run through
-  `run_pattern`; the expressions of a pattern share `Limit.time`, 30 s in
-  the TUI, no total in a command (`command_limit`). A stopped one leaves
-  the row unknown (unless another text of the atom matched);
-  `Limit.stopped` {paper id: message}; `unknown_texts` (count) and
-  `unknown_patterns` (messages) split `Limit.unknown`; `Selection.stopped`;
-  `unknown_patterns_notice(said, left_out)` in the TUI's notice and
-  `limit_selection_lines`. Answers for a text atom's slow expressions are
-  kept per text, so a redraw does not wait again.
+  `run_pattern`. A stopped one leaves the row unknown (unless another
+  text of the atom matched); `Limit.stopped` {paper id: message};
+  `unknown_texts` (count) and `unknown_patterns` (messages) split
+  `Limit.unknown`; `Selection.stopped`; `unknown_patterns_notice(said,
+  left_out)` (a part per reason) in the TUI's notice and
+  `limit_selection_lines`. Answers of a text atom's slow expressions are
+  kept under a SHA-256 of the text (none for `ONE_WAY` words, none for
+  `pattern-no-time`), so a redraw does not wait again.
+- **Matched off the event loop** (#892 review; tui.nw
+  `sec:tui-limit-ahead`, limit.nw `sec:limit-ahead`):
+  `App.answer_ahead(limit, decisions, then)` runs
+  `Limit.answer_ahead(rows, stop)` in a thread (`LimitRun`, no limit of
+  time in all), waits `MATCH_AT_ONCE` = 0.2 s for it, else shows
+  `MatchingScreen` ("Matching PATTERN: N of M papers. Escape stops.").
+  Used by `l`, `P`/unpick, `f` and `F` (`after_a_filter`; stopped = the
+  old filter back). The loop itself has `DRAWING_SECONDS` = 2 s for new
+  texts. Never call a new limit's `matches` over many rows on the loop.
+  TUI tests that limit by `~B`/`~E` or a slow pattern wait with
+  `until_matched`. A command has no total (`command_limit`).
 - A PDF cache on an absent drive (#883): a command's `~B` raises
   (`command_limit` reads with `cached_full_text`); the TUI gives
   `Limit` `reachable_full_text`, whose `cache-unreachable` is unknown,

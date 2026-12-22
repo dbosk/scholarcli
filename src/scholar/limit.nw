@@ -182,6 +182,7 @@ class AtomKind:
     decision: bool = False
     view: bool = False
 <<limit imports>>=
+import hashlib
 import re
 from dataclasses import dataclass, field
 @
@@ -733,8 +734,11 @@ The expression is run by the text search's [[run_pattern]]
 (\cref{sec:textsearch-pattern-time} in the text search chapter), which
 stops one that does not end: the review TUI draws its list with these
 tests, and Python's [[re]] would hold it for as long as it takes.  Most
-operands are a word, which that function runs in place; for the rest,
-the answer for a text is kept, since the TUI asks again at every drawing.
+operands are a word, which that function runs in place, as fast as it
+could be looked up.  For the rest the answer is kept, since the TUI asks
+again at every drawing, under a digest of the text: the texts themselves
+would be a second copy of every abstract.  Only a text not tried for want
+of time is asked about again (\cref{sec:limit-ahead}).
 A row whose text the expression was stopped on is unknown, as one
 without a text is to [[~B]], unless another of its texts matched
 (\cref{sec:limit-stopped}).
@@ -761,25 +765,31 @@ def text_test(
     flags = (re.IGNORECASE if kind.letter == "Y"
              else smart_case_flags(operand))
     try:
-        found = re.compile(re.escape(operand) if literal else operand,
-                           flags)
-    except (re.error, RecursionError, OverflowError) as error:
+        found = read_expression(
+            re.escape(operand) if literal else operand, flags, operand)
+    except GrepQueryError as error:
         sign = "=" if literal else "~"
         raise LimitError(
             f"{sign}{kind.letter} {operand}: not a regular expression "
             f"({error}); ={kind.letter} matches the text as it is."
         ) from None
     texts = TEXTS[kind.letter]
-
-    answers: dict[str, bool | PatternStopped] = {}
+    answers: dict[bytes, bool | PatternStopped] = {}
 
     def matches(text: str) -> bool | PatternStopped:
-        if text not in answers:
+        if ONE_WAY.fullmatch(found.pattern):
+            return run_pattern(found, text, time, spans=False)
+        digest = hashlib.sha256(
+            text.encode("utf-8", "surrogatepass")).digest()
+        if digest not in answers:
             try:
-                answers[text] = run_pattern(found, text, time, spans=False)
+                answer = run_pattern(found, text, time, spans=False)
             except PatternStopped as stopped:
-                answers[text] = stopped
-        return answers[text]
+                answer = stopped
+                if stopped.reason == "pattern-no-time":
+                    return answer
+            answers[digest] = answer
+        return answers[digest]
 
     def test(row, limit) -> bool | None:
         stopped = None
@@ -797,10 +807,12 @@ def text_test(
 <<limit imports>>=
 from scholar.textsearch import (
     CACHE_UNREACHABLE,
-    PATTERN_SECONDS_IN_ALL,
+    ONE_WAY,
     GrepOptionError,
+    GrepQueryError,
     PatternStopped,
     PatternTime,
+    read_expression,
     read_grep_options,
     run_pattern,
 )
@@ -958,13 +970,16 @@ def full_text_test(kind: AtomKind, operand: str, time: PatternTime):
             if full_text.reason == CACHE_UNREACHABLE:
                 limit.unreachable = full_text.message
                 return None
-            verdicts[paper.id] = options.search(
-                None, None, full_text, passages=False)
+            found = options.search(None, None, full_text, passages=False)
+            stopped = [unknown for unknown in found.unknown
+                       if "group" in unknown]
+            if stopped:
+                limit.stopped[paper.id] = stopped[0]["message"]
+                if stopped[0]["reason"] == "pattern-no-time":
+                    return None
+            verdicts[paper.id] = found
         found = verdicts[paper.id]
         if found.verdict == "unknown":
-            limit.stopped.update(
-                {paper.id: unknown["message"] for unknown in found.unknown
-                 if "group" in unknown})
             return None
         return found.verdict == "matched"
     return test
@@ -1057,9 +1072,22 @@ to fetch texts that change no row.  So [[matches]] adds a paper when
 the tree's value is [[None]], and the atom of [[~B]] adds nothing.
 [[stopped]] holds every paper an expression was stopped on, and counts
 only with [[unknown]] ([[unknown_texts]] and [[unknown_patterns]]).
-The regular expressions of the pattern share one [[PatternTime]]: in the
-TUI they have [[PATTERN_SECONDS_IN_ALL]] together, since a list that is
-being drawn cannot be left.
+The regular expressions of the pattern share one [[PatternTime]].
+
+\paragraph{Answers ahead of the list.}
+\label{sec:limit-ahead}
+The TUI draws its list on its event loop, and what takes long there stops
+the keys, Ctrl-C among them, which is only a key to a TUI.  So a limit
+that is drawn has [[DRAWING_SECONDS]] for its expressions in all, two.
+That is no time to match a session in, and it is not meant to be:
+[[answer_ahead]] judges the rows before they are drawn, wherever its
+caller runs it, with no limit of time in all, and keeps the answers, so
+that drawing finds them.  The two seconds are for what comes after, a tag
+or an abstract that is new since.  It asks [[stop]] before each row, and
+says how far it has come in [[answered]].  Each row is judged with its
+pick and its collapsed work, as [[select]] judges it, since [[~T ~E x]]
+reads no text of a row that is not picked.  The papers it leaves unknown
+are forgotten: the list counts its own.
 
 [[select]] is the selection itself: the decisions of which the pattern
 is true, in their order, each judged alone.  The TUI's list calls it
@@ -1070,12 +1098,15 @@ cannot come to select differently: a rule added to the selection, say
 for the copies of a work, is added for all of them.
 
 <<limit object>>=
+DRAWING_SECONDS = 2.0
+
+
 class Limit:
     """A pattern read for the list: `matches` tells a row's answer."""
 
     def __init__(
         self, text: str, full_text=None,
-        seconds: float | None = PATTERN_SECONDS_IN_ALL,
+        seconds: float | None = DRAWING_SECONDS,
     ) -> None:
         self.text = text.strip()
         self.time = PatternTime(seconds)
@@ -1084,7 +1115,23 @@ class Limit:
         self.verdicts: dict = {}
         self.unknown: set[str] = set()
         self.stopped: dict[str, str] = {}
+        self.answered = 0
         self.unreachable: str | None = None
+
+    def answer_ahead(self, rows, stop) -> bool:
+        """Judge `rows`, triples of `matches`' arguments, and keep the
+        answers; False if `stop()` was true before the last."""
+        self.time.left, self.answered = None, 0
+        try:
+            for row in rows:
+                if stop():
+                    return False
+                self.matches(*row)
+                self.answered += 1
+        finally:
+            self.time.left = DRAWING_SECONDS
+            self.unknown.clear()
+        return True
 
     @property
     def unknown_patterns(self) -> list[str]:
@@ -1319,8 +1366,11 @@ any row is matched.
   ("=y 2020", "= is for the atoms of a text"),
   ("~B 'NOT x'", "~B NOT x:"),
   ("~B ''", "nothing to search for"),
-  ("~E ''", "nothing to search for"),
+  ("~E ''", "the regular expression is empty"),
   ("~E '('", "~E (: the regular expression"),
+  ("~t '\bcode'", "a backslash is written twice"),
+  ("~E '\bcode\b'", "a backslash is written twice"),
+  ("~B '\frac'", "a backslash is written twice"),
   ("~t 'a{99999999999}'", "not a regular expression"),
 ])
 def test_what_cannot_be_read_is_refused(pattern, words):
@@ -1439,7 +1489,7 @@ def test_an_endless_expression_leaves_the_row_unknown(monkeypatch, letter):
   assert (selection.decisions, selection.unknown, selection.stopped) == (
     [], 0, ("not searched: the pattern took too long",))
   assert unknown_patterns_notice(selection.stopped, "selected").startswith(
-    "1 paper was not searched: the pattern took too long, so whether it "
+    "1 paper was not searched: the pattern took too long. So whether it "
     "matches is unknown: not selected.")
 
 
@@ -1454,19 +1504,68 @@ def test_a_text_that_matches_outweighs_one_not_searched(monkeypatch):
 
 
 def test_the_expressions_of_a_limit_share_its_time():
-  from scholar.textsearch import PATTERN_SECONDS_IN_ALL, FullText
+  from scholar.textsearch import FullText
   row = decision("a", abstract="b")
+  text = FullText(usable=True, text="b")
   for pattern in ("~t '(a)'", "~b '(b)'", "~t '(a)' ~b '(b)'"):
     limit = Limit(pattern)
-    assert limit.time.left == PATTERN_SECONDS_IN_ALL
+    assert limit.time.left == 2
     assert limit.matches(row)
-    assert limit.time.left < PATTERN_SECONDS_IN_ALL
-  spent = Limit("~t '(a)' | ~E '(b)'", full_text=lambda paper: FullText(
-    usable=True, text="b"))
+    assert limit.time.left < 2
+  spent = Limit("~t '(a)' | ~E '(b)'", full_text=lambda paper: text)
   spent.time.left = 0
   assert not spent.matches(row)
-  assert len(spent.unknown_patterns) == 1
+  assert spent.unknown_patterns == [
+    "not tried: the time for patterns was spent on other texts"]
   assert command_limit("~t '(a)'").time.left is None
+@
+
+What was not tried for want of time is tried when there is time again;
+what was given up stays so.  Rows answered ahead cost the drawing
+nothing, a pick or no pick; and the answers hold no text.
+
+<<test functions>>=
+def test_answers_ahead_are_there_when_the_list_is_drawn(monkeypatch):
+  import scholar.textsearch as textsearch
+  from scholar.textsearch import FullText
+  asked = []
+  real = textsearch.PATTERN_PROCESS.run
+  monkeypatch.setattr(textsearch.PATTERN_PROCESS, "run",
+                      lambda *args: asked.append(args[1]) or real(*args))
+  rows = [decision(f"title {n}", abstract=f"abstract {n}",
+                   doi=f"10.5555/limit-ahead-{n}") for n in range(6)]
+  limit = Limit("~t '(title) [0-3]' | ~T ~E '(b)'",
+                full_text=lambda paper: FullText(usable=True, text="b"))
+  picked = lambda d: d is rows[5]
+  limit.time.left = 0
+  assert limit.select(rows, picked=picked) == [] and asked == []
+  assert len(limit.unknown_patterns) == 6
+  assert limit.answer_ahead(
+    [(d, picked(d), False) for d in rows], lambda: False)
+  assert (len(asked), limit.answered) == (7, 6)
+  assert limit.unknown == set() and limit.time.left == 2
+  limit.time.left = 0
+  assert limit.select(rows, picked=picked) == [*rows[:4], rows[5]]
+  assert len(asked) == 7 and limit.unknown == set()
+  assert not limit.answer_ahead([(rows[0], False, False)] * 3,
+                                lambda: limit.answered == 2)
+  assert limit.answered == 2
+
+
+def test_a_limit_keeps_no_copy_of_the_texts():
+  def kept(limit):
+    [answers] = [cell.cell_contents
+                 for function in [c.cell_contents
+                                  for c in limit.tree.test.__closure__]
+                 if callable(function) and function.__name__ == "matches"
+                 for cell in function.__closure__
+                 if isinstance(cell.cell_contents, dict)]
+    return answers
+  row = decision("t", abstract="a long  abstract")
+  word, expression = Limit("~b abstract"), Limit("~b '(long) a'")
+  assert word.matches(row) and expression.matches(row)
+  assert kept(word) == {}
+  assert [(type(key), len(key)) for key in kept(expression)] == [(bytes, 32)]
 @
 
 A paper without a text is counted as unknown only when the text was
@@ -1723,11 +1822,13 @@ def unknown_texts_notice(count: int, left_out: str = "shown") -> str:
 def unknown_patterns_notice(said, left_out: str = "shown") -> str:
     """What is said of the papers left unknown because a regular
     expression was stopped, `said` of each; `left_out` as above."""
-    [(reason, _), *_] = Counter(said).most_common(1)
-    many = len(said) != 1
+    parts = [
+        f"{count} paper{'s were' if count != 1 else ' was'} {reason}"
+        for reason, count in Counter(said).most_common()
+    ]
     return (
-        f"{len(said)} paper{'s were' if many else ' was'} {reason}, so "
-        f"whether {'they match' if many else 'it matches'} is unknown: not "
+        f"{'; '.join(parts)}. So whether "
+        f"{'they match' if len(said) != 1 else 'it matches'} is unknown: not "
         f"{left_out}. A repeat inside a repeat, as in (a+)+, is what takes "
         "long; write the regular expression without.")
 <<limit imports>>=
