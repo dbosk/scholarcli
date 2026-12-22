@@ -135,8 +135,10 @@ from scholar.review import (
     open_proposals,
     quote_outcomes,
 )
+from scholar.pdf import PDFCacheUnreachable
 from scholar.textsearch import (
     FIELDS,
+    CACHE_UNREACHABLE,
     UNKNOWN_REASONS,
     GrepQueryError,
     cached_full_text,
@@ -145,6 +147,7 @@ from scholar.textsearch import (
     grep_record,
     links_to_fetch,
     locator,
+    reachable_full_text,
     reference_span,
     version_words,
 )
@@ -1032,6 +1035,7 @@ class TurnTools:
         self.calls: list[dict] = []
         self.unanswered: list = []
         self.turn = 0
+        self.unreachable_read: PDFCacheUnreachable | None = None
 
     <<turn tools methods>>
 
@@ -1088,6 +1092,7 @@ class PaperTools(TurnTools):
         self.notes: list[dict] = []
         self.defined: list[str] = []
         self.adopted: list[str] = []
+        self.mark_writes()
         self.applied_elsewhere = {"definitions": 0, "notes": 0}
         self.turn_definitions = 0
         self.turn_notes = 0
@@ -1128,6 +1133,10 @@ Every tool is wrapped the same way, whichever object it is a method
 of ([[guarded]]): its errors framed, no other words sent, and its
 result passed through [[told_version]], which only a paper's tools
 fill in (\enquote{A text of another version}, below).
+The tools read with [[reachable_full_text]], so that a PDF cache that
+cannot be reached is an answer of theirs (\cref{sec:llmtools-drive}); a
+read that raises instead is said in the same words, and noted, so that
+it cannot pass as one more tool that failed.
 
 <<turn tools methods>>=
 def guarded(self, method):
@@ -1144,6 +1153,12 @@ def guarded(self, method):
         except TypeError as error:
             raise ToolInputError(
                 "the arguments do not fit the tool", str(error)
+            ).framed(self.frame_id) from None
+        except PDFCacheUnreachable as error:
+            self.unreachable_read = error
+            raise ToolInputError(
+                "The tool cannot answer now: "
+                f"{UNKNOWN_REASONS[CACHE_UNREACHABLE]}."
             ).framed(self.frame_id) from None
         except Exception as error:
             raise ToolInputError(
@@ -1226,14 +1241,19 @@ fetch that came only after it was over.  The commands' line watcher
 does not take it: their lines follow one another on a terminal, and
 the tool's result comes on the next line anyway.
 
+A text on a drive that is not mounted is looked for again at each read
+(\cref{sec:llmtools-drive}).
+
 <<paper tools methods>>=
 def reach_full_text(self):
     """The full text, after downloading it when nothing is cached and a
-    link is known or the DOI may be looked up (only with a `fetch`)."""
-    if self.fetch is not None and self.full_text.reason == "no-pdf":
+    link is known or the DOI may be looked up (only with a `fetch`), and
+    after another look at a cache that could not be reached."""
+    if self.full_text.reason == CACHE_UNREACHABLE or (
+            self.fetch is not None and self.full_text.reason == "no-pdf"):
         if self.fetchable():
             self.watcher.tell("fetching")
-        self.full_text = cached_full_text(
+        self.full_text = reachable_full_text(
             self.paper, pdf_sha256=False, fetch=self.fetch
         )
     return self.full_text
@@ -4292,6 +4312,7 @@ def start_turn(self) -> None:
     self.turn += 1
     self.budget.start()
     self.turn_stopped = False
+    self.unreachable_read = None
 
 
 @property
@@ -4347,6 +4368,8 @@ def start_turn(self) -> None:
     """Give a new turn its own budgets of tool calls, of reading and of
     writes; the text read in earlier turns is free in it."""
     super().start_turn()
+    if self.full_text.reason == CACHE_UNREACHABLE:
+        self.full_text = reachable_full_text(self.paper, pdf_sha256=False)
     self.turn_definitions = 0
     self.turn_notes = 0
     self.earlier_read = merged_spans(self.read)
@@ -4378,10 +4401,16 @@ def leave_unanswered(self, calls) -> None:
     """End the turn without running `calls`; the next turn cancels them."""
     for tool_call in calls:
         self.watcher.tell("tool_refused", tool_call.name, "the turn is over")
+    self.answer_later(calls, CANCELLED_CALL)
+
+
+def answer_later(self, calls, output: str) -> None:
+    """Let the next turn give `output` as the result of each of `calls`,
+    whose results this turn does not send."""
     self.unanswered = [
         llm.ToolResult(
             name=tool_call.name,
-            output="Cancelled: the request ended before this call was run",
+            output=output,
             tool_call_id=tool_call.tool_call_id,
         )
         for tool_call in calls
@@ -5013,6 +5042,7 @@ def prompt(self, text: str, kind: str = "classification", asked: str = ""):
         self.tools,
         lambda use: self.model_call_done(turn, use),
         lambda text: self.turn_done(turn, text),
+        kept=kind == "classification",
     )
 
 
@@ -5083,12 +5113,29 @@ connection), and it adds nothing to count, as before.
 
 <<llmtools constants>>=
 CHAIN_LIMIT_ERROR = re.compile(r"Chain limit of \d+ exceeded\.?")
+CANCELLED_CALL = "Cancelled: the request ended before this call was run"
+WITHHELD_CALL = (
+    "Withheld: this call was run, but its result is not shown, since the "
+    "request was stopped: a full text it asked for could not be reached. No "
+    "label or note you wrote in that request was kept"
+)
+KINDS_OF_WRITES = ("proposals", "notes", "defined", "adopted")
+WITHOUT_THE_TEXTS = (
+    "this answer was given without the full text that could not be reached: "
+)
 <<llmtools definitions>>=
 class ToolChainAnswer:
-    """The answer of one turn, read from the chain of model calls."""
+    """The answer of one turn, read from the chain of model calls.
 
-    def __init__(self, chain, tools, on_model_call, on_end=None):
+    `kept` says that the answer is kept as a result (a verdict, a
+    section) rather than read by the person who asked: a full text that
+    the tools wanted and could not reach then ends the turn.
+    """
+
+    def __init__(self, chain, tools, on_model_call, on_end=None,
+                 kept: bool = False):
         self.chain = chain
+        self.kept = kept
         self.tools = tools
         self.on_model_call = on_model_call
         self.on_end = on_end or (lambda text: None)
@@ -5099,13 +5146,19 @@ class ToolChainAnswer:
         self._text: str | None = None
 
     def text(self) -> str:
-        """Run the chain; the text of its last response."""
+        """Run the chain; the text of its last response.
+
+        Raises `PDFCacheUnreachable`, before the next model call, when
+        the answer is `kept` and a text it wanted cannot be reached.
+        """
         if self._text is None:
-            last, response = "", None
+            last, response, before = "", None, None
             try:
                 for response in self.chain.responses():
                     if self.tools.turn_finished():
                         break
+                    self.end_without_the_texts(before)
+                    before = response
                     try:
                         last = response.text()
                     except Exception:
@@ -5124,9 +5177,31 @@ class ToolChainAnswer:
                     raise
                 self.tools.turn_cut_short = True
                 self.tools.leave_unanswered(response.tool_calls())
+            self.end_without_the_texts()
             self._text = last
             self.on_end(last)
         return self._text
+
+    def end_without_the_texts(self, answered=None) -> None:
+        """Raise the error of a text that could not be reached when the
+        answer is to be `kept`: what the model wrote for it is dropped,
+        and the next turn is told so as the result of the calls of the
+        response `answered`, which ran but are not answered now. At the
+        end of any other turn (no `answered`), say it."""
+        error = self.tools.unreachable()
+        if error is None:
+            return
+        if self.kept:
+            dropped = self.tools.drop_writes()
+            if dropped:
+                self.tools.watcher.tell(
+                    "warning", "what the model wrote in this request was "
+                    f"dropped with it: {dropped}")
+            if answered is not None:
+                self.tools.answer_later(answered.tool_calls(), WITHHELD_CALL)
+            raise error
+        if answered is None:
+            self.tools.watcher.tell("warning", WITHOUT_THE_TEXTS + str(error))
 
     def count_call(self, use: TokenUse) -> None:
         """Add one model call's tokens to the turn's and tell of the call."""
@@ -5142,6 +5217,110 @@ class ToolChainAnswer:
         self.text()
         return Usage(input=self.input_tokens, output=self.output_tokens,
                      details=self.token_details)
+@
+
+\subsection{A drive that is not mounted}
+\label{sec:llmtools-drive}
+
+A conversation about a paper begins with its text, and does not begin
+when the PDF cache is on a drive that is not mounted
+([[PDFCacheUnreachable]], \cref{sec:pdf-cache-drive} in the PDF module):
+[[llm ask]] and a classification stop there, before a request is paid
+for, and the TUI's pane says why it stays shut.
+The drive may go while a conversation runs, though, and the session's
+tools (\cref{sec:llmtools-session}) begin without any text.
+A tool that then wants a text tells the model that the cache cannot be
+reached now, so that whether there is a text is not known; it must not
+say \enquote{no full text}, from which a model may conclude something
+about the paper.
+The next read looks again, and so does the next turn, so that a drive
+mounted during a conversation serves its next question.
+
+The model may answer all the same, from the abstract, and what that
+answer is worth depends on who gets it.
+\begin{description}
+\item[A person reads it] in [[llm ask]], in the TUI's pane and in the
+  conversation of [[llm themes]].  The answer is given, since it was
+  paid for and may do, and a warning before it says that it was given
+  without the text.
+\item[It is kept] as a verdict on the paper by the classifier, the
+  second screen and the pane's classification, or as a section or the
+  conclusion of a synthesis, in the cache and the output.  Nobody sees
+  then on what the model based it.  So the turn fails with the error
+  itself, and nothing of it is kept: neither the verdict nor the labels
+  and notes its model left.  The run stops, as it would at the next
+  text it needed; the papers and sections before it are kept.
+\end{description}
+The labels and notes are dropped where the turn is refused, by the tools
+that hold them ([[drop_writes]]), and not left to the callers: the
+command never adds what an unfinished paper's model wrote, but the pane
+adds it first thing when a turn ends, whatever its outcome.
+What is dropped is the classification's own, from both of its turns when
+the model was asked again; [[classification_turn]] marks where it
+begins ([[mark_writes]]).
+What a question before it left was given to a person, and stays.
+The dropped writes are given back to the run's budget, and a dropped
+label may be defined again.
+
+The conversation in the pane goes on after such a stop, and the
+provider's protocol wants a result for every call the model made.
+The calls of the last response did run, unlike those that a turn out of
+budget leaves ([[leave_unanswered]]), so they are not told as refused;
+the next turn tells the model that their results were withheld, and that
+what it wrote was not kept, which it was told it was
+([[WITHHELD_CALL]]).
+
+Every turn's answer is read by [[ToolChainAnswer]], above, so the difference is made there, once: a
+conversation says of a turn that its answer is [[kept]].
+
+The question asked at the turn's end is whether the tools still hold a
+text that they wanted and could not reach ([[unreachable]]), not whether
+the drive is there.
+A paper's text that was read when the conversation began is whole in
+the tools' memory, and the model reads it to the end whatever becomes of
+the drive: that verdict is as sound as any, and it is kept.
+So is one whose model never asked for a text, which it could as well
+have left unread with the drive there, and one whose model was refused
+the text and got it at a later try in the same turn.
+The session's tools judge by the texts of the papers they were asked
+about, a listing that says whether a text can be read included, since a
+model told that a text cannot be reached will not ask for it.
+
+<<turn tools methods>>=
+def unreachable(self) -> "PDFCacheUnreachable | None":
+    """Why a text that the tools wanted could not be reached and still
+    is not had; None when there is no such text."""
+    return self.unreachable_read
+
+
+def drop_writes(self) -> str:
+    """Drop what the model wrote for the answer that is refused; what it
+    was, in words, or "" for tools that write nothing."""
+    return ""
+<<paper tools methods>>=
+def mark_writes(self) -> None:
+    """Let `drop_writes` drop what is written from now on."""
+    self.writes_before = {
+        name: len(getattr(self, name)) for name in KINDS_OF_WRITES}
+
+
+def drop_writes(self) -> str:
+    """Drop the labels and notes written since `mark_writes`, and give
+    them back to the run's budget."""
+    labels = max(0, len(self.proposals) - self.writes_before["proposals"])
+    notes = max(0, len(self.notes) - self.writes_before["notes"])
+    for name, before in self.writes_before.items():
+        del getattr(self, name)[before:]
+    self.writes.definitions -= labels
+    self.writes.notes -= notes
+    return " and ".join(
+        f"{count} {what}{'s' * (count != 1)}"
+        for count, what in ((labels, "label"), (notes, "note")) if count)
+
+
+def unreachable(self) -> "PDFCacheUnreachable | None":
+    """The same of the paper's text."""
+    return self.full_text.unreachable or super().unreachable()
 @
 
 \subsection{Tokens per turn and per paper}
@@ -6202,6 +6381,7 @@ def classification_turn(self, *, without_abstract=False, **options):
     granted = self.limits
     self.limits = self.tools.limits = replace(granted, proposals=False)
     self.tools.open_labels = bool(options.get("allow_new_tags"))
+    self.tools.mark_writes()
     try:
         if self.tools.stopped.is_set():
             return None
@@ -8193,6 +8373,9 @@ paper_id = get_paper_id(decision.paper)
 asked += 1
 try:
     batch = conversation.classification_turn(**options)
+except PDFCacheUnreachable:
+    conversation.note_failed_turn()
+    raise
 except Exception as error:
     conversation.note_failed_turn()
     reason = failure_reason(error)
@@ -9758,8 +9941,13 @@ def paper_named(self, paper) -> str:
 def tools_of(self, paper_id: str) -> PaperTools:
     """The tools of the paper `paper_id`, made at the first use."""
     if paper_id not in self.paper_tools:
+        decision = self.by_id[paper_id]
         tools = PaperTools(
-            self.session, self.by_id[paper_id], self.limits,
+            self.session, decision, self.limits,
+            full_text=fetched_in_the_run(
+                reachable_full_text(decision.paper, pdf_sha256=False),
+                self.fetch,
+            ),
             frame_id=self.frame_id, watcher=self.watcher,
             fetch=self.fetch, budget=self.budget,
         )
@@ -9772,8 +9960,21 @@ def start_turn(self) -> None:
     """Give a new turn its own budgets; in every paper's tools, the
     text read in earlier turns is free."""
     super().start_turn()
+    self.cached_texts = {
+        paper_id: text for paper_id, text in self.cached_texts.items()
+        if text.reason != CACHE_UNREACHABLE
+    }
     for tools in self.paper_tools.values():
         tools.start_turn()
+
+
+def unreachable(self) -> "PDFCacheUnreachable | None":
+    """Why the text of a paper that the tools wanted could not be
+    reached and still is not had, or None."""
+    held = [tools.unreachable() for tools in self.paper_tools.values()]
+    held += [text.unreachable for paper_id, text in self.cached_texts.items()
+             if paper_id not in self.paper_tools]
+    return next(filter(None, held), None) or super().unreachable()
 
 
 def on_paper(self, paper, name: str, **arguments) -> str:
@@ -10033,17 +10234,22 @@ The text at hand is the one the paper's tools hold, when they were
 made, since it may have been downloaded in the conversation; else the
 cached one, judged once and kept, read without a request.  A cached
 text does not change while a model reads, and a session's texts are
-many.
+many.  A cache that could not be reached is not such a text, and is
+asked again.
 
 <<session tools methods>>=
 def text_at_hand(self, paper):
     """The paper's full text as it is now, without a download."""
     paper_id = get_paper_id(paper)
-    if paper_id in self.paper_tools:
-        return self.paper_tools[paper_id].full_text
-    if paper_id not in self.cached_texts:
-        self.cached_texts[paper_id] = cached_full_text(paper, pdf_sha256=False)
-    return self.cached_texts[paper_id]
+    tools = self.paper_tools.get(paper_id)
+    text = tools.full_text if tools else self.cached_texts.get(paper_id)
+    if text is None or text.reason == CACHE_UNREACHABLE:
+        text = reachable_full_text(paper, pdf_sha256=False)
+        if tools:
+            tools.full_text = text
+        else:
+            self.cached_texts[paper_id] = text
+    return text
 @
 
 Let's check the themes on a session of three kept papers and one
@@ -10194,6 +10400,174 @@ def test_the_themes_and_their_papers(tmp_path, monkeypatch):
   assert tools.turn_read == sum(len(body) - len(framed("", "f1"))
                                 for body in bodies)
   assert tools.turn_calls == 6
+@
+
+On a drive that is not mounted the texts are neither read nor called
+absent.  Every tool that says anything of a text says that the cache
+cannot be reached, without the path, which is the user's and not the
+model's; the record's own text is still searched.  The drive is mounted
+before the second turn, and the same conversation reads.
+
+<<test functions>>=
+def test_the_model_is_told_of_an_absent_drive(
+  tmp_path, monkeypatch, pdf_drive
+):
+  from scholar.pdf import KnownLinkFetch
+  tools = SessionTools(kept_session(tmp_path, monkeypatch), frame_id="f1",
+                       fetch=KnownLinkFetch(by_doi=True))
+  reading = [
+    call("papers_by_theme", theme="tracing"),
+    call("outline", paper="tolvansson2026"),
+    call("search_text", query="winding"),
+    call("search_text", query="winding", paper="tolvansson2026"),
+  ]
+  chat = SessionChat(tools, [
+    [*reading, call("search_text", query="recursion", fields=["abstract"])],
+    "Cannot be reached.", reading, "Read."])
+  pdf_drive.unmount()
+  assert chat.turn() == "Cannot be reached."
+  *of_texts, abstracts = chat.outputs(1)
+  for output in of_texts:
+    assert ("the PDF cache cannot be reached now, so whether there is a "
+            "full text is not known") in output, output
+    assert "no cached" not in output and str(tmp_path) not in output
+  assert "Matched: 0; absent: 0; unknown: 3." in of_texts[2]
+  assert "Matched: 2" in abstracts
+  pdf_drive.mount()
+  assert chat.turn() == "Read."
+  listed, outline, everywhere, one = chat.outputs(3)
+  assert listed.count("Full text: yes") == 2
+  assert "cannot be reached" not in listed + outline + everywhere + one
+  assert "Matched: 1" in everywhere or "Matched: 2" in everywhere
+
+
+def test_a_later_turn_does_not_warn_of_an_earlier_ones_texts(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """The papers listed while the drive was away are no matter of a turn
+  that asks for no text."""
+  warnings = []
+  tools = SessionTools(kept_session(tmp_path, monkeypatch), frame_id="f1",
+                       watcher=TurnWatcher(warning=warnings.append))
+  chat = SessionChat(tools, [
+    [call("papers_by_theme", theme="tracing")], "Not known.", "Welcome."])
+  pdf_drive.unmount()
+  assert chat.turn() == "Not known."
+  assert len(warnings) == 1 and tools.unreachable() is not None
+  pdf_drive.mount()
+  assert chat.turn("Thanks.") == "Welcome."
+  assert len(warnings) == 1 and tools.unreachable() is None
+
+
+def test_a_refused_classification_drops_its_own_writes_only(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """Both turns of a classification are dropped, the answer asked again
+  included, and the label may be defined anew; what a question before
+  it left waits for its reader, whose budget is as it was."""
+  from scholar.pdf import KnownLinkFetch, PDFCacheUnreachable
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+
+  def gone(prompt):
+    pdf_drive.unmount()
+    return [call("add_note", about="paper", text="Second."),
+            call("outline")]
+
+  unusable = json.dumps({"classifications": [{
+    "paper_index": 0, "decision": "kept", "tags": [], "confidence": 0.7,
+    "reasoning": "Fits."}]})
+  definition = call("define_label", label="tracing", kind="theme",
+                    meaning="Tracing by hand.")
+  model = ScriptedModel([
+    [call("add_note", about="paper", text="Asked.")], "Answered.",
+    [definition], unusable, gone, [definition], "Defined."])
+  conversation = PaperConversation(session, decision, model,
+                                   fetch=KnownLinkFetch())
+  tools = conversation.tools
+  conversation.ask("Q?")
+  with pytest.raises(PDFCacheUnreachable):
+    conversation.classify(vocabulary={"supports-claim"},
+                          enrich_missing=False)
+  assert [note["text"] for note in tools.notes] == ["Asked."]
+  assert tools.proposals == [] and conversation.defined_labels() == []
+  assert (tools.writes.notes, tools.writes.definitions) == (1, 0)
+  pdf_drive.mount()
+  conversation.ask("Define it?")
+  assert [kept["label"] for kept in tools.proposals] == ["tracing"]
+
+
+def test_a_read_that_raises_in_a_tool_is_said_and_noted(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """A read that is not `reachable_full_text`'s says the same words and
+  ends a kept turn; the next turn starts without it."""
+  from scholar.pdf import get_pdf_cache_dir
+  tools = SessionTools(kept_session(tmp_path, monkeypatch), frame_id="f1")
+  pdf_drive.unmount()
+
+  def reading() -> str:
+    return str(get_pdf_cache_dir())
+
+  with pytest.raises(ToolInputError) as told:
+    tools.guarded(reading)()
+  assert "the PDF cache cannot be reached now" in str(told.value)
+  assert "the tool failed" not in str(told.value)
+  assert str(tmp_path) not in str(told.value)
+  assert "Is the drive mounted?" in str(tools.unreachable())
+  tools.start_turn()
+  assert tools.unreachable() is None
+
+
+def test_a_classification_after_a_question_without_the_drive(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """The pane's classification is kept too: it fails while the drive is
+  away, before the model is asked, and reads the text when it is back."""
+  from scholar.pdf import KnownLinkFetch, PDFCacheUnreachable
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  warnings = []
+  model = ScriptedModel(
+    [[call("outline")], "From the abstract.", *classifying_steps()])
+  conversation = PaperConversation(
+    session, decision, model, fetch=KnownLinkFetch(),
+    watcher=TurnWatcher(warning=warnings.append))
+  cache_text(decision.paper, paper_text())
+  pdf_drive.unmount()
+  assert conversation.ask("Q?").text == "From the abstract."
+  [warning] = warnings
+  assert warning.startswith("this answer was given without the full text")
+  with pytest.raises(PDFCacheUnreachable):
+    conversation.classify(vocabulary={"supports-claim"},
+                          enrich_missing=False)
+  assert len(model.prompts) == 2
+  pdf_drive.mount()
+  batch = conversation.classify(vocabulary={"supports-claim"},
+                                enrich_missing=False)
+  [answer] = batch.decisions
+  assert answer.reasoning == f'It says "{QUOTED}".'
+  assert batch.evidence[decision.paper.id]["sha256"] == full_text().sha256
+  assert len(warnings) == 1
+
+
+def test_a_conversation_does_not_begin_without_the_drive(
+  tmp_path, monkeypatch, pdf_drive
+):
+  """A paper's conversation reads its text first: no request is paid
+  for one whose text is on an absent drive. One that has begun is told,
+  and its record says why it read nothing."""
+  from scholar.pdf import KnownLinkFetch, PDFCacheUnreachable
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  model, conversation = fetching_conversation(
+    [[call("outline")], "From the abstract."], KnownLinkFetch())
+  pdf_drive.unmount()
+  with pytest.raises(PDFCacheUnreachable):
+    fetching_conversation([], KnownLinkFetch())
+  assert conversation.ask("Q?").text == "From the abstract."
+  [told] = tool_outputs(model.prompts[1])
+  assert "the PDF cache cannot be reached now" in told
+  assert conversation.tools.record()["unknown"] == "cache-unreachable"
 @
 
 The default grouping is the synthesis's, on the session the review of
@@ -13110,7 +13484,8 @@ class WritingConversation:
         return ToolChainAnswer(
             chain, self.tools,
             lambda use: self.model_call_done(turn, use),
-            lambda answer: ThemesConversation.turn_done(self, turn, answer))
+            lambda answer: ThemesConversation.turn_done(self, turn, answer),
+            kept=True)
 
     def model_call_done(self, turn: Turn, use: TokenUse) -> None:
         """Count a model call to `turn`, tell the watcher, and tell the

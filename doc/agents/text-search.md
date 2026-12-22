@@ -210,6 +210,10 @@ unchanged.
   and rejected: an invented related paper passed. The first author's
   surname was rejected for short titles: a related paper by the same
   author has it too. Reasons and messages: `UNKNOWN_REASONS`.
+  `cache-unreachable` (#883) is only given by `reachable_full_text`,
+  for readers that go on when the PDF cache's drive is not mounted;
+  `cached_full_text` raises (`sessions grep` exits 2). See
+  enrichment.md, "A link to an absent drive".
   **Europe PMC's XML text** (#526): only when `cached_pdf_for` finds no
   PDF (PDF first; verdicts of records with a PDF unchanged),
   `cached_full_text_xml(doi)` (`<doikey>.europepmc.xml`); both go
