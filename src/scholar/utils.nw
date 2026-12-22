@@ -1221,8 +1221,8 @@ the platform allows it) so the rename itself survives.
 \subsection{One file, with an optional backup}
 
 [[atomic_write_text]] writes one file this way.  With [[backup=True]] it
-first gives the current file a second name, [[<name>.bak]], keeping
-exactly one generation (\cref{sec:keep-backup}).  The [[.bak]] is always
+keeps the file that was there as [[<name>.bak]], exactly one
+generation (\cref{sec:keep-backup}).  The [[.bak]] is always
 a complete earlier version, and the target never disappears in between
 (moving the old file away and then moving the new one in would leave a
 moment with no file at all, which a concurrent reader would take for a
@@ -1259,9 +1259,11 @@ def atomic_write_text(
 
     The text goes to a temporary file in the same directory, which is
     flushed to disk and renamed over `path`. With `backup`, the current
-    file (if any) is first kept as `path` + `.bak`. Returns the backup
-    path when a backup was made, otherwise `None`. On error the target
-    is left as it was and the temporary file is removed.
+    file (if any) is kept as `path` + `.bak`. Returns the backup path
+    when a backup was made, otherwise `None`. On error the target and
+    its `.bak` are left as they were and the temporary files removed;
+    once the target is replaced, a `.bak` that cannot be replaced is no
+    error but a warning.
     """
     return atomic_write_bytes(path, text.encode(encoding), backup=backup)
 
@@ -1298,13 +1300,17 @@ def atomic_write_pieces(
     """
     path = Path(path)
     tmp = _write_temp_beside(path, pieces)
+    previous = None
     try:
-        bak = _keep_backup(path) if backup else None
+        if backup and path.exists():
+            previous = _second_name(path)
         rename_into_place(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
+        if previous is not None:
+            previous.unlink(missing_ok=True)
         raise
-    return bak
+    return None if previous is None else _place_backup(previous, path)
 
 
 def rename_into_place(source: Path, path: Path) -> None:
@@ -1439,50 +1445,76 @@ and the copy, beside the session and the last [[.bak]], which for three
 sessions of 257 to 411\,MB saved at once filled a disk
 (\url{https://github.com/dbosk/scholarcli/issues/871}).  But the old
 content needs no copy: after the rename that puts the new file in place
-nothing else uses it.  So the [[.bak]] is a hard link, a second name of
-the old file.  The rename then takes the first name away from the old
-file and gives it to the new one, and the old one is left with only the
-name [[.bak]].
+nothing else uses it.  So the [[.bak]] is the old file itself.  It gets a
+second, temporary name (a hard link, [[_second_name]]), the rename then
+gives its first name to the new file, and last the temporary name is
+renamed to [[.bak]] ([[_place_backup]]).
 
-Between the two renames, and after a crash there, both names stand for
-one file, and a program that wrote \emph{into} it would change both.
-None of Scholar's does: whatever writes a file that has a [[.bak]] comes
-through here, which writes another file and renames it.  After the save
-the two are two files again, so an editor that saves in place changes
-one of them.
+The [[.bak]] comes last because either rename can fail.  In the other
+order, which this change had at first, a new file that could not be put
+in place left the version before it gone: the [[.bak]] was by then the
+current file under another name.  Now such a failure leaves the file and
+its [[.bak]] as they were, and removes both temporary names.  If it is the
+last rename that fails, the new content is in place and the write
+\emph{has} succeeded, so an error would be false: a caller told that
+nothing was written would keep what is already saved.  A warning says
+that the [[.bak]] still is an older version, or none, and the temporary
+name is removed; the version just replaced is then in no file.
 
-Two cases need care.  The link is made under a temporary name and
-renamed onto the [[.bak]], since a link cannot replace a file; but
-renaming one name of a file onto another name of the same file does
-nothing and reports success (POSIX's rule for [[rename]],
-\url{https://man7.org/linux/man-pages/man2/rename.2.html}).  That is the
-case when a crash left both names on one file, and the temporary name
-would stay, so it is always removed at the end.  And where no link can be
-made the bytes are copied as before: on a file system that has no hard
-links, and for a file that is itself a symbolic link, whose old content
-keeps the name the link points to and may be written there.
-The [[.bak]] now has the permissions and the time of the file it was.
+A crash between the renames leaves a whole file under each name: the new
+version, the [[.bak]] of the generation before the last, and the
+version between them under its hidden temporary name.  Before
+the first rename, the current file has two names, and a program that
+wrote \emph{into} it would change both.  None of Scholar's does: whatever
+writes a file that has a [[.bak]] comes through here, which writes
+another file and renames it.
+
+The temporary name is removed at the end whatever happened, since a
+rename can succeed and leave it: renaming one name of a file onto another
+name of the same file does nothing and reports success (the rule for
+[[rename]], \url{https://man7.org/linux/man-pages/man2/rename.2.html}).
+That is the case where the [[.bak]] already is a second name of the
+file, made by hand or left by a crash of the first order above.
+
+Where no link can be made the bytes are copied as before: on a file
+system that has no hard links, and for a file that is itself a symbolic
+link, whose old content keeps the name the link points to and may be
+written there.  A linked [[.bak]] has the permissions and the time of the
+file it was.  A copied one has the time of the copy, and the permissions
+of the [[.bak]] it replaces or, where there was none, those of any new
+file.
 
 <<utils functions>>=
+import logging
 import secrets
 
 
-def _keep_backup(path: Path) -> Path | None:
-    """Keep `path` as its `.bak` too, replacing the last one; `None` if
-    there is no file. A hard link where one can be made, else a copy."""
-    if not path.exists():
-        return None
+def _second_name(path: Path) -> Path:
+    """Give the file `path` a temporary name too, that of a `.bak` to be:
+    a hard link where one can be made, else a copy."""
     bak = backup_path(path)
     tmp = bak.with_name(f".{bak.name}.{secrets.token_hex(8)}.tmp")
+    if not path.is_symlink() and _linked(path, tmp):
+        return tmp
+    with open(path, "rb") as f:
+        return _write_temp_beside(bak, iter(lambda: f.read(1 << 20), b""))
+
+
+def _place_backup(previous: Path, path: Path) -> Path | None:
+    """Rename `previous`, the version of `path` just replaced, to its
+    `.bak`; `None`, with a warning, when that fails."""
+    bak = backup_path(path)
     try:
-        if path.is_symlink() or not _linked(path, tmp):
-            with open(path, "rb") as f:
-                tmp = _write_temp_beside(
-                    bak, iter(lambda: f.read(1 << 20), b"")
-                )
-        os.replace(tmp, bak)
+        rename_into_place(previous, bak)
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "%s was written, but the version before it could not be kept "
+            "as %s (%s); that file, if there is one, is of an earlier "
+            "version.", path, bak, error.strerror or error,
+        )
+        return None
     finally:
-        tmp.unlink(missing_ok=True)
+        previous.unlink(missing_ok=True)
     return bak
 
 
@@ -1496,10 +1528,13 @@ def _linked(path: Path, name: Path) -> bool:
 @
 
 Let's check it on real files: the [[.bak]] is the old file itself, not a
-copy, and the target a new one; also when a crash had left both names on
+copy, and the target a new one; also when both names had been left on
 one file.  Where a link is refused (an [[OSError]] put in for
 [[os.link]], since the test's file system has links), and for a symbolic
-link, the copy gives the same contents.
+link, the copy gives the same contents.  Then each of the two renames
+fails, with a link and with a copy: the first leaves both files as they
+were, the second leaves the new content in place, the old [[.bak]] and a
+warning, and neither leaves another file.
 
 <<test functions>>=
 class TestKeepBackup:
@@ -1526,7 +1561,7 @@ class TestKeepBackup:
         assert bak.stat().st_nlink == target.stat().st_nlink == 1
         assert self._names(out_dir) == ["s.json", "s.json.bak"]
 
-    def test_after_a_crash_between_the_renames(self, out_dir):
+    def test_a_bak_that_is_the_file_itself(self, out_dir):
         import os
 
         target = out_dir / "s.json"
@@ -1562,6 +1597,69 @@ class TestKeepBackup:
         bak = backup_path(target)
         assert not bak.is_symlink() and bak.read_text() == "one"
         assert target.read_text() == "two"
+
+    @staticmethod
+    def _refuse_renames_to(monkeypatch, name):
+        """Let the rename that would put a file at `name` fail."""
+        import errno
+        import scholar.utils as utils
+
+        real = utils.os.replace
+
+        def replace(source, target):
+            if Path(target).name == name:
+                raise OSError(errno.EIO, "Input/output error")
+            real(source, target)
+
+        monkeypatch.setattr(utils.os, "replace", replace)
+
+    @pytest.fixture(params=[True, False], ids=["link", "copy"])
+    def two_versions(self, out_dir, monkeypatch, request):
+        """`s.json` of version 2 beside its .bak, version 1."""
+        if not request.param:
+            import scholar.utils as utils
+
+            monkeypatch.setattr(utils, "_linked", lambda path, name: False)
+        target = out_dir / "s.json"
+        for text in ("v1", "v2"):
+            atomic_write_text(target, text, backup=True)
+        return target
+
+    @pytest.mark.parametrize("backup", [True, False])
+    def test_a_failed_rename_leaves_both_files(
+        self, two_versions, monkeypatch, backup
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json")
+        with pytest.raises(OSError):
+            atomic_write_text(target, "v3", backup=backup)
+        assert target.read_text() == "v2"
+        assert backup_path(target).read_text() == "v1"
+        assert self._names(target.parent) == ["s.json", "s.json.bak"]
+
+    def test_a_bak_that_cannot_be_replaced_fails_no_write(
+        self, two_versions, monkeypatch, caplog
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json.bak")
+        assert atomic_write_text(target, "v3", backup=True) is None
+        assert target.read_text() == "v3"
+        assert backup_path(target).read_text() == "v1"
+        assert self._names(target.parent) == ["s.json", "s.json.bak"]
+        [record] = caplog.records
+        assert record.levelname == "WARNING"
+        assert "s.json.bak" in record.message
+        assert "Input/output error" in record.message
+
+    def test_without_a_backup_the_bak_is_not_touched(
+        self, two_versions, monkeypatch, caplog
+    ):
+        target = two_versions
+        self._refuse_renames_to(monkeypatch, "s.json.bak")
+        atomic_write_text(target, "v3", backup=False)
+        assert target.read_text() == "v3"
+        assert backup_path(target).read_text() == "v1"
+        assert caplog.records == []
 @
 
 \paragraph{Room for the new file.}

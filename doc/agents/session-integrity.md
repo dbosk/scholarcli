@@ -592,17 +592,25 @@ context (#107). `review.save_session` now:
   same directory, fsync, `os.replace`; `atomic_write_text`/`_bytes` go
   through it), keeping the previous file as
   `<name>.json.bak` (one generation): the old file itself, a hard link
-  made under a temporary name and renamed onto the `.bak`
-  (`_keep_backup`, utils.nw `sec:keep-backup`, #871), so a save needs
-  room for the new text only. A byte copy where `os.link` fails or the
-  file is a symbolic link. The temporary name is always unlinked
-  (rename(2) of two names of one file does nothing). Until the new file
-  is in place (and after a crash there) both names are one inode, so
-  nothing may ever write a session, `paper_notes.json` or a `.bak` in
-  place; nothing does. The `.bak` has the old file's mode and mtime.
+  (utils.nw `sec:keep-backup`, #871), so a save needs room for the new
+  text only. Order: `_second_name` links it under a temporary name
+  (`.<name>.json.bak.<16 hex>.tmp`; a byte copy where `os.link` fails or
+  the file is a symbolic link), the new file is renamed into place, and
+  last `_place_backup` renames the temporary name onto the `.bak`. A
+  failure up to the new file's rename leaves the file and its `.bak` as
+  they were and no temporary file. A failure of the last rename is no
+  refused save (the session IS saved): a WARNING, the `.bak` stays older,
+  the version just replaced is lost. A crash between the renames leaves
+  the new file, the older `.bak` and the version between under the
+  temporary name. That name is always unlinked (rename(2) of two names
+  of one file does nothing). Before the first rename two names are one
+  inode, so nothing may ever write a session, `paper_notes.json` or a
+  `.bak` in place; nothing does. A linked `.bak` has the old file's mode
+  and mtime, a copied one the mode of the `.bak` before it and the time
+  of the copy.
 - **refuses when it cannot write** (#871, review.nw `sec:disk-full`,
-  utils.nw `sec:room-for-a-file`): an `OSError` of the write (never
-  after the replace) is a refused save: session file and `.bak` as they
+  utils.nw `sec:room-for-a-file`): an `OSError` of the write, up to the
+  new file's rename into place, is a refused save: session file and `.bak` as they
   were, no temporary file, the session put back as before the merge
   (`restore()`, as for a failed merge, else the file's values would win
   as ours at recovery) and kept as `.json.unsaved-*`; causes `disk-full`
