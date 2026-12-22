@@ -49,11 +49,17 @@ account of it.
   `sessions grep`, `--limit ~B`, `llm classify` (tools, `--grep`,
   `--full-text`), `llm ask`, `llm synthesize`, `prov check --quotes`
   stop; classify and synthesize ask for the cache before their
-  lookups. `sessions export` says it in its own "Export failed" line,
-  exit 1. Readers that go on use `textsearch.reachable_full_text`
+  lookups; so does `sessions export` (the report's quotes, `~B`),
+  nothing written. The drive may go after the function answered:
+  `download_into_cache` and `cached_full_text` (around
+  `full_text_found`, for every outcome without a usable text) ask for
+  the cache again before they give a failure. Readers that go on use `textsearch.reachable_full_text`
   (unknown reason `cache-unreachable`): the TUI, the session's tools,
-  a paper's tools once the conversation has begun. `sessions show` goes
-  on with a line on stderr and JSON `quotes_not_checked` (paper ids).
+  a paper's tools once the conversation has begun; an answer that is
+  KEPT (classification, second screen, synthesis) is refused then, see
+  llm-screening.md. `sessions show` goes on, with a line on stderr and
+  the quotes counted and marked as not checked (`text_unreachable`,
+  decision-checks.md).
   **A new `except Exception` between a reader and the cache must let it
   through.** No setting `pdf.cache_dir`: see configuration.md. Tests:
   the conftest's `pdf_drive` fixture (`unmount()` moves the test's cache

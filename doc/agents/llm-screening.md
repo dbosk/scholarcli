@@ -1567,7 +1567,19 @@ and looks again while it is `cache-unreachable` (#883: the PDF cache's
 drive is not mounted; `PaperTools.__init__` raises
 `PDFCacheUnreachable` instead, so no conversation begins without the
 drive, and `classify` stops at the next paper with the earlier ones
-saved; `classify_papers_with_llm` and `generate_literature_synthesis`
+saved. **A turn that wanted a text it could not reach** (llmtools.nw
+`sec:llmtools-drive`): `TurnTools.unreachable()` gives the error while
+such a text is still not had (state of `full_text`/`cached_texts`, or
+`unreachable_read`, noted by `guarded` when a read raises), and
+`ToolChainAnswer` decides, for every conversation: with `kept=True`
+(classification turns, `WritingConversation`) it raises before the
+next model call or at the end, and nothing of the turn is stored or
+cached (the handlers of `classify_each_with_tools`, the retry request,
+the section and the conclusion re-raise it); otherwise (a question,
+`llm themes`) it tells the watcher the warning `WITHOUT_THE_TEXTS`
+before the answer. A text read whole before the drive went is in
+memory, so its verdict stands. `start_turn` looks again;
+`classify_papers_with_llm` and `generate_literature_synthesis`
 ask for the cache before their lookups; `_gather_supporting_quotes`
 re-raises it); `fetchable()` (no
 request; since #692 also true for a DOI when `looks_up_doi()`: the
