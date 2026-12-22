@@ -388,8 +388,8 @@ ages, and with `--delete` it deletes the ones its options name, after
 asking:
 
 ```bash
-scholar sessions copies --kind runs --older-than 30 --keep 1
-scholar sessions copies --kind runs --older-than 30 --keep 1 --delete
+scholar sessions copies --kind runs --older-than 30 --keep-newest 1
+scholar sessions copies --kind runs --older-than 30 --keep-newest 1 --delete
 ```
 
 ## Exports

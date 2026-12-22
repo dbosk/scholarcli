@@ -778,7 +778,7 @@ lock held (it is slow; `gzipped`, `write_unique_file` to
 renamed and pruned under the lock again. Each run adds a copy and the newest
 `RUN_COPIES_KEPT` (3) of the session **and label** are kept (per label
 on purpose: a later `relabel` must not push out the only way back from
-an `enrich`; eight labels x 3 = at most 24 compressed copies; the eighth, `pre-classify`, since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`
+an `enrich`; twelve labels in December 2026 x 3 = at most 36 compressed copies; `pre-classify` since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`
 lists a label's copies, `.bak.gz` and the old `.bak` counted together,
 so old uncompressed copies are pruned too; only the exact shape
 `<name>.json.<label>-<time>.bak[.gz]` counts (`pre-rest` does not count
@@ -803,14 +803,23 @@ papers; run again to continue` and exits 130.
 **Listing and deleting copies**
 (`sessions copies`, #871, review.nw `sec:session-copies-listed`, cli.nw
 `sec:sessions-copies`): `review.session_copies()` recognises copies by
-name alone (`copy_of_name`; kinds `bak`, `unsaved`, a run label; reads no
-session; copies of a session file that is gone are listed). The options
+name alone (`copy_of_name`; kinds `bak`, `unsaved`, a run label,
+`leftover`; reads no session; copies of a session file that is gone are
+listed). `leftover` = the hidden files a killed save, keep or
+compression leaves (`LEFTOVER_SHAPES`, exact names; a new temporary name
+needs its shape there), listed only when mtime and ctime are over a day
+old (`LEFTOVER_AGE`), since a younger one may be a save going on. A
+session argument resolves through `session_file_of_copies` =
+`resolve_session_argument`, then the copies' names, refusing two fits
+(exit 2). The options
 `--kind` (repeatable; `runs` = every label), `--older-than DAYS`,
-`--keep N` (newest N per session and kind, counted before the age) and
+`--keep-newest N` (per session and kind, counted before the age) and
 session names select; `--delete` deletes the selection, needs `--kind`,
-asks (no terminal = no), `--yes`, `--dry-run`. `unsaved` only by that
-name. `delete_session_copy` deletes only the very file listed
-(`file_identity`), kept files through `discard_unsaved_session`. Scholar
+asks (no answer = no), `--yes`, `--dry-run`. `unsaved` and `leftover`
+only by that name. `delete_session_copy` deletes only the very file
+listed (`file_identity`), check and unlink under the session's lock
+(`COPY_LOCK_TIMEOUT` 10 s; not free: that file is skipped, named, exit
+1), kept files through `discard_unsaved_session`. Scholar
 never deletes across labels or by age by itself. A `.bak`'s time is its
 mtime (when that version was saved).
 
