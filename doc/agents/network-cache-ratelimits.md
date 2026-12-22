@@ -39,12 +39,15 @@ plugins honour is unverified (their code not read): make no claim.
   DBLP's own `DBLP_USER_AGENT` is gone, #120). Never imitate a browser
   on scholar's own: bot checks (Cloudflare challenges, login pages) are
   a stopping point, not something to work around. One exception, the
-  person's (#628): `pdf fetch --user-agent STR` (pdf.nw
-  `sec:pdf-given-agent`) tries a link refused by a plain 403 once more
-  with STR, publisher hosts only (`download_pdf`, `resolve_doi_landing`
-  read the context variable `pdf.FETCH_AGENTS`; no API code does);
-  `SCHOLAR_USER_AGENT` stays global (argued in network.nw "The
-  identity" intro).
+  person's (#628, #843): the setting `pdf.retry_user_agent`
+  (`SCHOLAR_PDF_RETRY_USER_AGENT`) for every download of scholar, or
+  `pdf fetch --user-agent STR` for one run (wins), tries a link refused
+  by a plain 403 once more with that agent, publisher hosts only
+  (`download_pdf`, `resolve_doi_landing` read the run through
+  `pdf.download_run`; no API code does; enrichment.md "A User-Agent for
+  one more try"); `SCHOLAR_USER_AGENT` stays global (argued in
+  network.nw "The identity" intro; network.nw's prose was not changed
+  by #843).
 - **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
   that patch `requests.get` still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's

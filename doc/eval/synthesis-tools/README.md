@@ -81,6 +81,16 @@ download record whose file is not a bare file name is skipped.
 `SCRATCH/tools/texts.json` and the table's first line say how many kept
 papers have a usable text in the copy.
 
+**A User-Agent for refused downloads.** The model's downloads go
+through scholar's one download run (#843): a link that a publisher
+refuses with a plain HTTP 403 is tried once more with the User-Agent of
+the setting `pdf.retry_user_agent` (or `SCHOLAR_PDF_RETRY_USER_AGENT`),
+when one is set; never as the first try and never after a bot
+protection or a login form. The runs inherit the script's environment
+and read scholar's configuration file, so the script has no option for
+it: set the setting, or the variable on the script's command, before
+the run.
+
 It writes:
 
 | file | what |
@@ -92,7 +102,8 @@ It writes:
 | `SCRATCH/*/run.log` | each run's output |
 
 The table has a row per conversation of the run with tools (its tokens,
-cost, model and tool calls, full texts read, refused submissions by
+cost, model and tool calls, full texts read and how many of them only
+the retry's User-Agent could download, refused submissions by
 kind: citation, quotation, title, empty, where "quotation" also counts
 LaTeX markup inside a quotation and a quoting command the check cannot
 read; whether it was told to submit, and why),

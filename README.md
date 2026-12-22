@@ -132,6 +132,7 @@ scholar config tui.keys --settings   # the review TUI's keys and their ids
 | `scopus.view` | `SCOPUS_VIEW` | Scopus view: `auto`, `complete` or `standard` |
 | `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `on` or `off`: whether readers of full texts fetch a missing PDF |
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | the routes a fetch by DOI asks, in order: `s2`, `publisher`, `unpaywall` |
+| `pdf.retry_user_agent` | `SCHOLAR_PDF_RETRY_USER_AGENT` | User-Agent of one more try of a link a publisher refused with a plain 403 (no retry when unset; `pdf fetch --user-agent` wins) |
 | `tui.keys.<binding id>` | none | keys of the review TUI (see below) |
 
 The environment variable wins over the file, so scripts that set a
