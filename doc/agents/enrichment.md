@@ -148,9 +148,10 @@ account of it.
   `__init__`, `include`, `look_up`): batch ids are lower case, no
   resolver prefix, no trailing full stop, and two spellings are one id
   (test `test_two_spellings_of_a_doi_are_one_id`); the single GET that
-  takes over still sends the caller's spelling (`TestDoiInRequestPaths`
-  pins it). Whether S2 answers `DOI:https://doi.org/...` was never
-  recorded; the question is moot now. Entry dict → link via
+  takes over sends the provider's `s2_doi_id` (#851: resolver prefix
+  off, the caller's case kept; `TestDoiInRequestPaths` pins it), so
+  whether S2 answers `DOI:https://doi.org/...` (never recorded) is
+  moot. Entry dict → link via
   `s2_open_access_url` (shared with the single); `null` → no link (as
   the single's 404); anything else → that DOI's single GET. A failed
   batch is halved by the provider (providers.md "Halving": 500, 250,
@@ -640,7 +641,7 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `no-open-copy`), `refused` when a 403 was met, else `error`. Each
   route asks each DOI once, in `normalized_pdf_doi` spelling (#696;
   except Unpaywall: `unpaywall_spelling` asks with the first stored
-  spelling, equal up to case/blanks, whose answer is cached
+  spelling, equal up to case/blanks/resolver prefix, whose answer is cached
   (`unpaywall.has_cached_answer`), since before #851 `fetch_oa` keyed
   its cache by the spelling asked and `enrich` asks with `paper.doi` as
   stored: else an enrich-cached closed answer or 404 for
