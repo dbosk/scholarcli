@@ -574,11 +574,14 @@ context (#107). `review.save_session` now:
   characters at a time, escapes characters above U+00FF (`WIDE_RUN`;
   never one right after a backslash, else a damaged backslash + emoji would
   read as an escaped backslash) and joins, so `json.loads` gets one byte
-  per character; same values, same refusals (only an error's column may
-  differ). Text mostly in another script than Latin gains no memory and
+  per character; same values, same refusals (an error's column and
+  character offset may differ, its line not; a byte order mark at the
+  start is left for `json` to name). Text mostly in another script than Latin gains no memory and
   reads about 1 s per 50 MB slower. `utils.json_file_pieces(data)` =
   the bytes of `json.dumps(data, indent=2, ensure_ascii=False)` in
-  pieces, for `atomic_write_pieces` / `write_unique_file`. The loader
+  pieces, for `atomic_write_pieces` / `write_unique_file`; a lone
+  surrogate (half an emoji: a file with the escape loads, and until
+  this no save of it could be encoded) is written as its JSON escape. The loader
   drops the parsed decisions as it builds them (`consumed`), and a save
   drops the file's copy (`on_disk = None`) before it writes. 51 MB
   session with an emoji: load 396 -> 171 MB, save 676 -> 335 MB, no
