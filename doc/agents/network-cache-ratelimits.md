@@ -224,7 +224,10 @@ One pair of functions does it, no client decides for itself:
 hit wins over any miss, then the spelling asked, which also finds the
 entries from before #851) and `remember_doi_answers(cache, {prefix:
 answer, ...}, doi=doi)` writes, in one transaction; an empty answer
-never replaces a found one. `miss=` says what is empty (Europe PMC's
+never replaces a found one. So a fresh S2 citation or reference list
+that comes back empty is returned to its caller (`sessions chain`), but
+the cache keeps the list found before, and readers that do not ask
+afresh still get that one. `miss=` says what is empty (Europe PMC's
 `says_nothing`: neither abstract nor PMCID), `form=` places the DOI in
 the key. IEEE's correction of a wrong cached work writes in place, on
 purpose. An old entry under `https://doi.org/...` was the answer to that
