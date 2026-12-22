@@ -191,8 +191,8 @@ keys give equal text, also across processes (tested with another
 `PYTHONHASHSEED`).
 
 **Keys of a DOI** (#851, cache.nw `sec:doi-key`). Every cache that
-keeps a service's answer about a DOI keys it by `doi_key(*prefix,
-doi=doi)` = prefix + `Paper._normalize_doi(doi)` (lower case, blanks
+keeps a service's answer about a DOI keys what was *found* by
+`doi_key(*prefix, doi=doi)` = prefix + `Paper._normalize_doi(doi)` (lower case, blanks
 and resolver prefix off; a trailing `.` is kept: the DOI Handbook 2025
 4.3.3 lets the registrant choose the suffix's code points, 4.3.4 folds
 only A-Z; 4.3.1 gives the structure, prefix / suffix, so a resolver URL
@@ -204,16 +204,31 @@ Unpaywall `("oa",)`, Crossref `("currency", 2)`, `("abstract",)`,
 `("abstract",)`; the providers' `get_paper_by_doi`: S2 `("doi",)`,
 OpenAlex (and its source-pinned kin) `("doi", CACHE_VERSION)`, IEEE
 `("doi",)`, arXiv `("doi",)`, with S2's and OpenAlex's
-`prefetch_dois` (one entry per normalised DOI, a miss included), and
-OpenAlex's `_work_locations` `(kind, CACHE_VERSION)`. WoS and Scopus
-cache no DOI lookup. Readers call `cached_doi_key(cache, *prefix,
-doi=doi)`: the new key, else, only when the DOI is given bare
-(`bare_doi(doi) == doi`), the old key with the DOI exactly as written
-(entries from before #851; no version bump, which would orphan them).
-An old entry under `https://doi.org/...` was the answer to that string
-as sent (often a 404) and is not served. Writes go under the new key
-only. An old entry under another spelling than the
-one asked is not found (no lookup iterates a cache). The client asks the
+`prefetch_dois`, OpenAlex's `_work_locations` `(kind, CACHE_VERSION)`,
+and S2's `_get_related_papers` (key shape kept: `(relation,
+"DOI:<doi>", limit)`, through `form`; an id that is no DOI keeps its
+key). WoS and Scopus
+cache no DOI lookup. **An empty answer (`None`, `[]`) answers only for
+the spelling it is filed under**, `(*prefix, bare_doi(doi))`: nobody has
+checked that the services match DOIs without regard to case, so a shared
+miss could hide a paper. For a lower-case spelling that key is the
+shared one, so the *reader* decides by the value: an empty entry there
+answers only when the lower-case spelling is asked. No marker in the
+key: it would not cover the misses already cached. Empty also means "a
+record without an abstract / such a location", which the entry cannot
+tell from a 404; that costs one request more per further spelling.
+One pair of functions does it, no client decides for itself:
+`cached_doi_key(cache, *prefix, doi=doi)` reads (shared key first, so a
+hit wins over any miss, then the spelling asked, which also finds the
+entries from before #851) and `remember_doi_answers(cache, {prefix:
+answer, ...}, doi=doi)` writes, in one transaction; an empty answer
+never replaces a found one. `miss=` says what is empty (Europe PMC's
+`says_nothing`: neither abstract nor PMCID), `form=` places the DOI in
+the key. IEEE's correction of a wrong cached work writes in place, on
+purpose. An old entry under `https://doi.org/...` was the answer to that
+string as sent (often a 404) and is never looked for. An old entry
+under another spelling than the one asked is not found (no lookup
+iterates a cache). The client asks the
 service about `scholar.bare_doi(doi)` (blanks and resolver prefix off,
 case kept), so an answer filed under the normalised DOI is an answer
 about that DOI; S2's `s2_doi_id` uses it too.

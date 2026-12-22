@@ -73,7 +73,6 @@ required.
 <<constants>>
 <<the crossref client>>
 <<currency normalization helpers>>
-<<abstract cache key>>
 <<abstract normalization helpers>>
 <<module-level currency interface>>
 <<module-level abstract interface>>
@@ -427,9 +426,10 @@ def fetch_currency(self, doi: str | None) -> dict | None:
 
 The three lookups of a work (currency, abstract, bibliographic record)
 read one entry each, and all three come from one request.
-[[_work_entry]] finds the entry under either key
-([[cached_doi_key]]), else fetches the record, which writes all three
-under the normalised key.
+[[_work_entry]] finds the entry ([[cached_doi_key]]), else fetches the
+record, which writes all three, and looks again: an entry that is empty
+is filed under the spelling asked, the others under the normalised DOI
+(\cref{sec:doi-key} in the cache module).
 
 <<crossref client methods>>=
 def _work_entry(self, prefix: tuple, doi: str) -> tuple | None:
@@ -441,7 +441,7 @@ def _work_entry(self, prefix: tuple, doi: str) -> tuple | None:
         return key
     if not self._fetch_work(doi):
         return None
-    return doi_key(*prefix, doi=doi)
+    return cached_doi_key(self._cache, *prefix, doi=doi)
 @
 
 The request itself is shared with the abstract lookup
@@ -541,27 +541,69 @@ class TestCrossrefDoiInPath:
 The key of the three entries is the normalised DOI ([[doi_key]],
 \cref{sec:doi-key} in the cache module), and the request asks about
 the DOI without its resolver prefix.
-Let's verify on the loopback stand-in, whose 404 is the answer
-\enquote{no such work}, cached as for a real one: the spellings of one
-DOI ask Crossref once, whichever of the three lookups asks, a full stop
-at the end asks about another DOI, and entries written before the key
-was normalised are still read without a request.
+Let's verify on the loopback stand-in: once Crossref has a record for
+one spelling, the others ask nothing, whichever of the three lookups
+asks, a full stop at the end asks about another DOI, and entries
+written before the key was normalised are still read without a request.
+A 404 (\enquote{no such work}) is an answer for the spelling asked and
+no other, whichever comes first.
+And a 404 for one spelling leaves what the record of another gave: the
+record here has no abstract, so asking for the abstract under the
+second spelling is a request of its own, and its 404 must not empty
+the currency entry that both spellings share.
 
 <<test functions>>=
 class TestCrossrefDoiKey:
     """Spellings of one DOI share Crossref's answer (#851)."""
 
+    RECORD = ('{"message": {"title": ["A work"], '
+              '"abstract": "<jats:p>Text.</jats:p>"}}')
+    BARE = '{"message": {"title": ["A work"]}}'
+
     def test_spellings_of_one_doi_ask_once(self, request_targets):
         request_targets.serve("api.crossref.org")
+        request_targets.answer("/works/10.1000/ABC", self.RECORD)
         client = CrossrefClient()
-        assert client.fetch_currency("https://doi.org/10.1000/ABC") is None
-        assert client.last_lookup_error is None
-        assert client.fetch_currency("10.1000/abc") is None
-        assert client.fetch_abstract("10.1000/Abc") is None
-        assert client.fetch_bibliographic(" 10.1000/abc ") is None
+        found = client.fetch_currency("https://doi.org/10.1000/ABC")
+        assert found is not None
+        assert client.fetch_currency("10.1000/abc") == found
+        assert client.fetch_abstract("10.1000/Abc") == "Text."
+        assert client.fetch_bibliographic(" 10.1000/abc ") is not None
         assert request_targets.paths() == ["/works/10.1000/ABC"]
         assert client.fetch_currency("10.1000/abc.") is None
         assert request_targets.paths()[1:] == ["/works/10.1000/abc."]
+
+    @pytest.mark.parametrize("unknown, known", [
+        ("10.1000/ABC", "10.1000/abc"), ("10.1000/abc", "10.1000/ABC"),
+    ])
+    def test_a_404_for_one_spelling_hides_no_other(
+        self, request_targets, unknown, known
+    ):
+        request_targets.serve("api.crossref.org")
+        request_targets.answer(f"/works/{known}", self.RECORD)
+        client = CrossrefClient()
+        assert client.fetch_currency(unknown) is None
+        assert client.fetch_abstract(unknown) is None
+        assert client.fetch_bibliographic(unknown) is None
+        assert request_targets.paths() == [f"/works/{unknown}"]
+        assert client.fetch_abstract(known) == "Text."
+        assert client.fetch_currency(unknown) is not None
+        assert client.fetch_abstract(unknown) == "Text."
+        assert request_targets.paths()[1:] == [f"/works/{known}"]
+
+    def test_a_404_leaves_the_record_of_another_spelling(
+        self, request_targets
+    ):
+        request_targets.serve("api.crossref.org")
+        request_targets.answer("/works/10.1000/ABC", self.BARE)
+        client = CrossrefClient()
+        found = client.fetch_currency("10.1000/ABC")
+        assert client.fetch_abstract("10.1000/abc") is None
+        assert client.fetch_abstract("10.1000/abc") is None
+        assert request_targets.paths() == [
+            "/works/10.1000/ABC", "/works/10.1000/abc"]
+        for spelling in ("10.1000/abc", "10.1000/ABC"):
+            assert client.fetch_currency(spelling) == found
 
     def test_an_old_entry_is_still_read(self, request_targets):
         request_targets.serve("api.crossref.org")
@@ -583,8 +625,9 @@ title, authors and years, is described in
 The abstract entry keeps the text as Crossref sent it, markup and all,
 and the text is cleaned when it is read (\cref{sec:crossref-abstract});
 how it is cleaned can then change without asking Crossref again.
-The three entries are written with one [[update]], which the cache
-writes as one transaction (\cref{sec:persistent-cache}): another
+The three entries are written by one call ([[remember_doi_answers]]),
+which the cache writes as one transaction
+(\cref{sec:persistent-cache}): another
 process then sees all three for a DOI or none, and the write costs one
 commit instead of three.
 
@@ -606,11 +649,11 @@ def _remember_work(self, doi: str, message: dict | None) -> None:
         raw = message.get("abstract")
         abstract = raw if isinstance(raw, str) and raw.strip() else None
         bibliographic = bibliographic_record(message)
-    self._cache.update({
-        doi_key(*CURRENCY_KEY, doi=doi): currency,
-        abstract_cache_key(doi): abstract,
-        bibliographic_cache_key(doi): bibliographic,
-    })
+    remember_doi_answers(self._cache, {
+        CURRENCY_KEY: currency,
+        ABSTRACT_KEY: abstract,
+        BIBLIOGRAPHIC_KEY: bibliographic,
+    }, doi=doi)
 @
 
 Let's verify the happy path, the encoding requirement, and each
@@ -1065,10 +1108,6 @@ The entry is keyed apart from the currency results, so it cannot be
 mistaken for one; it holds the raw text or [[None]], built-in types
 only, like the rest of the cache file.
 
-<<abstract cache key>>=
-def abstract_cache_key(doi: str) -> tuple:
-    """The cache key of `doi`'s abstract as Crossref sent it."""
-    return doi_key(*ABSTRACT_KEY, doi=doi)
 <<constants>>=
 ABSTRACT_KEY = ("abstract",)
 @
@@ -1294,7 +1333,7 @@ class TestCrossrefAbstract:
         """Built-in types only; cleaned when read, so no re-fetch."""
         with self._recorded():
             fetch_abstract(self.DOI)
-        raw = _client._cache[abstract_cache_key(self.DOI)]
+        raw = _client._cache[(*ABSTRACT_KEY, self.DOI)]
         assert raw == RECORDED_WORK_WITH_ABSTRACT["abstract"]
 
     def test_record_without_abstract_is_a_cached_answer(self):
@@ -1341,7 +1380,7 @@ class TestCrossrefAbstract:
         assert _client.last_lookup_error == (
             "connection failed (ConnectionError)"
         )
-        assert abstract_cache_key(self.DOI) not in _client._cache
+        assert (*ABSTRACT_KEY, self.DOI) not in _client._cache
         with self._recorded() as get:
             assert fetch_abstract(self.DOI)
         assert get.call_count == 1
@@ -1386,10 +1425,6 @@ those of the work record in Crossref's REST API description
 (\url{https://api.crossref.org/swagger-docs}, read 2026-11-20 for the
 abstract) and of the recorded response of the CLI's test (2026-11-27).
 
-<<bibliographic record>>=
-def bibliographic_cache_key(doi: str) -> tuple:
-    """The cache key of the title, authors and years of `doi`'s record."""
-    return doi_key(*BIBLIOGRAPHIC_KEY, doi=doi)
 <<constants>>=
 BIBLIOGRAPHIC_KEY = ("bibliographic",)
 <<bibliographic record>>=
@@ -1516,7 +1551,7 @@ class TestCrossrefBibliographic:
         ):
             assert fetch_bibliographic(self.DOI) is None
         assert last_lookup_error() == "connection failed (ConnectionError)"
-        assert bibliographic_cache_key(self.DOI) not in _client._cache
+        assert (*BIBLIOGRAPHIC_KEY, self.DOI) not in _client._cache
 @
 
 
@@ -1955,7 +1990,9 @@ import requests
 from urllib3.util.retry import Retry
 
 from scholar import Paper, network
-from scholar.cache import cached_doi_key, doi_key, load_cache, register_cache
+from scholar.cache import (
+    cached_doi_key, load_cache, register_cache, remember_doi_answers,
+)
 from scholar.ratelimit import Limits, RateLimited, limiter_for
 from scholar.scholar import bare_doi
 from scholar.utils import contact_email, markup_to_text

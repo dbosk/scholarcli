@@ -143,6 +143,7 @@ from unittest.mock import Mock, patch
 
 from scholar import *
 from scholar import ratelimit
+from scholar.cache import doi_key
 from scholar.providers import *
 
 
@@ -6222,7 +6223,6 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
     if cached is not None:
         logger.info(f"semantic_scholar: Cache hit for DOI {doi}")
         return self._cache[cached]
-    cache_key = doi_key("doi", doi=doi)
     
     logger.info(f"semantic_scholar: Cache miss for DOI {doi}, fetching from API")
 
@@ -6232,7 +6232,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
 
         if response.status_code == 404:
             # Paper not found - cache the miss to avoid repeated lookups
-            self._cache[cache_key] = None
+            remember_doi_answers(self._cache, {("doi",): None}, doi=doi)
             return None
 
         if response.status_code == 429:
@@ -6250,7 +6250,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
         paper_data = response.json()
 
         paper = self._convert_paper(paper_data)
-        self._cache[cache_key] = paper
+        remember_doi_answers(self._cache, {("doi",): paper}, doi=doi)
         return paper
 
     except RateLimited as e:
@@ -6621,8 +6621,8 @@ A session can hold one DOI in several spellings ([[10.1/ABC]] and
 the spelling).
 The prefetch groups the spellings under [[Paper._normalize_doi]], the
 normalisation paper identity uses, sends each group once, and stores
-the answer for it under that one key, which every spelling of the group
-finds.
+the paper found for it under that one key, which every spelling of the
+group finds.
 The id it sends is [[s2_doi_id]] of the group's first spelling: the
 resolver prefix taken off, since the API's own examples write a DOI
 without one ([[DOI:10.18653/v1/N18-3011]]), and the case kept, since
@@ -6651,10 +6651,14 @@ lookup sent exactly the id the batch sent, since the single lookup sent
 a resolver prefix as it stood and a [[null]] for one string is no
 answer about another.
 The single lookup now sends [[s2_doi_id]] too, so a resolver prefix no
-longer makes another question, and spellings that differ only in the
-letters A to Z name one DOI (\cref{sec:doi-normalization} in the
-[[scholar]] module has the DOI Handbook's rule); the [[null]] is
-therefore an answer for the group, as a paper found is.
+longer makes another question.
+Other capitals still do: whether Semantic Scholar matches a DOI
+without regard to case is nothing we have checked, so the [[null]] is
+cached for the spelling sent ([[remember_doi_answers]],
+\cref{sec:doi-key} in the cache module), and a spelling of the group
+with other capitals is left to its single lookup.
+A paper found has no such problem: it is the work of that DOI, whatever
+the spelling.
 
 \paragraph{A failed batch.}
 Nothing is cached from a batch that failed.
@@ -6687,9 +6691,9 @@ of one entry crashing the whole enrichment.
 def prefetch_dois(self, dois: Iterable[str]) -> int:
     """Look up many DOIs in a few requests and cache the answers.
 
-    Afterwards `get_paper_by_doi` answers each prefetched DOI from the
-    cache, a paper or a miss, under the normalised DOI that every
-    spelling finds.  DOIs already cached are skipped.
+    Afterwards `get_paper_by_doi` answers from the cache: a paper for
+    every spelling of its DOI, a miss for the spelling that was sent.
+    DOIs already cached are skipped.
     A failed batch is halved (`fetch_paper_batches`); nothing is cached
     from a batch that failed, and its DOIs are left to single lookups.
 
@@ -6741,11 +6745,11 @@ def _cache_batch_entry(
         except Exception as e:
             logger.debug("s2: batch entry for %s skipped: %s", sent, e)
             return 0
-        self._cache[doi_key("doi", doi=spellings[0])] = paper
+        remember_doi_answers(self._cache, {("doi",): paper}, doi=spellings[0])
         return len(spellings)
     if item is None:
-        self._cache[doi_key("doi", doi=spellings[0])] = None
-        return len(spellings)
+        remember_doi_answers(self._cache, {("doi",): None}, doi=spellings[0])
+        return sum(s2_doi_id(doi) == sent for doi in spellings)
     return 0
 <<semantic scholar helpers>>=
 def s2_doi_id(doi: str) -> str:
@@ -6754,7 +6758,7 @@ def s2_doi_id(doi: str) -> str:
 <<semantic scholar imports>>=
 from collections.abc import Iterable
 
-from scholar.cache import cached_doi_key, doi_key
+from scholar.cache import cached_doi_key, remember_doi_answers
 from scholar.scholar import bare_doi
 @
 
@@ -6871,21 +6875,24 @@ and in capitals) and the unknown one in two, the prefixed one first.
 The batch sends exactly the recorded ids, and every spelling of the
 known DOI is answered from the cache.
 The miss is an answer for both spellings of the unknown DOI, since
-the single lookup would send the same id for each (\#851); before, the
-prefixed spelling asked a question of its own.
+the single lookup would send the same id for each (\#851).
+The unknown DOI in capitals, a third spelling, was not sent, so it is
+not counted and asks for itself; here Semantic Scholar knows it, and
+its paper then answers the spelling that had missed.
 
 <<s2 doi batch test methods>>=
 def test_spellings_share_one_id(self, monkeypatch):
   prefixed_unknown = f"https://doi.org/{S2_UNKNOWN_DOI}"
+  capital_unknown = S2_UNKNOWN_DOI.upper()
   known = [S2_KNOWN_DOI, f"https://doi.org/{S2_KNOWN_DOI}",
            S2_KNOWN_DOI.upper()]
   sent = _replay_s2(monkeypatch, [
-    S2_DOI_BATCH_ANSWER, (404, {"error": "Not Found"}),
+    S2_DOI_BATCH_ANSWER, S2_BULK_PAGE_1["data"][1],
   ])
   provider = SemanticScholarProvider(api_key=None)
 
   assert provider.prefetch_dois(
-    known + [prefixed_unknown, S2_UNKNOWN_DOI]
+    known + [prefixed_unknown, S2_UNKNOWN_DOI, capital_unknown]
   ) == 5
 
   assert sent.bodies == [{"ids": S2_DOI_BATCH_IDS}]
@@ -6894,6 +6901,13 @@ def test_spellings_share_one_id(self, monkeypatch):
   assert provider.get_paper_by_doi(S2_UNKNOWN_DOI) is None
   assert provider.get_paper_by_doi(prefixed_unknown) is None
   assert [url for url, _ in sent] == [S2_BATCH_URL]
+
+  paper = provider.get_paper_by_doi(capital_unknown)
+  assert paper is not None
+  assert [url for url, _ in sent[1:]] == [
+    s2_paper_url(f"DOI:{capital_unknown}")]
+  assert provider.get_paper_by_doi(S2_UNKNOWN_DOI) is paper
+  assert len(sent) == 2
 @
 
 A failed batch caches nothing, and what its halves cannot answer the
@@ -7465,6 +7479,19 @@ A list cached by an earlier version for a 404 is empty and still reads
 as 0, but only where the cache is read: a command that follows
 citations does not read it (\cref{sec:chain-answers}).
 
+A paper given by its DOI is asked about and cached as the DOI lookups
+are (\cref{sec:doi-key} in the cache module): Semantic Scholar gets
+[[s2_doi_id]] of it, a list found serves every spelling of the DOI, and
+an empty one the spelling asked.
+The key keeps the shape it had, the id [[DOI:10.1/abc]] between the
+relation and the limit, so that the lists cached before are read as
+before.
+Any other id (a paper id, [[CorpusId:]]) is sent and cached as it
+stands: what its letters mean is the service's affair.
+A value counts as a DOI when it starts with [[10.]] once a resolver
+prefix or [[DOI:]] is off; the other values with a slash are sent
+behind [[DOI:]] as they always were.
+
 <<semantic scholar helpers>>=
 def s2_size_refusal(response) -> bool:
     """Tell whether a 400 from Semantic Scholar says the answer
@@ -7538,16 +7565,26 @@ def _get_related_papers(
     if not paper_id:
         return []
 
-    # Use DOI: prefix if it looks like a DOI
-    if "/" in paper_id and not paper_id.startswith("DOI:"):
+    is_doi = bare_doi(paper_id).startswith("10.")
+    if is_doi:
+        paper_id = s2_doi_id(paper_id)
+    elif "/" in paper_id and not paper_id.startswith("DOI:"):
         paper_id = f"DOI:{paper_id}"
 
-    # Check cache first
+    def doi_and_limit(doi: str) -> tuple:
+        return (f"DOI:{doi}", limit)
+
     cache_key = (relation, paper_id, limit)
+    if is_doi:
+        cached = cached_doi_key(
+            self._cache, relation, doi=paper_id, form=doi_and_limit
+        )
+    else:
+        cached = cache_key if cache_key in self._cache else None
     fresh = getattr(self, "related_fresh", False)
-    if cache_key in self._cache and not fresh:
+    if cached is not None and not fresh:
         logger.info(f"s2: Cache hit for {relation} of {paper_id}")
-        papers = self._cache[cache_key]
+        papers = self._cache[cached]
     else:
         logger.info(
             f"s2: Cache miss for {relation} of {paper_id}, fetching from API"
@@ -7556,7 +7593,13 @@ def _get_related_papers(
             paper_id, relation, limit
         )
         if cacheable and papers is not None:
-            self._cache[cache_key] = papers
+            if is_doi:
+                remember_doi_answers(
+                    self._cache, {(relation,): papers}, doi=paper_id,
+                    form=doi_and_limit,
+                )
+            else:
+                self._cache[cache_key] = papers
     if papers is None:
         self.last_related_error = S2_RELATED_NOT_FOUND
         return []
@@ -7754,6 +7797,64 @@ def test_s2_related_papers_cache_only_complete_answers(first, cached):
                 if first.status_code in provider.RETRY_STATUSES else 1)
     assert get.call_count == attempts * (1 if cached else 2)
     assert (("citations", "DOI:10.1/related", 5) in provider._cache) == cached
+@
+
+A paper given by its DOI is one paper in every spelling
+(\cref{sec:doi-key} in the cache module).
+Let's verify that its list, once fetched, answers them all, that
+Semantic Scholar is asked about the DOI without a resolver prefix, that
+an entry cached before under a spelling with capitals is still read,
+that an empty list answers for the spelling asked only, and that an id
+that is no DOI is sent and cached as it stands, capitals included.
+
+<<test functions>>=
+class TestS2RelatedDoiKey:
+  """A DOI's citations are cached once for its spellings (#851)."""
+
+  def run(self, paper_ids, *replies, cache=None):
+    """The titles for each of `paper_ids`, the ids asked, the cache."""
+    from urllib.parse import unquote
+
+    provider = SemanticScholarProvider(api_key=None)
+    provider._cache = dict(cache or {})
+    with patch.object(provider._session, "get",
+                      side_effect=strict_replies(*replies)) as get:
+      found = [[p.title for p in provider.get_paper_citations(i, 5)]
+               for i in paper_ids]
+      assert provider.last_related_error is None
+    asked = [unquote(call.args[0]).split("/paper/")[1]
+             .removesuffix("/citations") for call in get.call_args_list]
+    return found, asked, provider._cache
+
+  def test_spellings_of_one_doi_are_one_fetch(self):
+    found, asked, cache = self.run(
+      ["https://doi.org/10.1234/ABC", "10.1234/abc", "DOI:10.1234/Abc"],
+      s2_citing_page(1))
+    assert found == [["Citing 0"]] * 3
+    assert asked == ["DOI:10.1234/ABC"]
+    assert list(cache) == [("citations", "DOI:10.1234/abc", 5)]
+
+  def test_an_old_entry_is_still_read(self):
+    old = {("citations", "DOI:10.1234/ABC", 5): [
+      Paper(title="From before", authors=[])]}
+    found, asked, _ = self.run(
+      ["10.1234/ABC", "https://doi.org/10.1234/ABC"], cache=old)
+    assert found == [["From before"]] * 2 and asked == []
+
+  @pytest.mark.parametrize("empty, other", [
+    ("10.1234/ABC", "10.1234/abc"), ("10.1234/abc", "10.1234/ABC")])
+  def test_an_empty_list_hides_no_other_spelling(self, empty, other):
+    found, asked, _ = self.run(
+      [empty, empty, other, empty], s2_citing_page(0), s2_citing_page(1))
+    assert found == [[], [], ["Citing 0"], ["Citing 0"]]
+    assert asked == [f"DOI:{empty}", f"DOI:{other}"]
+
+  @pytest.mark.parametrize("paper_id", [
+    "CorpusId:42", "649DEF34F8BE52C8B66281AF98AE884C09AEF38B"])
+  def test_an_id_that_is_no_doi_keeps_its_key(self, paper_id):
+    found, asked, cache = self.run([paper_id] * 2, s2_citing_page(1))
+    assert found == [["Citing 0"]] * 2 and asked == [paper_id]
+    assert list(cache) == [("citations", paper_id, 5)]
 @
 
 Let's verify what a command following citations reads
@@ -13147,7 +13248,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
     if cached is not None:
         logger.info(f"openalex: Cache hit for DOI {doi}")
         return self._cache[cached]
-    cache_key = doi_key("doi", self.CACHE_VERSION, doi=doi)
+    prefix = ("doi", self.CACHE_VERSION)
 
     logger.info(f"openalex: Cache miss for DOI {doi}, fetching from API")
 
@@ -13159,11 +13260,11 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
         work = pyalex.Works()[doi_url]
 
         if not work:
-            self._cache[cache_key] = None
+            remember_doi_answers(self._cache, {prefix: None}, doi=doi)
             return None
 
         paper = self._convert_work(work)
-        self._cache[cache_key] = paper
+        remember_doi_answers(self._cache, {prefix: paper}, doi=doi)
         return paper
 
     except RateLimited as e:
@@ -13174,7 +13275,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
         if getattr(e.response, "status_code", None) == 404:
             # DOI unknown to OpenAlex: cache the definite miss.
             logger.debug("openalex: no work for DOI %s", doi)
-            self._cache[cache_key] = None
+            remember_doi_answers(self._cache, {prefix: None}, doi=doi)
             return None
         self._note_http_error(e, during=f"DOI lookup for {doi}")
         self.last_lookup_error = lookup_failure_reason(e)
@@ -13380,7 +13481,9 @@ def _cache_unique_works(
                 "%s: batch work for %s skipped: %s", self.name, key, e
             )
             continue
-        self._cache[doi_key("doi", self.CACHE_VERSION, doi=key)] = paper
+        remember_doi_answers(
+            self._cache, {("doi", self.CACHE_VERSION): paper}, doi=key
+        )
         cached += len(spellings[key])
     return cached
 <<constants>>=
@@ -14666,7 +14769,7 @@ def _work_locations(
     cached = cached_doi_key(self._cache, kind, self.CACHE_VERSION, doi=doi)
     if cached is not None:
         return self._cache[cached]
-    cache_key = doi_key(kind, self.CACHE_VERSION, doi=doi)
+    prefix = (kind, self.CACHE_VERSION)
 
     during = f"{label} lookup for {doi}"
     try:
@@ -14680,7 +14783,7 @@ def _work_locations(
         if getattr(e.response, "status_code", None) == 404:
             # DOI unknown to OpenAlex: cache the definite miss.
             logger.debug("openalex: no work for DOI %s", doi)
-            self._cache[cache_key] = []
+            remember_doi_answers(self._cache, {prefix: []}, doi=doi)
             return []
         self._note_http_error(e, during=during)
         return []
@@ -14691,7 +14794,7 @@ def _work_locations(
         return []
 
     locations = pick(work or {})
-    self._cache[cache_key] = locations
+    remember_doi_answers(self._cache, {prefix: locations}, doi=doi)
     return locations
 
 def _preprint_locations_from_work(self, work: dict) -> list[dict]:
@@ -14870,6 +14973,8 @@ The locations are cached by the normalised DOI as well
 URL in capitals is asked about once, by one [[doi.org]] URL, and every
 other spelling of the DOI is then answered from the cache; an entry
 cached before \#851 under a spelling with capitals is still read.
+An empty list, from a 404 or from a work without such a location, is
+an answer for the spelling asked only.
 
 <<test functions>>=
 @pytest.mark.parametrize("kind", ["pdf_locations", "preprint_locations"])
@@ -14895,6 +15000,29 @@ def test_locations_of_spellings_of_one_doi_are_one(openalex_loopback, kind):
   }
   assert lookup(provider, "10.2139/SSRN.1") == ["kept"]
   assert len(openalex_loopback.paths) == 1
+
+
+@pytest.mark.parametrize("kind", ["pdf_locations", "preprint_locations"])
+@pytest.mark.parametrize("nothing", [
+  (404, {"error": "Not Found"}),
+  (200, {"id": "https://openalex.org/W1", "locations": []}),
+], ids=["404", "no such location"])
+@pytest.mark.parametrize("unknown, known", [
+  ("10.2139/SSRN.1", "10.2139/ssrn.1"), ("10.2139/ssrn.1", "10.2139/SSRN.1"),
+])
+def test_no_location_under_one_spelling_hides_no_other(
+    openalex_loopback, kind, nothing, unknown, known):
+  lookup = getattr(OpenAlexProvider, f"get_{kind}")
+  provider = OpenAlexProvider(api_key=None)
+  provider._cache = {}
+  openalex_loopback.plan.extend([
+    nothing, (200, {"id": "https://openalex.org/W1",
+                    "locations": [RECORDED_SSRN_ARXIV_LOCATION]})])
+  assert lookup(provider, unknown) == lookup(provider, unknown) == []
+  assert len(openalex_loopback.paths) == 1
+  found = lookup(provider, known)
+  assert found and lookup(provider, unknown) == found
+  assert len(openalex_loopback.paths) == 2
 
 
 def test_pdf_locations_are_the_open_ones_with_a_pdf():
@@ -19620,7 +19748,7 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
         return None
 
     # Search by DOI using the DO= field tag
-    query = f"DO={doi}"
+    query = f"DO={bare_doi(doi)}"
 
     try:
         if self._api_tier == "expanded":
@@ -19673,7 +19801,7 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
         return None
 
     # Search by DOI using the DO= field tag
-    query = f"DO={doi}"
+    query = f"DO={bare_doi(doi)}"
 
     try:
         if self._api_tier == "expanded":
@@ -19736,6 +19864,18 @@ The answers are written by hand in the shape of the tiers' search
 answers, as nothing may be requested from Web of Science here.
 
 <<test functions>>=
+@pytest.mark.parametrize("tier, param", [
+  ("starter", "q"), ("expanded", "usrQuery")])
+def test_the_wos_uid_is_asked_for_by_the_bare_doi(tier, param):
+  provider = WebOfScienceProvider(**{
+    "starter_api_key": None, "expanded_api_key": None,
+    f"{tier}_api_key": "k"})
+  reply = TestWosUidChecksTheDoi.reply({})
+  with patch("requests.get", return_value=reply) as get:
+    assert provider._get_uid_for_doi("https://doi.org/10.1/ASKED") is None
+  assert get.call_args.kwargs["params"][param] == "DO=10.1/ASKED"
+
+
 class TestWosUidChecksTheDoi:
   """A UID is taken only from the record under the DOI asked (#386)."""
 
@@ -22017,6 +22157,12 @@ an empty answer is.
 A cached answer is checked as well: an earlier version of this method
 cached the first hit whatever it was, and a wrong work found in the
 cache is replaced by the miss it should have been, without a request.
+The entry is corrected where it stands rather than through
+[[remember_doi_answers]], which would keep the wrong work as an answer:
+it was IEEE's answer to the spelling the entry is filed under, so for
+that one it becomes a miss, and the lookup of another spelling goes on
+to what is cached for that one, or to IEEE (\cref{sec:doi-key} in the
+cache module).
 A text that is not a DOI by the PDF module's pattern ([[DOI_PATTERN]],
 after [[Paper._normalize_doi]], so a resolver URL passes) is not sent
 at all: it can only find other works, and each request is one of the
@@ -22055,15 +22201,14 @@ IEEE_DOI_LOOKUP_PAGE = 25   # hits a DOI lookup looks through
             self.last_lookup_declined = IEEE_NOT_A_DOI
             return None
 
-        found = cached_doi_key(self._cache, "doi", doi=doi)
-        if found is not None:
-            logger.info(f"ieee: Cache hit for DOI {doi}")
+        while (
+            found := cached_doi_key(self._cache, "doi", doi=doi)
+        ) is not None:
             cached = self._cache[found]
-            answer = work_under_doi(cached, doi)
-            if answer is not cached:
-                self._cache[found] = None
-            return answer
-        cache_key = doi_key("doi", doi=doi)
+            if work_under_doi(cached, doi) is cached:
+                logger.info(f"ieee: Cache hit for DOI {doi}")
+                return cached
+            self._cache[found] = None
 
         logger.info(f"ieee: Cache miss for DOI {doi}, fetching from API")
 
@@ -22096,7 +22241,7 @@ IEEE_DOI_LOOKUP_PAGE = 25   # hits a DOI lookup looks through
             data = response.json()
             articles = data.get("articles", [])
             if not articles:
-                self._cache[cache_key] = None
+                remember_doi_answers(self._cache, {("doi",): None}, doi=doi)
                 return None
 
             paper = None
@@ -22109,7 +22254,7 @@ IEEE_DOI_LOOKUP_PAGE = 25   # hits a DOI lookup looks through
                     "ieee: none of the %d hits for %s is under that DOI",
                     len(articles), doi,
                 )
-            self._cache[cache_key] = paper
+            remember_doi_answers(self._cache, {("doi",): paper}, doi=doi)
             return paper
         except RateLimited as e:
             # The limiter already logged the reason once
@@ -22191,7 +22336,7 @@ def test_another_work_is_a_cached_miss(self, article, monkeypatch):
   assert get.call_args.kwargs["params"]["querytext"] == (
     f'"{IEEE_ASKED_DOI}"'
   )
-  assert provider._cache == {doi_key("doi", doi=IEEE_ASKED_DOI): None}
+  assert provider._cache == {("doi", IEEE_ASKED_DOI): None}
 @
 
 The same DOI written otherwise is the work: in other letters, or asked
@@ -22261,6 +22406,28 @@ def test_a_wrong_work_in_the_cache_becomes_a_miss(self, monkeypatch):
     assert provider.get_paper_by_doi(IEEE_ASKED_DOI) is None
   get.assert_not_called()
   assert provider._cache == {("doi", IEEE_ASKED_DOI): None}
+@
+
+A wrong work under the key all spellings share was IEEE's answer to
+the lower-case spelling, so it becomes a miss for that one; another
+spelling asks for itself, whether or not the entry was corrected before.
+
+<<ieee doi answer test methods>>=
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_wrong_work_under_the_shared_key_answers_no_other_spelling(
+    self, corrected, monkeypatch):
+  provider = fresh_ieee(monkeypatch)
+  shared = doi_key("doi", doi=IEEE_ASKED_DOI)
+  provider._cache[shared] = provider._convert_article(IEEE_STANDARD)
+  article = dict(IEEE_STANDARD, doi=IEEE_ASKED_DOI)
+  with patch("requests.get", return_value=ieee_answer(article)) as get:
+    if corrected:
+      assert provider.get_paper_by_doi(IEEE_ASKED_DOI.lower()) is None
+    assert get.call_count == 0
+    paper = provider.get_paper_by_doi(IEEE_ASKED_DOI)
+    assert paper.title == IEEE_STANDARD["title"]
+    assert provider.get_paper_by_doi(IEEE_ASKED_DOI.lower()) is paper
+  assert get.call_count == 1
 @
 
 Finally the case of the issue, through enrichment, which is where the
@@ -23463,17 +23630,16 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
     if cached is not None:
         logger.debug(f"arxiv: Cache hit for DOI {doi_str}")
         return self._cache[cached]
-    cache_key = doi_key("doi", doi=doi_str)
 
     doi_lc = doi_str.lower()
     prefix = "10.48550/arxiv."
     if not doi_lc.startswith(prefix):
-        self._cache[cache_key] = None
+        remember_doi_answers(self._cache, {("doi",): None}, doi=doi_str)
         return None
 
     arxiv_id = doi_str[len("10.48550/arXiv.") :].strip()
     if not arxiv_id:
-        self._cache[cache_key] = None
+        remember_doi_answers(self._cache, {("doi",): None}, doi=doi_str)
         return None
 
     try:
@@ -23497,10 +23663,10 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
                 references=converted.references,
                 citations=converted.citations,
             )
-            self._cache[cache_key] = paper
+            remember_doi_answers(self._cache, {("doi",): paper}, doi=doi_str)
             return paper
 
-        self._cache[cache_key] = None
+        remember_doi_answers(self._cache, {("doi",): None}, doi=doi_str)
         return None
     except RateLimited as e:
         # The limiter already logged the reason once
@@ -27479,7 +27645,7 @@ reached, but the answer is about the entitlement, not the DOI.
         if not self._wants_complete():
             self.last_lookup_declined = self._lookup_declined_reason()
             return None
-        query = 'DOI("%s")' % doi.replace('"', "")
+        query = 'DOI("%s")' % bare_doi(doi).replace('"', "")
         try:
             response = self._get_best_view(
                 self._headers(), {"query": query, "count": self.MAX_LIMIT},
@@ -28711,13 +28877,48 @@ The providers whose lookup caches its answer key it by the normalised
 DOI ([[doi_key]], \cref{sec:doi-key} in the cache module) and ask the
 service about the DOI without a resolver prefix, its case kept
 ([[bare_doi]]).
-Let's verify both: a not-found answer to a resolver URL in capitals is
-one request, which names the DOI once (OpenAlex writes it as a
-[[doi.org]] URL of its own) and not the URL asked with, and every other
-spelling of the DOI is then answered without one.
+Let's verify both: a paper found for a resolver URL in capitals is one
+request, which names the DOI once (OpenAlex writes it as a [[doi.org]]
+URL of its own) and not the URL asked with, and every other spelling of
+the DOI is then answered without one.
 An entry cached before \#851 under a spelling with capitals is still
 read for that spelling.
 
+A not-found answer is another matter: whether these services match a
+DOI without regard to case is nothing we have checked, so one is an
+answer for the spelling asked, with or without a resolver prefix, and
+for no other.
+Whichever spelling misses first, the other asks for itself, and the
+paper it finds then answers both.
+The answers with a paper are written by hand as the not-found ones are,
+with the least that each parser reads.
+
+<<test functions>>=
+ARXIV_ONE_ENTRY_FEED = ARXIV_EMPTY_FEED.replace(
+  b">0</opensearch:totalResults>", b">1</opensearch:totalResults>"
+).replace(b"</feed>", (
+  b"<entry><id>http://arxiv.org/abs/2101.00001v1</id>"
+  b"<title>Found</title><summary>A summary.</summary>"
+  b"<published>2021-01-01T00:00:00Z</published>"
+  b"<updated>2021-01-01T00:00:00Z</updated>"
+  b"<author><name>A. Author</name></author>"
+  b'<primary_category xmlns="http://arxiv.org/schemas/atom" term="cs.SE"/>'
+  b'<category term="cs.SE"/></entry></feed>'
+))
+
+
+def lookup_found(name, doi):
+  """The body in which the service `name` answers with a work `doi`."""
+  if name == "arxiv":
+    return ARXIV_ONE_ENTRY_FEED
+  if name == "ieee":
+    return {"total_records": 1,
+            "articles": [dict(IEEE_STANDARD, title="Found", doi=doi)]}
+  if name == "s2":
+    return {"paperId": "1", "title": "Found", "authors": [],
+            "externalIds": {"DOI": doi}}
+  return {"id": "https://openalex.org/W1", "title": "Found",
+          "doi": f"https://doi.org/{doi}"}
 <<lookup outcome test methods>>=
 @pytest.mark.parametrize("name", ["s2", "openalex", "ssrn", "arxiv", "ieee"])
 def test_spellings_of_one_doi_share_the_answer(self, name,
@@ -28725,18 +28926,36 @@ def test_spellings_of_one_doi_share_the_answer(self, name,
                                                monkeypatch):
   from urllib.parse import unquote
 
-  make, doi, not_found, _ = LOOKUP_CASES[name]
+  make, doi, _, _ = LOOKUP_CASES[name]
   provider = make(monkeypatch)
-  lookup_loopback.plan.append(not_found)
-  assert provider.get_paper_by_doi("https://doi.org/" + doi.upper()) is None
-  assert provider.last_lookup_error is None
+  lookup_loopback.plan.append((200, lookup_found(name, doi)))
+  paper = provider.get_paper_by_doi("https://doi.org/" + doi.upper())
+  assert paper.title == "Found"
   [asked] = lookup_loopback.paths
   urls = 1 if name in ("openalex", "ssrn") else 0
   assert unquote(asked).count("doi.org/") == urls
   for spelling in (doi, doi.lower(), " " + doi.upper() + " "):
+    assert provider.get_paper_by_doi(spelling) is paper
+  assert len(lookup_loopback.paths) == 1
+
+@pytest.mark.parametrize("first, then", [
+  (str.upper, str.lower), (str.lower, str.upper),
+], ids=["capitals miss", "lower case misses"])
+@pytest.mark.parametrize("name", ["s2", "openalex", "ssrn", "arxiv", "ieee"])
+def test_a_miss_for_one_spelling_hides_no_other(self, name, first, then,
+                                                lookup_loopback,
+                                                monkeypatch):
+  make, doi, not_found, _ = LOOKUP_CASES[name]
+  provider = make(monkeypatch)
+  lookup_loopback.plan.extend([not_found, (200, lookup_found(name, doi))])
+  for spelling in (first(doi), "https://doi.org/" + first(doi)):
     assert provider.get_paper_by_doi(spelling) is None
     assert provider.last_lookup_error is None
   assert len(lookup_loopback.paths) == 1
+  paper = provider.get_paper_by_doi(then(doi))
+  assert paper.title == "Found"
+  assert provider.get_paper_by_doi(first(doi)) is paper
+  assert len(lookup_loopback.paths) == 2
 
 @pytest.mark.parametrize("name", ["s2", "openalex", "ssrn", "arxiv", "ieee"])
 def test_an_old_entry_is_still_read(self, name, lookup_loopback,
@@ -28749,6 +28968,26 @@ def test_an_old_entry_is_still_read(self, name, lookup_loopback,
   assert provider.get_paper_by_doi(doi.upper()) is None
   assert provider.last_lookup_error is None
   assert lookup_loopback.paths == []
+@
+
+Web of Science and Scopus cache no DOI lookup, but they too are asked
+about the DOI and not about its resolver URL, the case kept.
+
+<<lookup outcome test methods>>=
+@pytest.mark.parametrize("name", ["wos", "scopus"])
+def test_a_resolver_url_asks_about_the_doi(self, name, lookup_loopback,
+                                           monkeypatch):
+  from urllib.parse import parse_qs, urlsplit
+
+  make, _, not_found, _ = LOOKUP_CASES[name]
+  provider = make(monkeypatch)
+  lookup_loopback.plan.append(not_found)
+  assert provider.get_paper_by_doi(" https://doi.org/10.1/L259 ") is None
+  assert provider.last_lookup_error is None
+  [path] = lookup_loopback.paths
+  sent = parse_qs(urlsplit(path).query)
+  assert sent.get("q") == ["DO=10.1/L259"] \
+    or sent.get("query") == ['DOI("10.1/L259")']
 @
 
 The limiter's refusal comes before any request and keeps the limiter's
