@@ -893,15 +893,24 @@ writes it: papers, a DOI found by title (`sec:title-doi`),
 `record_rename`, `keep_abstract_lookups` (+ `doi_held`),
 `note_abstract_origin` (`abstract_fetched`), and returns
 `EnrichedDecisions` (`lookup`, `changes` = `IdentityChange(old, new,
-by_title)`, `held`). Every abstract is judged except a hand-given one.
+by_title)`, `held`). `look_up_decisions` judges every abstract except a
+hand-given one; `look_up_papers` judges none unless told (`judged`): a
+search has no limit, and a complete result with a short abstract would
+be sent to every service. So a doubtful abstract from a search or its
+lookup is kept (with its origin), and caught by `scholar enrich` and the
+TUI's `G`; classify, `rq` and synthesize do NOT catch it, since they look
+up only records without an abstract. `look_up_papers` does not change the papers it is
+given: it enriches copies (`enrich_paper` cleans in place; the TUI looks
+up in a thread) and returns the given object when nothing changed.
 | Entry point | Call | Fields | By title |
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
 | `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced) | abstract | at most 50 |
 | TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
-| TUI `a`/`A` (4 places) | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
-For the last two no decision exists at the lookup:
+| TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
+| `sessions add --doi` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `_work_by_doi`, `keep_lookup_of_papers` after `add_found_work` | all but pdf_url | has a DOI |
+For the last three no decision exists at the lookup:
 `keep_lookup_of_papers(session, lookup, stored=)` matches by paper id
 and writes only where the decision holds the text the lookup left, never
 over a later record, nor over any record when nothing was asked
@@ -913,10 +922,11 @@ DOI): only `scholar enrich` and `scholar verify` make it.
 **Ids change over the call**, so hold decisions, not ids:
 `llm_review.under_current_ids(copies)` rekeys the classifier's and the
 second screen's copy groups, `PaperTools.paper` is a property of the
-decision, `keeping_the_row` keeps the TUI's cursor.
+decision, `keeping_the_row` keeps the TUI's cursor. `G` on a paper whose
+lookup has not ended is refused (`app.looking_up`, by paper id).
 Tests: `TestEveryLookupRecordsTheSame` (cli.nw `sec:enrich-one-path`:
-ten entry points on recorded HTTP answers, with request counts, and the
-held ids), `TestLookUpDecisions`, `TestApplyLookup`,
+every entry point on recorded HTTP answers, with request counts, and the
+held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `TestApplyLookup`,
 `TestKeepLookupOfPapers` (enrich.nw),
 `test_a_lookup_keeps_the_row_under_the_cursor` (tui.nw).
 
@@ -1066,9 +1076,10 @@ chunks, 1 POST, no GET, prefetch run once over 120. The CLI help of
 prefetches skip an answer entry their converter cannot read (not
 cached; the single lookup records the failure).
 
-**DOI lookup outside enrich (#380).** `sessions add --doi` calls
-`enrich_paper(Paper(title="", authors=[], doi=D), fields=ENRICHABLE_FIELDS
-minus "pdf_url", outcome=...)` (cli.nw `_work_by_doi`): the same
+**DOI lookup outside enrich (#380).** `sessions add --doi` looks up
+`Paper(title="", authors=[], doi=D)` for `ENRICHABLE_FIELDS`
+minus "pdf_url" (cli.nw `_work_by_doi`; through `look_up_papers` with its
+record and origin kept since #845): the same
 provider order, but no Unpaywall and no preprint fallback, which could
 replace the work by a preprint under another DOI. No title afterwards =
 failed (reason from `outcome.failed`, else the providers asked); an
