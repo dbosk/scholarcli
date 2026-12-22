@@ -47,6 +47,58 @@ passage begins; the tools of `llmtools.nw` give it to the model so that
 it can read on from there. It is not in `as_dict`, so `--json` is
 unchanged.
 
+- **One definition of the options** (#892; textsearch.nw
+  `sec:textsearch-options`): `read_grep_options(query, groups, patterns,
+  fields, context, near, selectivity, per_group, max_count, max_chars,
+  offset, *, time)` checks them all and returns `GrepOptions`, whose
+  `search(title, abstract, full_text)` and `search_all(decisions,
+  full_text)` run `grep_record`/`grep_decisions`. Every surface goes
+  through it: `command_grep_options` in cli.nw (`sessions grep`, `llm
+  classify --grep`, `sessions decide -i`; `GrepEvidenceOptions(
+  GrepOptions)` with `.of(options)`), `search_options` in llmtools.nw
+  (`search_text` of `PaperTools` and `SessionTools`), `full_text_test`
+  in limit.nw (`~B`, `~E`). A fault is a `GrepOptionError` (a
+  `GrepQueryError`) with `.problem` ("no-query", "query", an option's
+  name, "near-alone", "selectivity-alone") and `.value`; each surface
+  words it. **A new option**: add it to `read_grep_options` and
+  `GrepOptions`; `TestSurfacesOfTheSearch` (test_textsearch.py) then
+  fails until every surface offers it (`OPTIONS_OFFERED`) or
+  `DIFFERENCES` says why not, and a parameter added to one surface only
+  fails too. `test_no_module_calls_the_engine_past_the_options` (AST)
+  keeps other modules off `grep_query`/`grep_record`/`grep_decisions`.
+  `GrepTally` counts verdicts and words the selectivity lines for the
+  command and the session tool. **No group at all** (None, "", blanks,
+  no pattern) is refused, in `grep_query` too (`NO_GROUP`): it used to
+  match every record (`sessions grep S ''`). An empty pattern is
+  refused (it called every record absent).
+- **A pattern is stopped** (#892; textsearch.nw
+  `sec:textsearch-pattern-time`): `run_pattern(regex, text, time,
+  spans=True)` is the one way a user's or model's expression is run
+  (the search, and the limit's text atoms). Python's `re` in a process
+  of its own (`PATTERN_PROCESS`, one per scholar process, lock, started
+  at first use, ended at exit), which ends itself with
+  `faulthandler.dump_traceback_later(exit=True)`; also 1 GB of address
+  space where `resource` exists. Same matches as before by
+  construction. The `regex` package was tried and rejected (other
+  matches: `\w` on 25,498 characters, `{e}` fuzzy), refusing nested
+  repeats too (misses `(a|aa)+$`, refuses `(?:\w+\s+){3}x`). Cost:
+  19 ms once, 60 us + copying a text (`doc/eval/pattern-time/measure.py`).
+  An expression without `*+?{(` (`ONE_WAY`, at most 200 characters)
+  runs in place. Limits: `PATTERN_SECONDS` = 5 a text; given up after
+  `PATTERN_STOPS` = 5 stopped texts; `PatternTime(in_all)`: 30 s for a
+  whole search by default (tools, TUI), none for the commands
+  (`PatternTime(None)`). A stopped expression: `PatternStopped(reason)`;
+  the group is `unknown` in that field, never absent, not even with a
+  usable full text (`settled`); `GrepRecord.unknown` gets `{field,
+  reason, message, group}` (`group` only there), reasons
+  `PATTERN_REASONS`: `pattern-too-long` "not searched: the pattern took
+  too long", `pattern-too-large` (memory), `pattern-not-run` (no
+  process). It is the verdict `unknown` with its own reason, not a
+  fourth verdict. In `sessions grep`: counted in the summary's reasons,
+  `--unknown --with-title`, a "note: group N in the FIELD: ..." line of
+  a matched record. In `llm classify --grep` and `decide -i` the
+  paper's whole search is unknown (`GrepEvidence.usable` False), so no
+  prompt says "none found" and the prompt version stands.
 - **Query** (`grep_query` → `GrepQuery`/`GrepGroup`/`Term`): read with
   `read_query`; its top-level groups are the groups counted (the
   numbers `scholar lint` gives). Each group's text is re-parsed with
@@ -128,7 +180,7 @@ unchanged.
 - **Regex groups** (`-E/--regex`, `GrepPattern`, `pattern_term`,
   `pattern_spans`): one group each, after the query's groups, AND-ed;
   may stand alone or beside a query, never OR-ed inside a word group.
-  Python `re`, IGNORECASE, on `NormalText.text` (NFKC, casefolded, soft
+  Python `re` (run by `run_pattern`, above), IGNORECASE, on `NormalText.text` (NFKC, casefolded, soft
   hyphens gone; line-end hyphens and U+FFFE kept), spans mapped back
   with `original_span`, empty matches skipped. Bad pattern: exit 2 with
   re's message. Example: `opus[ _.-]?5(?![._-]?\d)` (Opus 5, not 5.5);
@@ -338,7 +390,8 @@ unchanged.
   generator, so printing stays incremental and a closed pipe stops the
   reading; its output is unchanged, its tests untouched), and so does
   the model's search over a session (`SessionTools.search_text`
-  without a paper, llm-screening.md "Tools that read a whole session").
+  without a paper, llm-screening.md "Tools that read a whole session"),
+  both through `GrepOptions.search_all` since #892.
   Test: `test_a_sessions_records_are_searched_one_by_one`.
 - **Passages** (`passage_spans`, `passage_text`, `record_passages`):
   `-C` sentences each side (default 1), sentence ends after `.!?` + space
@@ -387,7 +440,8 @@ unchanged.
   -L|--absent | --unknown] [--with-title] [-0|--null] [-c] [-C N]
   [-m N (10)] [--json] [--extract]`. `-e` groups are AND-ed, each in
   parentheses. `-e`, `-E`, `--in`, `-C` are shared `Annotated` aliases
-  and the query is read by `read_grep_options`, both shared with `llm
+  and the query is read by `command_grep_options` (cli) ->
+  `read_grep_options` (textsearch), both shared with `llm
   classify --grep` (cli.nw `sec:grep-shared-options`; a query error is
   now reported before the --status/listing checks). `--status` and
   `--limit` (#865) select the records through the TUI's limit

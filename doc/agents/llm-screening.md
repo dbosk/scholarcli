@@ -1234,9 +1234,9 @@ review.nw (`reason_extra_texts`). **Tools** (`PaperTools`, llm 0.38
 `Tool.function` from methods): `outline()` (length, page starts,
 references/appendix start, numbered headings: from the Europe PMC XML's
 `sec`/`app`/`ack` label+title when the text came from JATS, else a
-layout guess on PDF text), `search_text(query, fields, context)`
-(`sessions grep` query, the classifier's `select_grep_passages`, each
-passage with its `start`), `read_passage(start, length)`,
+layout guess on PDF text), `search_text(query, fields, context,
+patterns, near, per_group, offset)` (the options of `sessions grep`,
+"The search tool's options" below), `read_passage(start, length)`,
 `read_section(index)` (from an outline heading to the next heading or
 the references), `label_examples(label, n)` (at most 5: title,
 decision, tags, "Decided by:" line, reason, abstract cut to 400; pool =
@@ -2216,6 +2216,52 @@ plugin's own `set_usage`/`raise_if_refused` in `caching_claude`, step
 `REFUSED`, recorded usages); `test_a_failed_paper_is_counted_and_the_run_goes_on`
 pins `model_calls == 2` (a usage-less failure is no model call).
 
+## The search tool's options (#892)
+
+`search_text` of `PaperTools`, `SessionTools` and what derives from them
+takes what `sessions grep` takes, read by the same `read_grep_options`
+(`search_options` in llmtools.nw; text-search.md, "One definition of the
+options", which also says how a new option is added everywhere).
+
+- `patterns` (list of regular expressions, one group each, AND-ed; `query`
+  may be ""), `near` (words between the groups), `per_group` (1 to
+  `SEARCH_PER_GROUP_MAX` = 10, clamped; 3 for one paper, 1 a paper in a
+  session search), `offset`. `selectivity` in `SessionTools` only,
+  without `paper`: a line per group (`GrepTally.lines(group_name)`), no
+  passages, no notes, nothing charged. `null`, [] and [""] mean "not
+  given". Refusals: `ToolInputError`, only the model's text framed.
+- **Pages**: one paper: `grep_passage_page` (llm_review.nw) pages through
+  all passages in the order of `select_grep_passages`; the last line "The
+  same search with offset=K shows the next ones." (K = offset + shown,
+  also after a budget cut). A session: `offset` skips matched papers
+  ("..., or see the next ones with offset=K"); notes are searched for the
+  first page only. Caps a call as before (6,000 characters a paper alone;
+  a session search 1,500 x `per_group`, at most 6,000, a paper and 20,000
+  in all).
+- **Said in the answer**: `Group 2 (the pattern X): unknown, 0 match(es);
+  fulltext not searched: the pattern took too long`; in a session
+  `Group 2 not searched: the pattern took too long, in: KEYS.`; notes not
+  searched for that reason are counted apart. `near`: "Every group is in
+  the fulltext, but no nearer than N words." / "Every group is there, but
+  never that near: KEY (N words), ..." (nearest first). A phrase's `~N`
+  and a short wildcard are remarked on, as on the command's stderr.
+- **Time**: a call's patterns share `PATTERN_SECONDS_IN_ALL` = 30 s
+  (`PatternTime()`), 5 s a text.
+- **Same answers as the command**: `TestTheToolsSearchAsTheCommandDoes`
+  runs each option through `sessions grep --json` and both tools and
+  compares verdicts, outcomes, counts and every page's passages.
+- **Pins moved** (docstring, schema, guideline line, `SEARCH_BOUNDS` in
+  `search` of `as_dict`): tools b93a057f86ca096c -> 313404e39eec7051, with new
+  tags e5261d7367fd7c31 -> 05df1a17591261b0, proposal d07fc50890eb9704 ->
+  94319742d8ce66d2, session 8669de11d76db59f -> 53dfd60a92dc3b74. Plain and `--grep`
+  pins stand. Stored decisions keep their `llm_prompt_version`; nothing
+  is classified again. The synthesis cache with tools is keyed by
+  `writing_tools_version`, so its cached sections and conclusions are
+  written anew once; without tools the cache stands. The tools'
+  descriptions grew by 0.8 kB (paper) and 1.1 kB (session) of JSON a
+  request. Whether models use the options, and what it costs, is not
+  measured.
+
 ## Tools that read a whole session (#808)
 
 llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
@@ -2289,7 +2335,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   maintainer's note via `notes.get_note(paper, session)`),
   `read_abstract(paper)` (whole up to `READ_PER_CALL`, charged, cut at
   the budget), `read_note(paper, offset=0)`, `search_text(query, paper=None, fields,
-  context)`, `outline(paper)`, `read_passage(paper, start, length)`,
+  context, ...)` (#892, above), `outline(paper)`, `read_passage(paper, start, length)`,
   `read_section(paper, index)` (the paper's own methods via `on_paper`,
   which applies that paper's `told_version`).
 - **Caps per call** (reasoned, not measured): the two lists page through
@@ -2317,7 +2363,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   the record, #816). `search_text`
   also searches notes (`search_notes`): with a paper its note, without
   one every note in scope, each as the stored text of one field through
-  `grep_record` (same matcher), passages renamed `note`
+  `GrepOptions.search` (same matcher, same options), passages renamed `note`
   (`[note, start S]`, S an offset for `read_note`), in a second frame
   after the papers' frame (before any version line), headed "Notes of
   the review's author searched: n; matched: m."; blocks fitted and
@@ -2328,8 +2374,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   session search adds the note only for a paper not told yet and marks
   its tools; `on_paper` records what a paper's tools told; `tools_of`
   makes a paper's tools already told when the search told it.
-- **Search of every paper** (`paper` None or `""`): `grep_decisions`
-  over the scope with `text_at_hand` (the paper's tools' text if made,
+- **Search of every paper** (`paper` None or `""`):
+  `GrepOptions.search_all` over the scope with `text_at_hand` (the paper's tools' text if made,
   else `reachable_full_text(pdf_sha256=False)` kept in `cached_texts`,
   a `cache-unreachable` asked again; no
   fetch, so no download in that call); per paper
@@ -2346,7 +2392,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `8669de11d76db59f` since #860
+  `TestSessionToolsVersionPinned`: `53dfd60a92dc3b74` since #892 (the
+  search's options); before it `8669de11d76db59f` since #860
   (`list_themes` and `papers_by_theme` docstrings name the inclusion
   sections); before it `5dfbc13b6464fd0a` since #816 (line
   cut, guideline: a search reads every note in scope); before it
