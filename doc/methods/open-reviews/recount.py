@@ -1,5 +1,9 @@
 """Recount the figures of sec:measured-open from the reviews' own files.
 
+Most figures are counted here; a few are printed as the review's own
+outputs give them (facts3.txt and facts2.txt, written by its facts.py on
+the session, and the GNU time lines of the import logs).
+
 Usage: python recount.py DIR
 
 DIR is studying/literature-search/ of dbosk/introagents, with the
@@ -179,8 +183,21 @@ kept = {r['id']: r for r in csv.DictReader(open(os.path.join(
 all_themes = collections.Counter(t.strip() for r in kept.values() for t in r['themes'].split(',') if t.strip())
 print('all kept', len(kept), '; themes', len(all_themes), '; on one record',
       sum(v == 1 for v in all_themes.values()))
+NOT_THEMES = {'dataset-record', 'computable-data', 'no-abstract-nor-fulltext'}
 for f in ('ai-offloading-themes.tsv', 'ai-practice-labels-themes.tsv'):
-    print(f, sum(1 for l in open(os.path.join(D, f), encoding='utf8') if l.strip()), 'names')
+    names = [l.split('\t')[0] for l in open(os.path.join(D, f), encoding='utf8') if l.strip()]
+    print(f, len(names), 'lines;', sum(n not in NOT_THEMES for n in names),
+          'theme names (criteria and default labels left out)')
+for f in ('ai-offloading-report.md', 'ai-practice-report.md'):
+    lines = open(os.path.join(D, f), encoding='utf8').read().splitlines()
+    start = next(i for i, l in enumerate(lines) if l.startswith('| Theme'))
+    rows = []
+    for l in lines[start + 2:]:
+        if not l.startswith('|'):
+            break
+        rows.append(l.split('|')[1].strip())
+    print(f, 'table of themes:', sum(r.strip('()').lower() != 'no theme' for r in rows),
+          'rows besides "no theme"')
 
 print('== Findings (study-techniques-protocol/review-findings.tsv)')
 rows = list(csv.DictReader(open(os.path.join(D, 'study-techniques-protocol', 'review-findings.tsv'),

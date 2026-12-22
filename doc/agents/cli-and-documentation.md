@@ -155,17 +155,20 @@ no decision reviewed by a person, the uniform and the rank samples from
 different searches, agents and `llm classify` never on the same
 records. `procedure.tex` gained the steps "An open question or a
 claim", "Context, criteria and themes" (links to `llm context`,
-`sessions labels`, `llm themes`), "Decide what to extract", "Try the
-criteria first", "Check who screened" and "Abstracts for the tier,
-verdicts in few imports", and "Sample the rest" says what the report
-by rank is for and when one uniform sample is enough; "Several
-wordings" asks for wordings of every required group (the review's
-"learn" gap), "The named studies must come back" says that passing
-them and the check by meaning does not show that nothing is missed, and
-"Write what was done" asks for a reading of the finished text against
-its sources by someone who did not write it; the literature
-behind them (Munn2018, Chang2018, ThomasHarden2008, Carroll2013,
-Lefebvre2025, Whaley2020, Ahern2026) is cited in the steps themselves),
+`sessions labels`, `llm themes`; Scholar cannot yet merge labels,
+#823), "Decide what to extract", "Try the criteria first" and "Check
+who screened" (after the tier); "Screen in tiers" looks up the tier's
+abstracts first and imports a round's verdicts at once; "Sample the
+rest" says what the report by rank is for and when one uniform sample
+is enough; "Several wordings" asks for wordings of every required group
+(the review's "learn" gap), "The named studies must come back" names
+`sessions explain-miss` and says that passing does not show that
+nothing is missed, and "Write what was done" asks for a reading of the
+finished text by someone who did not write it. The procedure stays
+short (about 2,000 words after #891's review: one number per new step,
+the stories in `open-reviews.tex`). Literature in the steps: Munn2018,
+ThomasHarden2008, Carroll2013, Buechter2020, Levac2010, Lefebvre2025;
+the Munn and Chang2018 quotes are in `open-reviews.tex`),
 `search.tex` (the literature search of 2026-11-23, sessions
 `screenlit-q1..q4`, one agent screener), one backing chapter per claim
 (`stopping.tex`, `abbreviated.tex`, `databases.tex`,
