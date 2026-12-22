@@ -49,7 +49,10 @@ registry; typerconf raises if an owner declares more or fewer names.
 
 Variables only, on purpose: `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`
 (the cache compares its directory at every use; tests isolate by the
-variables), the per-service email overrides, and every API key/token
+variables; for the same reason there is no `pdf.cache_dir` (#883): a
+trial run with a scratch `SCHOLAR_CACHE_DIR` reads the real
+configuration, so its `pdf clear` would empty the real PDF cache; a
+link at `<cache>/pdfs` moves the PDFs), the per-service email overrides, and every API key/token
 (`protect_credentials`: a credential's name is refused by `-s` with
 scholar's `CREDENTIAL_REFUSAL`, and one written by hand is shown as
 `(hidden: keys belong in the environment)`; argued in config.nw
