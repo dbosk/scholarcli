@@ -45,9 +45,8 @@ plugins honour is unverified (their code not read): make no claim.
   by a plain 403 once more with that agent, publisher hosts only
   (`download_pdf`, `resolve_doi_landing` read the run through
   `pdf.download_run`; no API code does; enrichment.md "A User-Agent for
-  one more try"); `SCHOLAR_USER_AGENT` stays global (argued in
-  network.nw "The identity" intro; network.nw's prose was not changed
-  by #843).
+  one more try"); `SCHOLAR_USER_AGENT` stays global (both argued in
+  network.nw "The identity" intro).
 - **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
   that patch `requests.get` still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's
