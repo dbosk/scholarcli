@@ -104,7 +104,6 @@ from pathlib import Path
 from typing import Any, Sequence
 from collections.abc import Callable, Collection
 import glob
-import gzip
 import json
 import logging
 import re
@@ -134,9 +133,10 @@ from scholar.notes import (
 from scholar.utils import (
     clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     given_name_first, legacy_hash_paper_id, strip_dblp_homonym_number,
-    atomic_write_text, atomic_write_bytes, atomic_write_pieces,
+    atomic_write_text, atomic_write_pieces,
     backup_path, file_lock, json_file_pieces, load_json_file,
-    lock_path, LOCK_TIMEOUT, LockNotTaken, write_unique_file,
+    lock_path, LOCK_TIMEOUT, LockNotTaken, rename_into_place,
+    write_unique_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -25490,20 +25490,23 @@ command makes a copy each time and seven labels make copies.  A
 reviewer of this change gzipped a slice of a real session at level 9
 and got a file 5.7 times smaller; we have not measured the whole
 session or other levels, and the tests below check only that the copy
-shrinks.  We use the standard library's [[gzip]] and pin the header's
-time to zero ([[mtime=0]]), so the same file always gives the same
-copy (a test checks this).
+shrinks.  We write the gzip form with the standard library's [[zlib]]
+([[gzipped]]), whose header leaves the time at zero, so the same file
+always gives the same copy (a test checks both).
 The compression is slow (the reviewer measured about 19 seconds for a
 slice, a whole session takes longer) and the lock of the session must
 be held only briefly, so the copy is made in two steps.  Under the lock
-we only read the file's bytes: that is the state to keep, taken while no
-save can change it.  We then release the lock and compress, which needs
-nothing from the file system.  Writing the copy and pruning the older
-ones need the lock again: two runs that start in the same second under
-the same label would otherwise write one name, and two prunings could
-count the same files; writing a file is fast beside compressing it.
-The bytes are held in memory twice (the file and its compressed form),
-which the earlier text copy also did.
+we only open the file.  That fixes the state to keep: a save never
+writes into the file, it puts another in its place
+(\cref{sec:atomic-write}), and the open file is still the old one.  We
+then release the lock and compress a piece at a time into a file under a
+temporary name, so that neither the session nor its compressed form is
+ever held in memory
+(\url{https://github.com/dbosk/scholarcli/issues/871}; until then both
+were).  Naming the copy and pruning the older ones need the lock again:
+two runs that start in the same second under the same label would
+otherwise give one name, and two prunings could count the same files.
+The copy has the permissions of the session file.
 Each run makes a new copy and does not replace the last one, because
 the usual reason for a second run is that the first was interrupted:
 the second run would otherwise overwrite the only copy of the original
@@ -25610,19 +25613,38 @@ def keep_copy_before_run(
         with session_lock(path, hint=NOTHING_CHANGED_HINT):
             if not path.exists():
                 return None
-            content = path.read_bytes()
-        packed = gzip.compress(content, mtime=0)  # slow: no lock held
-        del content
-        with session_lock(path, hint=NOTHING_CHANGED_HINT):
-            stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
-            copy = path.with_name(f"{path.name}.{label}-{stamp}.bak.gz")
-            atomic_write_bytes(copy, packed)
-            older = run_copies(path, label)
-            for stale in older[:-keep] if keep > 0 else older:
-                stale.unlink(missing_ok=True)
+            content = open(path, "rb")
+        with content:  # slow: no lock held
+            packed = write_unique_file(
+                path.with_name(f".{path.name}.{label}-"), gzipped(content)
+            )
+        try:
+            shutil.copymode(path, packed)
+            with session_lock(path, hint=NOTHING_CHANGED_HINT):
+                stamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+                copy = path.with_name(f"{path.name}.{label}-{stamp}.bak.gz")
+                rename_into_place(packed, copy)
+                older = run_copies(path, label)
+                for stale in older[:-keep] if keep > 0 else older:
+                    stale.unlink(missing_ok=True)
+        finally:
+            packed.unlink(missing_ok=True)
     except LockNotTaken as error:
         raise lock_refusal(error) from error
     return copy
+
+
+def gzipped(source: BinaryIO) -> Iterator[bytes]:
+    """The bytes of `source` in gzip form, in pieces, its header's time
+    zero."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    while piece := source.read(1 << 20):
+        yield packer.compress(piece)
+    yield packer.flush()
+<<review imports>>=
+import shutil
+import zlib
+from typing import BinaryIO
 @
 
 <<review session functions>>=
@@ -36703,13 +36725,49 @@ class TestRunCopyIsCompressed:
     def disk_full(target, data, **kwargs):
       raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr("scholar.review.atomic_write_bytes", disk_full)
+    monkeypatch.setattr("scholar.review.write_unique_file", disk_full)
     with pytest.raises(OSError) as raised:
       keep_copy_before_run(session, "pre-enrich")
     assert raised.value.errno == errno.ENOSPC
     after = {p.name: p.read_bytes() for p in path.parent.iterdir()}
     assert after == before
     assert len(run_copies(path, "pre-enrich")) == 3
+
+  def test_a_save_meanwhile_does_not_change_the_copy(
+    self, tmp_path, monkeypatch
+  ):
+    """The lock is free while the copy is compressed; it stays the file
+    as it was when the lock was held."""
+    import scholar.review as review
+    from scholar.utils import atomic_write_bytes, file_lock
+    content = b'{"a": "as the run found it"}' + b"\n" * (3 << 20)
+    session, path = self._session(tmp_path, monkeypatch, content)
+    real = review.gzipped
+
+    def saved_meanwhile(source):
+      pieces = real(source)
+      yield next(pieces)
+      with file_lock(path, required=True, timeout=0):
+        atomic_write_bytes(path, b"{}", backup=True)
+      yield from pieces
+
+    monkeypatch.setattr(review, "gzipped", saved_meanwhile)
+    copy = keep_copy_before_run(session, "pre-enrich")
+    assert path.read_bytes() == b"{}"
+    assert gzip.decompress(copy.read_bytes()) == content
+
+  def test_a_large_file_is_not_held(self, tmp_path, monkeypatch):
+    import random
+    import tracemalloc
+    content = random.Random(1).randbytes(12 << 20)
+    session, path = self._session(tmp_path, monkeypatch, content)
+    tracemalloc.start()
+    try:
+      keep_copy_before_run(session, "pre-enrich")
+      peak = tracemalloc.get_traced_memory()[1]
+    finally:
+      tracemalloc.stop()
+    assert peak < len(content) / 2
 
   def test_no_file_no_copy(self, tmp_path, monkeypatch):
     monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))

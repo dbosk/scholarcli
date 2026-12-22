@@ -591,7 +591,15 @@ context (#107). `review.save_session` now:
 - **writes atomically**: `utils.atomic_write_pieces` (temp file in the
   same directory, fsync, `os.replace`; `atomic_write_text`/`_bytes` go
   through it), keeping the previous file as
-  `<name>.json.bak` (one generation).
+  `<name>.json.bak` (one generation): the old file itself, a hard link
+  made under a temporary name and renamed onto the `.bak`
+  (`_keep_backup`, utils.nw `sec:keep-backup`, #871), so a save needs
+  room for the new text only. A byte copy where `os.link` fails or the
+  file is a symbolic link. The temporary name is always unlinked
+  (rename(2) of two names of one file does nothing). Until the new file
+  is in place (and after a crash there) both names are one inode, so
+  nothing may ever write a session, `paper_notes.json` or a `.bak` in
+  place; nothing does. The `.bak` has the old file's mode and mtime.
 - **refuses an unreadable or newer file** (#495 phase 1, review.nw
   `sec:session-format`): the save's re-read raising `SessionFileError`
   (cannot be opened; not JSON, an empty file included; not an object;
@@ -732,10 +740,13 @@ a run `.bak` holds only the state before the last chunk, so before the
 first chunk (only when there is something to enrich and the file
 exists) `review.keep_copy_before_run` copies the saved file to
 `<name>.json.pre-enrich-<UTC YYYYMMDDTHHMMSSZ>.bak.gz` (gzip of the
-file's bytes, `mtime=0`; written atomically with `atomic_write_bytes`;
+file's bytes, header time 0;
 #432: the copies were plain `.bak`, 674 MB each for a large session).
-The bytes are read under the session lock, compressed with no lock
-held (it is slow), and written and pruned under the lock again. Each run adds a copy and the newest
+The file is opened under the session lock, which fixes the state (a
+save puts another file in its place), compressed piece by piece with no
+lock held (it is slow; `gzipped`, `write_unique_file` to
+`.<name>.json.<label>-<random>`, #871: never held in memory), and
+renamed and pruned under the lock again. Each run adds a copy and the newest
 `RUN_COPIES_KEPT` (3) of the session **and label** are kept (per label
 on purpose: a later `relabel` must not push out the only way back from
 an `enrich`; eight labels x 3 = at most 24 compressed copies; the eighth, `pre-classify`, since #580: `llm classify` with tools saves per paper, so it keeps one copy before its first save, as enrich does). `review.run_copies`

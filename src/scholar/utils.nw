@@ -1221,15 +1221,15 @@ the platform allows it) so the rename itself survives.
 \subsection{One file, with an optional backup}
 
 [[atomic_write_text]] writes one file this way.  With [[backup=True]] it
-first copies the current file to [[<name>.bak]], keeping exactly one
-generation.  The copy is itself written to a temporary name and renamed
-into place, so the [[.bak]] is always a complete earlier version, and the
-target never disappears in between (moving the old file away and then
-moving the new one in would leave a moment with no file at all, which a
-concurrent reader would take for a missing session).  The new file takes
-over the permissions of the one it replaces; a first write gets the
-permissions an ordinary [[open]] would have given it, since [[mkstemp]]
-always creates its files private to the user.
+first gives the current file a second name, [[<name>.bak]], keeping
+exactly one generation (\cref{sec:keep-backup}).  The [[.bak]] is always
+a complete earlier version, and the target never disappears in between
+(moving the old file away and then moving the new one in would leave a
+moment with no file at all, which a concurrent reader would take for a
+missing session).  The new file takes over the permissions of the one it
+replaces; a first write gets the permissions an ordinary [[open]] would
+have given it, since [[mkstemp]] always creates its files private to the
+user.
 
 <<utils functions>>=
 import shutil
@@ -1259,7 +1259,7 @@ def atomic_write_text(
 
     The text goes to a temporary file in the same directory, which is
     flushed to disk and renamed over `path`. With `backup`, the current
-    file (if any) is first copied to `path` + `.bak`. Returns the backup
+    file (if any) is first kept as `path` + `.bak`. Returns the backup
     path when a backup was made, otherwise `None`. On error the target
     is left as it was and the temporary file is removed.
     """
@@ -1300,12 +1300,17 @@ def atomic_write_pieces(
     tmp = _write_temp_beside(path, pieces)
     try:
         bak = _keep_backup(path) if backup else None
-        os.replace(tmp, path)
+        rename_into_place(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _fsync_directory(path.parent)
     return bak
+
+
+def rename_into_place(source: Path, path: Path) -> None:
+    """Rename `source` to `path`, replacing it, and make that durable."""
+    os.replace(source, path)
+    _fsync_directory(path.parent)
 @
 
 The helpers below do the low-level work.  The temporary names start with a
@@ -1340,21 +1345,6 @@ def _copy_permissions(target: Path, tmp: Path) -> None:
         umask = os.umask(0)
         os.umask(umask)
         os.chmod(tmp, 0o666 & ~umask)
-
-
-def _keep_backup(path: Path) -> Path | None:
-    """Copy `path` to its `.bak` atomically; `None` if there is no file."""
-    if not path.exists():
-        return None
-    bak = backup_path(path)
-    with open(path, "rb") as f:
-        tmp = _write_temp_beside(bak, iter(lambda: f.read(1 << 20), b""))
-    try:
-        os.replace(tmp, bak)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return bak
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -1441,6 +1431,139 @@ class TestAtomicWriteText:
         assert [p.name for p in out_dir.iterdir()] == ["s.json"]
 @
 
+\paragraph{Keeping the previous file.}
+\label{sec:keep-backup}
+The [[.bak]] used to be a copy of the old file's bytes.  A save of a
+session then needed room for two more files of its size, the new text
+and the copy, beside the session and the last [[.bak]], which for three
+sessions of 257 to 411\,MB saved at once filled a disk
+(\url{https://github.com/dbosk/scholarcli/issues/871}).  But the old
+content needs no copy: after the rename that puts the new file in place
+nothing else uses it.  So the [[.bak]] is a hard link, a second name of
+the old file.  The rename then takes the first name away from the old
+file and gives it to the new one, and the old one is left with only the
+name [[.bak]].
+
+Between the two renames, and after a crash there, both names stand for
+one file, and a program that wrote \emph{into} it would change both.
+None of Scholar's does: whatever writes a file that has a [[.bak]] comes
+through here, which writes another file and renames it.  After the save
+the two are two files again, so an editor that saves in place changes
+one of them.
+
+Two cases need care.  The link is made under a temporary name and
+renamed onto the [[.bak]], since a link cannot replace a file; but
+renaming one name of a file onto another name of the same file does
+nothing and reports success (POSIX's rule for [[rename]],
+\url{https://man7.org/linux/man-pages/man2/rename.2.html}).  That is the
+case when a crash left both names on one file, and the temporary name
+would stay, so it is always removed at the end.  And where no link can be
+made the bytes are copied as before: on a file system that has no hard
+links, and for a file that is itself a symbolic link, whose old content
+keeps the name the link points to and may be written there.
+The [[.bak]] now has the permissions and the time of the file it was.
+
+<<utils functions>>=
+import secrets
+
+
+def _keep_backup(path: Path) -> Path | None:
+    """Keep `path` as its `.bak` too, replacing the last one; `None` if
+    there is no file. A hard link where one can be made, else a copy."""
+    if not path.exists():
+        return None
+    bak = backup_path(path)
+    tmp = bak.with_name(f".{bak.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        if path.is_symlink() or not _linked(path, tmp):
+            with open(path, "rb") as f:
+                tmp = _write_temp_beside(
+                    bak, iter(lambda: f.read(1 << 20), b"")
+                )
+        os.replace(tmp, bak)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return bak
+
+
+def _linked(path: Path, name: Path) -> bool:
+    """Give the file `path` the second name `name`; whether it could."""
+    try:
+        os.link(path, name)
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    return True
+@
+
+Let's check it on real files: the [[.bak]] is the old file itself, not a
+copy, and the target a new one; also when a crash had left both names on
+one file.  Where a link is refused (an [[OSError]] put in for
+[[os.link]], since the test's file system has links), and for a symbolic
+link, the copy gives the same contents.
+
+<<test functions>>=
+class TestKeepBackup:
+    """The .bak is the old file under another name (#871)."""
+
+    @staticmethod
+    def _names(directory):
+        return sorted(p.name for p in directory.iterdir())
+
+    @pytest.fixture
+    def out_dir(self, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir()
+        return out
+
+    def test_the_old_file_becomes_the_bak(self, out_dir):
+        target = out_dir / "s.json"
+        for text in ("one", "two", "three"):
+            old = target.stat().st_ino if target.exists() else None
+            atomic_write_text(target, text, backup=True)
+        bak = backup_path(target)
+        assert (target.read_text(), bak.read_text()) == ("three", "two")
+        assert bak.stat().st_ino == old != target.stat().st_ino
+        assert bak.stat().st_nlink == target.stat().st_nlink == 1
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_after_a_crash_between_the_renames(self, out_dir):
+        import os
+
+        target = out_dir / "s.json"
+        target.write_text("one")
+        os.link(target, backup_path(target))
+        atomic_write_text(target, "two", backup=True)
+        assert target.read_text() == "two"
+        assert backup_path(target).read_text() == "one"
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_a_file_system_without_links(self, out_dir, monkeypatch):
+        import errno
+        import scholar.utils as utils
+
+        def refused(*args, **kwargs):
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(utils.os, "link", refused)
+        target = out_dir / "s.json"
+        target.write_text("one")
+        atomic_write_text(target, "two", backup=True)
+        assert target.read_text() == "two"
+        assert backup_path(target).read_text() == "one"
+        assert self._names(out_dir) == ["s.json", "s.json.bak"]
+
+    def test_a_symbolic_link_is_copied(self, out_dir, tmp_path):
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_text("one")
+        target = out_dir / "s.json"
+        target.symlink_to(elsewhere)
+        atomic_write_text(target, "two", backup=True)
+        elsewhere.write_text("written in place")
+        bak = backup_path(target)
+        assert not bak.is_symlink() and bak.read_text() == "one"
+        assert target.read_text() == "two"
+@
+
 A file that must not replace any other, such as the one that keeps a
 refused save (\cref{sec:session-lock} in the review chapter), gets a name
 of its own from [[tempfile.mkstemp]], which creates it exclusively.
@@ -1466,13 +1589,12 @@ def write_unique_file(
         fd, unique = tempfile.mkstemp(dir=prefix.parent, prefix=prefix.name)
         os.close(fd)
         shutil.copymode(unique, tmp)
-        os.replace(tmp, unique)
+        rename_into_place(tmp, Path(unique))
     except BaseException:
         tmp.unlink(missing_ok=True)
         if unique is not None:
             Path(unique).unlink(missing_ok=True)
         raise
-    _fsync_directory(prefix.parent)
     return Path(unique)
 @
 
