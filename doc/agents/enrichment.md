@@ -148,9 +148,10 @@ account of it.
   `__init__`, `include`, `look_up`): batch ids are lower case, no
   resolver prefix, no trailing full stop, and two spellings are one id
   (test `test_two_spellings_of_a_doi_are_one_id`); the single GET that
-  takes over still sends the caller's spelling (`TestDoiInRequestPaths`
-  pins it). Whether S2 answers `DOI:https://doi.org/...` was never
-  recorded; the question is moot now. Entry dict → link via
+  takes over sends the provider's `s2_doi_id` (#851: resolver prefix
+  off, the caller's case kept; `TestDoiInRequestPaths` pins it), so
+  whether S2 answers `DOI:https://doi.org/...` (never recorded) is
+  moot. Entry dict → link via
   `s2_open_access_url` (shared with the single); `null` → no link (as
   the single's 404); anything else → that DOI's single GET. A failed
   batch is halved by the provider (providers.md "Halving": 500, 250,
@@ -640,12 +641,15 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   `no-open-copy`), `refused` when a 403 was met, else `error`. Each
   route asks each DOI once, in `normalized_pdf_doi` spelling (#696;
   except Unpaywall: `unpaywall_spelling` asks with the first stored
-  spelling, equal up to case/blanks, whose answer is cached
-  (`unpaywall.has_cached_answer`), since `fetch_oa` keys its cache by
-  the spelling asked and `enrich` asks with `paper.doi` as stored: else
-  an enrich-cached closed answer or 404 for `10.5555/UPPER-1` cost a
-  request, PR #698 review; test
-  `test_unpaywall_answers_cached_by_enrich_cost_nothing`),
+  spelling, equal up to case/blanks/resolver prefix, whose answer is cached
+  (`unpaywall.has_cached_answer`), since before #851 `fetch_oa` keyed
+  its cache by the spelling asked and `enrich` asks with `paper.doi` as
+  stored: else an enrich-cached closed answer or 404 for
+  `10.5555/UPPER-1` cost a request, PR #698 review; test
+  `test_unpaywall_answers_cached_by_enrich_cost_nothing`; since #851
+  `fetch_oa` finds a record from any spelling, but a 404 only from the
+  spelling that got it, so the choice matters for 404s and for entries
+  from before #851),
   and maps the answer back to every record of it (`take_for_doi`
   downloads via `take`'s once-per-run `tried` and records under the
   DOI). After the routes (#675): a record with refusals, a DOI and no
@@ -823,6 +827,11 @@ search provider (Unpaywall's search endpoint is title-only and its OA data is
 what OpenAlex already serves). `fetch_oa(doi)` returns
 `{is_oa, oa_status, oa_url, pdf_url, host_type, version, license}` or
 `None` (undetermined: no DOI, no email, 404, 429, error);
+A record is cached under `doi_key("oa", doi=doi)`, a 404 under the
+spelling asked (`remember_doi_answers`); Unpaywall is asked about
+`bare_doi(doi)` (#851). `cached_pdf_link` and `has_cached_answer` read the same way
+(`cached_doi_key`), so `known_pdf_links` finds a link cached under
+another spelling.
 `annotate_paper(paper)` writes `Paper.oa_status`/`oa_url` and fills a
 missing `pdf_url` (never overwrites one); `resolve_pdf_url(doi)` serves
 `pdf.resolve_doi_unpaywall`. `enrich.enrich_paper` calls `annotate_paper`
@@ -949,12 +958,13 @@ reason). Existing lines unchanged. Nothing is stored in the session
 `outcomes=` (or `**kwargs`).
 
 **Batched OpenAlex DOI lookups.** `OpenAlexProvider.prefetch_dois(dois)`
-(`sec:openalex-doi-batch`) fills the `("doi", CACHE_VERSION, doi)` cache
+(`sec:openalex-doi-batch`) fills the `doi_key("doi", CACHE_VERSION, doi=doi)` cache
 that `get_paper_by_doi` reads, 50 DOIs per request via
 `pyalex.Works().filter_or(doi=[...]).get(per_page=100)` (OR with `|`,
 documented max 100 values). It caches a DOI only when exactly one work
-matches (never misses: the singleton lookup caches a real 404), keys by
-each caller spelling grouped under `Paper._normalize_doi`, skips DOIs
+matches (never misses: the singleton lookup caches a real 404), groups
+the caller spellings under `Paper._normalize_doi` and stores one entry
+per group under that key (#851), skips DOIs
 with `,|+` or whitespace, and stops quietly at the first failure.
 `SemanticScholarProvider.prefetch_dois` (#498, `sec:s2-doi-batch`,
 providers.md "DOI lookups in batches") does the same for S2, 500 DOIs
@@ -1039,8 +1049,11 @@ switch them off with `scholar.enrich.abstract_source` → None
 - **Crossref** (`crossref.nw` `sec:crossref-abstract`): no request of
   its own. `_fetch_work` (shared by `fetch_currency` and
   `fetch_abstract`) caches both the currency result and the raw JATS
-  abstract, a side entry `abstract_cache_key(doi)` = `("abstract",
-  doi)` (str or None; a 404 caches None in both). Chosen over bumping
+  abstract, a side entry `ABSTRACT_KEY` (str or None; a 404 caches None
+  in all three; written by one `remember_doi_answers`, so a None is
+  filed for the spelling asked and never empties what another spelling
+  found, and read by `_work_entry`, #851, network-cache-ratelimits.md
+  "Keys of a DOI"). Chosen over bumping
   `CURRENCY_CACHE_VERSION`, which would re-fetch every DOI's currency on
   the next enrich; an old currency entry without the side entry costs
   one request only when its abstract is asked for. `jats_to_text` =
@@ -1083,10 +1096,14 @@ switch them off with `scholar.enrich.abstract_source` → None
   europepmc), conftest `fresh_rate_limiters` imports it too (#131).
 - **Shared search** (#526): `_search(doi, renew=None)` makes the one
   search for both lookups and caches `{"abstract", "pmcid", "asked"}`
-  under `("search", normalized_pdf_doi(doi))` (declined `"`, failure not
+  under `doi_key("search", doi=searched_doi(doi))`, the same text as
+  `("search", normalized_pdf_doi(doi))`, or, with neither abstract nor
+  PMCID (`says_nothing`), under the spelling searched; a renewal that
+  says nothing keeps the abstract held, with the new time (declined `"`, failure not
   cached). The query and the answer's DOI comparison use `searched_doi`
   (prefix and end punctuation stripped, case kept), so `https://doi.org/X`
-  or `X.` neither misses nor poisons the clean entry (tested). `fetch_abstract` reads an older `("abstract", doi)` entry
+  or `X.` neither misses nor poisons the clean entry (tested). `fetch_abstract` reads an older `("abstract", doi)` entry (via
+  `cached_doi_key`, so also under the normalised DOI)
   first (pre-#526 caches), never renews. `open_access_pmcid` renews a
   None PMCID older than `EUROPEPMC_RECHECK_SECONDS` (30 days: PMC
   deposit delays, embargoes); a PMCID found is kept.
@@ -1317,7 +1334,9 @@ line, a table fragment, ... Flag, never drop.
 
 `crossref.py` checks whether a paper has been retracted, corrected, or
 superseded, using Crossref's `updated-by` (Retraction-Watch-backed) and
-`relation` metadata. Results are cached per DOI via the shared cache layer.
+`relation` metadata. Results are cached per DOI via the shared cache layer,
+under the normalised DOI, a 404 under the spelling asked (#851; see
+network-cache-ratelimits.md "Keys of a DOI"); Crossref is asked about `bare_doi(doi)`.
 
 - `Paper.updated_by` / `Paper.newer_versions` hold the findings;
   `None` means "never checked", `[]` means "checked, clean".

@@ -5,7 +5,16 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Network: proxy and User-Agent
 
 `network.py` (`network.nw`, chapter `ch:network`) owns the route and the
-identity of every outgoing request:
+identity of every request scholar makes itself (searches, metadata
+lookups, full-text downloads). Not the model calls: those are made by
+the `llm` package and its plugins, which never pass through
+`network.get`/`new_session`, and the proxy is passed per request, never
+put in the environment, so `--proxy`, `SCHOLAR_PROXY`, the `proxy`
+setting and scholar's User-Agent do not reach them. By design (#848,
+maintainer 2026-12-20): the proxy is there to reach publishers from a
+campus address (IP-granted subscriptions, Scopus's view); model calls
+are not publisher requests and stay out of it. Which proxy variables the
+plugins honour is unverified (their code not read): make no claim.
 
 - **Route**: global CLI option `--proxy URL` (stored by
   `network.set_proxy`, called by the app callback on every invocation)
@@ -36,9 +45,8 @@ identity of every outgoing request:
   by a plain 403 once more with that agent, publisher hosts only
   (`download_pdf`, `resolve_doi_landing` read the run through
   `pdf.download_run`; no API code does; enrichment.md "A User-Agent for
-  one more try"); `SCHOLAR_USER_AGENT` stays global (argued in
-  network.nw "The identity" intro; network.nw's prose was not changed
-  by #843).
+  one more try"); `SCHOLAR_USER_AGENT` stays global (both argued in
+  network.nw "The identity" intro).
 - **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
   that patch `requests.get` still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's
@@ -183,6 +191,52 @@ does).
 anything else is a `TypeError`. `decode_key` gives tuples back. Equal
 keys give equal text, also across processes (tested with another
 `PYTHONHASHSEED`).
+
+**Keys of a DOI** (#851, cache.nw `sec:doi-key`). Every cache that
+keeps a service's answer about a DOI keys what was *found* by
+`doi_key(*prefix, doi=doi)` = prefix + `Paper._normalize_doi(doi)` (lower case, blanks
+and resolver prefix off; a trailing `.` is kept: the DOI Handbook 2025
+4.3.3 lets the registrant choose the suffix's code points, 4.3.4 folds
+only A-Z; 4.3.1 gives the structure, prefix / suffix, so a resolver URL
+is no part of the name; blanks are dropped as copy residue, our choice,
+not the Handbook's, which admits spaces). Users:
+Unpaywall `("oa",)`, Crossref `("currency", 2)`, `("abstract",)`,
+`("bibliographic",)`, Europe PMC `("search",)` (of the DOI it searched,
+`searched_doi`, which drops end punctuation) and its pre-#526
+`("abstract",)`; the providers' `get_paper_by_doi`: S2 `("doi",)`,
+OpenAlex (and its source-pinned kin) `("doi", CACHE_VERSION)`, IEEE
+`("doi",)`, arXiv `("doi",)`, with S2's and OpenAlex's
+`prefetch_dois`, OpenAlex's `_work_locations` `(kind, CACHE_VERSION)`,
+and S2's `_get_related_papers` (key shape kept: `(relation,
+"DOI:<doi>", limit)`, through `form`; an id that is no DOI keeps its
+key). WoS and Scopus
+cache no DOI lookup. **An empty answer (`None`, `[]`) answers only for
+the spelling it is filed under**, `(*prefix, bare_doi(doi))`: nobody has
+checked that the services match DOIs without regard to case, so a shared
+miss could hide a paper. For a lower-case spelling that key is the
+shared one, so the *reader* decides by the value: an empty entry there
+answers only when the lower-case spelling is asked. No marker in the
+key: it would not cover the misses already cached. Empty also means "a
+record without an abstract / such a location", which the entry cannot
+tell from a 404; that costs one request more per further spelling.
+One pair of functions does it, no client decides for itself:
+`cached_doi_key(cache, *prefix, doi=doi)` reads (shared key first, so a
+hit wins over any miss, then the spelling asked, which also finds the
+entries from before #851) and `remember_doi_answers(cache, {prefix:
+answer, ...}, doi=doi)` writes, in one transaction; an empty answer
+never replaces a found one. So a fresh S2 citation or reference list
+that comes back empty is returned to its caller (`sessions chain`), but
+the cache keeps the list found before, and readers that do not ask
+afresh still get that one. `miss=` says what is empty (Europe PMC's
+`says_nothing`: neither abstract nor PMCID), `form=` places the DOI in
+the key. IEEE's correction of a wrong cached work writes in place, on
+purpose. An old entry under `https://doi.org/...` was the answer to that
+string as sent (often a 404) and is never looked for. An old entry
+under another spelling than the one asked is not found (no lookup
+iterates a cache). The client asks the
+service about `scholar.bare_doi(doi)` (blanks and resolver prefix off,
+case kept), so an answer filed under the normalised DOI is an answer
+about that DOI; S2's `s2_doi_id` uses it too.
 
 **Damage.** A file SQLite calls corrupt or not a database
 (`SQLITE_CORRUPT*`/`SQLITE_NOTADB` via `sqlite_errorname`) makes the

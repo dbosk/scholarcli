@@ -78,7 +78,8 @@ Providers self-register via `register_provider()` at module load time.
   else a hash of the title and the first author's surname.
 - **SearchResult**: `query`, `provider`, `timestamp`, `papers`,
   `filters`, `limit`, and the outcome (`error`, `retries`). Never show a
-  failed result as 0: format counts with `hits_label`.
+  failed result as 0: format counts with `hits_label`, and one
+  search's outcome with `search_hits_label`.
 - A session (`review.nw`) holds one `SearchRecord` per provider search,
   identified by `(query, provider, filters key)`, and the decisions
   (`ReviewDecision`), each linked to the records that returned its
@@ -129,6 +130,13 @@ environment is the normal key source. Tests wanting no key must
 construction). Exception: `WebOfScienceProvider` uses a sentinel, so an
 explicit `None` disables that tier (the legacy `WOS_API_KEY` still
 fills it).
+Every API key and token variable, and the services' own contact
+overrides (`OPENALEX_EMAIL`, `CROSSREF_MAILTO`, via `contact_email`), is read
+through `utils.env_key` (stripped; blank means unset, #852); a variable
+that has a setting (`SCHOLAR_EMAIL`, `SCOPUS_VIEW`, the proxy and
+User-Agent, the PDF settings, `SCHOLAR_MAX_READ`; table in
+`configuration.md`) is read through its typerconf setting, whose type
+strips too. Never read one with `os.environ.get`.
 
 ## Topic files
 
