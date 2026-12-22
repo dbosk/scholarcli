@@ -78,6 +78,14 @@ print(f'{len(queries)} queries, {len(named)} name an expected way; none:',
 
 print('== Records (v2/facts3.txt, the review\'s facts.py on the session)')
 print(open(os.path.join(V2, 'facts3.txt'), encoding='utf8').read().strip())
+print('== The eighth query (v2/o8: O8.err, O8n.err, hold.ids)')
+saved = re.findall(r'\((\d+)\s+papers', re.sub(r'\s+', ' ',
+                   open(os.path.join(V2, 'o8', 'O8n.err')).read()))
+held8 = sum(1 for l in open(os.path.join(V2, 'o8', 'hold.ids')) if l.strip())
+facts = open(os.path.join(V2, 'facts3.txt'), encoding='utf8').read()
+before = int(re.search(r'records (\d+)', facts)[1])
+print('records after O8:', saved, '; new:', int(saved[-1]) - before,
+      '; held for IEEE:', held8)
 print('== Known studies (v2/facts2.txt)')
 for line in open(os.path.join(V2, 'facts2.txt'), encoding='utf8'):
     if line.startswith('10.'):

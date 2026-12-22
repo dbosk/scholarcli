@@ -158,7 +158,12 @@ claim", "Context, criteria and themes" (links to `llm context`,
 `sessions labels`, `llm themes`), "Decide what to extract", "Try the
 criteria first", "Check who screened" and "Abstracts for the tier,
 verdicts in few imports", and "Sample the rest" says what the report
-by rank is for and when one uniform sample is enough; the literature
+by rank is for and when one uniform sample is enough; "Several
+wordings" asks for wordings of every required group (the review's
+"learn" gap), "The named studies must come back" says that passing
+them and the check by meaning does not show that nothing is missed, and
+"Write what was done" asks for a reading of the finished text against
+its sources by someone who did not write it; the literature
 behind them (Munn2018, Chang2018, ThomasHarden2008, Carroll2013,
 Lefebvre2025, Whaley2020, Ahern2026) is cited in the steps themselves),
 `search.tex` (the literature search of 2026-11-23, sessions
