@@ -295,8 +295,8 @@ scholar sessions tier-sample my-review --report
 relevance-ordered answer instead (here 101 to 300, 301 to 1000, after
 1000, and the papers without a place) and draws a sample from each group.
 Once the samples are screened, `sessions tier-sample --report` says how
-much each group still holds, what the groups together show of the whole
-rest, and which group has the highest share.
+many bearing records each group had left, what the groups together show
+of the whole rest, and which group has the highest share.
 
 ## The classifier and second screens
 
