@@ -47,14 +47,14 @@ plugins honour is unverified (their code not read): make no claim.
   `pdf.download_run`; no API code does; enrichment.md "A User-Agent for
   one more try"); `SCHOLAR_USER_AGENT` stays global (both argued in
   network.nw "The identity" intro).
-- **Applying**: `network.get(url, **kw)` wraps `requests.get` (so tests
-  that patch `requests.get` still intercept); `network.new_session(retry)`
+- **Applying**: `network.get(url, **kw)` and `network.post` wrap
+  `requests.get`/`post` (so tests that patch those still intercept); `network.new_session(retry)`
   returns a `ScholarSession` (S2, Crossref, Unpaywall, the arXiv client's
   `_session`); `network.configure_pyalex()` sets pyalex's User-Agent and
   wraps the private `pyalex.api._get_requests_session` (warns if a
   pyalex release removes it while a proxy is set). Every provider uses
   these, `DBLPProvider` included (search pages and probe call
-  `network.get`, #120).
+  `network.post`, #94).
 - **Reporting**: `scholar providers check` prints `Route: direct` or
   `Route: proxy <scheme://host:port> (<source>)` (credentials redacted)
   above the table; `--show-ip` adds the exit IP from api.ipify.org (only
@@ -341,8 +341,9 @@ answers are cached as usual; `sessions retry --zeros` uses it), or
 for a doubtful cached zero. A cached zero without a total, of a provider
 that reports totals (`reports_totals`: has `last_total`, not
 `RANKED_LIST`), is doubtful and asked again once (#921: false zeros were
-cached so); DBLP's and HAL's false zeros were cached with total 0 and
-only `scholar cache clear --provider dblp` (hal) removes them. A provider with a declared daily quota
+cached so); HAL's false zeros were cached with total 0 and
+only `scholar cache clear --provider hal` removes them (DBLP's are under
+the old search's key, which nothing reads, #94). A provider with a declared daily quota
 (`has_daily_quota`: `LIMITS.daily`; only IEEE today) gets two rules:
 `cache_answer` does not store an empty answer when
 `limiter.quota_doubt()` gives a reason (sets `last_not_cached`, logs
@@ -496,12 +497,12 @@ pause between two downloads from another host: arXiv's robots.txt
   (#441), changes the rate), OpenAlex and arXiv (a
   `PacedArxivClient` subclass overrides the package's `_parse_feed`, with
   `delay_seconds=0`) and DBLP (`per_second=0.5`: its FAQ says 1-2 s
-  between requests; DBLP never had pacing of its own, only its 429
-  back-off) declare rates; no provider keeps its own timestamp.
+  between requests; its SPARQL service names no number) declare rates; no provider keeps its own timestamp.
   DBLP's 429 loop records only non-429 responses (a mid-loop 429 would
   start a cooldown that refuses the retry) and, on giving up, a
-  cooldown of the last `Retry-After`; its back-off and zero-hit retry
-  waits use `ratelimit._sleep`.
+  cooldown of the last `Retry-After`; its back-off uses
+  `ratelimit._sleep`. A 429 with QLever's `exception` is a query that
+  timed out, neither retried nor recorded.
   `Limits.per_second` is a rate, not the old seconds-between-requests
   `RATE_LIMIT` (those names are gone). Health probes pass `acquire()` too
   and record their responses, so a probed 429 starts a cooldown.

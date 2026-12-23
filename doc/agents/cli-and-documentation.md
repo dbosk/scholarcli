@@ -67,7 +67,7 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse
-  a learner, and DBLP serves an anti-bot page, so tiered-search poses the
+  a learner, and DBLP (`date`) is a beta that searches titles only, so tiered-search poses the
   other-order contrast (S2 `citations`, IEEE `unknown`) as a question.
   A search a step refuses still ran and saved a record: the search steps
   say to `sessions retire-search tiers --record ID`. Pytorial's

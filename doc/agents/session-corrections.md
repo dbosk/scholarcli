@@ -544,7 +544,9 @@ answer for n of m queries" (`search_unproven`, tally index 7 of
 (and arXiv's unreadable answers), whose record says total 0, and those of
 IEEE and WoS, whose TRUE zeros had no total either until 54d00c5
 (2026-12-05: the loop left on an empty page before reading it). For them
-`--zeros`; in the cache, `scholar cache clear --provider dblp` (or hal).
+`--zeros` (DBLP's then ask its SPARQL service, #94: a DBLP record whose
+`order` is not `date` is the old search's); in the cache, `scholar cache
+clear --provider hal`.
 OpenAlex had no way to such a zero. With `--zeros` or
 `--doubtful-zeros` the last line begins "K of N searches were answered"
 instead of "now have a result".
