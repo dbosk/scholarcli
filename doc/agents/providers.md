@@ -497,12 +497,17 @@ per request) and reads the total from it (`arxiv_total`): an empty first
 page without a stated total = `UnreadableAnswer("arXiv")`; papers
 without a total are kept, incomplete (`ARXIV_NO_TOTAL`), not cached; the
 manual's error feed (`/api/errors#`) = `ArxivSaysError`, not retried;
-0 results of a total above 0 = `PagingIncomplete`, retried like an HTTP
-error. An unreadable answer (any page) is asked again ONCE, and over all
+fewer results than min(limit, total) = `PagingIncomplete`, retried.
+After a 5xx (`sec:arxiv-pages`, #928) the page halves, 100, 50, 25
+(`page_size`), for the rest of the search, which goes on at the same
+start (`results(search, offset)`, as after any HTTP error or throttling)
+and keeps its pages; at most `MAX_RETRIES` = 5 failures a search. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
 that says "Rate exceeded" starts the cooldown of a 429. The most papers
-any attempt brought are returned. A 429 and the limiter's refusal of the retry read "rate
+any attempt brought are returned. A search waits out a short cooldown
+(network-cache-ratelimits.md); else a 429 and the limiter's refusal of
+the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
 `last_retries` counts repeats that were sent. The lookups of
 arXiv, IEEE and Scopus treat an unreadable answer as failed; arXiv's and
