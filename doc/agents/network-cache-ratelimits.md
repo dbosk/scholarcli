@@ -441,6 +441,12 @@ pause between two downloads from another host: arXiv's robots.txt
   The search still exits 0 (as when every provider fails).
   `providers check` reports `quota exhausted`
   (yellow, exit 0) from persisted state without burning a probe.
+- A caller's own bounds (#914, `sec:ratelimit-guard`):
+  `guarded_requests(guard)` (a ContextVar) has every `acquire()` in the block
+  ask `guard.refusal(status)` after the limiter's own checks, and refuse with
+  the words it gets (`RateLimited`, no cooldown, nothing persisted);
+  `guard.made(name, cost)` hears of each request let through. The searches of
+  models and agents use it (`searching.RequestGuard`, tool-groups.md).
 - CLI: `scholar providers limits` shows usage/remaining/reset per
   quota group; `--reset <name|all>` clears state (use after a key
   rotation or when the real quota is known to have rolled over).
