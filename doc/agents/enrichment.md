@@ -470,7 +470,8 @@ a trace.
   is not in it): `pdftotext`'s texts keep some of these signs.
 - **Measured** on the maintainer's 9,464 PDFs (2026-12-23): 147 warned (1.6
   percent), some 30 needlessly. "A control character before a number" alone
-  holds for 1,104, nearly all TeX's brackets: do not go back to it.
+  holds for 1,748, nearly all with TeX's brackets: do not go back to it.
+  `doc/eval/lost-signs/measure.py` measures again.
   `pdftotext` was compared on 1,500 and is not used: it finds one text more
   and itself loses the minus of the most common font (`AdvP4C4E74`).
 - **When**: once a text, 0.2 to 0.3 s, by `FullText.lost_signs()`
