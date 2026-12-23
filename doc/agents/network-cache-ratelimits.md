@@ -468,7 +468,9 @@ pause between two downloads from another host: arXiv's robots.txt
   two child interpreters (the list vs every module of the package).
 - Tests: `tests/conftest.py` isolates `SCHOLAR_DATA_DIR` per test,
   resets the in-memory limiters (`fresh_rate_limiters`, whose snapshot
-  is taken after `import_limiter_modules()`, #131/#742) and
+  is taken after `import_limiter_modules()`, #131/#742), what the
+  registered arXiv and IEEE providers remember of unreadable answers
+  (`forget_unreadable_answers`, #925) and
   no-ops the pacing sleep; `test_ratelimit.py` controls time via the
   module's `_now`/`_sleep` seams.
 - OpenAlex meters requests in credits (a search is 10 credits, $0.001;
