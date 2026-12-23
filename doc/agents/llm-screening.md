@@ -351,7 +351,7 @@ expected, the screen stays open.
 - **Tools: open only in an open classification turn** (llmtools.nw
   "When a new label is due", `sec:llmtools-frame`). `TOOLS_GUIDELINE`
   and `define_label`'s docstring keep the base words ("when none of the
-  review's fits"): `define_label` is offered in every run (`TOOL_NAMES`,
+  review's fits"): `define_label` is offered in every run (group `propose`,
   `PaperTools.tools`), closed ones too, and `llm ask`/ctrl+t keep them
   (the reviewer approves proposals). `classification_turn` sets
   `PaperTools.open_labels` from `allow_new_tags` (reset in `finally`, so
@@ -1313,7 +1313,10 @@ a write (`LEFT_OUT`, PR #715 review); bounds `LABEL_NAME_MAX` 60,
 2 notes per turn, 10 and 20 per run (`WriteBudget`, shared by a run's
 conversations; `writable=False` for `llm ask --read-only`), judgement
 not measurement, all in the prompt version (`as_dict()["writes"]`,
-`TOOL_NAMES`, `TOOLS_GUIDELINE`). **The review's room** (#592): the
+the tools' specs, `TOOLS_GUIDELINE`). The checks and the keeping are
+`LabelTools.keep_proposal`/`keep_note`, shared with the agents of `scholar mcp`,
+whose `WriteBudget` has bounds and kinds of its own (mcp-server.md,
+"Proposing"). **The review's room** (#592): the
 session itself takes at most `MAX_OPEN_PROPOSALS` 20 open proposals
 (`open_proposals`) and `MAX_WAITING_NOTES` 40 notes (a note waits until
 dismissed), counted afresh per call from `tools.session` + the
@@ -2388,9 +2391,11 @@ they may be criteria) and, only with `blind_themes`, the declared themes
 (`shows_label`); never a label known only from decisions, and the list says
 what it leaves out. Never make a reader blind by replacing a
 method from outside. `texts=` shares the full texts read between readers;
-`forget_search()` drops `found_before`. `ReaderTools` (tools
-`READER_TOOL_NAMES`/`BLIND_TOOL_NAMES`, `read_context`, `list_papers`,
-`guideline()`): mcp-server.md. Lists make a line only for the page shown
+`forget_search()` drops `found_before`. `ReaderTools` (`read_context`,
+`list_papers`, `guideline()`, `groups`, `recorder`): mcp-server.md. **Which
+tools each reader has** is `TOOL_TABLE`'s to say, for all (mcp-server.md, "Which
+tools"); the lists of these conversations are pinned as they were in
+`test_the_table_gives_the_lists_that_were_there`. Lists make a line only for the page shown
 (`listed_page(..., line=)`), and a text is paged by `text_page`.
 
 llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
@@ -2455,7 +2460,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   first use (`tools_of`), with the session's limits, frame, watcher,
   fetch and **shared `TurnBudget`**; `start_turn` restarts every
   made paper's tools (their spans become free per paper).
-- **Tools** (`SESSION_TOOL_NAMES`): `list_themes(offset=0)`,
+- **Tools** (`offered_names(SessionTools)`): `list_themes(offset=0)`,
   `papers_by_theme(theme, offset=0)` (`""` = unthemed; line: key, title, first
   author, year, venue, other themes, full text yes / "not downloaded
   yet" / no (reason)), `paper_info(paper)` (key, id, title, authors,
@@ -2805,7 +2810,7 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   (`ThemesMaxReadOption`, own help); `--max-tool-calls` keeps `llm
   ask`'s 40 guard. Session without themes -> exit 1 before the TUI.
 - **`propose_grouping(sections: list[dict])`** (`GroupingTools(SessionTools)`,
-  `GROUPING_TOOL_NAMES` = session tools + it; schema a plain array of
+  the session's tools + it (`offered_names(GroupingTools)`); schema a plain array of
   objects, not a TypedDict, which llm 0.38 makes `$defs`/`$ref`).
   Each section: `name`, `themes`, `position`, `why`. The watcher's
   line shows it as `[2. Name: theme, theme; 1. ...]` (`shown_argument`,
