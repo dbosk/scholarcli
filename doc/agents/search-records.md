@@ -224,7 +224,12 @@ Details: `session-integrity.md` (merge, format) and
   `not_cached` (#453, both classes; since #921 also arXiv's reason for a
   zero its year filter made, which has no total): why a zero of a daily-quota
   provider was not cached (`network-cache-ratelimits.md`, Doubtful
-  zeros); `sessions show` marks it and cached zeros on the count.
+  zeros); `sessions show` marks it and cached zeros on the count. With
+  papers it says which listed papers are missing (arXiv, #931):
+  `hits_shortfall(search)`, which `search_hits_label` appends, the CSV
+  writes as `# Missing:`, the audit caption counts ("without some of the
+  papers it lists for k of n queries"); JSON: `not_cached` in `search`
+  and its `searches`, as in `sessions show`, only when set.
   `search_dates_label` ("searched 2026-11-18, cached answer fetched
   2026-10-02") in `sessions show`; `search_source_date` feeds the audit
   caption's "Searched A to B." (+ "Search date not recorded for k of n

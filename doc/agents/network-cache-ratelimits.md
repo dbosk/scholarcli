@@ -430,6 +430,13 @@ pause between two downloads from another host: arXiv's robots.txt
   provider with one `logger.warning`; its `SearchResult` has no papers
   and `error="skipped: <reason>; resets <time>"`, so it is recorded
   as a failed search and never overwrites an answered record (#165).
+  Not for a cooldown a search may wait out (`RateLimiter.may_wait_out()`,
+  which `sessions retry` asks too): at most `LONGEST_COOLDOWN_WAIT` (60 s;
+  never a quota), `Limits.cooldown_waits` times a search (arXiv 2, all
+  others 0). The provider waits itself, after its cache and between
+  pages: `wait_out_cooldown()`, only within `waiting_out_cooldowns()`,
+  which `search_provider` opens. Lookups and the
+  preprint fallback are outside it (#928, `sec:ratelimit-waiting`).
   The search still exits 0 (as when every provider fails).
   `providers check` reports `quota exhausted`
   (yellow, exit 0) from persisted state without burning a probe.
