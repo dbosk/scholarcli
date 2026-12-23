@@ -3876,7 +3876,7 @@ def save(self) -> bool:
                                    self.journal.path)
             saved, self.unsaved, self.save_at = self.unsaved, [], None
             self.journal.clear()
-            self.watch.changed()
+            self.watch.look_again()
             self.merged()
         self.save_took = time.monotonic() - began
     except (SessionNotSaved, OSError) as error:
@@ -3905,8 +3905,12 @@ def saving(self):
                     self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
                     logger.error("The verdicts could not be saved, and are "
                                  "in %s: %r", self.journal.path, error)
-            else:
+                continue
+            try:
                 self.look_at_the_file()
+            except Exception as error:
+                logger.error("The labels that another process saved could "
+                             "not be taken up: %r", error)
 
     saver = threading.Thread(target=watch, daemon=True)
     saver.start()
@@ -4142,6 +4146,7 @@ for label, record in [
 self.changes: list[LabelChange] = []
 self.news_told: dict[str, int] = {}
 self.watch = FileWatch(self.path)
+self.watch.look_again()
 self.look_at = 0.0
 self.save_took = 0.0
 <<verdict recorder methods>>=
@@ -4244,7 +4249,10 @@ accepted, reworded, rejected, removed or dismissed is then what the agents'
 tools show, and what their verdicts are checked against.  When the file is
 large, the next look waits ten times as long as the reading took.  A change
 that came while the server itself saved is in what that save merged; it is
-told all the same.  A server whose agents can write nothing goes on with what
+told all the same.  The file is also looked at once after each save of the
+server's own and at its start ([[look_again]]): another process may have saved
+between the save, or the reading of the session, and the first look at the
+file's state, and nothing else would tell.  A server whose agents can write nothing goes on with what
 it read at its start, as before.
 
 A label that the author rejected stays on the papers that carry it, as
@@ -4358,7 +4366,8 @@ def telling_changes(self):
         now = self.session.label_proposals.get(label)
         if now is not None and not same_proposal(now, record):
             note = note_instead(label, record)
-            self.on_disk(note)
+            with contextlib.suppress(ToolInputError):  # the user is told
+                self.on_disk(note)
             put_writing(self.session, note)
             self.to_save(note, self.soon())
 
@@ -4425,10 +4434,12 @@ def opening_of_proposing(self) -> str:
         + " and leave notes for you, about a minute later listed by: scholar "
         f"sessions labels {shlex.quote(session_argument(self.session))}. "
         "You can answer there while they work, and they are told."
-        + (" The names and the meanings that they give are shown to you and "
-           "to who proposed them" if self.blind and not self.blind_themes
-           else ""
-           ) + ("." if self.blind and not self.blind_themes else ""))
+        + ("" if not self.blind else
+           " Each is shown what the others propose, without whose it is; a "
+           "meaning can tell of a paper that somebody kept."
+           if self.blind_themes else
+           " None is shown what another proposes, since a meaning can tell of "
+           "a paper that somebody kept."))
 <<mcpserver definitions>>=
 def told_changes(changes) -> str:
     """`changes`, pairs of what was done and a label, in one line."""
@@ -4442,8 +4453,8 @@ def told_changes(changes) -> str:
 <<mcpserver imports>>=
 from scholar.llmtools import FRAME_ID_BYTES
 from scholar.review import (
-    DEFAULT_LABELS, DROPPED_DEFAULT, open_proposals, proposed_label_kind, read_label_book,
-    take_up_label_book,
+    DEFAULT_LABELS, DROPPED_DEFAULT, open_proposals, proposed_label_kind,
+    read_label_book, take_up_label_book,
 )
 @
 
@@ -5120,6 +5131,65 @@ def test_two_servers_lose_no_proposal(tmp_path, monkeypatch):
     assert file.stat().st_mtime_ns == before
 
 
+def test_a_look_that_fails_ends_no_saving(tmp_path, monkeypatch):
+  """A fault in taking up the labels, and a disk that refuses the note of
+  words that lost, are told; the next verdict is saved all the same."""
+  from scholar.review import load_session, save_session
+  from scholar.scholar import isolated_registry
+  monkeypatch.setattr(mcpserver, "SAVE_LOOKS_EVERY", 0.01)
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  recorder = shared.recorder
+  looks = []
+  def fault(path):
+    looks.append(path)
+    raise RuntimeError("a fault")
+  with recorder.saving():
+    with monkeypatch.context() as broken:
+      broken.setattr(mcpserver, "read_label_book", fault)
+      recorder.look_at, recorder.watch.seen = 0.0, None
+      waited = time.monotonic()
+      while not looks:
+        assert time.monotonic() - waited < 10
+        time.sleep(0.01)
+    assert not decide(shared)[1]
+    recorder.save_now()
+    while recorder.unsaved:
+      assert time.monotonic() - waited < 20
+      time.sleep(0.01)
+    assert not propose(shared)[1]
+    with isolated_registry():
+      other = load_session("deciding")
+      other.label_proposals["loop-as-recursion"] = {
+        **session.label_proposals["loop-as-recursion"],
+        "agent": "elsewhere", "at": "2026-01-01T00:00:00+00:00"}
+      save_session(other)
+    recorder.journal.broken = True
+    while not session.model_notes:
+      assert time.monotonic() - waited < 40
+      recorder.look_at = 0.0
+      time.sleep(0.05)
+    recorder.journal.broken = False
+  shared.close()
+  proposals, notes = written_labels()
+  assert proposals["loop-as-recursion"]["agent"] == "elsewhere"
+  assert [note["agent"] for note in notes.values()] == ["one"]
+  assert stored()["10.5555/tracing"].status == DecisionStatus.KEPT
+
+
+def test_an_answer_given_while_the_server_started_is_taken_up(
+  tmp_path, monkeypatch
+):
+  """The session was read, and the author saved before the first look."""
+  session = deciding_session(tmp_path, monkeypatch)
+  as_author("define", "epsilon", "A criterion.", "--kind", "exclusion")
+  shared = deciding(session)
+  assert "epsilon" not in session.label_meanings
+  shared.recorder.look_at_the_file()
+  assert session.label_meanings["epsilon"] == "A criterion."
+  ended(shared)
+
+
 def test_a_proposal_is_saved_soon_and_not_all_the_time(tmp_path,
                                                        monkeypatch):
   now = [1000.0]
@@ -5284,6 +5354,10 @@ class FileWatch:
         """Whether the file is another than at the last look."""
         before, self.seen = self.seen, self.now()
         return self.seen != before
+
+    def look_again(self) -> None:
+        """Take the next look for a change."""
+        self.seen = ()
 @
 
 The tests start the command as a process of its own, as a user does, since
