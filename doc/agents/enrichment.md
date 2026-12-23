@@ -451,6 +451,42 @@ source as for `pdf open`; without `-o` never over an existing file).
   other modules' tests too): each page's square stands at a place of its
   own, so a test sees which page an image shows.
 
+## Signs that a text has lost (#903, point 4)
+
+pdf.nw `sec:pdf-lost-signs`: `lost_signs(path, text)` -> `LostSigns(places,
+pages)` or None. A minus before a number may be missing from a text without
+a trace.
+- **Cause**: fonts for signs without a ToUnicode table whose glyph names no
+  list has (`H11002`, `C0`). PDFium then gives the glyph's number as the
+  character (`\x01` for =) and leaves out numbers 2, 3 and a few more, which
+  it keeps for itself (`IsControlChar` in cpdf_textpage.cpp). It says so of
+  each character: `FPDFText_HasUnicodeMapError`.
+- **Rule**: such a glyph before a number, in a font that is no extension
+  font of mathematics (large brackets) and no icons (`NOT_SIGNS`) and has at
+  most `SIGN_GLYPHS_MOST` 9 unknown glyphs (else it is a chart's alphabet);
+  or, from the text alone, an inverted exclamation mark before a number
+  (`SIGN_AS_MARK`: TeX's minus in charts) or statistics with a lone 5 for =
+  (`SIGN_AS_DIGIT`). None when the text is not PDFium's (its first such page
+  is not in it): `pdftotext`'s texts keep some of these signs.
+- **Measured** on the maintainer's 9,464 PDFs (2026-12-23): 147 warned (1.6
+  percent), some 30 needlessly. "A control character before a number" alone
+  holds for 1,104, nearly all TeX's brackets: do not go back to it.
+  `pdftotext` was compared on 1,500 and is not used: it finds one text more
+  and itself loses the minus of the most common font (`AdvP4C4E74`).
+- **When**: once a text, 0.2 to 0.3 s, by `FullText.lost_signs()`
+  (textsearch.nw), never by a search of many texts. `lost_signs_told()` for
+  records asks nothing.
+- **Said**: the tools' first result from a text, and a session's search for
+  the papers it shows (`signs_line`, `SessionTools.signs_note`); the record
+  (`lost_signs` in `llm_evidence`, `read_from[key]`, `agent_evidence`);
+  `pdf fetch --text`'s summary and JSON `lost_signs`. Not `sessions show`,
+  which reads no text, nor `sessions grep`.
+- **No repair**: the extraction is unchanged, since stored evidence names
+  texts by their hash. A repair would read the glyphs' names from the font's
+  data (`FPDFFont_GetFontData` and a parser of CFF).
+- Tests: `signs_pdf` in test_pdf.py makes a PDF with such a font; the font
+  is not in the file, which PDFium does not need for the text.
+
 ## Readers fetch a missing PDF just in time (#672)
 
 pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.

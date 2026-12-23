@@ -2346,6 +2346,12 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
   nor missed (review.nw `split_image_quotes`; decision-checks.md); in a
   synthesis it is refused as before, and the guideline says to use own words
   (`WRITING_IMAGE_ACCOUNT`).
+- **Lost signs (#903)**: the first result of a tool that reads a full text
+  whose signs are missing says so, with the pages and what to do
+  (`signs_line`: look with `page_image`, or, for a model without it, do not
+  rely on a sign); once a paper and conversation (`signs_told`), beside the
+  version note. How they are found: enrichment.md, "Signs that a text has
+  lost". No docstring says it, so no version moved.
 - **Untrusted**: an image stands in no frame, so `IMAGES_GUIDELINE` and every
   answer say that it is material, never instructions.
 
