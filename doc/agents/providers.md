@@ -497,16 +497,23 @@ per request) and reads the total from it (`arxiv_total`): an empty first
 page without a stated total = `UnreadableAnswer("arXiv")`; papers
 without a total are kept, incomplete (`ARXIV_NO_TOTAL`), not cached; the
 manual's error feed (`/api/errors#`) = `ArxivSaysError`, not retried;
-fewer results than min(limit, total) = `PagingIncomplete`, retried.
-After a 5xx (`sec:arxiv-pages`, #928) the page halves, 100, 50, 25
-(`page_size`), for the rest of the search, which goes on at the same
-start (`results(search, offset)`, as after any HTTP error or throttling)
-and keeps its pages; at most `MAX_RETRIES` = 5 attempts at one place,
-counted anew once a page further on was read. An unreadable answer (any page) is asked again ONCE, and over all
+0 results of a total above 0 = `PagingIncomplete`, retried.
+Scholar pages itself (`PacedArxivClient.page`, `ArxivReading`): after
+any failure the same place is asked for again, `MAX_RETRIES` = 5 times
+at most, counted anew for each page; after a 5xx (`sec:arxiv-pages`,
+#928) by half the page, 100, 50, 25, for the rest of the search.
+arXiv's relevance order moves between requests (`sec:arxiv-overlap`,
+#931): a page begins `ARXIV_OVERLAP` = 10 places before the end of the
+last, doubles go by arXiv's id, and after each page the entries (undated
+ones included, from the body) are counted against the places read; a gap
+is looked for once, by a page around that border. What stays missing, and
+entries without a date, are told ("1,302 of 1,303" and a warning) but are
+no error, so `sessions retry` leaves them; a search with a paper not found
+is not cached and says why in `not_cached`. Cache keys end in
+`ARXIV_OVERLAP_KEY`; older answers are served only if they were one page. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
-that says "Rate exceeded" starts the cooldown of a 429. The most papers
-any attempt brought are returned. A search waits out a short cooldown
+that says "Rate exceeded" starts the cooldown of a 429. A search waits out a short cooldown
 (network-cache-ratelimits.md); else a 429 and the limiter's refusal of
 the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
