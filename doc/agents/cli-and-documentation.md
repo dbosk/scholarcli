@@ -95,6 +95,18 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   exported tier of two answers (with and without `--top`),
   `--rest-sample 2 --seed 7`, `sessions tier-sample --report` before and
   after the sample is decided), llm-synthesis, scholar-with-an-agent.
+  Every decision a lesson makes carries a label of the kind its rule
+  needs (#793, mended in #940): a keep `supports-claim`, a discard
+  `off-topic-false-hit`. reviewing-in-the-tui has the learner press `s`
+  first and see it refused on a pending paper, then keep with `T`; the
+  second `T` dialog has the checklist focused (`Space`, `Tab`, then
+  type). llm-synthesis gives no `-t` (the default labels are offered)
+  and its synthesis anchor accepts both `The review's research
+  question:` (tools) and `## Research Question` (`--no-tools`).
+  scholar-with-an-agent asks for `scholar mcp claim-literate` at the
+  end (not the maintainer's backing-claims skill) and counts `COUNTER`
+  among the required fields, as `prov check` does
+  (`PROV_REQUIRED_FIELDS`).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse
