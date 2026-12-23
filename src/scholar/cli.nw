@@ -1364,10 +1364,11 @@ and consume API quotas, but the provider implementations handle paging
 and rate limiting automatically:
 
 <<execute search and display results>>=
-from scholar import Search, SearchFilters, SearchResult
+from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers, expand_provider_names, listening_for_totals,
 )
+from scholar.searching import run_search
 import sys
 
 # Determine which providers will be used. Group aliases (e.g.
@@ -1410,18 +1411,14 @@ if any([
 if name or review:
     <<refuse an append the save would refuse>>
 
-s = Search(query)
 with listening_for_totals(large_total_notices() if limit is None else None):
-    results = s.execute(
-        providers=None if provider is None else provider_names,
+    merged_results = run_search(
+        query,
+        None if provider is None else provider_names,
         limit=effective_limit,
         filters=filters,
+        dedup=dedup,
     )
-
-logger.debug(f"Retrieved {len(results)} result sets")
-
-# Merge results from all providers (deduplicates and consolidates data)
-<<merge search results>>
 
 # Optionally enrich papers with missing abstracts
 <<enrich papers if requested>>
@@ -1713,8 +1710,9 @@ list]] showed nothing and [[sessions export]] failed---the audit trail
 existed only for TUI users, and scripted runs had to reassemble the session
 JSON by hand (\url{https://github.com/dbosk/scholar/issues/66}).
 
-We reuse [[create_review_session]], the same factory the TUI and [[rq]] use:
-it loads any previous session with the same name, merges the accumulated
+[[save_search]] (\cref{sec:save-search}) does it, as it does for a search that
+a model or an agent asks for.  Its [[create_review_session]] is the same
+factory the TUI and [[rq]] use: it loads any previous session with the same name, merges the accumulated
 search records (query, provider, filters, limit per search), and preserves
 earlier decisions while adding new papers as pending.  Repeating [[-n]] over
 several searches therefore appends, exactly as the flag's help text always
@@ -1728,20 +1726,17 @@ stdout may be machine-read ([[-f json]]/[[-f bibtex]] in pipelines) and must
 stay pure.
 
 <<persist search to named session>>=
-from scholar.review import (
-    create_review_session, save_session, SessionFileError,
-)
+from scholar.review import SessionFileError
+from scholar.searching import save_search
 
 try:
-    session = create_review_session(merged_results, query, session_name=name,
-                                    group=group)
+    saved = save_search(merged_results, query, name, group=group)
 except SessionFileError as error:
     exit_on_unreadable_session(error)
-session_path = save_session(session)
 saved_line = (
-    f"[green]Saved session:[/green] {escape(str(session_path))} "
-    f"({len(session.decisions)} papers, "
-    f"{len(session.pending_papers())} pending)"
+    f"[green]Saved session:[/green] {escape(str(saved.path))} "
+    f"({len(saved.session.decisions)} papers, "
+    f"{len(saved.session.pending_papers())} pending)"
 )
 saves_said_later = SEARCH_SAVES_SAID_LATER.get()
 if saves_said_later is None:
@@ -2729,41 +2724,6 @@ class TestSearchCommand:
         assert result.exit_code == 0
         # Both providers' result sets were sent through enrichment.
         assert set(seen) == {"Alpha", "Beta"}
-@
-
-\subsection{Merging results from multiple providers}
-
-When searching multiple providers, the same paper may appear from different
-sources.
-Rather than showing duplicates, we merge all results into a single
-[[SearchResult]], consolidating data from each provider.
-
-For example, a paper found in both DBLP (no abstract) and Semantic Scholar
-(with abstract) will appear once with the abstract from Semantic Scholar.
-The [[source]] field tracks which providers found the paper.
-
-Cross-provider [[merge]] already deduplicates, but it only runs when more than
-one provider responds.
-A single provider can also return the same paper twice (across paginated
-pages), so when [[dedup]] is enabled we additionally call [[deduplicate]] on
-the lone result---guaranteeing a duplicate-free list in every case.
-With [[--no-dedup]] we skip all of this and hand back the raw per-provider
-results untouched, since merging is itself what removes duplicates.
-
-<<merge search results>>=
-from functools import reduce
-
-if not dedup:
-    merged_results = results
-elif len(results) > 1:
-    logger.info(f"Merging {len(results)} result sets")
-    merged = reduce(lambda a, b: a.merge(b), results)
-    merged_results = [merged]
-elif len(results) == 1:
-    merged_results = [results[0].deduplicate()]
-else:
-    logger.warning("No search results returned")
-    merged_results = []
 @
 
 \subsection{Enriching papers}
@@ -48255,21 +48215,6 @@ with a provider it has, whatever it then ran; a reason found after the
 call would come too late to keep the file as it was.
 
 <<sessions retry helpers>>=
-def retry_session_problem(session) -> str | None:
-    """Why `search -n` cannot append to `session`, or None if it can."""
-    from scholar.review import own_session_file_name, session_file_path
-
-    if not session.name:
-        return ("the session has no name, and scholar search -n appends "
-                "only to a named session")
-    own = own_session_file_name(session.name, session.query)
-    path = session_file_path(session)
-    if path.name != own:
-        return (f"the session is in {path.name}, not in {own}, the file "
-                f"scholar search -n {session.name} appends to")
-    return None
-
-
 def retry_record_problem(record) -> str | None:
     """Why `record`'s search is not run again, or None to run it."""
     from scholar.providers import DBLP_CAP_WORDS, get_provider
@@ -48609,7 +48554,9 @@ def sessions_retry(
             doubtful_zeros,
         ), soft_wrap=True)
         return
-    session_problem = retry_session_problem(session)
+    from scholar.searching import append_problem
+
+    session_problem = append_problem(session)
     if dry_run:
         <<list the searches a retry would run>>
         return
@@ -49963,7 +49910,7 @@ It does not say the searches were never run again (a retry may have
 run them and failed again), nor where the papers of a screen come
 from (the screen sheet may go to a file, and every search may have
 failed).  For a session [[sessions retry]] cannot write to
-([[retry_session_problem]]: no name, or a copy in a file of another
+([[append_problem]]: no name, or a copy in a file of another
 name) the command would run nothing, so the line names its dry run
 instead, which prints the search lines to run by hand.  Retired
 searches are left out of both counts: retiring a search
@@ -49981,6 +49928,7 @@ def unretried_failures_warning(session) -> str | None:
     from scholar.review import (
         current_records, failed_outright, session_argument,
     )
+    from scholar.searching import append_problem
 
     current = current_records(session.search_records)
     failed = [r for r in current if failed_outright(r)]
@@ -49989,7 +49937,7 @@ def unretried_failures_warning(session) -> str | None:
     one = len(failed) == 1
     them = "it" if one else "them"
     argument = shlex.quote(session_argument(session))
-    if retry_session_problem(session):
+    if append_problem(session):
         retry = (f"scholar sessions retry {argument} --dry-run prints "
                  + ("its search line" if one else "their search lines")
                  + " to run by hand")

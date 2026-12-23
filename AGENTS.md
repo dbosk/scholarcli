@@ -65,6 +65,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/textsearch.nw` | Literate source for the local text search |
 | `src/scholar/limit.py` | Mutt-style patterns for the review TUI's limit (#640) |
 | `src/scholar/limit.nw` | Literate source for the limit's patterns |
+| `src/scholar/searching.py` | Running a search and adding it to a session: the one path (#914) |
+| `src/scholar/searching.nw` | Literate source for running and adding searches |
 | `src/scholar/toolgroups.py` | The groups of tools, the places that give them, `--tool-groups` and its settings (#913) |
 | `src/scholar/toolgroups.nw` | Literate source for the groups of tools |
 | `src/scholar/llmtools.py` | A model that reads one paper with tools (#564) |
