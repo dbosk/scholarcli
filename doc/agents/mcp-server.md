@@ -96,20 +96,22 @@ harmless: `put_back` skips what `has_verdict` finds among all the verdicts a
 record has had, or a later one of the same screener. `put_verdict` is the
 one way in, live and after a kill.
 
-**Never over a human's**: refused when given; at a save `save_verdicts`
-takes the hand verdicts of the file first (`yield_to_hand_verdicts`, unless
-the file is the one this process wrote last, `FileWatch` under the lock),
-and the agent's verdict then goes beside the decision as a screening
-(`put_verdict`: also when any later screener decided). Two servers deciding
-the same paper: the later save wins, as for two runs of `sessions decide`.
+**Never over a human's, and never lost**: refused when given; a save has
+`hands_stand`, so a human's verdict that another process saved meanwhile
+stands, and the merge keeps the agent's beside it (session-integrity.md,
+"The verdict that loses is kept"). On a paper that two servers, or a server
+and `sessions decide`, decided, the later save stands and the other verdict
+is in the paper's history. A verdict put in from a left journal goes beside
+a decision that a human or a later screener made since (`put_verdict`).
 
 **Saving**: after 100 verdicts, 600 s after the first unsaved, SIGUSR1, and
 at the stop, in the thread of `VerdictRecorder.saving`; the first after
-`keep_copy_before_run(..., "pre-mcp")`. A refused save deletes the copy that
+`keep_copy_before_run(..., "pre-mcp")`. A save reads the file once. A
+refused save deletes the copy that
 `refused_save` made (the journal is smaller and has it all), is told, and
 tried again after 600 s; at the stop the journal stays, exit 1. After a
-save that merged another process's changes `SharedSession.refresh` drops
-the readers and keeps the papers' keys. `record` holds `writing`, a save
+save that gave a paper another id or took one away `SharedSession.refresh`
+drops the readers and keeps the papers' keys. `record` holds `writing`, a save
 too, so agents that decide wait for a save; readers do not.
 
 **One answer, one text**: `SharedSession.call` returns a text, and only

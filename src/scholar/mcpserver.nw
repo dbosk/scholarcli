@@ -1310,8 +1310,8 @@ class VerdictRecorder:
     with `second_screen` the verdicts are stored beside the decisions, and
     `blind` agents are told of no earlier one. `batch` is the batch they
     are stored under, by default the run's own. `say` shows the user a
-    line; `merged` is called after a save that took in what another
-    process had saved.
+    line; `merged` is called after a save, which may have taken in what
+    another process had saved.
     """
 
     def __init__(self, session, *, by: str | None = None,
@@ -1326,11 +1326,10 @@ class VerdictRecorder:
         self.say = lambda line: say(printable(line))
         self.merged: Callable[[], None] = lambda: None
         self.path = session_file_path(session)
-        self.watch = FileWatch(self.path)
         self.journal = AgentJournal(self.path)
         self.writing = threading.Lock()
         self.closed = False
-        self.copied = self.saved = False
+        self.copied = False
         self.unsaved: list[AgentVerdict] = []
         self.recorded: dict[str, dict[str, tuple]] = {}
         self.told: set[tuple] = set()
@@ -1501,14 +1500,16 @@ The recorder is part of the shared session: with one, the readers are
 
 <<shared session methods>>=
 def refresh(self) -> None:
-    """Take up what a save brought in from another process: papers may
-    have other ids now, or be gone. The papers keep their keys, and every
-    agent begins anew."""
+    """Take up what a save brought in from another process: when papers
+    have other ids now, or are gone, every agent begins anew. The papers
+    keep their keys."""
     with self.lock:
         there = {id(decision) for decision in self.session.decisions}
-        self.decisions = [d for d in self.decisions if id(d) in there]
-        self.keys = {get_paper_id(d.paper): self.key_of[id(d)]
-                     for d in self.decisions}
+        decisions = [d for d in self.decisions if id(d) in there]
+        keys = {get_paper_id(d.paper): self.key_of[id(d)] for d in decisions}
+        if keys == self.keys and len(decisions) == len(self.decisions):
+            return
+        self.decisions, self.keys = decisions, keys
         self.themes = {
             label: [d for d in members if id(d) in there]
             for label, members in self.themes.items()}
@@ -2242,26 +2243,18 @@ def put_back(session, verdict: AgentVerdict) -> str:
 \label{sec:mcp-saving}
 
 A save merges what other processes saved since the session was read
-(\cref{sec:session-lock} in the review module), and a decision that both
-sides changed goes to the one who saves.  That is wrong here: a human who
-decides a paper in the review TUI while the agents work, and saves first,
-would lose the decision to an agent.  [[sessions recover]] had the same
-trouble with the session of a refused save, and has the remedy: under the
-file's lock, the hand verdicts of the file are taken first
-([[yield_to_hand_verdicts]]).  The agent's verdict on such a paper is then
-put in again, and since a human has decided it, it goes beside the
-decision ([[put_verdict]]).
-
-Two servers may decide on one session when their papers are not the same.
-On one paper the merge keeps the verdict of the one that saves last, as for
-two runs of [[sessions decide]], and the other server's is not kept.  A
-second server for a second opinion is one with [[--second-screen]], whose
-verdicts are united with the rest.
-
-The remedy reads the session's file once more, which for a large one
-counts.  So it is left out when the file is the one that this process wrote
-last ([[as_left]]), and only then: the caller says so from the file's state
-under the lock.
+(\cref{sec:session-lock} in the review module), and of two verdicts that
+were given on one paper meanwhile, the one of the process that saves
+stands.  That is wrong here: a human who decides a paper in the review TUI
+while the agents work, and saves first, would lose the decision to an
+agent.  So the server saves with [[hands_stand]], as the recovery of a
+refused save does, and a human's verdict stands.  Either way the other
+verdict is kept, beside the decision or in the paper's history
+(\cref{sec:merge-lost-verdicts} in the review module): what an agent was
+told is recorded stays on the record, whoever decided over it.  That holds
+for two servers on one session too, and for a server and
+[[sessions decide]]: on a paper that both decided, the later save stands and
+the other verdict is in the history.
 
 A save that is refused, since another process holds the file for minutes or
 the disk is full, raises [[SessionNotSaved]] and has kept the whole session
@@ -2269,46 +2262,32 @@ in a file beside it.  Here the journal is that file, smaller and already
 there, so the copy is deleted and the error names the journal.
 
 <<agentjournal definitions>>=
-def save_verdicts(session, verdicts, journal: Path,
-                  as_left=lambda: False) -> list[AgentVerdict]:
+def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
     """Save `session`, which has the `verdicts`, with a human's decision
     made meanwhile standing over an agent's; return the verdicts that so
-    went beside the decision. `as_left()`, asked under the file's lock,
-    says that no other process has saved since this one did.
+    went beside the decision.
 
     Raises:
         SessionNotSaved: Nothing was written to the session's file; the
             verdicts are in `journal`.
     """
-    from scholar.notes import get_paper_id
     from scholar.review import (
-        LockNotTaken, SessionNotSaved, refused_save, save_session,
-        session_file_path, session_lock, yield_to_hand_verdicts,
+        SessionNotSaved, decided_by_hand, save_session, session_file_path,
     )
 
-    path = session_file_path(session)
-    beside = []
     try:
-        with ExitStack() as held:
-            try:
-                held.enter_context(session_lock(path))
-            except (LockNotTaken, KeyboardInterrupt) as error:
-                raise refused_save(session, path, error) from error
-            if not as_left():
-                yielded = set(yield_to_hand_verdicts(session))
-                for verdict in last_verdicts(verdicts):
-                    decision = decision_of(session, verdict)
-                    if (decision is not None and not verdict.screening
-                            and get_paper_id(decision.paper) in yielded):
-                        put_verdict(session, verdict)
-                        beside.append(verdict)
-            save_session(session)
+        save_session(session, hands_stand=True)
     except SessionNotSaved as refusal:
         if refusal.unsaved is not None:
             refusal.unsaved.unlink(missing_ok=True)
-        raise SessionNotSaved(path, journal, refusal.reason,
-                              cause=refusal.cause) from refusal
-    return beside
+        raise SessionNotSaved(session_file_path(session), journal,
+                              refusal.reason, cause=refusal.cause
+                              ) from refusal
+    return [
+        verdict for verdict in last_verdicts(verdicts)
+        if not verdict.screening
+        and (decision := decision_of(session, verdict)) is not None
+        and decided_by_hand(decision)]
 
 
 @dataclass
@@ -2646,8 +2625,9 @@ def test_a_human_who_decides_meanwhile_is_not_overruled(
   decisions = stored()
   hand = decisions["10.5555/tracing"]
   assert (hand.human_by, hand.status) == ("Kim", DecisionStatus.DISCARDED)
-  [beside] = [r for r in counted_screenings(hand) if r["origin"] == "screen"]
-  assert (beside["name"], beside["status"]) == ("one", "kept")
+  [beside] = counted_screenings(hand)
+  assert (beside["name"], beside["status"], beside["reason"]) == (
+    "one", "kept", WHY)
   for doi in ("10.5555/loops", "10.5555/no-text"):
     assert decisions[doi].agent_by == "one"
 @
@@ -2681,6 +2661,48 @@ def test_a_paper_renamed_meanwhile_keeps_its_key(tmp_path, monkeypatch):
   assert not decide(shared, key, agent="two")[1]
   ended(shared)
   assert stored()["10.5555/found"].agent_by == "two"
+@
+
+Two servers decide one paper, and one of them another: the first to save
+is overruled on the paper that both decided, and its verdict is in the
+history.
+
+<<test functions>>=
+def test_a_save_reads_the_file_once(tmp_path, monkeypatch):
+  from scholar import review
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  reads, read = [], review.read_session_file
+  def counted(*arguments, **options):
+    reads.append(arguments)
+    return read(*arguments, **options)
+  decide(shared)
+  with monkeypatch.context() as reading:
+    reading.setattr(review, "read_session_file", counted)
+    assert shared.recorder.save()
+  assert len(reads) == 1
+  ended(shared)
+
+
+def test_two_servers_lose_no_verdict(tmp_path, monkeypatch):
+  from scholar.review import load_session, record_verdicts
+  from scholar.scholar import isolated_registry
+  deciding_session(tmp_path, monkeypatch)
+  servers = []
+  for agent in ("one", "two"):
+    with isolated_registry():
+      servers.append(deciding(load_session("deciding")))
+    assert not decide(servers[-1], agent=agent, reason=f"{WHY} Says {agent}.",
+                      confidence=0.8)[1]
+  assert not decide(servers[0], "10.5555/loops", agent="one")[1]
+  for server in servers:
+    with isolated_registry():
+      ended(server)
+  decisions = stored()
+  both = decisions["10.5555/tracing"]
+  assert both.agent_by == "two"
+  assert {(r["name"], r["reason"]) for r in record_verdicts(both)} == {
+    ("one", f"{WHY} Says one."), ("two", f"{WHY} Says two.")}
+  assert decisions["10.5555/loops"].agent_by == "one"
 @
 
 A save that is refused loses nothing and leaves no copy of the session: the
@@ -2760,20 +2782,11 @@ def save(self) -> bool:
             keep_copy_before_run(self.session, "pre-mcp")
             self.copied = True
         with self.writing:
-            changed = []
-
-            def as_left() -> bool:
-                changed.append(self.watch.changed() or not self.saved)
-                return not changed[0]
-
             beside = save_verdicts(self.session, self.unsaved,
-                                   self.journal.path, as_left)
-            self.watch.changed()
+                                   self.journal.path)
             count, self.unsaved, self.save_at = len(self.unsaved), [], None
-            self.saved = True
             self.journal.clear()
-            if changed[0]:
-                self.merged()
+            self.merged()
     except (SessionNotSaved, OSError) as error:
         self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
         self.say(f"Not saved yet: {error}")

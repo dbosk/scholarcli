@@ -301,8 +301,23 @@ context (#107). `review.save_session` now:
   (`unite_dropped_copy`, retired into it; its `llm_refusal` comes
   along, the later by `at`, #512). Both-changed warning:
   "... was decided by another process meanwhile (S T) by <source>
-  [name] [at time]; keeping this process's decision (S T) by ..."
-  (`decider_words`, `renamed_paper_label`). "Changed here" is judged
+  [name] [at time]; keeping this process's decision (S T) by ...; the
+  other verdict is in the paper's history | beside the decision, among
+  its screenings" (`decider_words`, `renamed_paper_label`). **The verdict
+  that loses is kept** (#893, review.nw `sec:merge-lost-verdicts`,
+  `keep_lost_verdict`; before, only the warning and the `.bak` had it): a
+  machine's under a human's as a snapshot among the screenings (with what
+  it read as `evidence`), any other as a replaced verdict in `resets`
+  (`replaced_verdict`, `by_human` marked when two differently named
+  people decided), at the time of the verdict that stands; also a
+  screener's own other verdict (in sequence that is dropped, here the one
+  dropped may be the later); not when `record_verdicts` has it. Which one
+  stands is unchanged: the saver's, or with `save_session(...,
+  hands_stand=True)` a human's in the file over a machine's of ours (the
+  recovery and `scholar mcp`; it replaced `yield_to_hand_verdicts`, which
+  read the file a second time). A paper both added and decided is settled
+  the same way. Tests `TestTheVerdictThatLoses` (a second process, every
+  pair, both orders). "Changed here" is judged
   without the redo and withdrawal marks on reset records
   (`unmarked_state(state, decision)`, `RESET_MARKS`; PR #733): a
   process that only marked takes the file's verdict, its marks united
@@ -324,8 +339,7 @@ context (#107). `review.save_session` now:
   `pair_renamed_file_copies` for renamed copies, #428) remain for
   decisions without a matching identity and for every decision when a
   side's ids are derived (a kept baseline from before, a file
-  rewritten by an older version). `yield_to_hand_verdicts` pairs too
-  and puts our ids back afterwards. Tests `TestADecisionAddedHere`,
+  rewritten by an older version). Tests `TestADecisionAddedHere`,
   `TestAMergeThatFails`, the review cases in `TestDecisionIdentities`,
   and `TestIdentitiesAtRandom` (seed 495, 300 runs of three processes
   through real saves, with format-1 rewrites; checks no failed save,
@@ -483,10 +497,10 @@ context (#107). `review.save_session` now:
   a second save under one hold of the lock passes `backup=False`, so the
   `.bak` stays the file before the first save (the one its warnings
   name).
-  `recover_unsaved_session` takes the lock too and first calls
-  `yield_to_hand_verdicts`: a kept machine verdict (changed since the
-  baseline) yields to a file copy changed since the baseline to a
-  verdict `decided_by_hand` (see llm-screening.md, #483). `scholar enrich` stops
+  `recover_unsaved_session` saves with `hands_stand`: a kept machine
+  verdict (changed since the baseline) yields to a file copy changed
+  since the baseline to a verdict `decided_by_hand`, and is kept beside
+  it (above; llm-screening.md, #483). `scholar enrich` stops
   at a refused chunk save ("Stopped: saved K of N ...", exit 1 or 130;
   earlier chunks saved, the chunk in the kept file); the TUI's exit
   save raises through `run_review`/`sessions resume` (`tui.end_review`)

@@ -1205,12 +1205,12 @@ judged by the session in memory.
   next run", each only when N > 0 (the line's wording is unchanged; a
   rename alone no longer causes it).
 - **Lock refused**: answers applied unchecked, kept file
-  (`refused_save`). `recover_unsaved_session` takes the lock and calls
-  `yield_to_hand_verdicts(session)` before `save_session`: a kept
-  decision changed since its baseline to a machine verdict takes the
-  file copy's verdict (`take_verdict_of`, also used by the merge) when
-  that copy changed since the baseline to a `decided_by_hand` verdict;
-  one WARNING per paper. Since decision identities a paper renamed
+  (`refused_save`). `recover_unsaved_session` saves with
+  `hands_stand=True`: in the merge a kept decision changed since its
+  baseline to a machine verdict takes the file copy's verdict
+  (`take_verdict_of`) when that copy changed since the baseline to a
+  `decided_by_hand` verdict; the machine's goes beside it (#893,
+  session-integrity.md); one WARNING per paper. Since decision identities a paper renamed
   and decided by hand after the kept load is followed (joined by
   `decision_id`); not followed: a paper folded meanwhile (the kept copy
   is retired; a changed one stays beside its survivor).
@@ -1220,7 +1220,7 @@ judged by the session in memory.
 
 Tests: `TestAnswersAfterAHandVerdict`, `TestClassifyTakesCopiesTogether`
 (held back, by work) in llm_review.nw; `TestClassifyDecidedMeanwhile` in
-cli.nw; `TestYieldToHandVerdicts` and `TestRecoveryChecksUnderTheLock`
+cli.nw; `TestYieldToHandVerdicts`
 in review.nw. A stale save no longer brings back a decided copy under a
 folded id for decisions with identities (#494, removed by the retired
 rule of #495 phase 2, see `versions-copies-renames.md`).
