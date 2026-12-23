@@ -403,7 +403,8 @@ pause between two downloads from another host: arXiv's robots.txt
   locks are never held across a sleep: `acquire` loops (lock, load,
   refuse/pace check, stamp+save or unlock-sleep-reload) and waits again
   if someone else stamped while it slept. Stamps are wall-clock
-  (`_now`), shared across processes. `acquire()` returns the stamp it
+  (`_now`), shared across processes; a stamp in the future (the clock was
+  set back) costs one interval, never more (#933). `acquire()` returns the stamp it
   paced against (the previous request's, any thread or process; None
   if none), read under the lock; only S2's throttled-key test uses it
   (#441). `acquire(limits=...)` assigns `self.limits` under the lock,
