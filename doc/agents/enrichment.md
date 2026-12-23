@@ -1111,7 +1111,12 @@ unavailable" / one info line per declined `provider not asked: reason
 plus "Run again to retry the failed lookups." only when something
 failed. After the `Open access:` line, `open_access_tally_lines` splits
 unknown statuses into without a DOI / not in Unpaywall / failed (per
-reason). Existing lines unchanged. What is stored of it is the dated
+reason). Then, with or without Unpaywall, `preprint_tally_lines`: the
+papers left without a `pdf_url` for which a service that knows of
+preprints did not answer, per service and reason (#925;
+`LookupOutcome.preprint_failed`, filled by `find_preprint(failed=)` from
+OpenAlex's and Crossref's `last_lookup_error` and arXiv's `last_error`).
+`search --enrich` prints no such tally. Existing lines unchanged. What is stored of it is the dated
 `abstract_lookup` record. Stand-ins for `enrich_papers` must accept
 `outcomes=` (or `**kwargs`).
 

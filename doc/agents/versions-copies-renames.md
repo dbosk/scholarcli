@@ -5,7 +5,7 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Preprint Fallback (adopt a preprint when no PDF is found)
 
 When enrichment ends with no `pdf_url` (providers + Unpaywall found
-nothing), `preprint.find_preprint(paper, search=False)` tries to locate a
+nothing), `preprint.find_preprint(paper, search=False, failed=None)` (`failed` gets the services that did not answer, #925) tries to locate a
 preprint version and **replace the entry with it** (preprint DOI, venue,
 pdf_url) so citations point at the version actually read. The published
 DOI is kept in `Paper.published_versions`
