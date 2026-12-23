@@ -2331,15 +2331,29 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
   module of the class or a base): an attachment type does not say that a
   *tool's* attachment is sent. To add a plugin: add it to `plugin_models()`
   in the tests and see that test pass. Left out: llm-openai-via-codex
-  (always low detail, forgets the image after one request); copilot and
-  gpt4all declare no images. llm-openai-plugin rebuilds a request from
+  (always low detail, forgets the image after one request); llm-mistral, and
+  any model with a Mistral name (`MISTRAL_NAME`), since two public reports say
+  that Mistral's servers refuse a user's message after a tool's; copilot and
+  gpt4all declare no images. `why_no_images` says it once
+  (`model_for_tools`). llm-openai-plugin rebuilds a request from
   `response.attachments`, which llm leaves empty: `ToolChainAnswer` fills
   it. `image_options` asks OpenAI's models for high detail (the plugin's
   default is low, 512 pixels). Tried: the requests, never a provider's
-  answer.
+  answer; the table in the section says which are documented (Anthropic),
+  untried and reported as refused.
+- **A refusal costs no answer** (`ToolChainAnswer.text_of`): a request that
+  brings new images and is turned down (400, 415, 422, or a `ModelError` with
+  words of images or roles; never length or credit: `may_refuse_images`) is
+  made once more without them (`asked_without_images`, `IMAGES_NOT_SHOWN`).
+  Passes it, the provider refuses images: the user is told once, the tool is
+  off for the process (`IMAGES_REFUSED`); fails it too, the first error is
+  raised. Pages that no answer followed are struck from `pages_seen`
+  (`TurnBudget.new_images`). A synthesis keeps its cache keys with the limits
+  it began with, so the next run reuses the sections.
 - **Synthesis**: `generate_literature_synthesis` sets the limits once it has
   looked the model up. A dry run has no model: `dry_run_estimate` estimates
-  with and without images and shows the one the cache knows more of.
+  with and without images and shows the one the cache knows more of; without,
+  the line says that no image is counted.
 - **Record**: `pages_seen` (turn, page, pixels, part) in `record()`, in a
   synthesis's `read_from[key]` and in `agent_evidence`. A quote marked
   `"the words" (image, p. 8)` with a page in `pages_seen` is neither found
