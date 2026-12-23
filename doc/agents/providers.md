@@ -524,7 +524,9 @@ a short cooldown, as every provider's does
 the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
 `last_retries` counts repeats that were sent. The lookups of
-arXiv, IEEE and Scopus treat an unreadable answer as failed; arXiv's and
+arXiv, IEEE, Scopus and S2 (single and batch: `_looked_up_paper`, an
+object with neither `paperId` nor `title`, #925) treat an unreadable
+answer as failed; arXiv's and
 IEEE's used to cache it as "not held". An entry's DOI without a journal's
 is `utils.arxiv_doi_from_url` of its URL, never a cut of our own: a split
 at the first "v" gave all of the old archive solv-int one DOI (#933); a
