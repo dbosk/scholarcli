@@ -150,7 +150,7 @@ Details: `session-integrity.md` (merge, format) and
   else links the paper to all covering records. Partly covered: kept.
 - Totals and caps (#166). Providers set `last_total` (+
   `last_total_estimated`) from the field they already page on
-  (OpenAlex `meta.count`, DBLP `@total`, WoS `total`/`RecordsFound`,
+  (OpenAlex `meta.count`, DBLP the COUNT in its SPARQL, WoS `total`/`RecordsFound`,
   IEEE `total_records`, HAL `numFound`, Scopus
   `opensearch:totalResults`, arXiv feed header; none with arXiv's
   client-side year filter unless it is 0; an absent field is `None`, not 0), reset
@@ -335,7 +335,7 @@ OpenAlex pages of 200 against the metered budget.
   bulk (request without `token`, with `cap=S2_BULK_SAFETY_CAP` when
   unlimited). Not S2's relevance search (total known only at the end;
   an unlimited search never uses it) and never a cache hit. Restarts
-  (arXiv after an empty page/HTTP error, DBLP's zero-hit retry)
+  (arXiv after a page that was empty though its total was not)
   announce again. The listener `(name, total, estimated, cap)` lives
   in a `ContextVar`, installed by `listening_for_totals(listener)`
   (None = nothing); `search`/`rq` install `cli.large_total_notices()`
@@ -401,7 +401,7 @@ set.
 | arxiv | relevance (`sortBy=relevance&sortOrder=descending`) | info.arxiv.org/help/api/user-manual.html |
 | hal | relevance (`HAL_SORT` "score desc,docid asc") | api.archives-ouvertes.fr/docs/search: "Par défaut, les résultats sont triés par pertinence" |
 | ieee | unknown (no sort sent) | developer.ieee.org Sorting_and_Paging_Parameters: `sort_field` only article_number/article_title/publication_title, no default stated |
-| dblp | unknown (no sort sent) | dblp's search API FAQ served an anti-bot page: not read |
+| dblp | date (`ORDER BY` year, newest first, then DBLP's key) | our own SPARQL (providers.md, "DBLP") |
 
 Before #303 Scopus and WoS sent no sort and answered newest first
 (issue's measurement on twelve cached queries: Scopus all lists, WoS
@@ -418,7 +418,7 @@ Probes, DOI lookups (WoS: the tier functions take `sort_field`, only
 `_search_uncached` passes it) and WoS's extended methods send no sort.
 `search_provider` records no order for a search that failed outright
 (error, no papers) or was skipped; an incomplete answer with papers
-keeps it. No provider records `date` today.
+keeps it. Only DBLP records `date`.
 
 ## Title-and-Abstract Search (`--in`)
 
