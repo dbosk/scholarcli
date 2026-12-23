@@ -18,10 +18,18 @@ DOC+=		enrich-verify-export.tex
 DOC+=		tiered-search.tex
 DOC+=		llm-synthesis.tex
 DOC+=		scholar-with-an-agent.tex
+DOC+=		walks.tex
+
+# The walk of each lesson, which tests/test_tutorials.py types
+# (walks.nw): the root chunk <id>.walk.yaml of the lesson's source.
+WALKS=		$(MODULES:.md=.walk.yaml)
 
 .PHONY: all clean distclean
 
-all: ${MODULES} ${DOC}
+all: ${MODULES} ${DOC} ${WALKS}
+
+%.walk.yaml: %.nw
+	notangle -R"[[$@]]" $< | cpif $@
 
 first-search.md: first-search.nw
 reviewing-in-the-tui.md: reviewing-in-the-tui.nw
@@ -36,6 +44,7 @@ enrich-verify-export.tex: enrich-verify-export.nw
 tiered-search.tex: tiered-search.nw
 llm-synthesis.tex: llm-synthesis.nw
 scholar-with-an-agent.tex: scholar-with-an-agent.nw
+walks.tex: walks.nw
 
 # Names left out of the book's index (#360).
 include ../../../doc/noindex.mk
@@ -44,7 +53,7 @@ INCLUDE_MAKEFILES=../../../makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk
 
 clean:
-	${RM} ${MODULES} ${DOC}
+	${RM} ${MODULES} ${DOC} ${WALKS}
 
 distclean:
 	${RM} -Rf ltxobj

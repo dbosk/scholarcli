@@ -62,7 +62,33 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `src/scholar/tutorials/Makefile` (`MODULES` and `DOC` plus the two
   dependency lines), `TUTORIAL_FILES` in `cli.nw`, `SRC_TEX` in
   `doc/Makefile`, and an `\input` in `doc/scholar.tex`. The parametrised
-  test in `cli.nw` then loads it with pytorial's parser.
+  test in `cli.nw` then loads it with pytorial's parser, and the walk
+  test needs its walk (next item).
+- **Walks (#940).** `src/scholar/tutorials/walks.nw` (chapter
+  `ch:tutorial-walks`) tangles `tests/test_tutorials.py` and
+  `tests/tutorial_standins.py`. Each lesson defines the root chunk
+  `<id>.walk.yaml` in pieces, one after each step's chunk (tangled by the
+  tutorials Makefile, `WALKS`, gitignored): `title`, `typed`, `keys`,
+  `miss`, `miss_keys`, `not_typed`, or `answer`/`miss_answer`.
+  `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
+  with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
+  replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
+  `timeout --foreground 60 less`, `TMOUT=30`); each step's near miss runs
+  first in a copy of the workspace and must be refused by
+  `validate_step`. `scholar` and `llm` on the shell's PATH run the
+  stand-in module: sockets refused except loopback (a `REFUSED` line
+  fails the test), `requests` answered by hand-made OpenAlex, Crossref,
+  arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
+  better; none were made, no live requests), an `llm` plugin model
+  `walk-model`, Textual run headless at 80x24 with the keys of
+  `TUTORIAL_KEYS` (`type:WORD` types), `signal.alarm(120)`. The walk
+  sets `CODEX_HOME` and `LLM_USER_PATH` to its own directories:
+  `llm-openai-via-codex` sends `~/.codex/auth.json`'s token to
+  chatgpt.com when models are listed, `llm-gpt4all` fetches gpt4all.io
+  (its cache file is pre-seeded with `[]`). Fails on a blocked step, a
+  passed near miss, a step without a walk, a shown command not typed
+  (a ```` ```text ```` block is output, not read). About 2.5 minutes for
+  the six lessons, no marker.
 - **Lessons** (in order): first-search, reviewing-in-the-tui,
   enrich-verify-export, `tiered-search` (#310: one wording and its
   `--top 3` tier, a second wording, `sessions show`, a predicted then
