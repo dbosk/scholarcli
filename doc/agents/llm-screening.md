@@ -2343,7 +2343,9 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
 - **Record**: `pages_seen` (turn, page, pixels, part) in `record()`, in a
   synthesis's `read_from[key]` and in `agent_evidence`. A quote marked
   `"the words" (image, p. 8)` with a page in `pages_seen` is neither found
-  nor missed (review.nw `split_image_quotes`; decision-checks.md); in a
+  nor missed (review.nw `split_image_quotes`; decision-checks.md). The
+  report (`llm_screening_sentence`) and a synthesis's LaTeX appendix
+  (`reading_appendix_latex`) say it too; in a
   synthesis it is refused as before, and the guideline says to use own words
   (`WRITING_IMAGE_ACCOUNT`).
 - **Lost signs (#903)**: the first result of a tool that reads a full text
