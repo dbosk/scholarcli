@@ -4,8 +4,8 @@
                                           [--list]
 
 PDFS is the `pdfs` directory of a cache (`scholar pdf path`). It is only
-read: every PDF with a text beside it is asked by `scholar.pdf.lost_signs`,
-and the text searched for a control character before a number, the rule that
+read: every PDF with a text beside it is asked by
+`scholar.pdf.look_for_lost_signs`, which keeps no answer, and the text searched for a control character before a number, the rule that
 was planned first. `--files N` takes N of them, drawn with a fixed seed.
 `--pdftotext` compares each text with Poppler's: numbers that have a sign
 there and none here. Prints counts, and with `--list` the names of the files
@@ -20,7 +20,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from scholar.pdf import lost_signs
+from scholar.pdf import look_for_lost_signs
 
 CONTROL = re.compile(r"[\x01-\x08\x0b\x0e-\x1f\x7f]+\s?\.?\d")
 MINUS = "−‐‑–\\-⫺"
@@ -59,16 +59,17 @@ def main() -> None:
     if options.files:
         files = random.Random(904).sample(files, min(options.files,
                                                      len(files)))
-    warned, naive, compared, seconds = [], 0, [], []
+    warned, unchecked, naive, compared, seconds = [], [], 0, [], []
     for path in files:
         text = path.with_suffix(".txt").read_text(encoding="utf-8",
                                                   errors="replace")
         started = time.monotonic()
-        lost = lost_signs(path, text)
+        lost = look_for_lost_signs(path, text)
         seconds.append(time.monotonic() - started)
         naive += bool(CONTROL.search(text))
         if lost is not None:
-            warned.append((path.stem, lost.places))
+            (warned if lost.checked else unchecked).append(
+                (path.stem, lost.places))
         if options.pdftotext:
             other = subprocess.run(
                 ["pdftotext", str(path), "-"], capture_output=True,
@@ -77,6 +78,7 @@ def main() -> None:
                 compared.append(path.stem)
     print(f"PDFs with a text: {len(files)}")
     print(f"warned of: {len(warned)}")
+    print(f"could not be checked: {len(unchecked)}")
     print(f"a control character before a number: {naive}")
     if seconds:
         print(f"seconds a PDF: median {statistics.median(seconds):.2f}")
@@ -85,6 +87,8 @@ def main() -> None:
     if options.list:
         for name, places in warned:
             print(f"  {name}: {places}")
+        for name, places in unchecked:
+            print(f"  {name}: {places}, not checked")
         for name in compared:
             print(f"  {name}: pdftotext")
 
