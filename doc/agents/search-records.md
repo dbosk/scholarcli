@@ -318,10 +318,14 @@ Details: `session-integrity.md` (merge, format) and
   say (a person's search from before the screening) and for old records.
   Saved only when set. Of the adding, not of a run: a re-run keeps the
   mark or its lack; a search that had failed outright is marked when it
-  answers. Made in `create_review_session(added=)`, which counts the
+  answers: `answered` (when), `decided` and `of` are then of that run, and
+  who asked, why and `at` stay (`answered_mark`). A scholar older than
+  2026-12-23 drops `added` when it saves the session, as it drops every key
+  it does not know; the format (2) did not change, so nothing warns. Made in
+  `create_review_session(added=)`, which counts the
   judged papers of the file (`judged_papers`) and takes a larger number in
   `added["decided"]` (a server's unsaved verdicts). Merge: the earlier
-  mark stands (`earlier_mark`). Told by `added_label`: `sessions show`
+  mark stands, of one mark the answered form (`earlier_mark`). Told by `added_label`: `sessions show`
   (JSON `added`), the report's table of searches (`search_marks`) and its
   items, the abstract and the audit caption (`audit_added_sentence`, en and
   sv): "Searches added after the screening had begun: n of m."

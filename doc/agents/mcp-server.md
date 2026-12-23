@@ -219,8 +219,8 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
 **Searching (`search`, `search-add`, #914, `sec:mcp-searches`).** One
 `SearchDesk` for all agents (`SharedSession.searches`; tool-groups.md has the
 tools and the bounds), its turns taken one at a time (`TURN_WAIT`). `add_search`
-writes to the session's *file* (`save_search` loads it a second time, so it
-takes the memory of the session once more while it runs), beside whatever is in
+writes to the session's *file* (`save_search` loads it a second time; refused
+when the memory is short, tool-groups.md), beside whatever is in
 memory and in the journal; the next save of a server that writes merges the new
 records into its session, and one that never saves knows them by its desk
 (`SearchDesk.added`). They never join the papers served. `list_searches` reads

@@ -132,6 +132,13 @@ application) does it, and `tools.searcher` is who asks.
   refused when it surely brings more than `NEW_RECORDS_MOST` 2,000 new records
   (before fetching), or does (before saving), or needs more requests than are
   left. The numbers are judgement.
+- *Memory*: an add takes about 5.9 times the session file's size beyond what
+  the process holds (`doc/eval/session-memory/measure.py add`), so it is
+  refused when less than `ADDING_MEMORY` 7 times is available
+  (`utils.memory_available`, Linux only), with the command for the author; a
+  `MemoryError` is told, with whether the file has the search.
+- *Agents' words*: `list_searches` sets the query, the name and the reason of
+  a machine's search apart (`set_apart`); the documents keep them plain.
 - *Consent*: the TUI plans only (`asks_first`, `planned_searches`) and asks at
   leaving the pane (tui.nw `sec:tui-planned-searches`: `a`, `l`), without the
   bound on records, since the person sees the number.

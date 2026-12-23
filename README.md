@@ -423,7 +423,10 @@ would bring more than 2,000 new records is refused (`--max-new-records`).
 
 The requests count against your own quotas, so a run may make 100 of each
 service, of one with a daily quota a quarter of that (IEEE: 50), and none once
-half of the day's quota is used. `scholar sessions show`, the report and the
+half of the day's quota is used. The queries are the model's, written after
+reading the papers, which others wrote; they go to the databases under your
+keys and address, and each is shown in the terminal and, for `scholar mcp`,
+whole in the log (`--log`). `scholar sessions show`, the report and the
 audit table say who asked for a search and why, and which searches, yours
 too, were added after the screening had begun. The new records are pending,
 and nobody screens them until you have them screened.

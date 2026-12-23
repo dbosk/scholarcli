@@ -128,17 +128,26 @@ The session is loaded from its file here also when the caller has it in
 memory.  That costs a second reading, and gives in return that a search asked
 for in a running server or a running TUI is added as one from another terminal
 would be: under the file's lock, beside what others saved meanwhile, and on
-disk when the call returns.
+disk when the call returns.  Two that add the same papers at once each find
+them new, and the merge makes them one; so the caller is told when the file
+changed in between.
 
 <<searching definitions>>=
 @dataclass
 class SavedSearch:
     """A search that was added to a session: the session as it was saved,
-    its file, and the decisions that are new, all pending."""
+    its file, and the decisions that are new, all pending; `others_saved`
+    when another process saved the session between the load and the save, and
+    may have added some of them."""
 
     session: "ReviewSession"
     path: Path
     new: list
+    others_saved: bool = False
+
+
+OTHERS_SAVED = ("Another process saved the review meanwhile and may have "
+                "added some of them.")
 
 
 def save_search(
@@ -159,8 +168,15 @@ def save_search(
     and the search brings more new records; `SessionFileError` for a file
     that cannot be read, and what `save_session` raises.
     """
-    from scholar.review import create_review_session, save_session
+    from scholar.review import (
+        append_target_file, create_review_session, save_session,
+    )
 
+    def on_disk():
+        path = append_target_file(session_name, query)
+        return path and file_state(path)
+
+    loaded = on_disk()
     session = create_review_session(
         results, query, session_name=session_name, group=group, added=added
     )
@@ -170,7 +186,8 @@ def save_search(
             f"nothing was added: it would bring {len(new):,} new records, "
             f"and one search may bring {most_new:,}"
         )
-    return SavedSearch(session, save_session(session), new)
+    others_saved = on_disk() != loaded
+    return SavedSearch(session, save_session(session), new, others_saved)
 @
 
 A search can be added only to a session that its name leads to: the file that
@@ -387,7 +404,7 @@ class SearchDesk:
         self.path = session_file_path(session)
         self.file_state = file_state(self.path)
         self.known_records = list(session.search_records)
-        self.matcher, self.matched = None, None
+        self.matcher, self.matched = WorkMatcher(), []
 
     <<search desk methods>>
 <<searching imports>>=
@@ -534,11 +551,13 @@ The person is told the bounds too, when they let others search.
 
 <<search desk methods>>=
 def opening(self, who: str) -> str:
-    """What the person is told when `who`, in the plural, may search."""
+    """What the person is told when `who` may search."""
     line = (
         f"{who} may try queries in the databases: at most "
         f"{self.guard.most} requests of each service, of one with a daily "
-        "quota a quarter of it, from the quotas that you use yourself."
+        "quota a quarter of it, from the quotas that you use yourself. "
+        "The queries are the model's, written after reading the papers; they "
+        "go to the databases under your keys and address."
     )
     if self.adds:
         line += (
@@ -871,15 +890,20 @@ which costs little: they are read without the papers.
 
 That a paper is in the session says nothing of what was decided on it.
 
+The index of the session's papers is made anew when they are not the very
+papers it was made of: a save can put one paper in the place of another, and
+a look-up can give one its DOI, without a change of the number.
+
 <<search desk methods>>=
 def held(self, papers) -> list[bool]:
     """Whether the session has each of `papers`, as far as this process
     knows."""
-    decisions = list(self.session.decisions)
-    state = (len(decisions), len(self.added))
-    if self.matched != state:
-        self.matcher = WorkMatcher([*decisions, *self.added])
-        self.matched = state
+    decisions = [*self.session.decisions, *self.added]
+    known = [decision.paper for decision in decisions]
+    if len(known) != len(self.matched) or not all(
+        map(operator.is_, known, self.matched)
+    ):
+        self.matcher, self.matched = WorkMatcher(decisions), known
     return [bool(self.matcher.matches(paper)[0]) for paper in papers]
 
 def session_size(self) -> int:
@@ -908,6 +932,8 @@ def file_state(path: Path) -> tuple | None:
         return None
     return status.st_ino, status.st_size, status.st_mtime_ns
 <<searching imports>>=
+import operator
+
 from scholar.review import read_search_records
 @
 
@@ -937,8 +963,8 @@ answer, so that a query tried twice is asked once.
 
 One search runs at a time.  A provider object keeps what it last heard in
 itself ([[last_total]], [[last_error]]), so two threads that searched with it
-would read each other's answers.  Whoever waits too long for its turn is told
-to come back.
+would read each other's answers.  Whoever does not get its turn in a few seconds is
+told to come back, since a call that waits holds a thread of the server.
 
 <<searching definitions>>=
 @dataclass
@@ -966,6 +992,20 @@ class Tried:
             return len(self.papers)
         return self.total if self.cap is None else min(self.total, self.cap)
 
+    def words(self, held: int) -> str:
+        """The answer in words; the review has `held` of its papers."""
+        about = "about " if self.estimated else ""
+        words = ("an unknown number of" if self.total is None
+                 else f"{about}{self.total:,}") + " records"
+        if self.papers:
+            words += (
+                f"; of {'these' if self.whole else 'the first'} "
+                f"{len(self.papers):,} the review has {held:,}"
+            )
+        if self.cap is not None and (self.total or 0) > self.cap:
+            words += f"; a search gets at most {self.cap:,} of them"
+        return words
+
     def requests(self) -> int:
         """How many requests fetching the whole answer takes."""
         if self.whole or not self.papers:
@@ -978,7 +1018,7 @@ def turn(self):
     for too long."""
     if not self.asking.acquire(timeout=TURN_WAIT):
         raise SearchRefused(
-            "another search is still running; ask again in a few minutes"
+            "another search is running; ask again in a minute"
         )
     try:
         self.forget_taken_up()
@@ -1025,7 +1065,7 @@ def first_page(self, query: str, name: str) -> Tried:
     return tried
 <<searching constants>>=
 TRIES_KEPT = 50  # the answers of a run that are remembered
-TURN_WAIT = 120  # seconds that a search waits for another one
+TURN_WAIT = 5  # seconds that a search waits for another one
 <<searching imports>>=
 import contextlib
 from dataclasses import field
@@ -1126,14 +1166,16 @@ spent the quota for nothing.
 @dataclass
 class SearchPlan:
     """A search that may be added: the `query`, what each provider answered
-    on its first page (`tried`), the providers left out and why, and who
-    asked for it and why (`by`, `why`)."""
+    on its first page (`tried`), how many of those papers the session had
+    (`held`), the providers left out and why, and who asked for it and why
+    (`by`, `why`)."""
 
     query: str
     tried: list[Tried]
     left_out: dict[str, str]
     by: str
     why: str
+    held: dict[str, int] = field(default_factory=dict)
 
     @property
     def names(self) -> list[str]:
@@ -1155,6 +1197,7 @@ def plan(self, query, names, why, by: str) -> SearchPlan:
     problem = self.adding_problem()
     if problem:
         raise SearchRefused(f"nothing can be added: {problem}")
+    self.refuse_without_memory(query, names)
     with self.turn():
         left_out = {
             name: known for name in names
@@ -1180,6 +1223,7 @@ def plan(self, query, names, why, by: str) -> SearchPlan:
             )
         )
     self.refuse_too_much(plan)
+    plan.held = {t.name: sum(self.held(t.papers)) for t in plan.tried}
     return plan
 
 def adding_problem(self) -> str | None:
@@ -1251,6 +1295,58 @@ class TooManyNew(SearchRefused):
     """An added search would bring more new records than is allowed."""
 @
 
+\paragraph{Memory.}  The search is added to the session's file, which is read
+for it although the session is in memory already.  Added to a made session of
+58~MB that a process held, a search of 2,000 papers took 5.9 times the file's
+size at its peak, beyond what the process had
+(\texttt{doc/eval/session-memory/measure.py add}, 2026-12-23).  A session of
+hundreds of megabytes can so bring down a server whose agents have work under
+way, or the machine.  So before anything is asked for, the memory that the
+machine has left is compared with [[ADDING_MEMORY]] times the file's size, and
+a search that would not fit is refused with the command that does the same
+once the server has stopped.  Only Linux tells what is left; elsewhere, and
+when the estimate was wrong, running out of memory is told as what it is.
+That can also happen after the file was written, so the file is asked whether
+it has the search.
+
+<<search desk methods>>=
+def refuse_without_memory(self, query: str, names) -> None:
+    """`SearchRefused` when the machine lacks the memory to add a search."""
+    available = memory_available()
+    needed = ADDING_MEMORY * self.path.stat().st_size
+    if available is None or available >= needed:
+        return
+    command = shlex.join([
+        "scholar", "search", "-n", self.session.name,
+        *(part for name in names for part in ("-p", name)), "--", query,
+    ])
+    raise SearchRefused(
+        f"nothing was added: it would take about {size_words(needed)} of "
+        f"memory, and {size_words(available)} are left. The review's author "
+        "can add it when this program has ended, with this command", command
+    )
+
+@contextlib.contextmanager
+def memory_told(self, plan: SearchPlan):
+    """Tell of memory that runs out in the block as a refusal."""
+    try:
+        yield
+    except MemoryError:
+        added = any(self.known_already(plan.query, name)
+                    for name in plan.names)
+        raise SearchRefused(
+            "memory ran out; the search was added all the same, see the "
+            "review's searches" if added
+            else "nothing was added, for want of memory"
+        ) from None
+<<searching constants>>=
+ADDING_MEMORY = 7  # times the session file's size: 5.9 measured, and room
+<<searching imports>>=
+import shlex
+
+from scholar.utils import memory_available, size_words
+@
+
 What is new for certain is less than what is new, so [[save_search]] counts
 once more when the records are there, before it saves.  A search refused then
 has cost its requests; the providers have cached the answer, so that the
@@ -1274,13 +1370,14 @@ is on disk; so no journal is needed here, unlike for the verdicts of agents.
 @dataclass
 class AddedSearch:
     """What an added search brought: the records of its searches, how many
-    of its papers are `new`, how many the session had, and the providers
-    left out."""
+    of its papers are `new`, how many the session had, and whether another
+    process saved the session meanwhile (`SavedSearch`)."""
 
     plan: SearchPlan
     records: list
     new: int
     had: int
+    others_saved: bool = False
 <<search desk methods>>=
 def carry_out(self, plan: SearchPlan, *, confirmed_by=None) -> AddedSearch:
     """Run the search of `plan` and add it to the session's file.
@@ -1288,11 +1385,12 @@ def carry_out(self, plan: SearchPlan, *, confirmed_by=None) -> AddedSearch:
     `confirmed_by` names the person who was asked and allowed it, however
     much it brings. `SearchRefused` when nothing was added.
     """
-    with self.turn():
+    with self.turn(), self.memory_told(plan):
         for name in plan.names:  # another may have added it meanwhile
             known = self.known_already(plan.query, name)
             if known:
                 raise SearchRefused(f"nothing was added: at {name}, {known}")
+        self.refuse_without_memory(plan.query, plan.names)
         self.guard.refused = None
         with guarded_requests(self.guard):
             results = run_search(plan.query, plan.names)
@@ -1333,6 +1431,7 @@ def carry_out(self, plan: SearchPlan, *, confirmed_by=None) -> AddedSearch:
              and r.filters is None],
             len(saved.new),
             max(found - len(saved.new), 0),
+            saved.others_saved,
         )
         self.saved(added)
         return added
@@ -1543,6 +1642,89 @@ The check by meaning is shared with the command, whose tests are at
 \cref{sec:sessions-check}; here are the desk's own bounds on it.
 
 <<searching test functions>>=
+def test_no_search_is_begun_without_the_memory(databases, monkeypatch):
+  import scholar.searching as searching
+  databases.holds("it's", [1], "openalex")
+  desk = desk_of(review())
+  plan = desk.plan("it's", ["openalex"], "a gap", "agent")
+  size = desk.path.stat().st_size
+  monkeypatch.setattr(searching, "memory_available", lambda: 7 * size - 1)
+  for work in (lambda: desk.carry_out(plan),
+               lambda: desk.plan("other", ["openalex"], "a gap", "agent")):
+    with pytest.raises(SearchRefused, match="of memory, and") as refused:
+      work()
+  assert refused.value.quoted == "scholar search -n s -p openalex -- other"
+  assert databases.asked("openalex") == 1
+  for enough in (7 * size, None):
+    monkeypatch.setattr(searching, "memory_available", lambda: enough)
+    desk.plan("it's", ["openalex"], "a gap", "agent")
+  assert desk.carry_out(plan).new == 1
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_memory_that_runs_out_is_told(databases, monkeypatch, saved):
+  import scholar.searching as searching
+  databases.holds("q", [1], "openalex")
+  desk = desk_of(review())
+  plan = desk.plan("q", ["openalex"], "a gap", "agent")
+
+  def exhausted(*arguments, **options):
+    if saved:
+      save_search(*arguments, **options)
+    raise MemoryError
+
+  monkeypatch.setattr(searching, "save_search", exhausted)
+  said = "added all the same" if saved else "nothing was added, for want of"
+  with pytest.raises(SearchRefused, match=said):
+    desk.carry_out(plan)
+  assert len(load_session("s").search_records) == 1 + saved
+
+
+def test_two_servers_that_add_the_same(databases, monkeypatch):
+  """The second to save is told that some may be the other's."""
+  import scholar.review as reviewing
+  databases.holds("q", range(5), "openalex")
+  review()
+  first, second = (desk_of(load_session("s")) for _ in range(2))
+  plans = [desk.plan("q", ["openalex"], "a gap", "agent")
+           for desk in (first, second)]
+  create = reviewing.create_review_session
+
+  def overtaken(*arguments, **options):
+    made = create(*arguments, **options)
+    monkeypatch.setattr(reviewing, "create_review_session", create)
+    assert not first.carry_out(plans[0]).others_saved
+    return made
+
+  monkeypatch.setattr(reviewing, "create_review_session", overtaken)
+  added = second.carry_out(plans[1])
+  assert added.others_saved and added.new == 5
+  assert len(load_session("s").decisions) == 5
+
+
+def test_a_paper_in_the_place_of_another_is_seen():
+  from dataclasses import replace
+  desk = desk_of(review(papers=[1, 2]))
+  assert desk.held(numbered(1, 9)) == [True, False]
+  decision = desk.session.decisions[0]
+  decision.paper = replace(decision.paper, doi="10.5555/9",
+                           title="Paper number 9")
+  assert desk.held(numbered(1, 9)) == [False, True]
+
+
+def test_a_search_that_waits_is_told_soon(databases, monkeypatch):
+  import time
+  import scholar.searching as searching
+  assert TURN_WAIT <= 5
+  monkeypatch.setattr(searching, "TURN_WAIT", 0.01)
+  desk = desk_of(review())
+  began = time.monotonic()
+  with desk.turn(), pytest.raises(SearchRefused, match="another search is"):
+    desk.try_query("q", ["openalex"])
+  assert time.monotonic() - began < 5
+  assert databases.requests == []
+
+
 def test_the_check_by_meaning_is_bounded(databases):
   databases.holds("does it help?", range(60))
   desk = desk_of(review(papers=[3]), requests=1)
