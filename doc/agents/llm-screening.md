@@ -2309,8 +2309,10 @@ tool without a paper. `SessionTools(blind=True)`: no themes, no examples,
 `note_of` None, `search_notes` nothing, `paper_info` only the paper's own
 details, `list_labels` without counts, by the alphabet, with the criteria,
 scholar's own labels (`DEFAULT_LABELS`, `bears-on-claim`, listed for every
-reader, used or not) and, only with `blind_themes`, the review's themes
-(`shown_blind`); never a label known only from decisions. Never make a reader blind by replacing a
+reader, used or not), those with a meaning and no declared kind (marked;
+they may be criteria) and, only with `blind_themes`, the declared themes
+(`shows_label`); never a label known only from decisions, and the list says
+what it leaves out. Never make a reader blind by replacing a
 method from outside. `texts=` shares the full texts read between readers;
 `forget_search()` drops `found_before`. `ReaderTools` (tools
 `READER_TOOL_NAMES`/`BLIND_TOOL_NAMES`, `read_context`, `list_papers`,

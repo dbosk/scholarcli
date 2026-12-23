@@ -24,7 +24,11 @@ read; unusable ones are looked for again at each call,
 of reading (each call is a turn; a call stays bounded), a lock (its calls
 take turns), a `PatternProcess`. `READERS_KEPT` 64 readers, the longest
 idle goes; the records of the last search of `SEARCHES_KEPT` 8. Calls run
-in threads (`CALLS_AT_ONCE` 16). Reading changes nothing in the session.
+in threads (`CALLS_AT_ONCE` 16). A call that its client cancels gives up its
+place there at once (anyio's `abandon_on_cancel`), but its thread runs to the
+end and holds its agent's reader until then. A reader dropped during a call
+ends its pattern process when the call ends (`Reader.drop`). A call of a tool
+that is not offered is told and logged like any. Reading changes nothing in the session.
 
 **Scope**: the kept papers; `--limit PATTERN` (`command_limit`), `--ids
 FILE` (`parse_screen_sheet`: a sheet or a list), both: the pattern selects
@@ -32,7 +36,15 @@ among the listed. There is no `--pending`: `--limit '~s pending'`.
 
 **Blind** (`--blind`, needs a scope; `--themes` lists the review's themes,
 left out otherwise, `blind_themes`): in the tool classes, see
-llm-screening.md "Labels, readers and blindness". `everything_asked` in
+llm-screening.md "Labels, readers and blindness". `record_decision`
+answers every label that `list_labels` does not show in the words for a
+label nobody defined, before any other check (`hidden_labels`,
+`agent_verdict_problems(hidden=)`). `blind_hints` (cli.nw) tells the user at
+the start of labels without a declared kind, which are shown, and of full
+texts that more kept than discarded papers in scope have ("Full text: yes"
+is a hint). Blind holds only for agents without file or shell tools.
+Without `--blind` the scope hides nothing (`label_examples`, `list_labels`:
+whole review). `everything_asked` in
 test_llmtools.py asks every method for everything and
 `session_with_secrets` plants the words; a new tool or a new thing that
 tells a verdict goes into both.
@@ -41,15 +53,19 @@ tells a verdict goes into both.
 (some two seconds). `Server.streamable_http_app` does the protocol, the
 `Host` and `Origin` checks and the body limit (`BODY_MAX`, 1 MiB); ours is
 `TokenCheck` around it. The token is new at each start or
-`SCHOLAR_MCP_TOKEN` (at least 16 characters); it is printed once, in the
-line for `claude mcp add`, and in no log. `stopping_on_signals` puts a
-handler of ours around the server's run, since uvicorn raises a SIGTERM
+`SCHOLAR_MCP_TOKEN` (at least 16 characters); a new one is printed once, as
+the variable's value, and in no log. The line for `claude mcp add` names
+`${SCHOLAR_MCP_TOKEN}` in single quotes: arguments are readable by every user
+(/proc), and Claude Code expands the variable itself (tried with 2.1.356). A
+request with two Authorization headers is refused. `Stopping` is our signal
+handler around the server's run and the last save: uvicorn raises a SIGTERM
 again after it stops, which would end the process before the command has
-finished.
+finished. The first signal stops the server; during the last save only a
+Ctrl-C does something, ending it with the verdicts in the journal, exit 1.
 
 **The terminal**: a line per call on stderr (`ToolCall.line`), `--log
 FILE` JSON lines with the whole answer (new file mode 0600). Whatever an
-agent wrote is made `llmtools.printable` before it is printed (escapes
+agent wrote is made `utils.printable` before it is printed (escapes
 shown, never obeyed): `call_text` for every watcher, the whole line here,
 JSON's escapes in the log. Anything new that prints an agent's words does
 the same. `FileWatch`
@@ -84,8 +100,8 @@ reload.
 - *Batch check*: `batch_findings` over a screener's verdicts of the run
   after each one; a new finding is told once, in the answer and on the
   terminal, and the verdict stands; after that the same reason, word for
-  word, is refused on a further paper (`repeated_reason`). `check-batches` and `reset --batch` work on the
-  stored batch.
+  word, is refused on a further paper (`repeated_reason`). `check-batches`
+  and `reset --batch` work on the stored batch.
 - *Blind*: on a paper anybody else decided the one refusal is "not open for
   a decision of yours"; no other check runs, since the label check names
   stored labels.
@@ -100,7 +116,10 @@ orderly stop. The server holds the journal's lock (`file_lock`), which
 tells a left journal from one in use. A left one is put in by the next
 `--decide` server or `sessions recover FILE` (`recover_agent_journal`);
 `open_session_argument` names it in every command
-(`tell_of_agents_verdicts`), `sessions list` too. Putting in twice is
+(`tell_of_agents_verdicts`), `sessions list` too; `waiting_verdicts` deletes
+an empty one that no process holds. One whose session is gone is only deleted
+(`recover --discard`, which asks). A server that cannot make its journal ends
+with exit 1. Putting in twice is
 harmless: `put_back` skips what `has_verdict` finds among all the verdicts a
 record has had, or a later one of the same screener. `put_verdict` is the
 one way in, live and after a kill.
@@ -112,6 +131,8 @@ stands, and the merge keeps the agent's beside it (session-integrity.md,
 and `sessions decide`, decided, the later save stands and the other verdict
 is in the paper's history. A verdict put in from a left journal goes beside
 a decision that a human or a later screener made since (`put_verdict`).
+Known: a DOI-less copy decided here while another process folds it comes back
+as a record of its own with the verdict; `sessions reconcile` folds it again.
 
 **Saving**: after 100 verdicts, 600 s after the first unsaved, SIGUSR1, and
 at the stop, in the thread of `VerdictRecorder.saving`; the first after

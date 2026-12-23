@@ -355,12 +355,27 @@ full texts, by passage, section or text search. It prints the line that
 adds it to Claude Code, and runs until Ctrl-C. It serves the kept papers,
 or those that `--limit` or `--ids` choose; `--blind` hides what the review
 has decided, its themes too unless `--themes` is given; the meanings of the
-labels are shown as you wrote them. It downloads a PDF only with `--fetch`. It
-listens on this machine alone (127.0.0.1), and a request needs the token in
-the printed line, which is new at every start unless `SCHOLAR_MCP_TOKEN`
-sets it. A program that runs as you can read that token; and what an agent
+labels are shown as you wrote them. Blind holds for agents that have no file
+or shell tools of their own: one with them can read the session's file, your
+notes and an earlier `--log`. Without `--blind` the choice of papers hides
+nothing: the labels' examples and counts are those of the whole review. It
+downloads a PDF only with `--fetch`.
+
+It listens on this machine alone (127.0.0.1), and a request needs a token,
+which is new at every start unless `SCHOLAR_MCP_TOKEN` sets it. Keep the
+token off command lines: every user of the machine can read those while the
+command runs, and the shell's history keeps them. The printed line therefore
+names the variable, and Claude Code takes its value from the environment you
+start it in. A program that runs as you can read the token; and what an agent
 reads goes to its model's provider. The connection is plain HTTP on this
 computer.
+
+For titles and abstracts alone, screen sheets are cheaper
+(`sessions export -f screen-sheet`): in a trial an agent screened a paper for
+0.009 dollars from sheets and for 0.020 over the server. The server is for
+full texts, and for several agents or people at once. Agents of Claude Code
+did not connect again in that trial when the server had been stopped and
+started, so start them anew after a restart.
 
 Without `--decide` it only reads. With it, agents record decisions on the
 papers served:
