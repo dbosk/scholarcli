@@ -26,7 +26,10 @@ take turns), a `PatternProcess`. `READERS_KEPT` 64 readers, the longest
 idle goes; the records of the last search of `SEARCHES_KEPT` 8. Calls run
 in threads (`CALLS_AT_ONCE` 16). A call that its client cancels gives up its
 place there at once (anyio's `abandon_on_cancel`), but its thread runs to the
-end and holds its agent's reader until then. A reader dropped during a call
+end and holds its agent's reader until then. So `SharedSession.running`
+counts the threads, abandoned ones included, and beyond `CALLS_RUNNING` (24)
+a call is answered "busy" at once. `PatternPool` bounds the processes of
+regular expressions (`PATTERNS_AT_ONCE` 8; an idle one makes room). A reader dropped during a call
 ends its pattern process when the call ends (`Reader.drop`). A call of a tool
 that is not offered is told and logged like any. Reading changes nothing in the session.
 
@@ -39,7 +42,8 @@ left out otherwise, `blind_themes`): in the tool classes, see
 llm-screening.md "Labels, readers and blindness". `record_decision`
 answers every label that `list_labels` does not show in the words for a
 label nobody defined, before any other check (`hidden_labels`,
-`agent_verdict_problems(hidden=)`). `blind_hints` (cli.nw) tells the user at
+`agent_verdict_problems(hidden=)`), and of a label stored on the paper it
+says only that there is one that does not fit. `blind_hints` (cli.nw) tells the user at
 the start of labels without a declared kind, which are shown, and of full
 texts that more kept than discarded papers in scope have ("Full text: yes"
 is a hint). Blind holds only for agents without file or shell tools.
@@ -62,6 +66,9 @@ handler around the server's run and the last save: uvicorn raises a SIGTERM
 again after it stops, which would end the process before the command has
 finished. The first signal stops the server; during the last save only a
 Ctrl-C does something, ending it with the verdicts in the journal, exit 1.
+At the stop `PatternPool.stop` ends the pattern processes, so that searches
+end soon; "Stopped." comes when no call runs. A Ctrl-C during that wait ends
+the process at once (`os._exit`, everything saved by then).
 
 **The terminal**: a line per call on stderr (`ToolCall.line`), `--log
 FILE` JSON lines with the whole answer (new file mode 0600). Whatever an
@@ -96,7 +103,8 @@ reload.
   is read back from the record (`stored_verdict`).
 - *What was read*: `text_evidence`, the text's sha256, stored as
   `agent_evidence` (or the screening's `evidence`); `reason_extra_texts`
-  looks for the reason's quotes in that text.
+  looks for the reason's quotes in that text. A scholar of 2026-12-22 or
+  older (fc2477e) that saves the session drops `agent_evidence` unsaid.
 - *Batch check*: `batch_findings` over a screener's verdicts of the run
   after each one; a new finding is told once, in the answer and on the
   terminal, and the verdict stands; after that the same reason, word for
@@ -117,7 +125,8 @@ tells a left journal from one in use. A left one is put in by the next
 `--decide` server or `sessions recover FILE` (`recover_agent_journal`);
 `open_session_argument` names it in every command
 (`tell_of_agents_verdicts`), `sessions list` too; `waiting_verdicts` deletes
-an empty one that no process holds. One whose session is gone is only deleted
+an empty one that no process holds (never call it in the server's process:
+the lock is re-entrant). One whose session is gone is only deleted
 (`recover --discard`, which asks). A server that cannot make its journal ends
 with exit 1. Putting in twice is
 harmless: `put_back` skips what `has_verdict` finds among all the verdicts a

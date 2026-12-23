@@ -71,7 +71,7 @@ from scholar.llmtools import (
     argument_text,
     call_text,
 )
-from scholar.textsearch import PatternProcess
+from scholar.textsearch import PatternProcess, PatternStopped
 from scholar.utils import printable
 <<mcpserver constants>>=
 logger = logging.getLogger(__name__)
@@ -187,6 +187,13 @@ after text would have kept every other agent's from starting.  So each
 reader has a process of its own ([[PatternProcess]], given to its tools),
 started at its first such expression and ended with the reader.
 
+There are at most [[PATTERNS_AT_ONCE]] of them, whatever the agents do: a
+[[PatternPool]] counts them.  A reader that needs one more takes the place
+of one that runs nothing at the moment, the longest unused first, and waits
+when all of them run; no expression runs longer than its seconds, so it
+waits for seconds.  A reader whose process was taken gets another when it
+needs one.  The pool also stops them all when the server stops.
+
 <<mcpserver constants>>=
 READERS_KEPT = 64
 SEARCHES_KEPT = 8
@@ -210,6 +217,87 @@ def agent_name(value) -> str | None:
             f"agent is your own name, one line of at most {AGENT_NAME_MAX} "
             "characters", argument_text(value))
     return value.strip()
+
+
+class PatternPool:
+    """The processes of the readers' expressions, at most `most`."""
+
+    def __init__(self, most: int):
+        self.most = most
+        self.lock = threading.RLock()
+        self.running: list[PooledPatterns] = []
+        self.stopped = False
+
+    def admit(self, patterns: "PooledPatterns") -> None:
+        """Give `patterns` a place for its process, when one is free or an
+        idle process can end for it; `PatternStopped` after `stop`."""
+        while True:
+            with self.lock:
+                if self.stopped:
+                    raise PatternStopped("pattern-not-run")
+                if len(self.running) >= self.most:
+                    self.end_an_idle_one()
+                if len(self.running) < self.most:
+                    self.running.append(patterns)
+                    return
+            time.sleep(PATTERNS_LOOK_EVERY)
+
+    def end_an_idle_one(self) -> None:
+        """End the process that ran last the longest ago, of those that
+        run nothing now."""
+        for patterns in list(self.running):
+            if patterns.lock.acquire(blocking=False):
+                try:
+                    patterns.close()
+                finally:
+                    patterns.lock.release()
+                return
+
+    def used(self, patterns: "PooledPatterns") -> None:
+        """Note that `patterns` runs an expression now."""
+        with self.lock:
+            if patterns in self.running:
+                self.running.remove(patterns)
+                self.running.append(patterns)
+
+    def leave(self, patterns: "PooledPatterns") -> None:
+        """Take back the place of `patterns`."""
+        with self.lock:
+            if patterns in self.running:
+                self.running.remove(patterns)
+
+    def stop(self) -> None:
+        """End every process and run no expression any more, so that the
+        searches that wait for one end soon."""
+        with self.lock:
+            self.stopped = True
+            for patterns in self.running:
+                process = patterns.process
+                if process is not None:
+                    process.kill()
+
+
+class PooledPatterns(PatternProcess):
+    """A reader's `PatternProcess`, one of those of `pool`."""
+
+    def __init__(self, pool: PatternPool):
+        super().__init__()
+        self.pool = pool
+
+    def answer(self, request: tuple):
+        """The process's answer to `request`, once there is a place."""
+        if self.process is None:
+            self.pool.admit(self)
+        else:
+            self.pool.used(self)
+        return super().answer(request)
+
+    def close(self) -> int | None:
+        """End the process and give back its place."""
+        try:
+            return super().close()
+        finally:
+            self.pool.leave(self)
 
 
 @dataclass
@@ -258,6 +346,7 @@ class SharedSession:
         self.lock = threading.Lock()
         self.refusals = 0
         self.running = 0
+        self.patterns = PatternPool(PATTERNS_AT_ONCE)
         first = (
             ReaderTools(session, decisions, blind=blind, fetch=fetch)
             if recorder is None else
@@ -287,7 +376,8 @@ class SharedSession:
             self.session, self.decisions,
             ToolLimits(max_read=None, max_calls=None),
             themes=self.themes, keys=self.keys, fetch=self.fetch,
-            patterns=PatternProcess(), texts=self.texts, blind=self.blind,
+            patterns=PooledPatterns(self.patterns), texts=self.texts,
+            blind=self.blind,
             blind_themes=self.blind_themes,
         ))
 
@@ -365,6 +455,15 @@ is [[KeyError]] here, and the protocol's own error to the client; it is told
 like any call, since the user of a blind server wants to know that an agent
 asked for what is hidden.
 
+A call that its client cancels runs on in its thread, since nothing can end
+a thread from outside.  The protocol's side counts only the calls that are
+waited for, so clients that give up and ask again could fill the machine
+with threads.  So every call is counted here while its thread runs
+([[running]]), and when there are [[CALLS_RUNNING]] the next is answered at
+once that the server is busy.  That number is above [[CALLS_AT_ONCE]], so
+agents that wait for their answers never meet it: their calls wait for a
+place instead.
+
 What is told of a call ([[ToolCall]]) has the answer in it.  A review
 quotes its papers, and the quote is checked against what the agent was
 given; the user who wants that check keeps a log ([[as_json]],
@@ -429,23 +528,33 @@ def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
                            True, 0.0, at))
         raise KeyError(tool)
     with self.lock:
+        busy = self.running >= CALLS_RUNNING
         self.running += 1
     try:
-        agent = agent_name(agent)
-        text, failed = self.answer(agent, tool, arguments), False
-    except ToolInputError as error:
-        agent = agent if isinstance(agent, str) else None
-        text, failed = f"Error: {error}", True
-    except Exception as error:
-        logger.debug("The tool %s failed", tool, exc_info=True)
-        text = f"Error: the tool failed ({type(error).__name__})"
-        failed = True
+        text, failed = self.answered(agent, tool, arguments, busy)
+        agent = agent.strip() if isinstance(agent, str) else None
+        self.tell(ToolCall(agent or None, tool, arguments, text, failed,
+                           time.monotonic() - started, at))
+        return text, failed
     finally:
         with self.lock:
             self.running -= 1
-    self.tell(ToolCall(agent or None, tool, arguments, text, failed,
-                       time.monotonic() - started, at))
-    return text, failed
+
+
+def answered(self, agent, tool: str, arguments: dict,
+             busy: bool) -> tuple[str, bool]:
+    """The answer to a call, and whether it is an error."""
+    if busy:
+        return ("Error: the server is busy with other calls, some of them "
+                "given up by who asked; try again in a minute"), True
+    try:
+        agent = agent_name(agent)
+        return self.answer(agent, tool, arguments), False
+    except ToolInputError as error:
+        return f"Error: {error}", True
+    except Exception as error:
+        logger.debug("The tool %s failed", tool, exc_info=True)
+        return f"Error: the tool failed ({type(error).__name__})", True
 
 
 def answer(self, agent: str | None, tool: str, arguments: dict) -> str:
@@ -842,6 +951,9 @@ have done.
 SERVER_NAME = "scholar"
 MCP_PATH = "/mcp"
 CALLS_AT_ONCE = 16
+CALLS_RUNNING = 24
+PATTERNS_AT_ONCE = 8
+PATTERNS_LOOK_EVERY = 0.02
 <<mcpserver definitions>>=
 def mcp_application(shared: SharedSession, port: int, token: str):
     """The web application that serves `shared` over MCP to those who
@@ -903,17 +1015,20 @@ run ([[Stopping]]), which only asks the server to stop; it is
 also the one that a closed terminal's SIGHUP meets.  The user is told of
 the server ([[ready]]) only when the handler is in place, since a program
 that starts the server may stop it as soon as it reads the address.  The
-calls under way get [[STOP_SECONDS]] to be answered.  A search of every
-paper goes on after that, in its thread, and the process ends when it does,
-so the user is told how many calls it waits for.  The same holds for a call
-that its client cancels: it gives up its place among the [[CALLS_AT_ONCE]]
-at once, and its thread goes on to the end, which the next call of the same
-agent waits for.
+calls under way get [[STOP_SECONDS]] to be answered.  A call can go on after
+that in its thread, also one that its client cancelled, and the process ends
+only when its threads do.  What takes long is regular expressions, so their
+processes are ended ([[PatternPool]]), and a search that needs one gives up.
+For the rest the user is told how many calls are waited for, and
+\enquote{Stopped} is said when no call runs any more.  A Ctrl-C ends that
+wait too: the verdicts are saved by then, so the process can end under its
+threads.
 
 A server whose agents decide saves after it has stopped, which takes a
 while for a large session.  The handler stays for that
 (\cref{sec:mcp-saving}): a second Ctrl-C means that the user will not wait,
-and ends the save, and any other signal is one more from a system that is
+and ends the save, once, so that a third cannot cut what the end of the save
+does with the journal; and any other signal is one more from a system that is
 going down, which changes nothing.  Until the first review the handler was
 taken away before the save, and a second signal ended the process without a
 word.
@@ -954,18 +1069,19 @@ def web_server(shared: SharedSession, port: int, token: str):
 class Stopping:
     """What the signals that end a program do while `server` runs and
     after: a context manager. They ask it to stop; once it has
-    (`stopped`), a Ctrl-C interrupts what is being done, once, and the
-    others do nothing."""
+    (`stopped`), a Ctrl-C interrupts what is being done, once, until
+    `interrupted` is false again, and the others do nothing."""
 
     def __init__(self, server):
         self.server = server
         self.stopped = False
+        self.interrupted = False
 
     def __call__(self, number, frame) -> None:
         if not self.stopped:
             self.server.should_exit = True
-        elif number == signal.SIGINT:
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        elif number == signal.SIGINT and not self.interrupted:
+            self.interrupted = True
             raise KeyboardInterrupt
 
     def __enter__(self) -> "Stopping":
@@ -980,10 +1096,11 @@ class Stopping:
 
 def serve(shared: SharedSession, bound: socket.socket, token: str,
           ready: Callable[[], None] = lambda: None,
-          say: Callable[[str], None] = lambda line: None) -> None:
+          say: Callable[[str], None] = lambda line: None) -> bool:
     """Serve `shared` on the socket `bound` until a signal stops it, then
     save what its agents recorded and close its readers. `ready` is called
-    once a signal stops the server in order; `say` shows a line."""
+    once a signal stops the server in order; `say` shows a line. Returns
+    whether every call has ended; the user need not wait for that."""
     recorder = shared.recorder
     server = web_server(shared, bound.getsockname()[1], token)
     if recorder is not None and hasattr(signal, "SIGUSR1"):
@@ -995,8 +1112,18 @@ def serve(shared: SharedSession, bound: socket.socket, token: str,
                 ready()
                 server.run(sockets=[bound])
                 stopping.stopped = True
+                shared.patterns.stop()
                 if shared.running:
                     say(f"Waiting for {shared.running} call(s) to end.")
+            stopping.interrupted = False
+            try:
+                while shared.running:
+                    time.sleep(PATTERNS_LOOK_EVERY)
+                return True
+            except KeyboardInterrupt:
+                say("Stopped without waiting for "
+                    f"{shared.running} call(s).")
+                return False
     finally:
         shared.close()
 @
@@ -1540,7 +1667,7 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
         replaced = self.other_decider(decision, by)
         held = before or {"status": decision.status.value,
                           "tags": list(decision.tags)}
-        given = self.keep(AgentVerdict(
+        given, outcome = self.keep(AgentVerdict(
             paper_id=paper_id, decision_id=decision.decision_id,
             title=decision.paper.title, verdict=line.status, tags=line.tags,
             reason=line.reason, confidence=line.confidence, by=by,
@@ -1549,7 +1676,7 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
             before=before, evidence=text_evidence(text)))
         self.first[by, id(decision)] = (given.at, held)
         findings = self.check_batch(by, decision, line)
-        stored = stored_verdict(decision, given)
+        stored = stored_verdict(decision, given, outcome)
     <<tell the agent what was recorded>>
 
 
@@ -1598,9 +1725,10 @@ def other_decider(self, decision, by: str) -> str | None:
     return None if name == by else name or "another screener"
 
 
-def keep(self, verdict: "AgentVerdict") -> "AgentVerdict":
+def keep(self, verdict: "AgentVerdict") -> "tuple[AgentVerdict, str]":
     """Write `verdict` to the journal, then put it in the session, so
-    that what the session has the disk has; return it."""
+    that what the session has the disk has; return it, and what
+    `put_verdict` did."""
     try:
         number = self.journal.add(verdict)
     except OSError as error:
@@ -1609,7 +1737,8 @@ def keep(self, verdict: "AgentVerdict") -> "AgentVerdict":
         raise ToolInputError("Nothing was recorded: the disk refused it; "
                              "stop and tell the user") from None
     try:
-        if put_verdict(self.session, verdict) == "missing":
+        outcome = put_verdict(self.session, verdict)
+        if outcome == "missing":
             raise ToolInputError("Nothing was recorded: the review does not "
                                  "hold this paper any more")
     except BaseException:
@@ -1620,7 +1749,7 @@ def keep(self, verdict: "AgentVerdict") -> "AgentVerdict":
         self.save_at = time.monotonic()
     elif self.save_at is None:
         self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
-    return verdict
+    return verdict, outcome
 
 
 def check_batch(self, by: str, decision, line) -> list[str]:
@@ -1682,7 +1811,10 @@ if other and self.blind:
 elif other:
     told += ("\nLabels that were on the paper before your verdict stay: "
              + framed(", ".join(other), tools.frame_id))
-if replaced:
+if outcome == "screened" and not self.second_screen:
+    told += (" The decision on the paper is dated later than your verdict, "
+             "which therefore stands beside it.")
+elif replaced:
     told += (" It replaces another screener's decision, which stays in the "
              "paper's history: " + framed(replaced, tools.frame_id))
 if findings:
@@ -1703,10 +1835,12 @@ def text_evidence(text) -> dict:
             **({"version": text.version} if text.version else {})}
 
 
-def stored_verdict(decision, verdict: "AgentVerdict") -> dict:
+def stored_verdict(decision, verdict: "AgentVerdict",
+                   outcome: str) -> dict:
     """`verdict` as the record of `decision` has it: its status, tags and
-    confidence, read back from the decision or from the screening."""
-    if not verdict.screening:
+    confidence, read back from where `put_verdict` put it, by its
+    `outcome`."""
+    if outcome == "decided":
         return {"status": decision.status.value, "tags": decision.tags,
                 "confidence": decision.llm_confidence}
     return next(
@@ -2052,6 +2186,24 @@ def again(session, tags):
   return session
 
 
+def test_an_agent_is_told_of_its_own_verdict(tmp_path, monkeypatch):
+  """The decision on the record is dated later, by a clock that is ahead,
+  so the verdict stands beside it, and the answer says so."""
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared, agent="two", labels=["supports-claim", "loops"],
+         confidence=0.5)
+  session.decisions[0].agent_decided_at = "2126-12-23T00:00:00+00:00"
+  text, failed = decide(shared, verdict="discarded", confidence=0.75,
+                        labels=["off-topic-false-hit"])
+  assert not failed
+  assert ": discarded; labels: off-topic-false-hit; confidence 0.75" in text
+  assert "stands beside it" in text and "It replaces" not in text
+  assert session.decisions[0].agent_by == "two"
+  assert session.decisions[0].screenings[-1]["name"] == "one"
+  ended(shared)
+
+
 def test_labels_of_another_screener_are_a_record_like_any(tmp_path,
                                                           monkeypatch):
   session = deciding_session(tmp_path, monkeypatch)
@@ -2099,6 +2251,44 @@ def test_a_blind_agent_cannot_find_the_themes_by_guessing(tmp_path,
   sighted = deciding(session)
   assert not decide(sighted, labels=["supports-claim", "tracing"])[1]
   ended(sighted)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_a_refusal_names_no_label_that_is_on_the_paper(second, tmp_path,
+                                                       monkeypatch):
+  """Every paper of `session_with_secrets`, pending with a planted label
+  and with a criterion, is given verdicts that break each rule."""
+  from scholar.review import ReviewSource
+  session = session_with_secrets(tmp_path, monkeypatch)
+  session.label_meanings.update({"wombatlabel": "", "wombatrule": "No."})
+  session.label_kinds["wombatrule"] = "exclusion"
+  shared = deciding(session, blind=True, second_screen=second)
+  answers = []
+  for decision in session.decisions:
+    for planted in (["wombatlabel"], ["wombatrule"], ["qualifies-claim"]):
+      for verdict, labels in (
+          ("kept", []), ("kept", ["no-fulltext"]), ("discarded", []),
+          ("kept", ["supports-claim"]), ("discarded", ["supports-claim"]),
+          ("kept", ["supports-claim", "adjacent-subtopic"]),
+          ("discarded", ["no-fulltext", "bears-on-claim"])):
+        decision.status, decision.tags = DecisionStatus.PENDING, [*planted]
+        decision.human_reason = None
+        answers.append(decide(shared, decision.paper.doi, verdict=verdict,
+                              labels=labels)[0])
+  own = session.decisions[0]  # kept by the agent in another run
+  own.status, own.tags = DecisionStatus.KEPT, ["supports-claim", "wombatrule"]
+  own.source, own.agent_by = ReviewSource.AGENT_UNREVIEWED, "one"
+  own.agent_reason, own.agent_decided_at = WHY, "2026-12-22T00:00:00+00:00"
+  answers.append(decide(shared, own.paper.doi,
+                        labels=["supports-claim"])[0])
+  told = "\n".join(answers)
+  for word in HIDDEN_WORDS:
+    assert word not in told, word
+  assert not re.search("would carry [^:]*wombatrule", told)
+  if not second:
+    assert "a label already on the paper" in told
+  assert "A kept paper needs an inclusion label" in told
+  ended(shared)
 
 
 @pytest.mark.parametrize("second", [False, True])
@@ -2320,6 +2510,7 @@ import json
 import os
 import re
 import secrets
+import threading
 from contextlib import ExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -2367,6 +2558,11 @@ The journal holds a lock for as long as its server runs, by which others
 tell a journal in use from one that was left ([[file_lock]]); the system
 gives it up when the process ends, however it ends.
 
+A Ctrl-C at the stop closes the journal although a save may still run in its
+thread.  When that save ends, it finds the journal closed ([[clear]]) and
+leaves it: the number of the closed file may be another file's by then.  The
+verdicts are in both places then, and [[put_back]] leaves them out.
+
 <<agentjournal definitions>>=
 class AgentJournal:
     """The verdicts taken and not yet saved, in a file beside the session
@@ -2390,6 +2586,8 @@ class AgentJournal:
         self.size = 0
         self.count = 0
         self.broken = False
+        self.closed = False
+        self.using = threading.Lock()
 
     def write(self, data: dict) -> None:
         """Append `data` as a line that is on the disk when this returns;
@@ -2421,14 +2619,20 @@ class AgentJournal:
         self.write({"n": number, "withdrawn": True})
 
     def clear(self) -> None:
-        """Forget the verdicts, which the session file has now."""
-        os.ftruncate(self.file, 0)
-        os.fsync(self.file)
-        self.size = 0
+        """Forget the verdicts, which the session file has now. Nothing
+        once the journal is closed: they are found there again."""
+        with self.using:
+            if self.closed:
+                return
+            os.ftruncate(self.file, 0)
+            os.fsync(self.file)
+            self.size = 0
 
     def close(self) -> None:
         """Give the journal up, and delete it when it is empty."""
-        os.close(self.file)
+        with self.using:
+            self.closed = True
+            os.close(self.file)
         if not self.size:
             delete_journal(self.path)
         self.held.close()
@@ -2491,6 +2695,8 @@ def waiting_verdicts(
             f"{name}{JOURNAL_MARK}*.jsonl")):
         if not is_agent_journal(path):
             continue
+        # The lock is re-entrant: in the process of a server this would
+        # take its own journal for one that was left, and delete it.
         with suppress(OSError):
             count = count_of(path)
             try:
@@ -3208,6 +3414,48 @@ journal has the verdicts, the user is told, and the next save puts them in.
 Another process holds the lock here.
 
 <<test functions>>=
+def test_a_save_under_way_harms_no_file_after_the_stop(tmp_path,
+                                                       monkeypatch):
+  """A Ctrl-C while the last save waits for one that runs: the journal is
+  closed, and the save that runs on touches no file by its number."""
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  recorder, journal = shared.recorder, shared.recorder.journal
+  assert not decide(shared)[1]
+  began, go_on = threading.Event(), threading.Event()
+  real = mcpserver.save_verdicts
+  def slow(*arguments):
+    began.set()
+    assert go_on.wait(30)
+    return real(*arguments)
+  monkeypatch.setattr(mcpserver, "save_verdicts", slow)
+  number, failed = journal.file, []
+  def save():
+    try:
+      recorder.save()
+    except BaseException as error:
+      failed.append(error)
+  saver = threading.Thread(target=save)
+  before = signal.signal(signal.SIGINT, signal.default_int_handler)
+  try:
+    with recorder.saving():
+      saver.start()
+      assert began.wait(30)
+      threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+  finally:
+    signal.signal(signal.SIGINT, before)
+  other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
+  if other != number:
+    os.dup2(other, number)
+  os.write(other, b"of another")
+  go_on.set()
+  saver.join(30)
+  assert (tmp_path / "other").read_bytes() == b"of another"
+  assert failed == [] and journal.path.exists()
+  for descriptor in {other, number}:
+    os.close(descriptor)
+  assert recover_agent_journal(journal.path).outcomes == {"held": 1}
+
+
 def test_the_session_is_copied_before_the_first_save(tmp_path, monkeypatch):
   import gzip
   shared = deciding(deciding_session(tmp_path, monkeypatch))
@@ -3588,7 +3836,7 @@ def test_the_command_serves_until_it_is_stopped(
     assert command.printed[2] == (
       f"  claude mcp add --transport http scholar {command.url} --header "
       "'Authorization: Bearer ${SCHOLAR_MCP_TOKEN}'\n")
-    assert command.printed[4] == f"  SCHOLAR_MCP_TOKEN={command.token}\n"
+    assert command.printed[5] == f"  SCHOLAR_MCP_TOKEN={command.token}\n"
     papers = command.ask("list_papers", agent="one")
     assert "3 paper(s) in scope" in papers
     save_session(session)
@@ -3869,6 +4117,7 @@ def test_a_refused_last_save_leaves_the_journal(tmp_path, monkeypatch):
     with shared.recorder.saving():
       pass
     shared.close()
+    return True
   monkeypatch.setattr(mcpserver, "serve", work)
   result = CliRunner().invoke(app, ["mcp", "deciding", "--limit",
                                     "~s pending", "--decide"])
@@ -3949,7 +4198,7 @@ def test_a_log_that_others_can_read_is_warned_of(tmp_path, monkeypatch):
   from scholar import mcpserver
   from scholar.cli import app
   saved_kept_session(tmp_path, monkeypatch)
-  monkeypatch.setattr(mcpserver, "serve", lambda *_: None)
+  monkeypatch.setattr(mcpserver, "serve", lambda *_: True)
   log = tmp_path / "log.jsonl"
   for mode, warned in ((None, False), (0o600, False), (0o644, True)):
     if mode is not None:
@@ -3957,4 +4206,141 @@ def test_a_log_that_others_can_read_is_warned_of(tmp_path, monkeypatch):
     result = CliRunner().invoke(app, ["mcp", "reading", "--log", str(log)])
     assert result.exit_code == 0
     assert ("Others can read" in result.output) == warned, mode
+@
+
+A client that closes its connection cancels its call, whose thread goes on.
+Ten slow searches under ten names are closed so, with room for three calls
+and two processes: no more than that run, the next call is told that the
+server is busy, at once, and when the searches have ended it is answered.
+
+<<test functions>>=
+def slow_session(session):
+  """`session` with abstracts that `SLOW` takes five seconds on each."""
+  for decision in session.decisions:
+    decision.paper.abstract = "a" * 60 + "!"
+  return session
+
+
+SLOW = {"patterns": ["(a+)+$"], "fields": ["abstract"]}
+
+
+def test_calls_that_were_cancelled_are_counted(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "CALLS_RUNNING", 3, raising=False)
+  monkeypatch.setattr(mcpserver, "PATTERNS_AT_ONCE", 2, raising=False)
+  started = []
+  real = subprocess.Popen
+  class Counted(real):
+    def __init__(self, *arguments, **options):
+      super().__init__(*arguments, **options)
+      started.append(self)
+  monkeypatch.setattr("scholar.textsearch.subprocess.Popen", Counted)
+  told = []
+  shared = SharedSession(slow_session(kept_session(tmp_path, monkeypatch)),
+                         tell=told.append)
+  most_calls = most_processes = 0
+  with serving(shared) as url:
+    for number in range(10):
+      headers, body = message("tools/call", "search_text", arguments={
+        **SLOW, "agent": f"agent-{number}"})
+      with pytest.raises(requests.Timeout):
+        answer = requests.post(url, json=body, headers=headers, timeout=0.3)
+        assert "busy" in answer.text and number >= 3
+        raise requests.Timeout
+      most_calls = max(most_calls, shared.running)
+      most_processes = max(most_processes, sum(
+        process.poll() is None for process in started))
+    asked = time.monotonic()
+    text, failed = shared.call("list_papers", {"agent": "another"})
+    assert failed and "busy" in text and time.monotonic() - asked < 1
+    assert most_calls == 3 and most_processes == 2
+    assert any("busy" in call.text for call in told)
+    shared.patterns.stop()
+    while shared.running:
+      assert time.monotonic() - asked < 10
+      time.sleep(0.05)
+    assert not shared.call("list_papers", {"agent": "another"})[1]
+  shared.close()
+  assert all(process.poll() is not None for process in started)
+
+
+def test_more_agents_than_processes_are_all_answered(tmp_path, monkeypatch):
+  """An idle agent's process makes room, and it gets another later."""
+  monkeypatch.setattr(mcpserver, "PATTERNS_AT_ONCE", 2, raising=False)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  ask = {"patterns": ["(?:re)?cursion"], "fields": ["abstract"]}
+  answers = []
+  for number in (0, 1, 2, 3, 0):
+    answers.append(shared.call("search_text",
+                               {**ask, "agent": f"agent-{number}"}))
+    assert sum(reader.tools.patterns.process is not None
+               for reader in shared.readers.values()) <= 2
+  assert not any(failed for _, failed in answers)
+  assert len({unframed(text) for text, _ in answers}) == 1
+  shared.close()
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_stopped_is_said_when_it_is_true(again, tmp_path, monkeypatch):
+  """After a search whose client has gone: the stop ends it soon, and its
+  line comes before the last. A second Ctrl-C prints no traceback."""
+  from scholar.review import save_session
+  save_session(slow_session(saved_kept_session(tmp_path, monkeypatch)))
+  with running("reading") as command:
+    with pytest.raises(requests.Timeout):
+      headers, body = message("tools/call", "search_text", arguments={
+        **SLOW, "agent": "slow"})
+      headers["Authorization"] = f"Bearer {command.token}"
+      requests.post(command.url, json=body, headers=headers, timeout=1)
+    asked = time.monotonic()
+    if again:
+      command.process.send_signal(signal.SIGINT)
+      told_until(command.process, "Waiting for 1 call(s) to end.")
+    _, errors = command.stop()
+    assert time.monotonic() - asked < 6
+  assert "Traceback" not in errors
+  last = errors.splitlines()[-1]
+  assert last == "Stopped." or again and "without waiting" in last
+  if not again:
+    assert " slow: search_text(" in errors.splitlines()[-2]
+
+
+@pytest.mark.parametrize("save_ended", [False, True])
+def test_the_wait_for_calls_can_be_ended(save_ended, tmp_path, monkeypatch):
+  """A call that does not end is waited for until a Ctrl-C, also when an
+  earlier one ended the last save."""
+  from types import SimpleNamespace
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  shared.running = 1
+  said, ended_saves = [], []
+
+  @contextlib.contextmanager
+  def saving():
+    """A last save that a Ctrl-C ends."""
+    yield
+    try:
+      os.kill(os.getpid(), signal.SIGINT)
+      time.sleep(5)
+    except KeyboardInterrupt:
+      ended_saves.append(1)
+
+  if save_ended:
+    shared.recorder = SimpleNamespace(saving=saving,
+                                      save_now=signal.SIG_IGN)
+  def interrupt():
+    for wait in (0.5, 1.5):
+      time.sleep(wait)
+      os.kill(os.getpid(), signal.SIGINT)
+  handled = (signal.SIGINT, signal.SIGUSR1)
+  before = [signal.getsignal(number) for number in handled]
+  try:
+    ended = mcpserver.serve(shared, bound_socket(), TOKEN,
+                            threading.Thread(target=interrupt).start,
+                            said.append)
+    assert signal.getsignal(signal.SIGINT) == before[0]
+  finally:
+    for number, handler in zip(handled, before):
+      signal.signal(number, handler)
+  assert ended is False and len(ended_saves) == save_ended
+  assert said == ["Waiting for 1 call(s) to end.",
+                  "Stopped without waiting for 1 call(s)."]
 @

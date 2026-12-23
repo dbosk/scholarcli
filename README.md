@@ -364,9 +364,11 @@ downloads a PDF only with `--fetch`.
 It listens on this machine alone (127.0.0.1), and a request needs a token,
 which is new at every start unless `SCHOLAR_MCP_TOKEN` sets it. Keep the
 token off command lines: every user of the machine can read those while the
-command runs, and the shell's history keeps them. The printed line therefore
-names the variable, and Claude Code takes its value from the environment you
-start it in. A program that runs as you can read the token; and what an agent
+command runs. The printed line therefore names the variable, and Claude Code
+takes its value from the environment you start it in. `SCHOLAR_MCP_TOKEN=...
+claude` typed at a prompt stays in the shell's history; in bash, `read -rs
+SCHOLAR_MCP_TOKEN; export SCHOLAR_MCP_TOKEN` lets you paste the value
+instead. A program that runs as you can read the token; and what an agent
 reads goes to its model's provider. The connection is plain HTTP on this
 computer.
 

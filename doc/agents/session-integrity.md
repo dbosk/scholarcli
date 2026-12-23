@@ -309,9 +309,12 @@ context (#107). `review.save_session` now:
   machine's under a human's as a snapshot among the screenings (with what
   it read as `evidence`), any other as a replaced verdict in `resets`
   (`replaced_verdict`, `by_human` marked when two differently named
-  people decided), at the time of the verdict that stands; also a
-  screener's own other verdict (in sequence that is dropped, here the one
-  dropped may be the later); not when `record_verdicts` has it. Which one
+  people decided, both names set), at the time of the later of the two
+  verdicts; also an agent's own other verdict, and a named human's own when
+  it is the later (the earlier is dropped, as in sequence); not when
+  `record_verdicts` has it (same status, screener and time; a tag may
+  differ, unless the verdict has no time). An agent's `agent_evidence` is
+  dropped unsaid by a scholar of fc2477e or older that saves the session. Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
   recovery and `scholar mcp`; it replaced `yield_to_hand_verdicts`, which
