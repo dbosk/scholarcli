@@ -501,7 +501,8 @@ fewer results than min(limit, total) = `PagingIncomplete`, retried.
 After a 5xx (`sec:arxiv-pages`, #928) the page halves, 100, 50, 25
 (`page_size`), for the rest of the search, which goes on at the same
 start (`results(search, offset)`, as after any HTTP error or throttling)
-and keeps its pages; at most `MAX_RETRIES` = 5 failures a search. An unreadable answer (any page) is asked again ONCE, and over all
+and keeps its pages; at most `MAX_RETRIES` = 5 attempts at one place,
+counted anew once a page further on was read. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
 that says "Rate exceeded" starts the cooldown of a 429. The most papers
