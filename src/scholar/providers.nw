@@ -137,6 +137,8 @@ The test file collects all distributed test chunks:
 import json
 import logging
 import pickle
+import random
+import re
 from pathlib import Path
 import time
 
@@ -592,8 +594,9 @@ know the moment.  So the providers announce the total to whoever
 listens, and the command line listens.  [[first_total_known]] is the
 announcement, called where the provider reads the first page's
 total; [[listening_for_totals]] installs a listener for the duration of
-a search.  A provider that restarts its paging announces again: arXiv
-starts over after an empty page or an HTTP error.  The providers are not changed for that;
+a search.  A provider that asks for its first page again announces again:
+arXiv after a page that was empty though its total was not.
+The providers are not changed for that;
 the listener has to take a repeated announcement in its stride (the
 command line's prints at most once per provider).
 A provider that stops before the total on its own, Semantic Scholar's
@@ -1307,8 +1310,8 @@ class TestSearchInWarnings:
         )
     elif name == "arxiv":
       provider = ArxivProvider()
-      with patch.object(provider._client, "results",
-                        return_value=iter([])):
+      with patch.object(provider._client, "page",
+                        return_value=ArxivPage(0, {}, 0, 0)):
         with patch("arxiv.Search"):
           provider.search("q search-in arxiv", filters=filters)
     elif name == "hal":
@@ -24222,9 +24225,10 @@ With over 2 million papers, it is the largest preprint server in the world.
 
 We use the [[arxiv]] Python package, which provides a clean interface to the
 arXiv API.
-Like [[pyalex]] for OpenAlex, this package handles pagination
-internally, simplifying our implementation; its rate limiting we replace
-with our own (below).
+It builds the requests and reads the feeds.
+Its rate limiting we replace with our own (below), and its paging too,
+since it takes the order of the results to stand still
+(\cref{sec:arxiv-overlap}).
 
 \subsection{Authentication}
 
@@ -24270,8 +24274,7 @@ class PacedArxivClient(arxiv.Client):
         super().__init__(delay_seconds=0.0, **kwargs)
         self._limiter = limiter
         self._session = network.new_session()
-        self.last_total: int | None = None
-        self.total_missing = False
+        self._body: bytes | None = None  # of the last answer
 
     def _parse_feed(self, url, first_page=True, _try_index=0):
         self._limiter.acquire()
@@ -24292,6 +24295,7 @@ class PacedArxivClient(arxiv.Client):
             if body is not None and arxiv_total(body) is None:
                 self._refuse_unreadable(body)
             raise
+        self._body = reader._session.body
         if first_page:
             <<read the total of arXiv's first page>>
         return feed
@@ -24304,10 +24308,7 @@ class PacedArxivClient(arxiv.Client):
             )
         raise UnreadableAnswer("arXiv")
 
-    def results(self, search, offset=0):
-        self.last_total = None
-        self.total_missing = False
-        return super().results(search, offset)
+    <<paced arxiv client methods>>
 <<arxiv constants>>=
 ARXIV_TOTAL = re.compile(
     rb"<(?:[\w.-]+:)?totalResults\b[^>]*>\s*(\d+)\s*<"
@@ -24377,8 +24378,8 @@ The package does not keep it; [[_parse_feed]] therefore reads through a
 copy of the client whose session is a [[KeptAnswer]].
 The copy lives for one request, so the client's own session is never
 swapped and need not be put back when a request fails.
-(It does not make the client fit for two threads: the totals below are
-kept on the client itself.)
+(It does not make the client fit for two threads: the last body is kept
+on the client itself.)
 The total is found with a pattern, not with a second XML parser: the
 package reads feeds with a parser that recovers from errors, and a
 strict one would refuse a feed whose papers we were given.
@@ -24416,15 +24417,14 @@ the same again.
 A first page \emph{with} results and no total is kept.
 In the versions named, a feed marked [[malformed]] never has results,
 so no paper is thrown away with it.
-But the package takes the missing total for 0 and stops after this page,
-so there may be more: [[total_missing]] says so, and the search is
-recorded as incomplete.
+But there may be more that nobody told us of, so the search ends there and
+is recorded as incomplete ([[ARXIV_NO_TOTAL]]).
 
 The body is unknown only where a test replaces the package's network
 step; the header's total is used then, as before.
 
 <<read the total of arXiv's first page>>=
-body = reader._session.body
+body = self._body
 results = getattr(feed, "results", None)
 if body is None:
     total = getattr(getattr(feed, "header", None), "total_results", None)
@@ -24437,19 +24437,9 @@ else:
         total is None or getattr(feed, "malformed", False)
     ):
         self._refuse_unreadable(body)
-    self.total_missing = total is None
-self.last_total = total if is_total(total) else None
 if _try_index == 0:
-    first_total_known("arxiv", self.last_total)
+    first_total_known("arxiv", total)
 @
-
-The client also keeps the total of the first page it parses
-([[last_total]]), the number of records arXiv reports for the query;
-the package reads it from the feed header ([[feed.header.total_results]]
-in [[arxiv]] 4.1, where [[Client._results]] uses it to stop paging), and
-the provider passes it on.  Each search through [[results]] starts by
-forgetting the previous search's total, so a search whose first page
-never arrives cannot report the total of the one before.
 
 Let's verify that each page request is paced at the declared rate and
 counted, and that a final 429 puts arXiv on cooldown.
@@ -24489,9 +24479,10 @@ class TestPacedArxivClient:
         assert not provider._limiter.check_available().ok
 @
 
-However, the arXiv API occasionally returns HTTP 500 errors.
-We implement our own retry logic with exponential backoff to handle transient
-failures.
+However, the arXiv API returns HTTP 500 errors, now and then or because
+the page we ask for takes it too long.
+We implement our own retry logic with exponential backoff, and ask for
+smaller pages (\cref{sec:arxiv-pages}).
 Importantly, we only cache successful results---if a request fails, the cache
 is not populated, allowing the user to retry immediately.
 
@@ -24511,7 +24502,8 @@ class ArxivProvider:
 
     name = "arxiv"
     MAX_LIMIT: int | None = None  # No documented maximum
-    LIMITS = Limits(per_second=1 / 3)  # one request every three seconds
+    # one request every three seconds
+    LIMITS = Limits(per_second=1 / 3, cooldown_waits=2)
     ANSWER_ORDER = ORDER_RELEVANCE  # SortCriterion.Relevance below
     MAX_RETRIES = 5
     INITIAL_BACKOFF = 3.0  # seconds
@@ -24525,7 +24517,7 @@ class ArxivProvider:
         # We set num_retries=0 since we implement our own retry logic
         self._client = PacedArxivClient(
             self._limiter,
-            page_size=100,
+            page_size=ARXIV_PAGE_SIZE,
             num_retries=0,
         )
 
@@ -24552,10 +24544,7 @@ class ArxivProvider:
         self.last_total = None
         start_answer(self)
         # Check cache first
-        cache_key = (query, limit, filters.cache_key() if filters else "")
-        if serve_from_cache(self, cache_key):
-            logger.debug(f"arxiv: Cache hit for '{query}'")
-            return answer_from_cache(self, cache_key)
+        <<arxiv answer from the cache>>
         fetching_now(self)
 
         logger.debug(f"arxiv: Searching for '{query}' with limit={limit}")
@@ -24705,16 +24694,325 @@ def arxiv_failure_reason(failure: Exception) -> str:
     return lookup_failure_reason(failure)
 @
 
+\subsubsection{Reading the pages}
+\label{sec:arxiv-overlap}
+
+A list by relevance does not quite stand still at arXiv.
+One query with 1\,303 papers was asked with 17 requests on 2026-12-23:
+the same places, asked for with another start or page size, held the
+same papers, but neighbours had changed places, in runs of 2 to 5, while
+the same request asked twice gave the same answer
+(\url{https://github.com/dbosk/scholarcli/issues/931}).
+We take them to be papers with the same score.
+Within a page that does not matter.
+At the border of two pages it does: if the last paper of one page and the
+first of the next change places between the two requests, one of them
+comes twice and the other never.
+The two mistakes hide each other, since the number of results is right.
+
+So each page begins [[ARXIV_OVERLAP]] places before the end of the one
+before it, and a paper that comes again, by arXiv's own identifier, is
+dropped.
+A paper is then lost only if it moves from behind the last page to a
+place before the new one, past all of the overlap, so a run must be longer
+than the overlap by two.
+Ten places guard against runs of up to 11; the longest one seen was 5.
+
+The overlap is the same for a small page: the runs do not get shorter
+with the page, and more pages have more borders.
+It costs more there, since a page of 25 brings 15 new papers.
+The 1\,303 papers take 15 requests of 100 instead of 14, and 87 of 25
+instead of 53, some nine minutes instead of five and a half at the 6.2
+seconds that such a page took (\cref{sec:arxiv-pages}).
+We pay that: the small pages are for the long queries of systematic
+searches, which claim to have read every record.
+Only a page that brings less than twice the overlap gives half of its
+places to it, so that the next one always begins further on.
+
+The package's own paging, [[Client._results]], goes on after the number
+of results it got and forgets everything when a request fails.
+We therefore ask for the pages ourselves, one request at a time.
+[[PacedArxivClient.page]] sends the request with the package's own
+[[_format_url]] and [[_parse_feed]]; [[ArxivReading]] knows what was read
+and where the next page begins.
+A failed request leaves it as it was, so a search goes on where it
+stopped without further ado.
+
+The entries are taken from the body and not from the feed, because the
+package leaves out an entry that has no date.
+Such an entry has its place in arXiv's list like any other: if it were
+not counted, the next page would begin a place too early, and the search
+would be a paper short for no reason it could give.
+An entry without an identifier is named by its place.
+
+<<paced arxiv client methods>>=
+def page(self, search, start: int) -> "ArxivPage":
+    """The entries of `search` from the place `start` on, a page of them."""
+    feed = self._parse_feed(
+        self._format_url(search, start, self.page_size),
+        first_page=start == 0,
+    )
+    results = {arxiv_id(r.entry_id): r for r in feed.results}
+    if self._body is None:
+        return ArxivPage(
+            start, results, len(results), feed.header.total_results
+        )
+    ids = arxiv_entry_ids(self._body, start)
+    return ArxivPage(
+        start, {**dict.fromkeys(ids), **results}, len(ids),
+        arxiv_total(self._body),
+    )
+<<arxiv helpers>>=
+@dataclasses.dataclass
+class ArxivPage:
+    """A page of arXiv's list, from the place `start` on.
+
+    `entries` holds the `arxiv.Result` of each entry by arXiv's id, None
+    where the package could not read the entry; `places` is their number;
+    `total` is None when arXiv stated none.
+    """
+
+    start: int
+    entries: dict
+    places: int
+    total: int | None
+
+
+def arxiv_id(url: str) -> str:
+    """arXiv's id in the URL of an entry, without the version."""
+    return re.sub(r"v\d+$", "", url.strip().rpartition("/abs/")[2])
+
+
+def arxiv_entry_ids(body: bytes, start: int) -> list[str]:
+    """The ids of the entries in a feed that begins at the place `start`."""
+    ids = []
+    for place, entry in enumerate(ARXIV_ENTRY.split(body)[1:], start):
+        url = ARXIV_ENTRY_ID.search(entry)
+        ids.append(arxiv_id(url.group(1).decode("utf-8", "replace"))
+                   if url else f"the entry at place {place}")
+    return ids
+<<arxiv constants>>=
+ARXIV_ENTRY = re.compile(rb"<(?:[\w.-]+:)?entry\b")
+ARXIV_ENTRY_ID = re.compile(rb"<(?:[\w.-]+:)?id\b[^>]*>\s*([^<]*?)\s*<")
+@
+
+\paragraph{What was read, and what is missing.}
+When all places up to some place were read and no paper is missing, there
+are as many different entries as places.
+[[ArxivReading]] compares the two after every page, so it knows at once
+at which border a paper fell out, although not which paper.
+It then asks for one page more, with that border in its middle: a run of
+papers that crossed the overlap lies within the page.
+That costs one request for each such border, and none otherwise.
+What it does not find stays missing, and is not looked for again.
+Once the limit is met, nothing more is asked for, such a page included.
+
+[[begin]] takes the size of the page, because the page that goes back must
+have the border in its middle also when the first try failed and a
+smaller page is asked for.
+
+The total is that of the latest page that states one, since the list may
+grow while we read it; [[changed]] remembers that it did.
+A total of 0 beside entries is none.
+
+A page of which every entry is known, although it reaches far beyond the
+overlap, is not the page that was asked for, and is asked for again
+([[ARXIV_REPEATED_PAGE]]).
+\enquote{Far} is twice the overlap: when papers are added to arXiv at the
+head of the list during the search, all others move down, and a short last
+page may bring nothing new.
+
+Every page that is read moves the search on by at least half its places,
+or is the one page more for its border, so the search ends.
+Should a later change to this code break that, a search must fail and not
+ask arXiv for ever, so [[spent]] sets a bound: a page for every two
+places, and twenty more.
+Pages of 25 that go back at every border need two for 15 places, a
+quarter of that, so only a service whose pages come in fours or less can
+meet the bound; the search then has the papers it read, and is incomplete.
+
+<<arxiv helpers>>=
+class ArxivReading:
+    """What a search has read of arXiv's list, and where it reads on.
+
+    `entries` holds the paper of each entry by arXiv's id, None for an
+    entry that could not be read; `pages` counts the pages read.
+    """
+
+    def __init__(self) -> None:
+        self.entries: dict[str, Paper | None] = {}
+        self.pages = 0
+        self.total: int | None = None
+        self.changed = False  # whether the total did, while we read
+        self._order: list[str] = []  # the ids, in arXiv's order
+        self._start = 0  # where the next page begins
+        self._reached = 0  # every place before this one was read
+        self._missing = 0  # so many of them have no entry
+        self._border: int | None = None  # where to go back to, first
+
+    @property
+    def papers(self) -> list[Paper]:
+        """The papers read, in arXiv's order."""
+        return [self.entries[i] for i in self._order if self.entries[i]]
+
+    def begin(self, size: int) -> int:
+        """The place that the next page, of `size` entries, begins at."""
+        if self._border is None:
+            return self._start
+        return max(0, self._border - size // 2)
+
+    def finished(self, limit: int) -> bool:
+        """Whether there is nothing more to ask for."""
+        if not self.pages:
+            return False
+        if 0 < limit <= len(self.papers):
+            return True
+        return self._border is None and (
+            self.total is None or self._reached >= self.total
+        )
+
+    def spent(self, limit: int) -> bool:
+        """Whether more pages were read than any search should need."""
+        places = min(self.total or 0, limit or self.total or 0)
+        return self.pages >= 20 + places // 2
+
+    def take(self, page: ArxivPage, convert) -> None:
+        """Add `page`, asked for at `begin()`; `convert` makes the papers.
+
+        Raises `PagingIncomplete` for a page that was read before.
+        """
+        back, overlap = self._border, self._reached - self._start
+        new = {
+            i: convert(result) if result else None
+            for i, result in page.entries.items() if i not in self.entries
+        }
+        if back is None and not new and page.places > 2 * overlap:
+            raise PagingIncomplete(ARXIV_REPEATED_PAGE)
+        <<put the new entries where arXiv lists them>>
+        self.entries.update(new)
+        self.pages += 1
+        if page.total or (page.total == 0 and not page.entries):
+            self.changed = self.changed or self.total not in (
+                None, page.total)
+            self.total = page.total
+        if back is None:
+            border = (self._start + self._reached) // 2
+            end = self._start + page.places
+            self._reached = max(self._reached, end)
+            self._start = end - min(ARXIV_OVERLAP, page.places // 2)
+        missing = self._reached - len(self.entries)
+        look = back is None and self.pages > 1 and missing > self._missing
+        self._border = border if look else None
+        self._missing = missing
+
+    <<arxiv reading methods>>
+<<arxiv constants>>=
+ARXIV_OVERLAP = 10
+ARXIV_REPEATED_PAGE = "arXiv sent only papers that were read before"
+ARXIV_TOO_MANY_PAGES = "arXiv's pages did not come to an end"
+@
+
+The order of the papers is arXiv's relevance, and is used: tiers and
+samples go by the place of a paper.
+So a new entry goes to the place that arXiv gives it, and not to the end: a
+paper found by going back belongs before the hundred that were read after
+it.
+Papers that are missing leave the ones after them that many places
+further to the front ([[_missing]]).
+But it never goes before an entry that its page lists before it, for the
+places are too low when papers were withdrawn from the list during the
+search.
+Neither rule does alone.
+By the place alone, a withdrawn paper pushes the last paper of the page
+before to the end of the list; by the neighbour alone, a paper at the end
+of the order that no later page lists stays at the end for good.
+
+<<put the new entries where arXiv lists them>>=
+after = 0  # the entries before this one end here
+for place, i in enumerate(page.entries, page.start):
+    if i in new:
+        after = max(after, place - self._missing)
+        self._order.insert(after, i)
+        after += 1
+    else:
+        after = max(after, self._order.index(i) + 1)
+@
+
+\paragraph{A list that stays short.}
+At the end fewer papers may have been read than arXiv counts, for two
+reasons: entries without a date, which have been read but are no papers to
+us, and papers that were not found although we went back for them.
+[[shortfall]] says how many of each, and names the first ones without a
+date, which a person can look up.
+
+A person who opens the record must see it, not only one who watched the
+search.
+So the search is not cached and gives the reason in [[last_not_cached]],
+which goes to the record and from there into every label of the search,
+the report and the audit table's caption ([[hits_shortfall]],
+\cref{sec:search-hits-label} in the core chapter).
+An answer in the cache would have lost it.
+
+Is such a search incomplete as well?
+\enquote{Incomplete} says that running it again may bring the rest, and
+[[scholar sessions retry --incomplete]] acts on that.
+An entry without a date is no reason to.
+For papers that were not found we do not know: nobody has measured
+whether a later search finds them.
+We say \enquote{incomplete} where a cause that passes is likely, and where
+much is missing: when arXiv's total changed during the search, since the
+list was then another one at its end; and when more is missing than the
+overlap or one paper in a hundred, whichever is less, but at least two.
+A single paper or a pair that a page of its own did not bring back is told
+and left alone, or a retry would ask for the whole list again
+each time it is run.
+This is milder than the shared rule (\cref{sec:short-answers}), which calls
+every shortfall incomplete: there the pages ended early, here every place
+was read.
+
+<<arxiv reading methods>>=
+@property
+def lost(self) -> int:
+    """How many entries of the places read were not found."""
+    return max(0, min(self._reached, self.total or 0) - len(self.entries))
+
+@property
+def incomplete(self) -> bool:
+    """Whether so much was lost that the search should be run again."""
+    few = max(2, min(ARXIV_OVERLAP, (self.total or 0) // 100))
+    return self.lost > (0 if self.changed else few)
+
+def shortfall(self) -> str | None:
+    """Which entries of arXiv's list are missing; None if none are."""
+    undated = [i for i in self._order if not self.entries[i]]
+    why = []
+    if self.lost:
+        why.append(f"{self.lost:,} not found in arXiv's list" + (
+            ", which changed during the search" if self.changed else ""))
+    if undated:
+        named = ", ".join(undated[:3]) + ", ..." * (len(undated) > 3)
+        why.append(f"{len(undated):,} without a date: {named}")
+    return "; ".join(why) or None
+@
+
 \subsubsection{Retry with exponential backoff}
 \label{sec:arxiv-retry}
 
 We implement our own retry logic since the [[arxiv]] package's built-in
 retry may not handle all transient failures (especially HTTP 500 errors).
 The backoff starts at 3 seconds and doubles with each attempt.
+A page is asked for [[MAX_RETRIES]] times at most.
+The count and the backoff begin again with the next page, because
+failures scattered over a long search are no sign that arXiv is
+down: in a simulation of searches for 2\,480 papers in which 5\% of the
+requests failed, a count over the whole search gave up 40 of 200
+searches, and a count for each place none.
 
 What is retried is an HTTP error, a page that came back empty although
-results were due, and an answer that is no feed
-(\cref{sec:arxiv-unreadable}).
+results were due, a page that was read before, and an answer that is no
+feed (\cref{sec:arxiv-unreadable}).
+A page that was read before is asked for in another size, since arXiv
+answers the same request in the same way.
 The last is asked again only once, since arXiv sends it when it is asked
 too much.
 And only once until arXiv is readable again, over all searches of the
@@ -24726,19 +25024,24 @@ The package returns such an empty first page as an empty answer (it
 raises [[UnexpectedEmptyPageError]] only for later pages), and the
 shared rule (\cref{sec:short-answers}) tells it from a zero.
 
-Every attempt starts from the first page, so an attempt that fails on a
-later page has papers that the next may not reach.
-The most that any attempt brought is kept, and if none succeeds, the
-search returns them and is recorded as incomplete; they used to be
-dropped.
+Whatever the failure, the pages before it stand, and the same place is
+asked for again.
+If that does not help, the search returns the papers it has and is
+recorded as incomplete.
 
 Importantly, we only cache successful results.
 If a request fails after all retries, the reason of the last failure is
 recorded, and nothing is cached, allowing the user to retry immediately.
 
-A refusal by the rate limiter is not retried at all: a cooldown outlasts
-any backoff, and the limiter has already logged it.
-It is a failure like the others and is recorded as one.
+A cooldown outlasts any backoff.
+A search waits for its end instead, twice at most, if it is short
+([[wait_out_cooldown]], \cref{sec:ratelimit-waiting}); the wait takes the
+place of the backoff.
+A search that begins during a cooldown waits before its first request,
+after the look into the cache.
+A refusal by the rate limiter that is not waited out ends the search.
+It is a failure like the others and is recorded as one, and the limiter
+has already logged it.
 Its usual cause is arXiv itself: a 429 starts the cooldown, and our own
 retry is what the limiter then refuses.
 The reason names both, the 429 first, since the cooldown alone would not
@@ -24746,115 +25049,193 @@ say that arXiv was asked and what it answered: \enquote{rate limited
 (HTTP 429); not asked again: in a cooldown, resets \dots}.
 What the limiter remembers of a cooldown is often that same 429, so its
 reason is added only when it says something else.
-[[last_retries]] counts the repeats that were sent, which a refused one
-was not.
+A search that was refused before it sent anything did not ask arXiv, so
+its error is that of a skipped search ([[skipped_reason]]).
+[[last_retries]] counts the repeats that were sent, those with a smaller
+page among them, over the whole search; a refused one was not sent.
 
 <<arxiv search with retry>>=
-failure: Exception | None = None
-most_papers: list[Paper] = []
+reading = ArxivReading()
+failures = repeat = 0  # of this page; 1 when the next request repeats one
+answered: Exception | None = None  # what arXiv last failed with
+self._client.page_size = ARXIV_PAGE_SIZE
+self._limiter.wait_out_cooldown()
 
-for attempt in range(self.MAX_RETRIES):
-    all_papers: list[Paper] = []
-    fetched = 0
+while not reading.finished(limit):
     try:
-        for result in self._client.results(search):
-            fetched += 1
-            paper = self._convert_result(result)
-            <<arxiv apply year filter>>
-            all_papers.append(paper)
-        <<take the answer that arXiv gave, if it is whole>>
+        <<read the next page of arXiv's list>>
     except Exception as e:
-        earlier, failure = failure, e
-
-    <<keep the most papers any attempt at arXiv brought>>
+        failure = e
+    else:
+        self.last_retries += repeat
+        failures, repeat, answered = 0, 0, None
+        self._unread = False
+        continue
     if isinstance(failure, RateLimited):
+        if self._limiter.wait_out_cooldown():
+            continue
         <<say why arXiv is not asked again>>
-        return most_papers
-    self.last_retries = attempt
-    if not isinstance(failure, ARXIV_RETRIED):
         break
-    if isinstance(failure, UnreadableAnswer):
-        asked_again, self._unread = self._unread, True
-        if asked_again:
-            break
+    self.last_retries += repeat
+    failures, repeat, answered = failures + 1, 1, failure
     <<wait before asking arXiv again, or give up>>
 
-if not isinstance(failure, ARXIV_RETRIED) or self._unread:
-    logger.warning("arxiv: %s", failure)
-self.last_error = arxiv_failure_reason(failure)
-return most_papers
+papers = reading.papers[:limit or None]
+fetched = len(papers)
+<<arxiv apply year filter>>
+<<record how much arXiv has>>
+if reading.finished(limit):
+    <<take the answer that arXiv gave>>
+return papers
 <<failures after which arXiv is asked again>>=
 ARXIV_RETRIED = (
     arxiv.HTTPError, arxiv.UnexpectedEmptyPageError,
     UnreadableAnswer, PagingIncomplete,
 )
-@
-
-The papers kept keep their total too, so that the record says
-\enquote{25 of 120, incomplete}.
-
-<<keep the most papers any attempt at arXiv brought>>=
-if len(all_papers) > len(most_papers):
-    most_papers = all_papers
-    if not (filters and filters.year):
-        self.last_total = getattr(self._client, "last_total", None)
+<<read the next page of arXiv's list>>=
+if reading.spent(limit):
+    raise PagingIncomplete(ARXIV_TOO_MANY_PAGES)
+page = self._client.page(search, reading.begin(self._client.page_size))
+if page.total and not any(page.entries.values()):
+    raise PagingIncomplete(
+        short_answer_reason(0, limit or page.total, page.total)
+    )
+reading.take(page, self._convert_result)
 @
 
 <<say why arXiv is not asked again>>=
 search_failed(self, failure)
-if fetched:
-    self.last_retries = attempt
-if earlier:
-    answered = arxiv_failure_reason(earlier)
-    refused = self.last_error
-    why = "" if refused == answered else f" ({refused})"
+if not (answered or reading.pages):
+    self.last_error = skipped_reason(failure)
+if answered:
+    reason = arxiv_failure_reason(answered)
+    why = "" if self.last_error == reason else f" ({self.last_error})"
     self.last_error = (
-        f"{answered}; not asked again: in a cooldown{why}, "
+        f"{reason}; not asked again: in a cooldown{why}, "
         f"resets {format_retry(failure.retry_at)}"
     )
 @
 
 <<wait before asking arXiv again, or give up>>=
-if attempt < self.MAX_RETRIES - 1:
-    backoff = self.INITIAL_BACKOFF * (2 ** attempt)
-    logger.warning(
-        "arxiv: %s (attempt %d/%d, retrying in %.1fs)",
-        failure, attempt + 1, self.MAX_RETRIES, backoff
-    )
-    time.sleep(backoff)
-else:
+hopeless = not isinstance(failure, ARXIV_RETRIED) or reading.spent(limit)
+if isinstance(failure, UnreadableAnswer):
+    hopeless, self._unread = self._unread, True
+if hopeless or failures == self.MAX_RETRIES:
     logger.warning(
         "arxiv: %s (attempt %d/%d, giving up)",
-        failure, attempt + 1, self.MAX_RETRIES
+        failure, failures, self.MAX_RETRIES
     )
+    self.last_error = arxiv_failure_reason(failure)
+    break
+backoff = self.INITIAL_BACKOFF * (2 ** (failures - 1))
+<<ask arXiv for a smaller page after a server error>>
+if self._limiter.wait_out_cooldown():
+    continue
+if smaller == size:
+    logger.warning(
+        "arxiv: %s (attempt %d/%d, retrying in %.1fs)",
+        failure, failures, self.MAX_RETRIES, backoff
+    )
+time.sleep(backoff)
+@
+
+\paragraph{Smaller pages after a server error.}
+\label{sec:arxiv-pages}
+arXiv answers with HTTP 500 when it cannot build the page in time, and
+the time grows with the page and the query.
+On 2026-12-23 a query of 1\,022 characters got pages of 3 to 75 results
+in 3.6 to 20.6~seconds, and the 100 we ask for failed after 31 to 32,
+three times of three; a page of 25 from the middle of the same results
+took 6.2.
+(One session measured it, asking arXiv directly:
+\url{https://github.com/dbosk/scholarcli/issues/928}.)
+To repeat the same request, as we did, was no help.
+So after a server error the next attempt asks for half the page, down to
+[[ARXIV_SMALLEST_PAGE]], at the same place: 100, 50, 25.
+Semantic Scholar's batches shrink for the same reason
+(\cref{sec:s2-batch-shrink}).
+The size stays for the rest of the search, since the query is what made
+the page slow; the next search begins at [[ARXIV_PAGE_SIZE]] again.
+
+Every status from 500 up counts.
+500 is what was measured; the others, too, blame the server and not the
+query, a smaller page asks less of any server, and it takes the place of
+a retry that is sent anyway.
+We wait before it as before any other retry, so an overloaded server
+gets its pause.
+A 429 is about how often we ask, not how much, and leaves the size as it
+is.
+The smaller pages are among the attempts at their place, so no place is
+asked for more often than before.
+
+A page that was read before takes the same way, and at the smallest size
+goes down by one: any other size makes it another request.
+
+<<ask arXiv for a smaller page after a server error>>=
+size = smaller = self._client.page_size
+reason = arxiv_failure_reason(failure)
+repeated = reason == ARXIV_REPEATED_PAGE
+too_slow = isinstance(failure, arxiv.HTTPError) and failure.status >= 500
+if (too_slow or repeated) and size > ARXIV_SMALLEST_PAGE:
+    smaller = size // 2
+elif repeated:
+    smaller = size - 1
+if smaller < size:
+    self._client.page_size = smaller
+    logger.warning(
+        "arxiv: %s for a page of %d; asking for %d at a time, in %.0f s",
+        reason, size, smaller, backoff
+    )
+<<arxiv constants>>=
+ARXIV_PAGE_SIZE = 100
+ARXIV_SMALLEST_PAGE = 25
+@
+
+\paragraph{The answer.}
+The papers kept after a failure keep their total too, so that the record
+says \enquote{25 of 120, incomplete}.
+The total is left out under a year filter, which removes records the
+total counts (\cref{sec:reported-total}); a total of 0 is kept, as there
+is nothing to remove.
+
+<<record how much arXiv has>>=
+if reading.total == 0 or (fetched and not (filters and filters.year)):
+    self.last_total = reading.total
 @
 
 An answer whose first page stated no total is not cached, since it would
 read as whole when it came from the cache.
 A zero is an answer that is not cached either, so it says itself that it
 is one ([[answer_taken]], \cref{sec:provider-protocol}).
-The total is left out under a year filter, which removes records the
-total counts (\cref{sec:reported-total}); a total of 0 is kept, as there
-is nothing to remove.
 When the filter removed every result that was read, the zero is ours and
 not arXiv's, and has no total to prove it; [[last_not_cached]], which
-says of a zero why it is not in the cache, says that.
+says why an answer is not in the cache, says that.
 Without it the zero would look like the old ones that nobody can vouch
 for (\cref{sec:unproven-zeros} in the review chapter).
 
-<<take the answer that arXiv gave, if it is whole>>=
-self.last_retries = attempt
-self._unread = False
-logger.debug(f"arxiv: Retrieved {len(all_papers)} papers")
-total = getattr(self._client, "last_total", None)
-if is_total(total) and total and not fetched:
-    raise PagingIncomplete(short_answer_reason(0, limit, total))
-if total == 0 or not (filters and filters.year):
-    self.last_total = total
-if getattr(self._client, "total_missing", False) and fetched < limit:
+A search that met its limit got what it asked for, whatever else arXiv
+lists, so it has no shortfall.
+Under a year filter the shortfall also gives the numbers from before the
+filter, since no total is recorded then and nothing else would show them.
+
+<<take the answer that arXiv gave>>=
+logger.debug(f"arxiv: Retrieved {len(papers)} papers")
+limit_met = 0 < limit <= fetched
+shortfall = None if limit_met else reading.shortfall()
+if shortfall:
+    listed = f"{fetched:,} of {len(reading.entries) + reading.lost:,} listed"
+    logger.warning("arxiv: %s: %s", listed, shortfall)
+    if filters and filters.year:
+        shortfall = f"{listed}, before the year filter: {shortfall}"
+if reading.total is None and not limit_met:
     self.last_error = ARXIV_NO_TOTAL
-elif all_papers:
-    cache_answer(self, cache_key, all_papers)
+elif shortfall and reading.incomplete:
+    self.last_error = shortfall
+elif shortfall:
+    answer_taken(self)
+    self.last_not_cached = shortfall
+elif papers:
+    cache_answer(self, cache_key, papers)
 else:
     answer_taken(self)
     if fetched:
@@ -24862,12 +25243,39 @@ else:
             f"none of the {fetched:,} results read is from the years "
             "asked for"
         )
-return all_papers
 <<arxiv constants>>=
 ARXIV_NO_TOTAL = (
     "arXiv did not say how many results there are, so only the first page "
     "was read"
 )
+@
+
+\paragraph{Answers cached before.}
+An answer of several pages that was cached before the pages overlapped
+may lack a paper, hold another twice, and look whole.
+It must not be served any more, so the key of an answer has a fourth part
+now, [[ARXIV_OVERLAP_KEY]].
+What that costs is one new reading of arXiv for each such search that is
+run again; nothing happens to the searches that a session has recorded.
+An answer of a single page had no border to lose a paper at, and is still
+served from its old key: when the limit was no more than a page, or the
+total recorded with it was not.
+
+<<arxiv answer from the cache>>=
+cache_key = (
+    query, limit, filters.cache_key() if filters else "", ARXIV_OVERLAP_KEY
+)
+old_key = cache_key[:3]
+old_total = fetch_meta(self._cache, old_key).get("total")
+one_page = 0 < limit <= ARXIV_PAGE_SIZE or (
+    is_total(old_total) and old_total <= ARXIV_PAGE_SIZE
+)
+for key in (cache_key, old_key) if one_page else (cache_key,):
+    if serve_from_cache(self, key):
+        logger.debug(f"arxiv: Cache hit for '{query}'")
+        return answer_from_cache(self, key)
+<<arxiv constants>>=
+ARXIV_OVERLAP_KEY = "overlapping pages"
 @
 
 \subsubsection{Applying filters}
@@ -24908,11 +25316,13 @@ date range queries directly:
 <<arxiv apply year filter>>=
 if filters and filters.year:
     start_year, end_year = filters.year_range()
-    if paper.year:
-        if start_year and paper.year < start_year:
-            continue
-        if end_year and paper.year > end_year:
-            continue
+    papers = [
+        paper for paper in papers
+        if not paper.year or (
+            (not start_year or paper.year >= start_year)
+            and (not end_year or paper.year <= end_year)
+        )
+    ]
 @
 
 \subsubsection{Converting result format}
@@ -25041,7 +25451,8 @@ class TestArxivProvider:
         mock_result.authors[0].name = "Alice Smith"
         mock_result.authors[1].name = "Bob Jones"
 
-        with patch.object(provider._client, "results", return_value=iter([mock_result])):
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {"id": mock_result}, 1, 1)):
             results = provider.search("machine learning")
 
             assert len(results) == 1
@@ -25086,7 +25497,8 @@ class TestArxivProvider:
         """search() returns empty list when no results."""
         provider = ArxivProvider()
 
-        with patch.object(provider._client, "results", return_value=iter([])):
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {}, 0, 0)):
             results = provider.search("obscure query xyz123")
             assert results == []
 
@@ -25094,7 +25506,7 @@ class TestArxivProvider:
         """search() returns empty list on non-retryable API error."""
         provider = ArxivProvider()
 
-        with patch.object(provider._client, "results", side_effect=Exception("API error")):
+        with patch.object(provider._client, "page", side_effect=Exception("API error")):
             results = provider.search("test")
             assert results == []
 
@@ -25114,16 +25526,16 @@ class TestArxivProvider:
         mock_result.pdf_url = None
 
         call_count = 0
-        def mock_results(search):
+        def mock_page(search, start):
             nonlocal call_count
             call_count += 1
             if call_count < 3:
                 # arxiv.HTTPError signature is (url: str, retry: int, status: int),
                 # not (url, status, message) as one might expect.
                 raise arxiv.HTTPError("http://example.com", 0, 500)
-            return iter([mock_result])
+            return ArxivPage(0, {"2401.12345": mock_result}, 1, 1)
 
-        with patch.object(provider._client, "results", side_effect=mock_results):
+        with patch.object(provider._client, "page", side_effect=mock_page):
             with patch("time.sleep") as mock_sleep:
                 results = provider.search("test")
 
@@ -25138,7 +25550,7 @@ class TestArxivProvider:
         provider = ArxivProvider()
 
         # First call fails
-        with patch.object(provider._client, "results", side_effect=Exception("API error")):
+        with patch.object(provider._client, "page", side_effect=Exception("API error")):
             results1 = provider.search("test query")
             assert results1 == []
             assert provider.last_error == "API error"
@@ -25155,7 +25567,8 @@ class TestArxivProvider:
         mock_result.pdf_url = None
 
         # Second call succeeds - should not be blocked by cached failure
-        with patch.object(provider._client, "results", return_value=iter([mock_result])):
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {"id": mock_result}, 1, 1)):
             results2 = provider.search("test query")
             assert len(results2) == 1
             assert results2[0].title == "Success Paper"
@@ -25175,7 +25588,8 @@ class TestArxivProvider:
         mock_result.entry_id = None
         mock_result.pdf_url = None
 
-        with patch.object(provider._client, "results", return_value=iter([mock_result])):
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {"id": mock_result}, 1, 1)):
             results = provider.search("test")
 
             assert len(results) == 1
@@ -25199,7 +25613,8 @@ class TestArxivProvider:
         mock_result.entry_id = "http://arxiv.org/abs/2401.12345v2"
         mock_result.pdf_url = None
 
-        with patch.object(provider._client, "results", return_value=iter([mock_result])):
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {"id": mock_result}, 1, 1)):
             results = provider.search("test")
 
             paper = results[0]
@@ -25210,7 +25625,8 @@ class TestArxivProvider:
         """Venue filter is converted to arXiv category syntax."""
         provider = ArxivProvider()
 
-        with patch.object(provider._client, "results", return_value=iter([])) as mock_results:
+        with patch.object(provider._client, "page",
+                          return_value=ArxivPage(0, {}, 0, 0)) as mock_results:
             with patch("arxiv.Search") as mock_search:
                 provider.search("neural networks", filters=SearchFilters(venue="cs.AI"))
 
@@ -29600,32 +30016,24 @@ class TestReportedTotals:
   def test_arxiv_client_and_provider(self, monkeypatch):
     from types import SimpleNamespace
     provider = ArxivProvider()
-    feed = SimpleNamespace(header=SimpleNamespace(total_results=77))
-    monkeypatch.setattr(
-      arxiv.Client, "_Client__try_parse_feed",
-      lambda self, url, first_page, try_index: feed,
-    )
-    provider._client._parse_feed("https://export.arxiv.org/x")
-    assert provider._client.last_total == 77
-    provider._client.results(arxiv.Search(query="next"))
-    assert provider._client.last_total is None
-
-    feed.header.total_results, feed.results = 0, []
-    provider._client._parse_feed("https://export.arxiv.org/x")
-    assert provider._client.last_total == 0
-
     result = arxiv.Result(
       "http://arxiv.org/abs/2401.00001v1", title="A paper",
       published=datetime.datetime(2024, 1, 1),
     )
-    provider._client = Mock(last_total=77, total_missing=False)
-    provider._client.results.return_value = iter([result])
+    feed = SimpleNamespace(
+      header=SimpleNamespace(total_results=77), results=[result])
+    monkeypatch.setattr(
+      arxiv.Client, "_Client__try_parse_feed",
+      lambda self, url, first_page, try_index: feed,
+    )
     provider.search("total", limit=1)
     assert provider.last_total == 77
-    provider._client.results.return_value = iter([result])
     provider.search("total, years", limit=1,
                     filters=SearchFilters(year="2020"))
     assert provider.last_total is None
+    feed.header.total_results, feed.results = 0, []
+    provider.search("nothing", limit=1)
+    assert provider.last_total == 0
 @
 
 Each of them also announces the total at its first page
@@ -30078,23 +30486,27 @@ def test_the_reason_is_in_words(self, way, kind, search_way):
 
 The limiter's refusal is a failure with the limiter's reason, whoever
 the provider is, and nothing is sent.
+arXiv's says \enquote{skipped}, since it may be let in during a cooldown.
 
 <<no false zeros test methods>>=
 @pytest.mark.parametrize("way", SEARCH_WAYS)
 def test_a_refusal_is_a_failure(self, way, search_way, refused_after):
   refused_after(0)
   result = search_way(way, lambda n: http_answer(""))
-  assert (result.papers, result.error) == ([], "cooling down")
-  assert search_hits_label(result) == "failed (cooling down)"
+  error = "cooling down"
+  if way == "arxiv":
+    error = f"skipped: cooling down; resets {ratelimit.format_retry(0.0)}"
+  assert (result.papers, result.error) == ([], error)
+  assert search_hits_label(result) == f"failed ({error})"
   assert result.sent == []
 @
 
 The same on the second page keeps the paper of the first, and the count
 is marked incomplete.
 Semantic search has a single page.
-arXiv starts over after a page it cannot read, so every second answer
-of the stand-in is unreadable, and every attempt ends at its second
-page.
+arXiv is asked for the page once more, so every second answer of the
+stand-in is unreadable; the one between them is the first page again,
+which is not the page asked for.
 
 <<no false zeros test methods>>=
 PAGED = [way for way in SEARCH_WAYS if way != "openalex-semantic"]
@@ -30185,7 +30597,8 @@ The rest is arXiv's own: what is asked again, and what the record tells
 of it.
 After a 429 our own cooldown refuses the retry; the record names both,
 and that no repeat was sent.
-The limiter is the real one here.
+The limiter is the real one here, and the sleeps are none, so the search
+waits for the cooldown in vain.
 
 <<test functions>>=
 class TestArxivFailures:
@@ -30262,8 +30675,10 @@ def test_rate_exceeded_starts_a_cooldown(self, search_way):
     "arXiv answered with something that is not a list of results; not "
     "asked again: in a cooldown (arXiv answered: Rate exceeded), resets ")
   assert len(result.sent) == 1
-  skipped = search_way("arxiv", lambda n: http_answer("Rate exceeded."))
-  assert skipped.error.startswith("skipped: ") and skipped.sent == []
+  refused = search_way("arxiv", lambda n: http_answer("Rate exceeded."))
+  assert refused.error.startswith(
+    "skipped: arXiv answered: Rate exceeded; resets ")
+  assert refused.sent == []
 @
 
 Under a year filter the total is recorded only when it is 0: arXiv's
@@ -30307,6 +30722,720 @@ def test_arxivs_error_feed(self, published, search_way):
   assert (result.papers, len(result.sent)) == ([], 1)
   assert result.error == (
     "arXiv answered with an error: incorrect id format for 1234.12345")
+@
+
+\paragraph{arXiv's smaller pages.}
+What matters when the page shrinks in the middle of a search
+(\cref{sec:arxiv-pages}) is that every paper arrives once.
+[[arxiv_shelf]] is a stand-in for arXiv in the adapter's place: it
+serves a numbered list by the [[start]] and [[max_results]] of the
+request, gives at most [[most]] papers a page, and lets [[trouble]]
+answer first.
+[[order]] may give another list for every request, as arXiv does.
+The provider, the [[arxiv]] package and the session above it are real.
+
+<<test functions>>=
+@pytest.fixture
+def arxiv_shelf(monkeypatch):
+  """Serve `held` papers as arXiv would, by start and max_results.
+
+  Returns `serve(held, trouble, most, order, undated)`, which returns
+  the growing list of the requests' `(start, max_results)`.
+  `trouble(nth, start, size)` gives a response in place of a page, or
+  None; `nth` counts from 1.  `order(nth)` gives the list for a request
+  if it is not 0 to `held`; the `undated` papers have no date.
+  """
+  from urllib.parse import parse_qs, urlsplit
+
+  monkeypatch.setattr(time, "sleep", lambda seconds: None)
+  monkeypatch.setattr(PROVIDERS["arxiv"], "_unread", False)
+
+  def serve(held, trouble=lambda nth, start, size: None, most=100,
+            order=None, undated=()):
+    asked = []
+
+    def entry(number):
+      text = ATOM_ENTRY % number
+      return re.sub("<published>.*</published>", "", text) \
+        if number in undated else text
+
+    def send(adapter, request, **kwargs):
+      sent = parse_qs(urlsplit(request.url).query)
+      start, size = int(sent["start"][0]), int(sent["max_results"][0])
+      asked.append((start, size))
+      response = trouble(len(asked), start, size)
+      if response is None:
+        listed = order(len(asked)) if order else range(held)
+        page = listed[start:start + min(size, most)]
+        response = http_answer(
+          ATOM % (ATOM_TOTAL % len(listed) + "".join(map(entry, page))))
+      response.url, response.request = request.url, request
+      return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    return asked
+
+  return serve
+
+
+def search_arxiv(query="query", limit=1000):
+  [result] = Search(query).execute(["arxiv"], limit=limit)
+  return result
+
+
+def shelf_numbers(papers):
+  """The numbers of the stand-in's `papers`, in the order they came."""
+  return [int(paper.doi.rpartition(".")[2]) for paper in papers]
+
+
+class TestArxivSmallerPages:
+  """After a server error arXiv is asked for less (#928)."""
+
+  <<arxiv smaller pages test methods>>
+<<arxiv smaller pages test methods>>=
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_the_page_shrinks_and_stays_small(self, status, arxiv_shelf, caplog):
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    http_answer("", status=status) if start == 90 and size > 25 else None))
+  result = search_arxiv()
+  assert shelf_numbers(result.papers) == list(range(260))
+  assert asked == [(0, 100), (90, 100), (90, 50)] + [
+    (start, 25) for start in range(90, 241, 15)]
+  assert (result.error, result.total, result.retries) == (None, 260, 2)
+  assert [record.getMessage() for record in caplog.records] == [
+    f"arxiv: HTTP {status} for a page of 100; asking for 50 at a time, "
+    "in 3 s",
+    f"arxiv: HTTP {status} for a page of 50; asking for 25 at a time, "
+    "in 6 s"]
+  assert search_arxiv().from_cache and len(asked) == 14
+
+@pytest.mark.parametrize("held, most", [(260, 100), (260, 40), (200, 100)])
+@pytest.mark.parametrize("largest", [25, 50])
+def test_no_paper_twice_or_left_out(self, largest, held, most, arxiv_shelf):
+  """The trouble begins at any request; short pages are not the end."""
+  for first in range(1, 9):
+    asked = arxiv_shelf(held, lambda nth, start, size: (
+      http_answer("", status=500) if nth >= first and size > largest
+      else None), most=most)
+    result = search_arxiv(f"query {first}")
+    assert shelf_numbers(result.papers) == list(range(held))
+    assert (result.error, result.total) == (None, held)
+    begun = [start for start, _ in asked]
+    assert begun == sorted(begun)  # no page is read again
+
+@pytest.mark.parametrize("limit", [101, 110, 125, 150, 200])
+def test_the_limit_is_met_and_not_passed(self, limit, arxiv_shelf):
+  arxiv_shelf(260, lambda nth, start, size: (
+    http_answer("", status=500) if start and size > 25 else None))
+  result = search_arxiv(limit=limit)
+  assert shelf_numbers(result.papers) == list(range(limit))
+  assert result.error is None
+@
+
+A page that fails at the smallest size too is asked for until its five
+attempts are used up, and the pages before it are what the search
+returns.
+Failures elsewhere are no part of the five.
+A search with a small limit asks for a page of 100, as ever, and the
+search after a troubled one begins at 100 again.
+
+<<arxiv smaller pages test methods>>=
+def test_it_gives_up_and_keeps_the_pages(self, arxiv_shelf):
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    http_answer("", status=500) if start else None))
+  result = search_arxiv()
+  assert asked == [(0, 100), (90, 100), (90, 50)] + 3 * [(90, 25)]
+  assert shelf_numbers(result.papers) == list(range(100))
+  assert (result.error, result.total, result.retries) == ("HTTP 500", 260, 4)
+  assert search_hits_label(result) == (
+    "100 of 260, incomplete (HTTP 500) after 4 retries")
+  asked = arxiv_shelf(260)
+  assert len(search_arxiv(limit=10).papers) == 10
+  assert asked == [(0, 100)]
+  assert len(search_arxiv().papers) == 260  # nothing was cached above
+
+def test_scattered_failures_do_not_end_the_search(
+    self, arxiv_shelf, monkeypatch):
+  slept = []
+  asked = arxiv_shelf(1000, lambda nth, start, size: (
+    http_answer("", status=500) if nth % 3 else None))
+  monkeypatch.setattr(time, "sleep", slept.append)
+  result = search_arxiv()
+  assert shelf_numbers(result.papers) == list(range(1000))
+  assert len(asked) == 3 * 66 and result.retries == 2 * 66
+  assert [s for s in slept if s in (3, 6)] == 66 * [3, 6]
+  assert not {12, 24} & set(slept)  # the back-off begins again
+
+def test_a_page_that_never_comes_ends_the_search(self, arxiv_shelf):
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    http_answer(ATOM % (ATOM_TOTAL % 260)) if start == 180 else None))
+  result = search_arxiv()
+  assert asked == [(0, 100), (90, 100)] + 5 * [(180, 100)]
+  assert (result.error, len(result.papers)) == (ARXIV_EMPTY_PAGE, 190)
+@
+
+Only a server error shrinks the page.
+After another HTTP error, or an answer that is no feed, the same page is
+asked for again; after a 429 nothing is sent, since the clock of this test
+does not reach the end of the cooldown.
+
+<<arxiv smaller pages test methods>>=
+def test_other_failures_do_not_shrink(self, arxiv_shelf):
+  for query, answer, expected in [
+      ("forbidden", http_answer("", status=403), [(90, 100)]),
+      ("no feed", http_answer(""), [(90, 100)]),
+      ("throttled", http_answer("", status=429), [])]:
+    asked = arxiv_shelf(150, lambda nth, start, size: (
+      answer if nth == 2 else None))
+    search_arxiv(query)
+    assert asked == [(0, 100), (90, 100)] + expected
+
+@pytest.mark.parametrize("answer, error", [
+  (ATOM % (ATOM_TOTAL % 260), ARXIV_EMPTY_PAGE),
+  (ATOM % (ATOM_TOTAL % 0), ARXIV_EMPTY_PAGE),
+  ("", "arXiv answered with something that is not a list of results"),
+  (ATOM % (ATOM_TOTAL % 260 + "".join(ATOM_ENTRY % n for n in range(50))),
+   ARXIV_REPEATED_PAGE),
+], ids=["empty page", "zero", "no feed", "the first page again"])
+def test_the_page_after_a_failure_is_no_first_page(
+    self, answer, error, arxiv_shelf):
+  """A page that must hold papers is not the end when it holds none."""
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    None if nth == 1 else
+    http_answer("", status=500) if nth == 2 else http_answer(answer)))
+  result = search_arxiv()
+  assert {start for start, _ in asked[1:]} == {90} and len(asked) > 2
+  assert shelf_numbers(result.papers) == list(range(100))
+  assert (result.error, result.total) == (error, 260)
+
+def test_a_later_page_may_leave_its_total_out(self, arxiv_shelf):
+  untold = ATOM % "".join(ATOM_ENTRY % n for n in range(90, 190))
+  arxiv_shelf(260, lambda nth, start, size: (
+    http_answer(untold) if nth == 2 else None))
+  result = search_arxiv()
+  assert shelf_numbers(result.papers) == list(range(260))
+  assert (result.error, result.total) == (None, 260)
+@
+
+During a search a short cooldown is waited out
+(\cref{sec:ratelimit-waiting}).
+The first test is the search that asked for it, as far as we know it:
+1\,303 papers, two failures after twelve pages and a 429.
+The clock is a stand-in that a sleep moves forward.
+
+<<arxiv smaller pages test methods>>=
+@pytest.fixture
+def moving_clock(self, monkeypatch):
+  """A clock that only sleeping moves; returns the sleeps."""
+  now, slept = [1_700_000_000.0], []
+
+  def sleep(seconds):
+    slept.append(seconds)
+    now[0] += seconds
+
+  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+  monkeypatch.setattr(ratelimit, "_sleep", sleep)
+  return slept
+
+def test_a_throttled_search_goes_on(self, arxiv_shelf, moving_clock, caplog):
+  trouble = {13: 500, 14: 500, 15: 429}
+  asked = arxiv_shelf(1303, lambda nth, start, size: (
+    http_answer("", status=trouble[nth]) if nth in trouble else None))
+  result = search_arxiv(limit=5000)
+  assert shelf_numbers(result.papers) == list(range(1303))
+  assert (result.error, result.retries) == (None, 3)
+  assert asked[12:] == [(1080, 100), (1080, 50)] + [
+    (start, 25) for start in [1080] + list(range(1080, 1291, 15))]
+  assert [r.getMessage() for r in caplog.records][2:] == [
+    "arxiv: rate limited (HTTP 429); waiting 61 s for the end of the "
+    "cooldown"]
+  assert 61 in moving_clock
+
+def test_two_waits_are_all(self, arxiv_shelf, moving_clock):
+  """The one before the first request is one of them."""
+  PROVIDERS["arxiv"]._limiter.record_limit_hit(
+    reason="rate limited (HTTP 429)", retry_after=23.5)
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    http_answer("", status=429) if start else None))
+  result = search_arxiv()
+  assert [s for s in moving_clock if s > 3] == [24, 61]
+  assert asked == [(0, 100), (90, 100), (90, 100)]
+  assert len(result.papers) == 100
+  assert result.error.startswith(
+    "rate limited (HTTP 429); not asked again: in a cooldown, resets ")
+  assert result.retries == 1
+  skipped = search_arxiv("next")  # 60 s are left: it waits for itself
+  assert len(skipped.papers) == 100
+
+def test_a_cached_answer_does_not_wait(self, arxiv_shelf, moving_clock):
+  asked = arxiv_shelf(30)
+  search_arxiv()
+  PROVIDERS["arxiv"]._limiter.record_limit_hit(reason="HTTP 429")
+  cached = search_arxiv()
+  assert (len(cached.papers), cached.error, len(asked)) == (30, None, 1)
+  assert max(moving_clock, default=0) <= 3
+
+def test_a_wait_before_the_search_is_one_line(
+    self, arxiv_shelf, moving_clock, caplog):
+  arxiv_shelf(30)
+  PROVIDERS["arxiv"]._limiter.record_limit_hit(
+    reason="HTTP 429", retry_after=23.5)
+  assert len(search_arxiv().papers) == 30
+  assert [r.getMessage() for r in caplog.records] == [
+    "arxiv: HTTP 429; waiting 24 s for the end of the cooldown"]
+
+def test_a_long_cooldown_skips_the_search(self, arxiv_shelf, moving_clock):
+  asked = arxiv_shelf(30)
+  PROVIDERS["arxiv"]._limiter.record_limit_hit(
+    reason="HTTP 429", retry_after=61)
+  assert search_arxiv().error.startswith("skipped: HTTP 429; resets ")
+  assert (asked, moving_clock) == ([], [])
+
+def test_rate_exceeded_is_waited_out_too(self, arxiv_shelf, moving_clock):
+  asked = arxiv_shelf(150, lambda nth, start, size: (
+    http_answer("Rate exceeded.") if nth == 2 else None))
+  assert shelf_numbers(search_arxiv().papers) == list(range(150))
+  assert asked == [(0, 100), (90, 100), (90, 100)]
+
+def test_who_is_no_search_does_not_wait(self, arxiv_shelf, moving_clock):
+  """The preprint fallback calls search(), lookups their own method."""
+  provider = PROVIDERS["arxiv"]
+  asked = arxiv_shelf(150, lambda nth, start, size: (
+    http_answer("", status=429) if start else None))
+  assert len(provider.search("query", limit=1000)) == 100
+  assert "not asked again: in a cooldown" in provider.last_error
+  assert provider.search("another", limit=5) == []
+  assert provider.get_paper_by_doi("10.48550/arXiv.2401.00001") is None
+  assert len(asked) == 2 and max(moving_clock) <= 3
+
+def test_the_wait_can_be_interrupted(self, arxiv_shelf, monkeypatch):
+  def interrupted(seconds):
+    raise KeyboardInterrupt
+
+  arxiv_shelf(150, lambda nth, start, size: http_answer("", status=429))
+  monkeypatch.setattr(ratelimit, "_sleep", interrupted)
+  with pytest.raises(KeyboardInterrupt):
+    search_arxiv()
+@
+
+Every request passes the limiter, the smaller ones too: with the clock
+standing still, all but the first wait their three seconds.
+The lookup by DOI asks for one paper, so a smaller page would change
+nothing, and it still asks once.
+
+<<arxiv smaller pages test methods>>=
+def test_every_request_is_paced_and_counted(self, arxiv_shelf, monkeypatch):
+  waits = []
+  monkeypatch.setattr(ratelimit, "_sleep", waits.append)
+  monkeypatch.setattr(ratelimit, "_now", lambda: 1_700_000_000.0)
+  asked = arxiv_shelf(60, lambda nth, start, size: (
+    http_answer("", status=500) if size > 25 else None))
+  before = PROVIDERS["arxiv"]._limiter.status().day_count
+  search_arxiv()
+  assert len(asked) == 6
+  assert PROVIDERS["arxiv"]._limiter.status().day_count - before == 6
+  assert len(waits) == 5
+
+def test_a_lookup_asks_once(self, arxiv_shelf):
+  asked = arxiv_shelf(1, lambda nth, start, size: http_answer("", status=500))
+  provider = PROVIDERS["arxiv"]
+  assert provider.get_paper_by_doi("10.48550/arXiv.2401.00001") is None
+  assert (provider.last_lookup_error, len(asked)) == ("HTTP 500", 1)
+@
+
+From the command line the same search gives every paper, and says on
+standard error, once per size, that it asks for less.
+
+<<arxiv smaller pages test methods>>=
+def test_from_the_command_line(self, arxiv_shelf):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+
+  arxiv_shelf(130, lambda nth, start, size: (
+    http_answer("", status=500) if start and size > 50 else None))
+  ran = CliRunner().invoke(
+    app, ["search", "query", "-p", "arxiv", "-f", "json"])
+  assert ran.exit_code == 0
+  assert ran.stdout.count("http://arxiv.org/abs/2401.") == 130
+  assert ran.stderr.count(
+    "arxiv: HTTP 500 for a page of 100; asking for 50 at a time, in 3 s"
+  ) == 1
+  assert ran.stderr.count("at a time") == 1
+@
+
+\paragraph{arXiv's moving list.}
+The overlap (\cref{sec:arxiv-overlap}) is tested on lists that change
+between the requests.
+First the least of it: two neighbours at the border of the first page
+change places after the first request.
+Before, one of them came twice, the other never, and the answer was
+cached as whole; the session then counted 260 hits and held 259 papers.
+
+<<test functions>>=
+def moving_order(held, longest, seed, moves=True):
+  """An order for `arxiv_shelf`: runs of up to `longest` neighbours, the
+  same runs for every request, each time in another order."""
+  chance = random.Random(seed)
+  runs, start = [], 0
+  while start < held:
+    length = chance.randint(1, longest)
+    runs.append(list(range(start, min(held, start + length))))
+    start += length
+
+  def order(nth):
+    return [number for run in runs for number in chance.sample(run, len(run))]
+
+  return order
+
+
+class TestArxivMovingList:
+  """Every paper is read once though arXiv's list moves (#931)."""
+
+  <<arxiv moving list test methods>>
+<<arxiv moving list test methods>>=
+def test_neighbours_that_swap_at_a_border(self, arxiv_shelf):
+  from scholar.review import create_review_session
+
+  def order(nth):
+    listed = list(range(260))
+    if nth > 1:
+      listed[99], listed[100] = 100, 99
+    return listed
+
+  asked = arxiv_shelf(260, order=order)
+  result = search_arxiv()
+  assert shelf_numbers(result.papers) == order(2)
+  assert asked == [(0, 100), (90, 100), (180, 100)]
+  assert (result.error, result.total) == (None, 260)
+  session = create_review_session([result], "query", session_name="moving")
+  assert session.search_records[0].hits == len(session.decisions) == 260
+@
+
+Then many lists, whose runs move with every request, while requests fail
+(so that pages shrink) and pages come short.
+Runs of up to 5, those that were seen, lose nothing however short the
+pages are, and runs of up to 11 nothing on pages of 25 and more.
+Runs of up to 30 are too long for a small page; what is lost there is
+told.
+
+<<arxiv moving list test methods>>=
+@pytest.mark.parametrize("longest, shortest, lost", [
+  (5, 12, False), (11, 25, False), (30, 12, True)])
+def test_nothing_is_lost_in_silence(
+    self, longest, shortest, lost, arxiv_shelf):
+  short = 0
+  for seed in range(25):
+    chance = random.Random(seed)
+
+    def trouble(nth, start, size):
+      if chance.random() < 0.15:
+        return chance.choice([
+          http_answer("", status=500), http_answer("", status=403),
+          http_answer(ATOM % (ATOM_TOTAL % 700))])
+      return None
+
+    arxiv_shelf(700, trouble, order=moving_order(700, longest, seed),
+                most=chance.choice([100, 60, shortest]))
+    result = search_arxiv(f"runs of {longest}, {seed}")
+    numbers = shelf_numbers(result.papers)
+    assert len(numbers) == len(set(numbers)), seed
+    assert result.total == 700
+    missing = 700 - len(numbers)
+    told = result.error if missing > 7 else result.not_cached
+    assert told == (
+      f"{missing} not found in arXiv's list" if missing else None), seed
+    short += missing
+  assert (short > 0) == lost
+
+def test_the_overlap_alone_covers_the_runs_seen(self, arxiv_shelf):
+  """No page is asked for beyond those that the overlap needs."""
+  for seed in range(20):
+    asked = arxiv_shelf(700, order=moving_order(700, 11, seed))
+    assert len(search_arxiv(f"covered {seed}").papers) == 700
+    assert asked == [(start, 100) for start in range(0, 631, 90)]
+
+def test_a_long_run_costs_one_page_more(self, arxiv_shelf):
+  def order(nth):  # 80 to 89 change places with 100 to 109
+    listed = list(range(260))
+    if nth > 1:
+      listed[80:90], listed[100:110] = listed[100:110], listed[80:90]
+    return listed
+
+  asked = arxiv_shelf(260, order=order)
+  result = search_arxiv()
+  numbers = shelf_numbers(result.papers)  # those found, in their place
+  assert numbers == list(range(80)) + list(range(100, 110)) + list(
+    range(80, 100)) + list(range(110, 260))
+  assert asked == [(0, 100), (90, 100), (45, 100), (180, 100)]
+  asked = arxiv_shelf(260, order=order)
+  assert len(search_arxiv(limit=180).papers) == 180
+  assert asked == [(0, 100), (90, 100)]  # the limit is met without it
+
+@pytest.mark.parametrize("longest", [5, 30])
+def test_the_order_is_arxivs(self, longest, arxiv_shelf):
+  """No paper is much further from its place than its run is long."""
+  for seed in range(20):
+    arxiv_shelf(700, order=moving_order(700, longest, seed),
+                most=random.Random(seed).choice([100, 25]))
+    numbers = shelf_numbers(search_arxiv(f"in order {seed}").papers)
+    assert max(abs(n - place) for place, n in enumerate(numbers)
+               ) < 1.5 * longest
+
+def test_a_paper_found_behind_others_that_are_missing(self, arxiv_shelf):
+  """120 to 124 are never listed; 280 to 289 are found by going back."""
+  def order(nth):
+    listed = list(range(440))
+    listed[120:125] = listed[20:25]
+    if nth > 4:
+      listed[260:270], listed[280:290] = listed[280:290], listed[260:270]
+    return listed
+
+  asked = arxiv_shelf(440, order=order)
+  numbers = shelf_numbers(search_arxiv().papers)
+  assert asked[3:6] == [(180, 100), (270, 100), (225, 100)]
+  assert numbers == [*range(120), *range(125, 260), *range(280, 290),
+                     *range(260, 280), *range(290, 440)]
+
+def test_a_paper_that_moved_drags_no_other_along(self, arxiv_shelf):
+  """95 is read last on the first page, and before the others later."""
+  first = list(range(260))
+  first[95:100] = [96, 97, 98, 99, 95]
+  asked = arxiv_shelf(260, order=lambda nth: (
+    first if nth == 1 else list(range(260))))
+  assert shelf_numbers(search_arxiv().papers) == first
+  assert len(asked) == 3
+@
+
+What cannot be found is told: a list that is shuffled for every request,
+and one that names a paper twice.
+The label has the number and the reason, for the search and for its
+record.
+A single paper does not make the search incomplete, so
+[[scholar sessions retry --incomplete]] leaves it alone; it is not cached.
+
+<<arxiv moving list test methods>>=
+def test_a_paper_not_found_is_told(self, arxiv_shelf, caplog):
+  twice = list(range(200)) + [120] + list(range(201, 260))
+  asked = arxiv_shelf(260, order=lambda nth: twice)
+  result = search_arxiv()
+  assert asked == [(0, 100), (90, 100), (180, 100), (135, 100)]
+  reason = "1 not found in arXiv's list"
+  assert [r.getMessage() for r in caplog.records] == [
+    f"arxiv: 259 of 260 listed: {reason}"]
+  assert (result.error, result.not_cached) == (None, reason)
+  assert search_hits_label(result) == f"259 of 260 ({reason})"
+  assert search_arxiv().from_cache is False
+
+@pytest.mark.parametrize("held, lost, incomplete", [
+  (150, 2, False), (250, 1, False), (250, 2, False), (250, 3, True),
+  (500, 5, False), (500, 6, True), (1303, 10, False), (1303, 11, True)])
+def test_when_a_gap_is_incomplete(
+    self, held, lost, incomplete, arxiv_shelf):
+  listed = list(range(held))
+  listed[120:120 + lost] = listed[20:20 + lost]  # listed twice
+  arxiv_shelf(held, order=lambda nth: listed)
+  result = search_arxiv(limit=5000)
+  told = result.error if incomplete else result.not_cached
+  assert told == f"{lost} not found in arXiv's list"
+  assert bool(result.error) is incomplete
+
+def test_a_person_sees_it_in_every_view(self, arxiv_shelf, tmp_path):
+  """With a year filter there is no total, and the label says both."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+
+  def run(*args):
+    ran = CliRunner().invoke(app, list(args), terminal_width=300,
+                             env={"COLUMNS": "300"})
+    assert ran.exit_code == 0, ran.output
+    return " ".join(ran.stdout.split())
+
+  listed = list(range(200)) + [120] + list(range(201, 260))
+  arxiv_shelf(260, order=lambda nth: listed)
+  reason = "1 not found in arXiv's list"
+  before = f"259 of 260 listed, before the year filter: {reason}"
+  for name, options, why, label in [
+      ("lost", (), reason, f"259 of 260 ({reason})"),
+      ("lostyear", ("-y", "2020-2025"), before, f"259 ({before})")]:
+    search = ("search", "q", "-p", "arxiv", "-n", name, *options, "-f")
+    assert f"# Missing: {why}" in run(*search, "csv")
+    assert json.loads(run(*search, "json"))[0]["not_cached"] == why
+    assert label in run(*search, "table")
+    assert label in run("sessions", "show", name)
+    [record] = json.loads(
+      run("sessions", "show", name, "-f", "json"))["search_records"]
+    assert (record["hits"], record["not_cached"]) == (259, why)
+    run("sessions", "export", name, "-f", "all", "-o", str(tmp_path / name))
+    written = " ".join(" ".join(
+      path.read_text() for path in tmp_path.glob(f"{name}*.tex")).split())
+    assert "1 not found in arXiv's list" in written.replace("{'}", "'")
+    assert "No current search of the session failed or broke off" in run(
+      "sessions", "retry", name, "--incomplete")
+
+def test_one_look_for_one_gap(self, arxiv_shelf):
+  """And none for a gap within the first page, which has no border."""
+  later = list(range(440))
+  later[120] = 110
+  first = list(range(440))
+  first[50] = 5
+  pages = [(start, 100) for start in range(0, 361, 90)]
+  asked = arxiv_shelf(440, order=lambda nth: later)
+  label = "439 of 440 (1 not found in arXiv's list)"
+  assert search_hits_label(search_arxiv("later")) == label
+  assert asked == pages[:2] + [(45, 100)] + pages[2:]
+  asked = arxiv_shelf(440, order=lambda nth: first)
+  assert search_hits_label(search_arxiv("first")) == label
+  assert asked == pages
+
+def test_a_page_shorter_than_the_overlap_is_no_gap(self, arxiv_shelf):
+  short = ATOM % (ATOM_TOTAL % 260 + "".join(
+    ATOM_ENTRY % n for n in range(90, 93)))
+  asked = arxiv_shelf(260, lambda nth, start, size: (
+    http_answer(short) if nth == 2 else None))
+  assert shelf_numbers(search_arxiv().papers) == list(range(260))
+  assert asked == [(0, 100), (90, 100), (92, 100), (182, 100)]
+
+def test_a_list_in_disorder_is_told(self, arxiv_shelf):
+  chance = random.Random(1)
+  arxiv_shelf(700, order=lambda nth: chance.sample(range(700), 700))
+  result = search_arxiv()
+  numbers = shelf_numbers(result.papers)
+  assert len(numbers) == len(set(numbers)) < 700
+  missing = 700 - len(numbers)
+  assert missing > 7 and search_hits_label(result) == (
+    f"{len(numbers)} of 700, incomplete ({missing} not found in arXiv's "
+    "list)")
+@
+
+An entry without a date is counted and named, and does not shift the pages
+after it; however many there are, the search is not incomplete.
+A limit counts papers, not places.
+An entry with neither date nor identifier is named by its place.
+
+<<arxiv moving list test methods>>=
+def test_an_entry_without_a_date(self, arxiv_shelf, caplog):
+  caplog.set_level(logging.WARNING, logger="scholar")
+  asked = arxiv_shelf(1303, undated={7, 95, 700})
+  result = search_arxiv(limit=5000)
+  assert shelf_numbers(result.papers) == [
+    n for n in range(1303) if n not in (7, 95, 700)]
+  assert asked == [(start, 100) for start in range(0, 1261, 90)]
+  reason = "3 without a date: 2401.00007, 2401.00095, 2401.00700"
+  assert f"arxiv: 1,300 of 1,303 listed: {reason}" in caplog.text
+  assert search_hits_label(result) == f"1,300 of 1,303 ({reason})"
+  assert (result.error, result.not_cached) == (None, reason)
+  arxiv_shelf(260, undated=set(range(20, 60)))
+  many = search_arxiv("many")
+  assert many.error is None and "40 without a date: " in many.not_cached
+  asked = arxiv_shelf(260, undated={7})
+  met = search_arxiv("met", limit=100)
+  assert shelf_numbers(met.papers) == [n for n in range(101) if n != 7]
+  assert (len(asked), met.error, met.not_cached) == (2, None, None)
+
+def test_the_ids_of_a_feed(self):
+  feed = ATOM % (ATOM_ENTRY % 5 + "<entry><title>x</title></entry>"
+                 + "<entry><id>http://arxiv.org/abs/hep-th/9901001v12</id>"
+                 "</entry>")
+  assert arxiv_entry_ids(feed.encode(), 40) == [
+    "2401.00005", "the entry at place 41", "hep-th/9901001"]
+@
+
+A list that grows while it is read moves everything down.
+The new paper at its head is missed, and since the total changed the
+search is incomplete: run again, it finds the paper.
+A paper that is withdrawn moves the others up, which the overlap covers.
+A total of 0 beside papers is no total, and papers beyond the total are
+not missing.
+
+<<arxiv moving list test methods>>=
+def test_a_list_that_grows_or_shrinks(self, arxiv_shelf):
+  older = list(range(250))
+  arxiv_shelf(251, order=lambda nth: older if nth < 3 else [999] + older)
+  result = search_arxiv("grows")
+  assert shelf_numbers(result.papers) == older
+  assert search_hits_label(result) == (
+    "250 of 251, incomplete (1 not found in arXiv's list, which changed "
+    "during the search)")
+  arxiv_shelf(250, order=lambda nth: older if nth < 2 else older[1:])
+  result = search_arxiv("shrinks")
+  assert shelf_numbers(result.papers) == older and result.error is None
+
+def test_totals_that_do_not_fit(self, arxiv_shelf):
+  def page(total, numbers):
+    return http_answer(ATOM % (
+      ATOM_TOTAL % total + "".join(ATOM_ENTRY % n for n in numbers)))
+
+  arxiv_shelf(260, lambda nth, start, size: (
+    page(0, range(90, 190)) if nth == 2 else None))
+  result = search_arxiv("no total")
+  assert shelf_numbers(result.papers) == list(range(260))
+  assert (result.error, result.total) == (None, 260)
+  twice = list(range(50)) + [5] + list(range(51, 200))
+  arxiv_shelf(200, lambda nth, start, size: (
+    page(185, twice[180:185]) if nth == 3 else None),
+    order=lambda nth: twice)
+  result = search_arxiv("shorter")
+  assert len(result.papers) == 189
+  assert (result.error, result.not_cached) == (None, None)
+@
+
+A page that was read before is asked for in another size, at the smallest
+one too.
+The bound on the pages ends a search whose pages never do.
+
+<<arxiv moving list test methods>>=
+def test_a_page_read_before_is_asked_in_another_size(self, arxiv_shelf):
+  stuck = {100, 50, 25, 24}
+  first = http_answer(ATOM % (
+    ATOM_TOTAL % 150 + "".join(ATOM_ENTRY % n for n in range(60))))
+  asked = arxiv_shelf(150, lambda nth, start, size: (
+    first if start and size in stuck else None))
+  result = search_arxiv()
+  assert asked[:5] == [(0, 100), (90, 100), (90, 50), (90, 25), (90, 24)]
+  assert asked[5] == (90, 23)
+  assert shelf_numbers(result.papers) == list(range(150))
+
+def test_a_search_has_an_end(self, arxiv_shelf):
+  """Pages of one entry move on by one, which no search can pay."""
+  asked = arxiv_shelf(300, most=1)
+  result = search_arxiv()
+  assert (result.error, result.retries) == (ARXIV_TOO_MANY_PAGES, 0)
+  assert len(asked) == len(result.papers) == 20 + 300 // 2
+@
+
+A limit gives that many different papers, the first of the list, with no
+page more than they need.
+
+<<arxiv moving list test methods>>=
+@pytest.mark.parametrize("limit, pages", [
+  (10, 1), (100, 1), (101, 2), (190, 2), (191, 3), (280, 3), (281, 4)])
+def test_a_limit_counts_different_papers(self, limit, pages, arxiv_shelf):
+  asked = arxiv_shelf(700)
+  result = search_arxiv(limit=limit)
+  assert shelf_numbers(result.papers) == list(range(limit))
+  assert (len(asked), result.error) == (pages, None)
+  arxiv_shelf(700, order=moving_order(700, 5, limit))
+  numbers = shelf_numbers(search_arxiv("moving", limit=limit).papers)
+  assert len(numbers) == len(set(numbers)) == limit
+@
+
+An answer in the cache from before is served when it was one page, and
+otherwise asked for anew.
+
+<<arxiv moving list test methods>>=
+@pytest.mark.parametrize("limit, total, served", [
+  (100, 700, True), (1000, 40, True), (1000, 100, True),
+  (1000, 101, False), (1000, None, False), (101, 700, False)])
+def test_answers_cached_before(self, limit, total, served, arxiv_shelf):
+  provider = PROVIDERS["arxiv"]
+  old = Paper(title="Old", authors=["A"], doi="10.48550/arXiv.2401.09999")
+  provider._cache[("query", limit, "")] = [old]
+  remember_fetch(provider._cache, ("query", limit, ""),
+                 fetched_at="2026-12-01T08:00:00+00:00", total=total)
+  asked = arxiv_shelf(total or 700)
+  result = search_arxiv(limit=limit)
+  assert (result.papers == [old], asked == []) == (served, served)
+  assert result.from_cache is served
 @
 
 The lookup by DOI must not remember \enquote{not held} for an answer it
@@ -31026,6 +32155,7 @@ from scholar.ratelimit import (
     Limits,
     RateLimited,
     format_retry,
+    skipped_reason,
     get_limiter,
     limiter_for,
 )

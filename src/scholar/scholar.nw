@@ -80,7 +80,7 @@ from .scholar import link_doi_less_copies, plausibly_same_work
 from .scholar import doi_copy_index, doi_copy_of, foldable_copy
 from .scholar import get_registry, isolated_registry
 from .scholar import hits_label, provider_outcome, result_outcome
-from .scholar import search_hits_label
+from .scholar import search_hits_label, hits_shortfall
 from .scholar import provider_via, result_via
 from .scholar import provider_order, result_order, ANSWER_ORDERS
 from .scholar import count_label, provider_total, result_total
@@ -96,6 +96,7 @@ from .utils import safe_get_nested, ensure_list
 __all__ = [
     "hits_label",
     "search_hits_label",
+    "hits_shortfall",
     "count_label",
     "provider_total",
     "result_total",
@@ -3039,7 +3040,7 @@ some, but not all, of the answer, so it is \emph{incomplete} rather than
 \emph{failed} (see [[hits_label]] below).
 
 [[retries]] records how many times the search was repeated before its
-answer was accepted, as arXiv's client repeats an answer it cannot read
+answer was accepted, as arXiv is asked again for a page we cannot read
 (\cref{sec:arxiv-unreadable}); a provenance reader should be able to
 see that the zero, or the hits, came only on a later attempt.
 
@@ -3273,6 +3274,9 @@ quota exhausted (IEEE) at 15:05 UTC}.  The result keeps the reason as
 tolerantly as the dates: only a non-empty string counts, so a provider
 that does not say, or a [[Mock]] standing in for one, leaves it
 [[None]]; [[result_not_cached]] reads a result the same way.
+arXiv also says it of an answer with papers that lacks some that arXiv
+lists (\cref{sec:arxiv-overlap} in the providers chapter), and the label
+of the search shows it (\cref{sec:search-hits-label}).
 
 <<search result not cached>>=
 not_cached: str | None = None
@@ -3591,7 +3595,7 @@ def search_hits_label(search, *, details: bool = True) -> str:
     `SearchRecord`, with every field of its outcome read here.
 
     With `details` false, only the count or the failure: no retries,
-    total or cap (the CSV writes those on lines of their own).
+    total, cap or reason (the CSV writes those on lines of their own).
     """
     papers = getattr(search, "papers", None)
     hits = len(papers) if isinstance(papers, list) \
@@ -3605,12 +3609,42 @@ def search_hits_label(search, *, details: bool = True) -> str:
     total, estimated = result_total(search)
     merged = bool(getattr(search, "parts", None))
     limit = getattr(search, "limit", None)
-    return hits_label(
+    label = hits_label(
         hits, error, retries, ranked=ranked, total=total,
         limit=None if merged or not isinstance(limit, int) else limit,
         estimated=estimated,
     )
+    why = hits_shortfall(search)
+    return f"{label} ({why})" if why else label
+
+
+def hits_shortfall(search) -> str | None:
+    """Why an answer with papers lacks papers that its service lists.
+
+    `search` is a `SearchResult` or a `SearchRecord`; None when nothing is
+    known to be missing, or when the search failed or has no papers.
+    """
+    papers = getattr(search, "papers", None)
+    hits = len(papers) if isinstance(papers, list) \
+        else getattr(search, "hits", None)
+    if not hits or result_outcome(search)[0]:
+        return None
+    return result_not_cached(search)
 @
+
+An answer can be whole as far as the service would give it and still lack
+papers that the service lists: arXiv's does when a paper was not found in
+its moving list, or has no date (\cref{sec:arxiv-overlap} in the providers
+chapter).
+The provider says so in [[last_not_cached]], and the label repeats it:
+\enquote{259 of 260 (1 not found in arXiv's list)}.
+Under a year filter this is the only place that tells, since a total is
+not recorded then.
+[[hits_shortfall]] is a function of its own for the views that have no
+label, or count such searches: the CSV, and the caption of the audit
+table.
+A zero has its own marks (\cref{sec:unproven-zeros} in the review
+chapter), and a failed search its error.
 
 Let's verify that a result and a record with the same outcome read the
 same, retries included, that the bare outcome leaves the details out
@@ -3634,6 +3668,21 @@ class TestSearchHitsLabel:
         assert search_hits_label(result) == label
         assert search_hits_label(record) == label
         assert search_hits_label(result, details=False) == "1"
+
+    def test_an_answer_that_lacks_listed_papers(self):
+        from scholar.review import SearchRecord
+
+        fields = dict(query="q", provider="arxiv", total=260)
+        lacks = SearchRecord(hits=259, not_cached="1 not found", **fields)
+        assert search_hits_label(lacks) == "259 of 260 (1 not found)"
+        assert search_hits_label(lacks, details=False) == "259"
+        assert hits_shortfall(lacks) == "1 not found"
+        for other in (
+            SearchRecord(hits=0, not_cached="filtered", **fields),
+            SearchRecord(hits=9, not_cached="x", error="HTTP 500", **fields),
+            SearchRecord(hits=259, **fields),
+        ):
+            assert hits_shortfall(other) is None
 
     def test_failure_and_unknown(self):
         from scholar.review import SearchRecord
@@ -5355,6 +5404,13 @@ it would make [[--exact]] unusable in the default multi-provider search.
 The provider is then asked without [[exact]], the search it runs, so
 that its cache key is that of the same search without the flag.
 
+This is also where a search gets leave to wait for the end of a short
+cooldown (\cref{sec:ratelimit-waiting}), before its first request and
+between its pages: here, and not in the providers' [[search]], because
+the preprint fallback calls that too and should not wait.
+The waiting itself is left to the provider, which alone knows whether it
+has the answer in its cache and need not wait at all.
+
 <<functions>>=
 def search_provider(
     provider,
@@ -5366,11 +5422,13 @@ def search_provider(
 ) -> SearchResult:
     """Run one provider's search and return its result, failures included.
 
-    A provider whose limiter says it cannot be queried now is not asked:
-    its result has no papers and the error
-    "skipped: <reason>; resets <time>".
+    A provider whose limiter says it cannot be queried now is not asked
+    (unless it allows a search to wait out a short cooldown): its result
+    has no papers and the error "skipped: <reason>; resets <time>".
     """
-    from scholar.ratelimit import format_retry, limiter_for
+    from scholar.ratelimit import (
+        format_retry, limiter_for, skipped_reason, waiting_out_cooldowns,
+    )
     from scholar.utils import clean_paper_text
 
     timestamp = timestamp or datetime.now().isoformat()
@@ -5384,23 +5442,25 @@ def search_provider(
         limit=limit,
         searched_at=utc_now_iso(),
     )
-    availability = limiter_for(provider).check_available()
-    if not availability.ok:
-        resets = format_retry(availability.retry_at)
-        logger.warning(
-            f"{provider.name}: {availability.reason};"
-            f" resets {resets}. Skipping."
-        )
-        result.error = f"skipped: {availability.reason}; resets {resets}"
-        return result
-    logger.debug(f"Querying {provider.name} with limit={limit}")
-    if filters and filters.exact and not honours_exact(provider):
-        logger.warning(
-            "%s: --exact not supported, ignoring (searching with the "
-            "provider's own matching)", provider.name,
-        )
-        filters = without_exact(filters)
-    result.papers = provider.search(query, limit=limit, filters=filters)
+    with waiting_out_cooldowns():
+        limiter = limiter_for(provider)
+        availability = limiter.check_available()
+        if not (availability.ok or limiter.may_wait_out(availability)):
+            resets = format_retry(availability.retry_at)
+            logger.warning(
+                f"{provider.name}: {availability.reason};"
+                f" resets {resets}. Skipping."
+            )
+            result.error = skipped_reason(availability)
+            return result
+        logger.debug(f"Querying {provider.name} with limit={limit}")
+        if filters and filters.exact and not honours_exact(provider):
+            logger.warning(
+                "%s: --exact not supported, ignoring (searching with the "
+                "provider's own matching)", provider.name,
+            )
+            filters = without_exact(filters)
+        result.papers = provider.search(query, limit=limit, filters=filters)
     result.error, result.retries = provider_outcome(provider)
     result.via = provider_via(provider)
     if result.papers or not result.error:
