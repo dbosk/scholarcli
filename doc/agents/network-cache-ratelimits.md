@@ -338,7 +338,11 @@ search nor `openalex-semantic`, which are ranked and never retried).
 It is False when the key is absent, inside `refreshing_cache()` (a
 ContextVar context manager: no search answers from the cache, fresh
 answers are cached as usual; `sessions retry --zeros` uses it), or
-for a doubtful cached zero. A provider with a declared daily quota
+for a doubtful cached zero. A cached zero without a total, of a provider
+that reports totals (`reports_totals`: has `last_total`, not
+`RANKED_LIST`), is doubtful and asked again once (#921: false zeros were
+cached so); DBLP's and HAL's false zeros were cached with total 0 and
+only `scholar cache clear --provider dblp` (hal) removes them. A provider with a declared daily quota
 (`has_daily_quota`: `LIMITS.daily`; only IEEE today) gets two rules:
 `cache_answer` does not store an empty answer when
 `limiter.quota_doubt()` gives a reason (sets `last_not_cached`, logs
