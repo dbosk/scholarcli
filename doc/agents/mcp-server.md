@@ -22,10 +22,11 @@ time and `test_every_tool_has_a_complete_row_and_every_row_a_tool` names it; a
 tool that writes in `read`/`review` counts as incomplete. The blind sweep takes
 its tools from the table; an argument it does not know fails by name
 (`ASKED_FOR`). Groups: `read` (always given), `review`, `propose`, `decide`
-(brings `propose`), `synthesis`, `search`, `search-add` (the last two have no
-tools yet, #914). The groups, the places that give them (`TOOL_PLACES`), the
+(brings `propose`), `synthesis`, `search`, `search-add` (brings `search`). The
+groups, the places that give them (`TOOL_PLACES`), the
 option and the settings are the same for the agents and for scholar's own
-models: tool-groups.md. The setting `tools.mcp` can give all but `decide`.
+models: tool-groups.md. The setting `tools.mcp` can give all but `decide` and
+`search-add`.
 Without `review` a reader has no list and
 no search of all papers, and its descriptions are changed so that none names
 a tool it lacks (`ONE_PAPER_WORDINGS`; `test_no_reader_is_told_of_a_tool_it_has_not`
@@ -214,6 +215,24 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
   stored labels.
 - *Second screen* (`--second-screen`): `record_declared_screening` (cli.nw,
   shared with `sessions screen`), blind as the server was.
+
+**Searching (`search`, `search-add`, #914, `sec:mcp-searches`).** One
+`SearchDesk` for all agents (`SharedSession.searches`; tool-groups.md has the
+tools and the bounds), its turns taken one at a time (`TURN_WAIT`). `add_search`
+writes to the session's *file* (`save_search` loads it a second time, so it
+takes the memory of the session once more while it runs), beside whatever is in
+memory and in the journal; the next save of a server that writes merges the new
+records into its session, and one that never saves knows them by its desk
+(`SearchDesk.added`). They never join the papers served. `list_searches` reads
+the records from the file when it has changed (`read_search_records`), so a
+search typed elsewhere is there at once; its papers count as new to the review
+until a save. No journal: a kill during the search leaves the file as it was,
+and the answer comes after the save. A stop ends a search at its next request
+(`SearchDesk.stop`), unadded. A call that its client gave up goes on, and its
+search may be added. `--fetch` is about PDFs alone; without the groups no
+search leaves the computer. The terminal tells of each added search
+(`added_search_line`), and `watch.changed()` keeps the save from being told as
+another process's.
 
 **Durability (`agentjournal.py`, tangled from mcpserver.nw).** A verdict, a
 proposal or a note is

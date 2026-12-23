@@ -8,13 +8,17 @@ for one through its tools.  What must be the same wherever it was asked for is
 how the providers are asked, how their answers are made one, and how the
 session is told.  This chapter holds that one path.
 
-It has two halves, since the first may be run without the second: a search
-without [[-n]] is only printed.
+The path has two halves, since the first may be run without the second: a
+search without [[-n]] is only printed.
 \begin{description}
 \item[Asking] [[run_search]] asks the providers and merges what they answer.
 \item[Adding] [[save_search]] adds the answers to a session's file, the
   record of each provider's search and the papers, and says what was new.
 \end{description}
+The rest of the chapter is the [[SearchDesk]] (\cref{sec:search-desk}), which
+goes this path for models and agents and holds what a person must be able to
+rely on when it is not they who search: the bounds on requests and records,
+and what a search may be made of.
 
 <<[[searching.py]]>>=
 """
@@ -28,7 +32,9 @@ and the tools of models and agents all go through the two.
 
 logger = logging.getLogger(__name__)
 
+<<searching constants>>
 <<searching definitions>>
+<<searching desk>>
 @
 
 <<searching imports>>=
@@ -50,8 +56,10 @@ import pytest
 
 from scholar import providers
 from scholar.review import (
-    DecisionStatus, ReviewSession, load_session, save_session,
+    DecisionStatus, ReviewDecision, ReviewSession, SearchRecord, load_session,
+    retire_record, save_session,
 )
+from scholar.ratelimit import get_limiter
 from scholar.scholar import Paper
 from scholar.searching import *
 
@@ -139,6 +147,7 @@ def save_search(
     session_name: str,
     group: str | None = None,
     added: dict | None = None,
+    most_new: int | None = None,
 ) -> SavedSearch:
     """Add the `results` of the search `query` to the session `session_name`,
     which is made when there is none, and save it.
@@ -146,8 +155,9 @@ def save_search(
     `added` says who asked for the search, when a model or an agent did
     (`create_review_session`).
 
-    Raises `SessionFileError` for a file that cannot be read, and what
-    `save_session` raises.
+    Raises `TooManyNew` before anything is saved, when `most_new` is given
+    and the search brings more new records; `SessionFileError` for a file
+    that cannot be read, and what `save_session` raises.
     """
     from scholar.review import create_review_session, save_session
 
@@ -155,6 +165,11 @@ def save_search(
         results, query, session_name=session_name, group=group, added=added
     )
     new = [d for d in session.decisions if d.decision_id is None]
+    if most_new is not None and len(new) > most_new:
+        raise TooManyNew(
+            f"nothing was added: it would bring {len(new):,} new records, "
+            f"and one search may bring {most_new:,}"
+        )
     return SavedSearch(session, save_session(session), new)
 @
 
@@ -197,6 +212,24 @@ class Listed:
   def search(self, query, limit=100, filters=None):
     self.asked.append(query)
     return list(self.answers.get(query, []))[:limit]
+
+
+def review(name="s", papers=(), **more):
+  """A saved session that holds the papers numbered `papers`."""
+  session = ReviewSession(
+    query="planned", providers=["openalex"], name=name,
+    timestamp=datetime(2026, 12, 23),
+    decisions=[ReviewDecision(paper, "openalex", DecisionStatus.PENDING)
+               for paper in numbered(*papers)],
+    search_records=[SearchRecord("planned", "openalex", limit=0,
+                                 hits=len(papers))], **more)
+  save_session(session)
+  return load_session(name)
+
+
+def desk_of(session, **options):
+  """A desk whose askers may add."""
+  return SearchDesk(session, via="scholar mcp", **{"adds": True, **options})
 
 
 def numbered(*numbers):
@@ -245,4 +278,1189 @@ class TestSaveSearch:
     unnamed = ReviewSession(query="q", providers=[],
                             timestamp=datetime(2026, 12, 23))
     assert "no name" in append_problem(unnamed)
+@
+
+
+\section{Asking by meaning}
+\label{sec:search-by-meaning}
+
+[[scholar sessions check]] asks a ranked search by meaning what the keyword
+searches may have missed, and so does a tool below.  Both ask here.  It is
+apart from [[search_provider]] since nothing of it is ever recorded as a
+search: a provider that cannot be asked gives its reason alone.
+
+<<searching definitions>>=
+def search_by_meaning(provider, question: str, limit: int):
+    """What `provider`, a ranked search by meaning, finds for `question`:
+    the papers in order, why there are none or not all of them (None: it
+    answered), and how often it was asked again."""
+    availability = limiter_for(provider).check_available()
+    if not availability.ok:
+        return [], availability.reason, 0
+    papers = provider.search(question, limit=limit)
+    error, retries = provider_outcome(provider)
+    for paper in papers:
+        clean_paper_text(paper)
+    return papers, error, retries
+<<searching imports>>=
+from scholar.ratelimit import guarded_requests, limiter_for
+from scholar.scholar import provider_outcome
+from scholar.utils import clean_paper_text
+@
+
+
+\section{The searches of models and agents}
+\label{sec:search-desk}
+
+An agent that screens sees where a search was too narrow: a word that the
+relevant papers use and no query has, or a kind of study that is missing.  In
+one review a query that required a form of \enquote{learn} had missed 296
+records that were later kept
+(\url{https://github.com/dbosk/scholarcli/issues/891}).  With the group
+[[search]] a model or an agent can try a query and see what it finds, and with
+[[search-add]] it can add the query to the review
+(\cref{sec:llmtools-searches} has the tools).
+
+All of them go to one [[SearchDesk]], which a server has for all its agents
+and a conversation for its model.  The desk holds what must hold over all of
+their calls:
+\begin{description}
+\item[The person's quotas] The providers count the requests of a model and
+  of the person together, so the desk bounds what a run may ask
+  (\cref{sec:desk-bounds}).
+\item[What was asked already] A try is remembered, so that asking twice, or
+  trying and then adding, does not cost twice (\cref{sec:desk-try}).
+\item[What the session has] The papers are compared with those the session
+  holds, and with those that the run has added (\cref{sec:desk-session}).
+\item[What a person allowed] Whether anything may be added, and how much
+  (\cref{sec:desk-add}).
+\end{description}
+
+What a model asks for was thought of by a model that has read papers, and a
+paper can hold words that are meant for it.  So the query goes to the
+providers as a query, the names of providers are those scholar knows, and
+nothing else is taken: no filter, no option, no address.
+
+What the desk refuses it says in words of its own, and apart from them what it
+quotes of the model's, so that the tool can frame it.
+
+<<searching definitions>>=
+class SearchRefused(ValueError):
+    """A search that is not made, or not added; `message` says why in
+    scholar's words, `quoted` is the asker's text that it is about."""
+
+    def __init__(self, message: str, quoted: str | None = None):
+        super().__init__(message if quoted is None else f"{message}: {quoted}")
+        self.message, self.quoted = message, quoted
+<<searching desk>>=
+class SearchDesk:
+    """Tries searches for models and agents, and adds them to `session`.
+
+    `via` names the place they ask from. `adds` says whether a person lets
+    them add searches; `asks_first`, that a person is asked about each one,
+    which is then only planned (`plan`) until `carry_out`. A search that
+    brings more than `most_new` new records is refused (None: a person
+    who is asked sees how many it is). `requests` bounds
+    what a run may ask of each service. `saved` is called with each
+    `AddedSearch`, once the session's file has it.
+    """
+
+    def __init__(
+        self,
+        session,
+        *,
+        via: str,
+        adds: bool = False,
+        asks_first: bool = False,
+        most_new: int | None = NEW_RECORDS_MOST,
+        requests: int = REQUESTS_A_RUN,
+        saved: Callable[["AddedSearch"], None] = lambda added: None,
+    ):
+        self.session = session
+        self.via, self.adds, self.asks_first = via, adds, asks_first
+        self.most_new = most_new
+        self.saved = saved
+        self.guard = RequestGuard(requests)
+        self.asking = threading.Lock()
+        self.tries: OrderedDict[tuple[str, str], Tried] = OrderedDict()
+        self.added: list = []
+        self.path = session_file_path(session)
+        self.file_state = file_state(self.path)
+        self.known_records = list(session.search_records)
+        self.matcher, self.matched = None, None
+
+    <<search desk methods>>
+<<searching imports>>=
+from scholar.toolgroups import NEW_RECORDS_MOST
+import threading
+from collections import Counter, OrderedDict
+from typing import Callable
+
+from scholar.review import WorkMatcher, judged_papers, session_file_path
+@
+
+
+\subsection{The requests that a run may make}
+\label{sec:desk-bounds}
+
+The bounds are asked at the limiter (\cref{sec:ratelimit-guard}), which sees
+every request, so that no second page, no repeat after a failure and no look
+at another endpoint escapes them.  Three rules apply, and the first that says
+no gives its words to the model:
+\begin{description}
+\item[A run's budget] at most [[REQUESTS_A_RUN]] requests of each service,
+  and of one with a daily quota at most a quarter of that quota.  IEEE allows
+  200 a day, so a run may make 50.  The preprint servers that are asked
+  through OpenAlex share its budget, as they share its limiter.
+\item[The person's part] nothing is asked of a service whose daily quota is
+  half used, or that says itself that fewer than [[REPORTED_KEPT]] are left
+  of its quota (requests, or OpenAlex's credits, of which a search takes ten).
+  Only a few services say so; the number is a judgement.
+\item[A stop] nothing is asked once the server stops.
+\end{description}
+A service that refuses for a reason of its own, a cool-down after an HTTP~429
+or a spent quota, is not asked either; the limiter knows that already, across
+processes.
+
+A try reads one page.  Providers page through an answer by themselves, each in
+its own way, and what tells them all when to stop is again the limiter: a
+provider announces the total of a search with its first page
+([[first_total_known]]), and from then on [[FirstPage]] refuses it any
+further request.  It ends there as at a spent quota, with the page it has.
+The search asked for is the one without a limit, which is the search that
+adding would make.  With a limit Semantic Scholar would answer from another
+endpoint, whose count is not the one that matters
+(\cref{sec:s2-two-searches}).  Until the total is known a few requests are
+let through, since a service may refuse the first.
+
+<<searching definitions>>=
+class FirstPage:
+    """What a search for one page has heard: the `total` that the provider
+    announced, and the `cap` it stops at. `cut` when it asked for more."""
+
+    def __init__(self):
+        self.total: int | None = None
+        self.estimated, self.cap, self.cut = False, None, False
+        self.requests = 0
+
+    def heard(self, name, total, estimated, cap=None) -> None:
+        """The listener for `listening_for_totals`."""
+        if self.total is None:
+            self.total, self.estimated, self.cap = total, estimated, cap
+
+    def refusal(self) -> str | None:
+        """Why no further request is made for the page."""
+        if self.total is not None:
+            self.cut = True
+            return "a try reads one page"
+        if self.requests >= FIRST_ANSWER_REQUESTS:
+            return f"it did not answer {self.requests} requests"
+        return None
+
+
+class RequestGuard:
+    """Bounds the requests that models and agents make in a run
+    (`scholar.ratelimit.guarded_requests`): `most` of each service, and a
+    part of a daily quota. `refused` is the last refusal of a bound,
+    `page` the `FirstPage` that a try is reading."""
+
+    def __init__(self, most: int):
+        self.most = most
+        self.counts: Counter[str] = Counter()
+        self.stopped: str | None = None
+        self.refused: str | None = None
+        self.page: FirstPage | None = None
+
+    def allowance(self, limits) -> int:
+        """How many requests a run may make of a service with `limits`."""
+        if limits.daily:
+            return min(self.most, limits.daily // QUOTA_SHARE)
+        return self.most
+
+    def left(self, status) -> int:
+        """How many requests of the service with `status` (a `QuotaStatus`)
+        are left to the run, of its budget and of what is not kept for the
+        person."""
+        left = self.allowance(status.limits) - self.counts[status.name]
+        if status.limits.daily:
+            half = status.limits.daily - status.limits.daily // QUOTA_KEPT
+            left = min(left, half - status.day_count)
+        return max(left, 0)
+
+    def why_not(self, status) -> str | None:
+        """Why the service with `status` is not asked now, or None."""
+        if self.stopped:
+            return self.stopped
+        if not status.availability.ok:
+            return (f"{status.availability.reason}; resets "
+                    f"{format_retry(status.availability.retry_at)}")
+        if self.counts[status.name] >= self.allowance(status.limits):
+            return (f"this run's {self.allowance(status.limits)} requests of "
+                    f"{status.name} are spent")
+        if self.left(status) <= 0:
+            return (f"{status.day_count} of its {status.limits.daily} "
+                    "requests a day are used, and the rest is kept for the "
+                    "person's own work")
+        if status.remaining is not None and status.remaining < REPORTED_KEPT:
+            return (f"it says that {status.remaining} are left of its quota, "
+                    "which are kept for the person's own work")
+        return None
+
+    def refusal(self, status) -> str | None:
+        """See `guarded_requests`."""
+        why = self.why_not(status)
+        if why is not None:
+            self.refused = why
+        elif self.page is not None:
+            why = self.page.refusal()
+        return why
+
+    def made(self, name: str, cost: int) -> None:
+        """See `guarded_requests`."""
+        self.counts[name] += cost
+        if self.page is not None:
+            self.page.requests += cost
+<<searching constants>>=
+REQUESTS_A_RUN = 100  # of each service, by models and agents in one run
+QUOTA_SHARE = 4  # a run may use this part (a quarter) of a daily quota
+QUOTA_KEPT = 2  # and nothing once this part (a half) of it is used
+REPORTED_KEPT = 500  # of a quota, as a service says is left; we leave it
+FIRST_ANSWER_REQUESTS = 4  # until a provider has told a search's total
+<<searching imports>>=
+from scholar.ratelimit import format_retry
+@
+
+The person is told the bounds too, when they let others search.
+
+<<search desk methods>>=
+def opening(self, who: str) -> str:
+    """What the person is told when `who`, in the plural, may search."""
+    line = (
+        f"{who} may try queries in the databases: at most "
+        f"{self.guard.most} requests of each service, of one with a daily "
+        "quota a quarter of it, from the quotas that you use yourself."
+    )
+    if self.adds:
+        line += (
+            f" {who} may add searches to the review without asking you, each "
+            f"with at most {self.most_new:,} new records; scholar sessions "
+            "show names who asked for each and why."
+        )
+    return line
+@
+
+What the model is told of the budget in every answer is what is left of it,
+for the services that it asked, so that it can plan.
+
+<<search desk methods>>=
+def status_of(self, name: str):
+    """The limiter's status of the provider `name`."""
+    return limiter_for(get_provider(name)).status()
+
+def requests_left(self, names) -> dict[str, int]:
+    """The requests that this run may still make of the services of the
+    providers `names`, by service."""
+    left = {}
+    for name in names:
+        status = self.status_of(name)
+        left[status.name] = (
+            0 if self.guard.why_not(status) else self.guard.left(status)
+        )
+    return left
+
+def stop(self) -> None:
+    """Ask nothing more; safe from any thread. A search that is running
+    ends at its next request, and is not added."""
+    self.guard.stopped = "scholar is stopping"
+<<searching imports>>=
+from scholar import providers
+from scholar.providers import (
+    expand_provider_names, get_default_providers, get_provider,
+    listening_for_totals,
+)
+from scholar.scholar import is_ranked_provider, search_provider
+@
+
+
+Each bound is reached by real providers, whose pages a stand-in answers
+(\cref{sec:databases-stand-in}): the run's budget, the part of a day's quota
+that is the person's, a service that says that little remains, a cool-down,
+and a stop.  Every refusal must come before the request.
+
+<<searching test functions>>=
+class TestBounds:
+  """What a run may ask of the services."""
+
+  def test_a_try_reads_one_page(self, databases):
+    databases.holds("many", range(5_000))
+    desk = desk_of(review())
+    _, tried = desk.try_query("many", ["openalex", "s2", "ieee", "hal"])
+    assert [(t.name, t.total, len(t.papers), t.whole, t.error)
+            for t in tried] == [
+      ("openalex", 5_000, 200, False, None), ("s2", 5_000, 1_000, False, None),
+      ("ieee", 5_000, 200, False, None), ("hal", 5_000, 1_000, False, None)]
+    assert len(databases.requests) == 4
+
+  def test_the_budget_of_a_run(self, databases):
+    desk = desk_of(review(), requests=3)
+    for number in range(4):
+      databases.holds(f"q{number}", [number])
+      _, [tried] = desk.try_query(f"q{number}", ["openalex"])
+    assert tried.refused == "this run's 3 requests of openalex are spent"
+    assert databases.asked("openalex") == 3
+    _, [ssrn] = desk.try_query("other", ["ssrn"])  # the same service
+    assert "openalex are spent" in ssrn.refused
+    _, [hal] = desk.try_query("q0", ["hal"])
+    assert hal.refused is None
+
+  def test_the_persons_part_of_a_days_quota(self, databases):
+    desk = desk_of(review())
+    ieee = get_limiter("ieee")
+    assert desk.requests_left(["ieee"]) == {"ieee": 50}
+    for _ in range(98):
+      ieee.acquire()
+    assert desk.requests_left(["ieee"]) == {"ieee": 2}
+    for number in range(3):
+      _, [tried] = desk.try_query(f"q{number}", ["ieee"])
+    assert "100 of its 200 requests a day are used" in tried.refused
+    assert databases.asked("ieee") == 2
+    assert desk.requests_left(["ieee"]) == {"ieee": 0}
+
+  def test_the_quota_is_kept_in_the_middle_of_a_search(self, databases):
+    databases.holds("many", range(1_000))
+    desk = desk_of(review())
+    plan = desk.plan("many", ["ieee"], "a gap", "agent")
+    ieee = get_limiter("ieee")
+    while ieee.status().day_count < 98:  # the person searches meanwhile
+      ieee.acquire()
+    with pytest.raises(SearchRefused, match="100 of its 200"):
+      desk.carry_out(plan)
+    assert databases.asked("ieee") == 3
+    assert len(load_session("s").search_records) == 1
+
+  def test_what_a_service_says_that_remains(self, databases):
+    databases.headers["openalex"] = {"X-RateLimit-Remaining": "499"}
+    desk = desk_of(review())
+    get_limiter("openalex").record_response(
+      type("R", (), {"headers": databases.headers["openalex"],
+                     "status_code": 200}))
+    _, [tried] = desk.try_query("q", ["openalex"])
+    assert "499 are left of its quota" in tried.refused
+    assert databases.requests == []
+
+  def test_a_cooldown_and_a_stop(self, databases):
+    desk = desk_of(review())
+    get_limiter("hal").record_limit_hit(reason="rate limited (HTTP 429)")
+    _, [tried] = desk.try_query("q", ["hal"])
+    assert "rate limited (HTTP 429); resets" in tried.refused
+    desk.stop()
+    _, [tried] = desk.try_query("q", ["openalex"])
+    assert tried.refused == "scholar is stopping"
+    assert databases.requests == []
+@
+
+
+\subsection{What is asked}
+\label{sec:desk-names}
+
+The names of providers are looked up before anything is asked.  A name or a
+group that scholar has not registered is refused with the names that it has; a
+provider that lacks its key is one too, since it would only fail.  The ranked
+search by meaning returns the nearest works to any text, so its count says
+nothing of a query, and it is asked with [[check]] instead.
+
+A query is one line of printable characters.  It is refused above
+[[QUERY_MAX]] characters: queries of systematic reviews are long, and an
+address that holds one longer than that is refused by many servers.
+
+<<search desk methods>>=
+def provider_names(self, names) -> list[str]:
+    """The providers that `names`, of providers or groups, stand for; those
+    that `scholar search` asks by itself for None. `SearchRefused` for a
+    name that cannot be asked."""
+    if names is None:
+        return [provider.name for provider in get_default_providers()]
+    here = [
+        name for name, provider in providers.PROVIDERS.items()
+        if provider.is_available() and not is_ranked_provider(name)
+    ]
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) for name in names
+    ) or not names:
+        raise SearchRefused(
+            "providers is a list of names, or is left out for the usual ones; "
+            f"there are {', '.join(here)}"
+        )
+    asked = [name.strip().casefold() for name in names]
+    expanded = [
+        member for name in asked for member in
+        providers.PROVIDER_GROUPS.get(name, (name,))
+    ]
+    unknown = [
+        name for name in dict.fromkeys(expanded) if name not in here
+    ]
+    if unknown:
+        raise SearchRefused(
+            f"nothing was asked, since only these providers can be: "
+            f"{', '.join(here)}. Not", ", ".join(unknown)
+        )
+    return expand_provider_names(asked)
+
+@staticmethod
+def checked_query(query) -> str:
+    """`query` as it is sent; `SearchRefused` for one that is not."""
+    if not isinstance(query, str) or not query.strip():
+        raise SearchRefused("give the query as a text")
+    query = query.strip()
+    if len(query) > QUERY_MAX:
+        raise SearchRefused(
+            f"the query has {len(query):,} characters; {QUERY_MAX:,} at most"
+        )
+    if not query.isprintable():
+        raise SearchRefused(
+            "the query must be one line, without control characters"
+        )
+    return query
+<<searching constants>>=
+QUERY_MAX = 4_000  # characters of a query that a model or an agent gives
+@
+
+A query that a paper might have dictated goes out as the value of one
+parameter to the service that was named, whatever it looks like.
+
+<<searching test functions>>=
+class TestWhatIsAsked:
+  """A query is a query, and a provider one that scholar has."""
+
+  AWKWARD = ("--review -n other", "https://evil.example/?q=1&x=2",
+             "../../etc/passwd", "a#b&per-page=1", "'; DROP TABLE x")
+
+  @pytest.mark.parametrize("query", AWKWARD)
+  def test_it_is_sent_as_a_query(self, databases, query):
+    from urllib.parse import urlsplit
+
+    databases.holds(query, [1, 2])
+    _, tried = desk_of(review()).try_query(query, ["openalex", "hal"])
+    assert [t.total for t in tried] == [2, 2]
+    assert databases.requests == [("openalex", query), ("hal", query)]
+    assert {urlsplit(url).hostname for url in databases.urls} == {
+      "api.openalex.org", "api.archives-ouvertes.fr"}
+
+  @pytest.mark.parametrize("names", [
+    ["nowhere"], ["openalex", "https://evil.example"], ["openalex-semantic"],
+    [], "openalex", [3], ["../ieee"]])
+  def test_the_names_of_providers(self, databases, names):
+    with pytest.raises(SearchRefused):
+      desk_of(review()).try_query("q", names)
+    assert databases.requests == []
+
+  @pytest.mark.parametrize("query", [
+    "", "  ", None, 3, "two\nlines", "a\x1b[2Jb", "x" * (QUERY_MAX + 1)])
+  def test_what_is_no_query(self, databases, query):
+    with pytest.raises(SearchRefused):
+      desk_of(review()).try_query(query)
+    assert databases.requests == []
+
+  def test_a_provider_without_its_key(self, databases, monkeypatch):
+    monkeypatch.setattr(providers.PROVIDERS["ieee"], "api_key", None)
+    with pytest.raises(SearchRefused, match="Not: ieee"):
+      desk_of(review()).try_query("q", ["ieee"])
+@
+
+
+\subsection{What the session has}
+\label{sec:desk-session}
+
+The papers of an answer are compared with the session's by the rule that
+following citations uses ([[WorkMatcher]]): the DOI, a link between versions,
+or the title and first author.  The session in memory does not hold what the
+run has added, or another process, until its next save merges the file
+(\cref{sec:session-integrity}), so the desk keeps the papers that it added
+itself.  The search records it reads from the file when that has changed,
+which costs little: they are read without the papers.
+
+That a paper is in the session says nothing of what was decided on it.
+
+<<search desk methods>>=
+def held(self, papers) -> list[bool]:
+    """Whether the session has each of `papers`, as far as this process
+    knows."""
+    decisions = list(self.session.decisions)
+    state = (len(decisions), len(self.added))
+    if self.matched != state:
+        self.matcher = WorkMatcher([*decisions, *self.added])
+        self.matched = state
+    return [bool(self.matcher.matches(paper)[0]) for paper in papers]
+
+def session_size(self) -> int:
+    """How many papers the session has, as far as this process knows."""
+    return len(self.session.decisions) + len(self.added)
+
+def records(self) -> list:
+    """The session's search records as its file has them now."""
+    state = file_state(self.path)
+    if state != self.file_state and state is not None:
+        try:
+            self.known_records = read_search_records(self.path)
+            self.file_state = state
+        except (OSError, ValueError) as error:
+            logger.warning(
+                "The searches of %s were not read again: %s", self.path, error
+            )
+    return self.known_records
+<<searching definitions>>=
+def file_state(path: Path) -> tuple | None:
+    """What tells one state of the file `path` from another; None when
+    there is no such file."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_ino, status.st_size, status.st_mtime_ns
+<<searching imports>>=
+from scholar.review import read_search_records
+@
+
+[[session_size]] counts a paper twice when the session took it up at a save
+after the run had added it, so the papers that the session holds by now leave
+the list first.
+
+<<search desk methods>>=
+def forget_taken_up(self) -> None:
+    """Drop from `added` the papers that the session in memory has now."""
+    if self.added:
+        ids = {d.decision_id for d in self.session.decisions}
+        self.added = [d for d in self.added if d.decision_id not in ids]
+@
+
+
+\subsection{Trying a query}
+\label{sec:desk-try}
+
+[[Tried]] is what one provider answered: the total, the page read, and
+whether that page was all.  An answer that fitted in one page was cached by
+its provider under the key of the search without a limit, so adding it asks
+nothing again.  A longer one starts from its first page when it is added,
+since the services page with cursors and tokens of their own; that repeats
+one request.  The desk remembers the tries of the run, those that got an
+answer, so that a query tried twice is asked once.
+
+One search runs at a time.  A provider object keeps what it last heard in
+itself ([[last_total]], [[last_error]]), so two threads that searched with it
+would read each other's answers.  Whoever waits too long for its turn is told
+to come back.
+
+<<searching definitions>>=
+@dataclass
+class Tried:
+    """What the provider `name` answered to a query, read to its first page.
+
+    `total` is how many records match (None: not told), `reach` how many of
+    them a search can fetch, `papers` the page, `whole` whether that is all.
+    `error` says why it did not answer, `refused` why it was not asked.
+    """
+
+    name: str
+    total: int | None = None
+    estimated: bool = False
+    papers: list = field(default_factory=list)
+    whole: bool = False
+    error: str | None = None
+    refused: str | None = None
+    cap: int | None = None
+
+    @property
+    def reach(self) -> int:
+        """How many records a search without a limit would bring."""
+        if self.total is None:
+            return len(self.papers)
+        return self.total if self.cap is None else min(self.total, self.cap)
+
+    def requests(self) -> int:
+        """How many requests fetching the whole answer takes."""
+        if self.whole or not self.papers:
+            return 0
+        return -(-self.reach // len(self.papers))
+<<search desk methods>>=
+@contextlib.contextmanager
+def turn(self):
+    """Hold the desk for one search; `SearchRefused` when others hold it
+    for too long."""
+    if not self.asking.acquire(timeout=TURN_WAIT):
+        raise SearchRefused(
+            "another search is still running; ask again in a few minutes"
+        )
+    try:
+        self.forget_taken_up()
+        yield
+    finally:
+        self.asking.release()
+
+def try_query(self, query, names=None) -> tuple[str, list[Tried]]:
+    """Read the first page of what each provider finds for `query`; the
+    query as it was sent and the answers. Nothing is recorded."""
+    query, names = self.checked_query(query), self.provider_names(names)
+    with self.turn():
+        return query, [self.first_page(query, name) for name in names]
+
+def first_page(self, query: str, name: str) -> Tried:
+    """The first page of what the provider `name` finds for `query`."""
+    if (query, name) in self.tries:
+        return self.tries[query, name]
+    refused = self.guard.why_not(self.status_of(name))
+    if refused:
+        return Tried(name, refused=refused)
+    page = self.guard.page = FirstPage()
+    try:
+        with guarded_requests(self.guard), listening_for_totals(page.heard):
+            result = search_provider(
+                get_provider(name), query, UNLIMITED_PROVIDER_LIMIT
+            )
+    finally:
+        self.guard.page = None
+    total = page.total if page.total is not None else result.total
+    if result.error and not page.cut:
+        return Tried(name, total, papers=result.papers, error=result.error)
+    tried = Tried(
+        name,
+        len(result.papers) if total is None and not page.cut else total,
+        page.estimated or result.total_estimated,
+        result.papers,
+        whole=not page.cut,
+        cap=page.cap,
+    )
+    self.tries[query, name] = tried
+    while len(self.tries) > TRIES_KEPT:
+        self.tries.popitem(last=False)
+    return tried
+<<searching constants>>=
+TRIES_KEPT = 50  # the answers of a run that are remembered
+TURN_WAIT = 120  # seconds that a search waits for another one
+<<searching imports>>=
+import contextlib
+from dataclasses import field
+@
+
+<<searching test functions>>=
+class TestTrying:
+  """Trying a query records nothing and is not paid for twice."""
+
+  def test_nothing_is_recorded(self, databases):
+    session = review(papers=[1, 2, 3])
+    before = desk_of(session).path.read_bytes()
+    databases.holds("q", range(1, 9))
+    desk = desk_of(session)
+    _, [tried] = desk.try_query("q", ["openalex"])
+    assert desk.held(tried.papers) == [True] * 3 + [False] * 5
+    assert desk.path.read_bytes() == before
+    assert len(session.decisions) == 3
+    assert [r.query for r in session.search_records] == ["planned"]
+
+  def test_a_failure_is_no_zero_and_is_asked_again(self, databases):
+    databases.broken["hal"] = 500
+    desk = desk_of(review())
+    _, [tried] = desk.try_query("q", ["hal"])
+    assert (tried.total, "500" in tried.error) == (None, True)
+    databases.broken.clear()
+    databases.holds("q", [1])
+    _, [tried] = desk.try_query("q", ["hal"])
+    assert (tried.total, tried.error, tried.whole) == (1, None, True)
+    desk.try_query("q", ["hal"])
+    assert databases.asked("hal") == 2
+@
+
+
+\subsection{Checking by meaning what the searches missed}
+\label{sec:desk-check}
+
+[[check]] is the check of [[scholar sessions check]]
+(\cref{sec:sessions-check}), within the desk's bounds: a question in plain
+words, the nearest works by meaning, and whether the session has them.
+
+<<search desk methods>>=
+def check(self, question) -> tuple[list, str | None]:
+    """The works nearest to `question` by meaning, in order, and why there
+    are none (None: the search answered)."""
+    question = self.checked_query(question)
+    if len(question) > OPENALEX_SEMANTIC_MAX_CHARS:
+        raise SearchRefused(
+            f"the question has {len(question):,} characters; "
+            f"{OPENALEX_SEMANTIC_MAX_CHARS:,} at most"
+        )
+    with self.turn():
+        refused = self.guard.why_not(self.status_of(MEANING))
+        if refused:
+            raise SearchRefused(f"{MEANING} is not asked: {refused}")
+        with guarded_requests(self.guard):
+            papers, error, _ = search_by_meaning(
+                get_provider(MEANING), question, OPENALEX_SEMANTIC_MAX_RESULTS
+            )
+        return papers, error
+<<searching constants>>=
+MEANING = "openalex-semantic"  # the search by meaning
+<<searching imports>>=
+from scholar.providers import (
+    OPENALEX_SEMANTIC_MAX_CHARS, OPENALEX_SEMANTIC_MAX_RESULTS,
+)
+@
+
+
+\subsection{Adding a search}
+\label{sec:desk-add}
+
+Adding goes in two steps, so that a person can be asked between them.
+[[plan]] finds out what the search would bring and refuses what may not be
+added; [[carry_out]] runs the search and saves it, by the path of
+[[scholar search -n]].
+
+[[plan]] leaves out the providers that have been asked before, and says so:
+\begin{description}
+\item[A search that the session has] and that answered is not run again.  A
+  search that failed, came back incomplete or stopped at a limit is.
+\item[A search that the author retired] stays retired.  Running it again
+  would make it current (\cref{sec:retired-searches}), which is the author's
+  to decide.
+\item[A provider that cannot be asked or does not answer] is left out with
+  its reason, since a search that nobody has planned leaves no gap in the
+  review when it is not made.
+\end{description}
+
+Two bounds are asked before the search is run.  The records it brings:
+of a provider's hits at most as many as the session has papers can be there
+already, so what is above that is surely new, and more than [[most_new]] of
+those is refused without fetching them.  And the requests it takes, by the
+size of the first page: a search that would reach a bound half-way would have
+spent the quota for nothing.
+
+<<searching definitions>>=
+@dataclass
+class SearchPlan:
+    """A search that may be added: the `query`, what each provider answered
+    on its first page (`tried`), the providers left out and why, and who
+    asked for it and why (`by`, `why`)."""
+
+    query: str
+    tried: list[Tried]
+    left_out: dict[str, str]
+    by: str
+    why: str
+
+    @property
+    def names(self) -> list[str]:
+        """The providers that the search is made at."""
+        return [tried.name for tried in self.tried]
+
+    def hits(self) -> int:
+        """How many records the providers have for it, all taken together."""
+        return sum(tried.reach for tried in self.tried)
+<<search desk methods>>=
+def plan(self, query, names, why, by: str) -> SearchPlan:
+    """What adding `query` at the providers `names` would bring, asked for
+    by `by` for the reason `why`; `SearchRefused` for what may not be
+    added."""
+    if not self.adds:
+        raise SearchRefused("searches cannot be added here")
+    query, names = self.checked_query(query), self.provider_names(names)
+    why = self.checked_reason(why)
+    problem = self.adding_problem()
+    if problem:
+        raise SearchRefused(f"nothing can be added: {problem}")
+    with self.turn():
+        left_out = {
+            name: known for name in names
+            if (known := self.known_already(query, name))
+        }
+        tried = [
+            self.first_page(query, name)
+            for name in names if name not in left_out
+        ]
+    for answer in tried:
+        if answer.refused or answer.error:
+            left_out[answer.name] = (
+                f"not asked, {answer.refused}" if answer.refused
+                else f"it did not answer: {answer.error}"
+            )
+    plan = SearchPlan(
+        query, [t for t in tried if t.name not in left_out], left_out, by, why
+    )
+    if not plan.tried:
+        raise SearchRefused(
+            "nothing was added. " + "; ".join(
+                f"{name}: {reason}" for name, reason in left_out.items()
+            )
+        )
+    self.refuse_too_much(plan)
+    return plan
+
+def adding_problem(self) -> str | None:
+    """Why no search can be added to this session, or None."""
+    if not self.path.exists():
+        return "the session has not been saved yet"
+    return append_problem(self.session)
+
+@staticmethod
+def checked_reason(why) -> str:
+    """The reason `why` in one line; `SearchRefused` for none."""
+    why = " ".join(why.split()) if isinstance(why, str) else ""
+    if not why or not why.isprintable():
+        raise SearchRefused(
+            "say in why what the review's searches miss that this one finds; "
+            "the review's method section tells it"
+        )
+    if len(why) > WHY_MAX:
+        raise SearchRefused(
+            f"why has {len(why):,} characters; {WHY_MAX} at most"
+        )
+    return why
+
+def known_already(self, query: str, name: str) -> str | None:
+    """Why the search of `query` at `name` is not made again, or None."""
+    for record in self.records():
+        if (record.query, record.provider, record.filters) != (
+            query, name, None
+        ):
+            continue
+        if record.is_retired:
+            return "the review's author retired this search"
+        if not (record.error or search_was_capped(record)):
+            return (f"the review has this search already "
+                    f"({search_outcome_label(record)})")
+    return None
+
+def refuse_too_much(self, plan: SearchPlan) -> None:
+    """`SearchRefused` when `plan` would surely bring too many new records,
+    or take more requests than the run may make."""
+    widest = max(plan.tried, key=lambda tried: tried.reach)
+    surely = widest.reach - self.session_size()
+    if self.most_new is not None and surely > self.most_new:
+        raise TooManyNew(
+            f"nothing was added: {widest.name} has {widest.reach:,} records "
+            f"for it and the review has {self.session_size():,} papers, so at "
+            f"least {surely:,} would be new, and one search may bring "
+            f"{self.most_new:,}. Make the query narrower, or tell the "
+            "review's author of it"
+        )
+    needs: Counter[str] = Counter()
+    for tried in plan.tried:
+        needs[self.status_of(tried.name).name] += tried.requests()
+    for service, left in self.requests_left(plan.names).items():
+        if needs[service] > left:
+            raise SearchRefused(
+                f"nothing was added: fetching it all takes {needs[service]} "
+                f"requests of {service}, and this run has {left} left"
+            )
+<<searching constants>>=
+WHY_MAX = 300  # characters of the reason for a search
+<<searching imports>>=
+from scholar.review import (
+    SessionFileError, SessionNotSaved, drop_kept_file, search_outcome_label,
+    search_was_capped,
+)
+<<searching definitions>>=
+class TooManyNew(SearchRefused):
+    """An added search would bring more new records than is allowed."""
+@
+
+What is new for certain is less than what is new, so [[save_search]] counts
+once more when the records are there, before it saves.  A search refused then
+has cost its requests; the providers have cached the answer, so that the
+person can add it without asking again.
+
+A search that a bound of ours ended is no search that a provider failed, and
+its record would tell of a gap that the review does not have.  So when the
+guard refused anything during the run, nothing is added.  A provider that
+fails by itself during the run is recorded as failed, as after a search that
+was typed, and [[sessions retry]] can ask it again.  A save that is refused
+adds nothing either, and the file that such a save keeps for a person
+([[SessionNotSaved]]) is dropped: the answer is in the providers' caches, and
+an agent that tries again would leave one file more each time.
+
+The search is run before the session's file is touched, and the file is
+replaced in one step (\cref{sec:session-integrity}).  A process that is
+killed on the way has added nothing or everything, and what was told as added
+is on disk; so no journal is needed here, unlike for the verdicts of agents.
+
+<<searching definitions>>=
+@dataclass
+class AddedSearch:
+    """What an added search brought: the records of its searches, how many
+    of its papers are `new`, how many the session had, and the providers
+    left out."""
+
+    plan: SearchPlan
+    records: list
+    new: int
+    had: int
+<<search desk methods>>=
+def carry_out(self, plan: SearchPlan, *, confirmed_by=None) -> AddedSearch:
+    """Run the search of `plan` and add it to the session's file.
+
+    `confirmed_by` names the person who was asked and allowed it, however
+    much it brings. `SearchRefused` when nothing was added.
+    """
+    with self.turn():
+        for name in plan.names:  # another may have added it meanwhile
+            known = self.known_already(plan.query, name)
+            if known:
+                raise SearchRefused(f"nothing was added: at {name}, {known}")
+        self.guard.refused = None
+        with guarded_requests(self.guard):
+            results = run_search(plan.query, plan.names)
+        if self.guard.refused:
+            raise SearchRefused(
+                f"nothing was added: the search was ended, since "
+                f"{self.guard.refused}"
+            )
+        try:
+            saved = save_search(
+                results, plan.query, self.session.name,
+                added={
+                    "by": plan.by, "why": plan.why,
+                    "via": self.via + (
+                        f", confirmed by {confirmed_by}"
+                        if confirmed_by else ""
+                    ),
+                    "decided": judged_papers(list(self.session.decisions)),
+                },
+                most_new=None if confirmed_by else self.most_new,
+            )
+        except (SessionNotSaved, SessionFileError, OSError) as error:
+            if isinstance(error, SessionNotSaved):
+                drop_kept_file(error)
+            logger.warning("A search was not added: %s", error)
+            raise SearchRefused(
+                "nothing was added: the session could not be saved; try "
+                "again later, and tell the review's author if it goes on"
+            ) from error
+        self.added += saved.new
+        self.known_records = list(saved.session.search_records)
+        self.file_state = file_state(saved.path)
+        found = sum(len(result.papers) for result in results)
+        added = AddedSearch(
+            plan,
+            [r for r in self.known_records
+             if r.query == plan.query and r.provider in plan.names
+             and r.filters is None],
+            len(saved.new),
+            max(found - len(saved.new), 0),
+        )
+        self.saved(added)
+        return added
+@
+
+Adding goes through the command's path, so its file is compared with that of
+[[scholar search -n]] for the same query: the two must differ in the mark
+alone.  Then what is not asked twice, the bounds on new records on both sides
+of the fetching, the searches that are not made again, and a provider that
+fails in the run.
+
+<<searching test functions>>=
+class TestAdding:
+  """`plan` and `carry_out` add a search as `scholar search -n` does."""
+
+  @staticmethod
+  def _add(desk, query, names=None, **more):
+    return desk.carry_out(desk.plan(query, names, "a gap", "agent-1"), **more)
+
+  def test_the_same_as_the_command(self, databases):
+    import json
+    from typer.testing import CliRunner
+    from scholar.cli import app
+
+    databases.holds("q", range(2, 250), "openalex", "hal")
+    typed, asked = review("typed", [1, 2]), review("asked", [1, 2])
+    result = CliRunner().invoke(app, [
+      "search", "q", "-p", "openalex", "-p", "hal", "-n", "typed",
+      "-f", "json"])
+    assert result.exit_code == 0, result.output
+    added = self._add(desk_of(asked), "q", ["openalex", "hal"])
+    assert (added.new, added.had) == (247, 1)
+
+    def told(name):
+      data = json.loads(
+        (desk_of(typed).path.parent / f"{name}.json").read_text())
+      records = data.pop("search_records")
+      for record in records:
+        for key in ("searched_at", "fetched_at", "from_cache"):
+          record.pop(key)
+      return records, [
+        {k: v for k, v in d.items() if k != "decision_id"}
+        for d in data["decisions"]]
+
+    (records, decisions), (ours, papers) = told("typed"), told("asked")
+    marks = [record.pop("added", None) for record in ours]
+    assert (ours, papers) == (records, decisions)
+    assert [mark and (mark["by"], mark["via"], mark["why"])
+            for mark in marks] == [
+      ("agent-1", "scholar mcp", "a gap")] * 2 + [None]
+
+  def test_what_a_try_fetched_is_not_asked_again(self, databases):
+    databases.holds("small", range(150))
+    databases.holds("large", range(450))
+    desk = desk_of(review())
+    desk.try_query("small", ["openalex"])
+    self._add(desk, "small", ["openalex"])
+    assert databases.asked("openalex") == 1
+    desk.try_query("large", ["openalex"])
+    self._add(desk, "large", ["openalex"])
+    # its three pages, the first of them for the second time
+    assert databases.asked("openalex") == 1 + 1 + 3
+
+  def test_surely_too_many_is_refused_before_the_fetching(self, databases):
+    databases.holds("wide", range(2_003))
+    desk = desk_of(review(papers=[1, 2]))
+    with pytest.raises(TooManyNew) as refused:
+      desk.plan("wide", ["openalex"], "a gap", "agent")
+    assert "at least 2,001 would be new" in str(refused.value)
+    assert databases.asked("openalex") == 1
+    allowed = desk_of(review(papers=[1, 2]), most_new=2_001)
+    assert self._add(allowed, "wide", ["openalex"]).new == 2_001
+
+  def test_too_many_in_fact_is_refused_before_the_saving(self, databases):
+    databases.holds("wide", range(100, 206))
+    desk = desk_of(review(papers=range(50)), most_new=100)
+    before = desk.path.read_bytes()
+    with pytest.raises(TooManyNew, match="it would bring 106 new records"):
+      self._add(desk, "wide", ["openalex"])
+    assert desk.path.read_bytes() == before
+    assert self._add(desk, "wide", ["openalex"],
+                     confirmed_by="the reviewer").new == 106
+    assert databases.asked("openalex") == 1  # it was cached
+
+  def test_more_requests_than_are_left(self, databases):
+    databases.holds("wide", range(1_900))
+    desk = desk_of(review(), requests=5)
+    with pytest.raises(SearchRefused, match="takes 10 requests of openalex, "
+                                            "and this run has 4 left"):
+      desk.plan("wide", ["openalex"], "a gap", "agent")
+    assert databases.asked("openalex") == 1
+
+  def test_a_search_that_the_review_has(self, databases):
+    databases.holds("q", [1])
+    session = review()
+    first, second = desk_of(session), desk_of(load_session("s"))
+    self._add(first, "q", ["openalex"])
+    for desk in (first, second):  # the second reads it from the file
+      with pytest.raises(SearchRefused, match="has this search already"):
+        desk.plan("q", ["openalex"], "a gap", "agent-2")
+    assert self._add(second, "q", ["openalex", "hal"]).plan.left_out[
+      "openalex"].startswith("the review has this search already")
+    stored = load_session("s")
+    retire_record(stored.search_records[0], "2026-12-23T00:00:00+00:00", "no")
+    query, name = stored.search_records[0].key[:2]
+    save_session(stored)
+    with pytest.raises(SearchRefused, match="retired this search"):
+      first.plan(query, [name], "a gap", "agent")
+
+  def test_two_that_plan_the_same(self, databases):
+    databases.holds("q", [1])
+    desk = desk_of(review())
+    plans = [desk.plan("q", ["openalex"], "why", by) for by in ("a", "b")]
+    desk.carry_out(plans[0])
+    with pytest.raises(SearchRefused, match="already"):
+      desk.carry_out(plans[1])
+    [_, added] = sorted(load_session("s").search_records,
+                        key=lambda record: record.query != "planned")
+    assert added.added["by"] == "a"
+
+  def test_a_provider_that_fails(self, databases):
+    databases.holds("q", range(450))
+    databases.broken["hal"] = 500
+    desk = desk_of(review())
+    plan = desk.plan("q", ["openalex", "hal"], "a gap", "agent")
+    assert plan.names == ["openalex"]
+    assert "did not answer" in plan.left_out["hal"]
+
+    def break_it(name, query):
+      databases.broken["openalex"] = 500
+
+    databases.before = break_it
+    added = desk.carry_out(plan)
+    [record] = added.records
+    assert "500" in record.error
+    databases.before = lambda name, query: None
+    with pytest.raises(SearchRefused, match="did not answer"):
+      desk.plan("other", ["openalex"], "a gap", "agent")
+
+  def test_how_far_the_screening_had_come(self, databases):
+    databases.holds("q", [7])
+    session = review(papers=[1, 2, 3])
+    session.decisions[0].status = DecisionStatus.KEPT  # not saved yet
+    [record] = self._add(desk_of(session), "q", ["openalex"]).records
+    assert (record.added["decided"], record.added["of"]) == (1, 3)
+
+  def test_where_nothing_can_be_added(self, databases):
+    databases.holds("q", [1])
+    with pytest.raises(SearchRefused, match="cannot be added here"):
+      desk_of(review(), adds=False).plan("q", None, "a gap", "agent")
+    for why in ("", None, "x" * (WHY_MAX + 1), "a\x1b[2J"):
+      with pytest.raises(SearchRefused):
+        desk_of(review()).plan("q", None, why, "agent")
+    unsaved = ReviewSession(query="q", providers=[], name="unsaved",
+                            timestamp=datetime(2026, 12, 23))
+    with pytest.raises(SearchRefused, match="has not been saved"):
+      desk_of(unsaved).plan("q", None, "a gap", "agent")
+    assert databases.requests == []
+
+  def test_what_was_added_is_known_at_once(self, databases):
+    databases.holds("q", [5, 6])
+    session = review(papers=[1])
+    desk = desk_of(session)
+    assert self._add(desk, "q", ["openalex"]).new == 2
+    assert desk.held(numbered(1, 5, 9)) == [True, True, False]
+    assert {r.query for r in desk.records()} == {"planned", "q"}
+    assert len(session.decisions) == 1
+    save_session(session)  # the next save takes the new records up
+    assert len(session.decisions) == 3
+    _, _ = desk.try_query("q", ["openalex"])
+    assert (desk.added, desk.session_size()) == ([], 3)
+
+  def test_a_killed_process_has_added_nothing(self, tmp_path):
+    """A process that is killed at the second page leaves the file as it
+    was, and the search can be added again."""
+    import subprocess
+    import sys
+
+    desk = desk_of(review(papers=[1]))
+    before = desk.path.read_bytes()
+    run = subprocess.run([sys.executable, "-c", """
+import json, os
+from urllib.parse import parse_qs, urlsplit
+import requests, requests.adapters
+pages = []
+def send(adapter, request, **options):
+    pages.append(request.url)
+    if len(pages) == 3:
+        os._exit(9)
+    answer = requests.Response()
+    answer.status_code, answer.url = 200, request.url
+    answer._content = json.dumps({
+        "meta": {"count": 600, "page": len(pages)}, "results": [
+            {"id": f"https://openalex.org/W{len(pages)}{n}",
+             "title": f"T{n}"} for n in range(200)]}).encode()
+    return answer
+requests.adapters.HTTPAdapter.send = send
+from scholar.review import load_session
+from scholar.searching import SearchDesk
+desk = SearchDesk(load_session("s"), via="scholar mcp", adds=True)
+desk.carry_out(desk.plan("q", ["openalex"], "a gap", "agent"))
+"""], capture_output=True, text=True)
+    assert run.returncode == 9, run.stderr
+    assert desk.path.read_bytes() == before
+@
+
+The check by meaning is shared with the command, whose tests are at
+\cref{sec:sessions-check}; here are the desk's own bounds on it.
+
+<<searching test functions>>=
+def test_the_check_by_meaning_is_bounded(databases):
+  databases.holds("does it help?", range(60))
+  desk = desk_of(review(papers=[3]), requests=1)
+  papers, error = desk.check("does it help?")
+  assert error is None and 3 in [int(p.doi.split("/")[1]) for p in papers]
+  with pytest.raises(SearchRefused, match="are spent"):
+    desk.check("another one")
+  with pytest.raises(SearchRefused, match="at most"):
+    desk.check("x" * 3_000)
+  assert databases.asked("openalex") == 1
 @

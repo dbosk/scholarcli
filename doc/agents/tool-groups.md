@@ -37,17 +37,19 @@ for the default.
 
 | Option | Together with the groups |
 |--------|--------------------------|
-| `llm ask --read-only` | takes `propose` away; since #913 the two writing tools are not offered (before, offered and refused at each call) |
+| `llm ask --read-only` | takes `propose` and `search-add` away; since #913 the two writing tools are not offered (before, offered and refused at each call) |
 | `--no-tools`, and `--full-text`/`--grep` in classify | refuse a typed `--tool-groups`; a setting says nothing about such a run |
 | `--allow-new-tags` | agrees with any choice; without `propose` a new theme has no meaning told |
 | `--second-screen`, `llm ask --without-decision`, `--by` and the review sample while a verdict of the session is hidden from the asker | take `review` away (`hidden_from_blind`): a reason or a note on another paper may tell the verdict (`OTHERS_MAY_TELL`) |
 | `--no-examples` | takes `review` away: it shows decided papers |
 | `--confirmed-examples-only`, `--exclude-tag` | agree with `review`: the scope and the labels follow them |
 | `scholar mcp --decide` | adds `decide` to the choice |
+| `--max-new-records` (`mcp`, `ask`) | needs `search-add` |
 
 `tools.mcp` refuses `decide` (`option_only`): agents record only when the
-command line says so. `tools.tui` may hold it: there it is the tool that
-proposes, and the person records. The conftest unsets `SCHOLAR_TOOLS_*` by
+command line says so. `tools.mcp` and `tools.ask` refuse `search-add` for the
+same reason. `tools.tui` may hold both: there the tools propose, and the person
+records, or allows the search. The conftest unsets `SCHOLAR_TOOLS_*` by
 prefix.
 
 **`ToolLimits.groups`** carries the choice (None: the default); `given(place)`
@@ -106,8 +108,49 @@ neither (`review.save_for_now` gives the reason and drops the kept file): the
 conversation's tools hold the writes until a save took them, the last try is at
 the end; the synthesis's session holds them, and the section is cached.
 
+**Searching (`search`, `search-add`, #914)**, given at `mcp`, `ask` and `tui`,
+never by default; not at `classify` (a run of thousands of papers would reach
+every bound in its first ones), `themes` or `synthesize`. The tools
+(`try_query`, `check_search`, `list_searches`, `add_search`) are methods of
+`SearchTools` (llmtools.nw `sec:llmtools-searches`), below `LabelTools`, so
+both kinds of reader have them. They only tell; a `SearchDesk` (searching.nw
+`sec:search-desk`; `tools.searches`, one a server, a run of `ask`, an
+application) does it, and `tools.searcher` is who asks.
+- *One path*: `run_search` and `save_search` (searching.nw) are what `scholar
+  search -n` (so `sessions retry` too) and `add_search` go through; a test
+  compares the two files. `rq` and `search --review` still save by themselves
+  (a query per provider; the review comes between). `search_by_meaning` is
+  shared with `sessions check`.
+- *A try* is the search without a limit, ended by the guard once the provider
+  has announced its total (`first_total_known`), so with one page (`FirstPage`);
+  with a limit S2 would ask another endpoint. An answer of one page is cached
+  under the add's key; a longer one's first page is asked for again.
+- *Bounds* (`RequestGuard`, asked by the limiter at every request,
+  ratelimit.nw `sec:ratelimit-guard`): `REQUESTS_A_RUN` 100 a quota group and
+  run, a quarter of a declared daily quota, nothing once half of it is used
+  or a service reports fewer than `REPORTED_KEPT` 500 left. `add_search`:
+  refused when it surely brings more than `NEW_RECORDS_MOST` 2,000 new records
+  (before fetching), or does (before saving), or needs more requests than are
+  left. The numbers are judgement.
+- *Consent*: the TUI plans only (`asks_first`, `planned_searches`) and asks at
+  leaving the pane (tui.nw `sec:tui-planned-searches`: `a`, `l`), without the
+  bound on records, since the person sees the number.
+- *A provider left out* (already searched there, retired by the author, not to
+  be asked, no answer) is told and not recorded; one that fails during the run
+  is recorded as failed. A search that a bound or a stop ends is not added.
+- *The record*: `SearchRecord.added` (search-records.md).
+- *What a blind reader gets*: `try_query` and `add_search` whole ("the review
+  has it" is no verdict); `list_searches` without how far the screening had
+  come, the reasons and the notes on retired searches; `check_search` without
+  which the known studies are. Proof: the sweeps, with `SEARCH_SECRETS`
+  planted, and `test_what_a_blind_searcher_is_told_does_not_follow_the_verdicts`.
+- *Safety*: a query is one line of at most `QUERY_MAX` 4,000 printable
+  characters, sent as one parameter; names only of registered providers that
+  are available; no filter. Whatever stands in a query leaves the computer.
+
 **Sizes** (characters a request, counted 2026-12-23, `group_size`): a paper's
 reader 6,400 with its default, `review` +4,600, `propose` 1,800, `decide`
 +1,000; the synthesis 10,500 to 10,800, `propose` +2,100; an agent of the
-server 7,400 with `read`, `review` +3,200, `propose` +2,400, `decide` +1,400.
+server 7,400 with `read`, `review` +3,200, `propose` +2,400, `decide` +1,400;
+`search` +2,200 and `search-add` +1,000 everywhere.
 No counter of tokens is installed.

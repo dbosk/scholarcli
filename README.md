@@ -362,17 +362,19 @@ The groups are `read` (a paper, the research context and the labels),
 `review` (the other kept papers with what was decided on them, the themes,
 your notes, and a search of all of them), `propose` (new labels, and notes for
 you, which you answer in `scholar sessions labels`), `decide` (decisions, with
-`propose`) and `synthesis` (the grouping, the sections and the conclusion).
+`propose`), `synthesis` (the grouping, the sections and the conclusion),
+`search` (queries tried in the databases) and `search-add` (queries added to
+the review, with `search`).
 What each place gives by itself, and what it can give:
 
-|  | `read` | `review` | `propose` | `decide` | `synthesis` |
-| --- | --- | --- | --- | --- | --- |
-| `classify` | always | when asked | yes | - | - |
-| `ask` | always | when asked | yes | - | - |
-| `tui` | always | when asked | yes | when asked | - |
-| `themes` | always | always | when asked | - | always |
-| `synthesize` | always | always | when asked | - | always |
-| `mcp` | always | yes | when asked | when asked | - |
+|  | `read` | `review` | `propose` | `decide` | `synthesis` | `search` | `search-add` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `classify` | always | when asked | yes | - | - | - | - |
+| `ask` | always | when asked | yes | - | - | when asked | when asked |
+| `tui` | always | when asked | yes | when asked | - | when asked | when asked |
+| `themes` | always | always | when asked | - | always | - | - |
+| `synthesize` | always | always | when asked | - | always | - | - |
+| `mcp` | always | yes | when asked | when asked | - | when asked | when asked |
 
 `tui` are the conversations of the review TUI and of `sessions decide -i`.
 There `ctrl+t` lists the groups with those that are on ticked: Space turns one
@@ -402,8 +404,29 @@ papers. (Examples of a label come with `read`, as before: a few papers, never
 one whose verdict is hidden.) If you ask for `review` all the
 same the command refuses; a setting that gives it is left aside, with a line
 that says so. In the same way `llm ask --read-only` is `llm ask` without
-`propose`. A setting never lets the agents of `scholar mcp` record decisions:
-that takes `--decide`, or `decide` in `--tool-groups`, each time.
+`propose` and `search-add`. A setting never lets the agents of `scholar mcp`
+record decisions: that takes `--decide`, or `decide` in `--tool-groups`, each
+time. Nor does one let them, or `llm ask`, add searches.
+
+### Models and agents that search
+
+With `search` a model or an agent can try a query, and is told how many
+records each database has for it, how many of the first page your review has,
+and a few titles that it lacks. It can list what was searched, and check by
+meaning what the searches missed. Nothing is recorded.
+
+With `search-add` it can add the search to the review, as `scholar search -n`
+does, with a reason. In the review TUI you are asked about each one, with its
+counts, when you leave the conversation. `scholar mcp` and `llm ask` have
+nobody to ask, so there giving the group is your consent, and a search that
+would bring more than 2,000 new records is refused (`--max-new-records`).
+
+The requests count against your own quotas, so a run may make 100 of each
+service, of one with a daily quota a quarter of that (IEEE: 50), and none once
+half of the day's quota is used. `scholar sessions show`, the report and the
+audit table say who asked for a search and why, and which searches, yours
+too, were added after the screening had begun. The new records are pending,
+and nobody screens them until you have them screened.
 
 ## Agents that read a review
 
@@ -412,6 +435,7 @@ scholar mcp my-review
 scholar mcp my-review --limit '~s pending' --log reading.jsonl
 scholar mcp my-review --ids sheet-001.tsv --blind
 scholar mcp my-review --tool-groups read,review,propose
+scholar mcp my-review --tool-groups read,review,search
 ```
 
 `scholar mcp` loads a session once and serves scholar's reading tools on

@@ -20009,7 +20009,8 @@ limit_text: Annotated[
 <<cli imports>>=
 from scholar.limit import command_atoms_help
 from scholar.toolgroups import (
-    OTHERS_MAY_TELL, TOOL_PLACES, ChosenGroups, chosen_groups, groups_help,
+    NEW_RECORDS_MOST, OTHERS_MAY_TELL, TOOL_PLACES, ChosenGroups,
+    chosen_groups, groups_help,
 )
 @
 
@@ -59120,12 +59121,10 @@ them, so titles compare as they do in the sessions.
 
 <<run each semantic check>>=
 from scholar.providers import get_provider
-from scholar.ratelimit import limiter_for
 from scholar.review import (
     CHECK_NOT_IN_SESSIONS, check_against_sessions, check_tally,
 )
-from scholar.scholar import provider_outcome
-from scholar.utils import clean_paper_text
+from scholar.searching import search_by_meaning
 
 if backend == "s2-snippets":
     from scholar.providers import SemanticScholarSnippetSearch
@@ -59136,14 +59135,7 @@ else:
 results = []
 works_by_question = []
 for number, question in enumerate(semantic, start=1):
-    availability = limiter_for(provider).check_available()
-    if availability.ok:
-        papers = provider.search(question, limit=limit)
-        error, retries = provider_outcome(provider)
-    else:
-        papers, error, retries = [], availability.reason, 0
-    for paper in papers:
-        clean_paper_text(paper)
+    papers, error, retries = search_by_meaning(provider, question, limit)
     rows, known_rows = check_against_sessions(papers, sessions, known or [])
     scores = check_scores(papers)
     works_by_question.append((papers, scores))
@@ -62437,6 +62429,40 @@ def chosen_tool_groups(console, place: str, text: str | None,
     return without_tool_groups(console, chosen, lacking)
 
 
+def search_desk(session, groups, via: str, most_new: int | None, saved):
+    """The `SearchDesk` for a model or for agents that are given `groups`,
+    or None when they cannot search. Nobody is asked about an added search
+    here, so `most_new` bounds each one, by default `NEW_RECORDS_MOST`;
+    `saved` hears of it.
+
+    Raises `ValueError` when searches cannot be added to `session`.
+    """
+    if "search" not in groups:
+        return None
+    from scholar.searching import SearchDesk
+
+    desk = SearchDesk(
+        session, via=via, adds="search-add" in groups,
+        most_new=most_new or NEW_RECORDS_MOST, saved=saved,
+    )
+    problem = desk.adding_problem() if desk.adds else None
+    if problem:
+        raise ValueError(f"The group search-add cannot be given: {problem}.")
+    return desk
+
+
+def added_search_line(added) -> str:
+    """The line that tells the user of the `AddedSearch` `added`."""
+    from scholar.utils import printable
+
+    plan = added.plan
+    return printable(
+        f"{plan.by} added the search {plan.query!r} at "
+        f"{', '.join(plan.names)}: {added.new:,} new record(s), pending. Its "
+        f"reason: {plan.why}"
+    )
+
+
 def without_tool_groups(console, chosen, lacking) -> "ChosenGroups":
     """`chosen` without the groups of `lacking`, pairs of a group and why
     the run does without it; ends the command with status 2 when
@@ -62623,6 +62649,51 @@ def test_what_was_typed_is_never_dropped_in_silence(self, tmp_path,
                            "--tool-groups", "propose")
   assert result.exit_code == 2 and model.prompts == []
 
+def test_ask_may_search_and_add(self, tmp_path, monkeypatch, databases):
+  """The group on the command line is the consent: the search is made at
+  once, and the user is told of it and of the bounds."""
+  import typerconf
+  from scholar.review import load_session
+  from test_llmtools import call
+  databases.holds("loops", range(7), "openalex")
+  step = [[call("add_search", query="loops", why="No query has loops.",
+                providers=["openalex"])]]
+  result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
+                           "search-add", steps=step)
+  output = " ".join(result.output.split())
+  assert result.exit_code == 0, output
+  assert "The model may try queries in the databases: at most 100" in output
+  assert "each with at most 2,000 new records" in output
+  assert ("added the search 'loops' at openalex: 7 new record(s), pending. "
+          "Its reason: No query has loops.") in output
+  [record] = load_session("groups").search_records
+  assert record.added["via"] == "scholar llm ask" and record.added["by"]
+  assert "Added to the review: 7" in model.prompts[1].tool_results[0].output
+  result, model = self.run(
+    "ask", tmp_path, monkeypatch, "--tool-groups", "search-add",
+    "--max-new-records", "6", steps=step)
+  assert "one search may bring 6" in model.prompts[1].tool_results[0].output
+  assert load_session("groups").search_records == []
+  result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
+                           "search", steps=step)
+  assert "add_search" not in self.given(model)
+  assert load_session("groups").search_records == []
+  assert databases.asked("openalex") == 2  # each run has a cache of its own
+
+  for options, said in (
+    (["--tool-groups", "search", "--max-new-records", "6"],
+     "--max-new-records goes with the group search-add"),
+    (["--tool-groups", "search-add", "--read-only"],
+     "--read-only lets the model write nothing")):
+    result, model = self.run("ask", tmp_path, monkeypatch, *options)
+    assert result.exit_code == 2 and model.prompts == []
+    assert said in " ".join(result.output.split())
+  for place in ("ask", "mcp"):
+    with pytest.raises(Exception, match="cannot hold the group search-add"):
+      typerconf.set(f"tools.{place}", "search-add")
+      from scholar.toolgroups import TOOL_SETTINGS
+      TOOL_SETTINGS[place].get()
+
 def test_no_usage_error_follows_the_line_on_a_setting(self, tmp_path,
                                                       monkeypatch):
   import typerconf
@@ -62781,6 +62852,18 @@ def test_a_full_disk_costs_no_section(self, tmp_path, monkeypatch,
   assert (result.exit_code == 0) == room_again
   assert isinstance(result.exception, SessionNotSaved) != room_again
 <<llm command helpers>>=
+MaxNewRecordsOption = Annotated[
+    int | None,
+    typer.Option(
+        "--max-new-records", min=1, show_default=f"{NEW_RECORDS_MOST:,}",
+        help="With the group search-add: the new records that one added "
+             "search may bring. One that brings more is refused, and says "
+             "how many it would be.",
+    ),
+]
+MAX_NEW_RECORDS_ALONE = (
+    "--max-new-records goes with the group search-add (--tool-groups)."
+)
 MaxToolCallsOption = Annotated[
     int | None,
     typer.Option(
@@ -62913,6 +62996,7 @@ def llm_ask(
     max_tool_calls: MaxToolCallsOption = None,
     max_read: AskMaxReadOption = None,
     groups_text: Annotated[str | None, tool_groups_option("ask")] = None,
+    max_new_records: MaxNewRecordsOption = None,
     without_decision: WithoutDecisionOption = False,
     by: Annotated[
         str | None,
@@ -62987,7 +63071,10 @@ def llm_ask(
     a new label (define_label) or leave the review's author a note
     (add_note); those are saved in the session for `scholar sessions
     labels`. --read-only lets the model write nothing and notes
-    nothing. A review with as many proposals or notes waiting for its
+    nothing. With --tool-groups search the model may try queries in the
+    bibliographic databases, and with search-add it adds searches to the
+    session by itself, stored with its name and its reason (the bounds are
+    those of `scholar mcp`). A review with as many proposals or notes waiting for its
     author as it keeps takes no more until the author answers some
     there. An answer cut short by the
     turn's limits (--max-read characters, --max-tool-calls
@@ -63014,8 +63101,11 @@ def llm_ask(
         console.print("[red]--by: empty name[/red]")
         raise typer.Exit(2)
     chosen = chosen_tool_groups(console, "ask", groups_text, [
-        ("propose", "--read-only lets the model write nothing")]
-        if read_only else [])
+        (group, "--read-only lets the model write nothing")
+        for group in ("propose", "search-add")] if read_only else [])
+    if max_new_records is not None and "search-add" not in chosen.groups:
+        console.print(f"[red]{MAX_NEW_RECORDS_ALONE}[/red]", soft_wrap=True)
+        raise typer.Exit(2)
     if without_decision:
         chosen = blind_tool_groups(console, chosen, OTHERS_MAY_TELL.format(
             "the decision that --without-decision leaves out"))
@@ -63040,6 +63130,19 @@ def llm_ask(
         console.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
         raise typer.Exit(2)
     tell_tool_groups(console, chosen)
+    try:
+        searches = search_desk(
+            session, chosen.groups, "scholar llm ask", max_new_records,
+            lambda added: console.print(
+                added_search_line(added), markup=False, highlight=False,
+                soft_wrap=True),
+        )
+    except ValueError as error:
+        console.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
+        raise typer.Exit(1)
+    if searches is not None:
+        console.print(searches.opening("The model"), style="dim",
+                      markup=False, highlight=False, soft_wrap=True)
     conversation = PaperConversation(
         session,
         decision,
@@ -63051,6 +63154,7 @@ def llm_ask(
         machine_hidden=lambda other: id(other) in hidden,
         fetch=reader_fetch(no_fetch),
         blind=bool(hidden),
+        searches=searches,
     )
     console.print(
         f"Asking {conversation.model_id} about {decision.paper.id}: "
@@ -74224,6 +74328,7 @@ def mcp(
         ),
     ] = 0,
     groups_text: Annotated[Optional[str], tool_groups_option("mcp")] = None,
+    max_new_records: MaxNewRecordsOption = None,
     decide: Annotated[
         bool,
         typer.Option(
@@ -74281,8 +74386,8 @@ def mcp(
     context, the labels, the papers in scope and their full texts, by
     passage, section or text search. It speaks the Model Context Protocol
     on 127.0.0.1 until Ctrl-C, and prints the line that adds it to Claude
-    Code. The agents only read, and no decision, label or note is stored,
-    unless --tool-groups or --decide lets them write.
+    Code. The agents only read, and no decision, label, note or search is
+    stored, unless --tool-groups or --decide lets them write.
 
     An agent can also look at pages of a PDF as they are printed, for a
     figure, a table or a sign that the text has lost: page_image gives at
@@ -74332,6 +74437,20 @@ def mcp(
     about a minute after it was written, and there you accept, reword
     (define), reject or dismiss it while the agents work.
 
+    With the group search (--tool-groups read,review,search) the agents may
+    try queries in the bibliographic databases, which records nothing. They
+    may make 100 requests of each service in a run, of one with a daily quota
+    a quarter of it (IEEE: 50), and none once half of such a quota is used:
+    the quotas are yours too. With search-add they also add searches to the
+    session's file, as `scholar search -n` does, without asking you: starting
+    the server with the group is your consent, so no setting gives it. A
+    search that would bring more than --max-new-records is refused. Each one
+    is stored with the agent's name, its reason and how far the screening had
+    come, which `sessions show`, the report and the audit table tell. The new
+    records are pending and do not join the papers served; screen them in a
+    new run (--limit '~s pending'). Without these groups no search leaves
+    this computer; --fetch is about the PDFs alone.
+
     With --decide agents record their decisions on the papers served. Each
     is checked as `sessions decide --strict` checks a file: labels the
     review defines and their rules, a reason, its quotes word for word, a
@@ -74360,6 +74479,7 @@ def mcp(
         scholar mcp my-review --ids sheet-001.tsv --decide
         scholar mcp my-review --ids sheet-001.tsv --tool-groups read,decide
         scholar mcp my-review --tool-groups read,review,propose
+        scholar mcp my-review --tool-groups read,review,search
         scholar mcp my-review --ids sheet-001.tsv --blind --decide \\
             --second-screen --by second-screener
     """
@@ -74409,6 +74529,8 @@ if decide:
     groups = brought_groups((*groups, "decide"))
 decide = "decide" in groups
 writes = "propose" in groups
+if max_new_records is not None and "search-add" not in groups:
+    problems.append(MAX_NEW_RECORDS_ALONE)
 if criteria and not writes:
     problems.append("--propose-criteria goes with the group propose, which "
                     "--decide brings along.")
@@ -74588,7 +74710,22 @@ if writes:
             f"{escape(str(error))}[/red]", soft_wrap=True)
         raise typer.Exit(1)
 reader = reader_fetch() if fetch else None
+def added_search(added) -> None:
+    """Tell the user of a search that an agent added, whose save is not
+    another process's."""
+    watch.changed()
+    say(added_search_line(added))
+
+
+try:
+    searches = search_desk(session, groups, "scholar mcp", max_new_records,
+                           added_search)
+except ValueError as error:
+    bound.close()
+    errors.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
+    raise typer.Exit(1)
 shared = SharedSession(session, chosen, blind=blind, blind_themes=themes,
+                       searches=searches,
                        fetch=reader, tell=tell, recorder=recorder,
                        groups=groups)
 papers = [decision.paper for decision in shared.decisions]
@@ -74645,6 +74782,9 @@ def ready() -> None:
             errors.print(f"[yellow]{escape(line)}[/yellow]", soft_wrap=True)
     if recorder is not None:
         errors.print(escape(recorder.opening(shared.decisions)),
+                     soft_wrap=True, highlight=False)
+    if searches is not None:
+        errors.print(escape(searches.opening("The agents")),
                      soft_wrap=True, highlight=False)
 
 
