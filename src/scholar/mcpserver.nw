@@ -48,7 +48,6 @@ module.
 
 <<mcpserver imports>>=
 import contextlib
-import functools
 import hmac
 import json
 import logging
@@ -103,15 +102,17 @@ from scholar.agentjournal import (
   read_journal, recover_agent_journal, waiting_verdicts,
 )
 from scholar.llmtools import (
-  BLIND_TOOL_NAMES, READER_TOOL_NAMES, ReaderTools, ToolInputError,
+  ReaderTools, ToolInputError,
 )
 from scholar.mcpserver import *
 from scholar.review import DecisionStatus
 from test_pdf import recorded_hosts  # a fixture
 from test_pdf import drawn_paper, squares_at
 from test_llmtools import (
-  CONTROL, HIDDEN_WORDS, QUOTED, TITLE, cache_text, everything_asked,
-  kept_session, paper_text, session_with_secrets,
+  BLIND_TOOL_NAMES, CONTROL, HIDDEN_WORDS, QUOTED, READER_TOOL_NAMES,
+  READ_TOOL_NAMES, TITLE,
+  cache_text, everything_asked, kept_session, paper_text,
+  session_with_secrets,
 )
 
 <<test helpers>>
@@ -328,8 +329,9 @@ class SharedSession:
     `blind` readers see no decision (`ReaderTools`), and the themes only
     with `blind_themes`. With `fetch` a
     paper's PDF is downloaded when a tool first reads its text. `tell` is
-    given each `ToolCall` once it is answered. With a `recorder` the
-    agents have a tool that records decisions.
+    given each `ToolCall` once it is answered. The agents have the tools of
+    `groups` (`llmtools.TOOL_GROUPS`), by default those that read, and with
+    a `recorder`, which takes what they write, those that decide.
     """
 
     def __init__(
@@ -337,9 +339,13 @@ class SharedSession:
         blind_themes: bool = False, fetch=None,
         tell: "Callable[[ToolCall], None] | None" = None,
         recorder: "VerdictRecorder | None" = None,
+        groups: tuple[str, ...] | None = None,
     ):
         self.session = session
         self.recorder = recorder
+        self.groups = groups if groups is not None else (
+            *TOOL_PLACES[ReaderTools.place].default,
+            *(("decide",) if recorder is not None else ()))
         self.blind = blind
         self.blind_themes = blind_themes
         self.fetch = fetch
@@ -350,11 +356,8 @@ class SharedSession:
         self.refusals = 0
         self.running = 0
         self.patterns = PatternPool(PATTERNS_AT_ONCE)
-        first = (
-            ReaderTools(session, decisions, blind=blind, fetch=fetch)
-            if recorder is None else
-            DecidingTools(session, decisions, blind=blind, fetch=fetch,
-                          recorder=None))
+        first = ReaderTools(session, decisions, blind=blind, fetch=fetch,
+                            groups=self.groups)
         self.guideline = first.guideline()
         self.decisions = list(first.by_id.values())
         self.keys = first.keys
@@ -372,16 +375,16 @@ class SharedSession:
 
     def new_reader(self, name: str | None = None) -> Reader:
         """The tools of one more agent, called `name`."""
-        make = ReaderTools if self.recorder is None else functools.partial(
-            DecidingTools,
-            recorder=functools.partial(self.recorder.record, name))
-        return Reader(make(
+        return Reader(ReaderTools(
             self.session, self.decisions,
             ToolLimits(max_read=None, max_calls=None),
             themes=self.themes, keys=self.keys, fetch=self.fetch,
             patterns=PooledPatterns(self.patterns), texts=self.texts,
             blind=self.blind,
             blind_themes=self.blind_themes,
+            groups=self.groups,
+            recorder=(None if self.recorder is None
+                      else AgentWriter(self.recorder, name)),
         ))
 
     <<shared session methods>>
@@ -389,11 +392,11 @@ class SharedSession:
 
 def offered_tool(tool) -> dict:
     """An `llm` tool as the server offers it: name, description and
-    schema, with the argument `agent`, required for a decision."""
+    schema, with the argument `agent`, required of one that writes."""
     schema = dict(tool.input_schema)
     schema["properties"] = {**schema.get("properties", {}),
                             "agent": AGENT_ARGUMENT}
-    if tool.name == DECISION_TOOL:
+    if table_row(tool.name).writes:
         schema["required"] = [*schema["required"], "agent"]
     return {"name": tool.name, "description": tool.description,
             "input_schema": schema}
@@ -1065,7 +1068,7 @@ def mcp_application(shared: SharedSession, port: int, token: str):
             types.Tool(
                 **tool,
                 annotations=types.ToolAnnotations(
-                    read_only_hint=tool["name"] != DECISION_TOOL),
+                    read_only_hint=not table_row(tool["name"]).writes),
             )
             for tool in shared.offered
         ])
@@ -1688,7 +1691,7 @@ from dataclasses import replace
 from scholar.agentjournal import (
     AgentJournal, AgentVerdict, put_verdict, save_verdicts,
 )
-from scholar.llmtools import DECISION_TOOL, DecidingTools, framed
+from scholar.llmtools import TOOL_PLACES, framed, table_row
 from scholar.notes import get_paper_id
 from scholar.review import (
     DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
@@ -2010,8 +2013,23 @@ def test_a_verdict_says_that_the_text_had_lost_signs(tmp_path, monkeypatch):
   assert "lost_signs" not in stored()["10.5555/loops"].agent_evidence
 @
 
-The recorder is part of the shared session: with one, the readers are
-[[DecidingTools]], whose tool passes the agent's name on.
+The recorder is part of the shared session.  What a reader writes goes to
+it with the name that the agent gave ([[AgentWriter]]): the tools know what a
+tool is given, and not who calls it.
+
+<<mcpserver definitions>>=
+@dataclass(frozen=True)
+class AgentWriter:
+    """Takes what the agent `name` writes to the `recorder`, under that
+    name."""
+
+    recorder: VerdictRecorder
+    name: str | None
+
+    def record(self, *verdict) -> str:
+        """`VerdictRecorder.record` for this agent."""
+        return self.recorder.record(self.name, *verdict)
+@
 
 <<shared session methods>>=
 def refresh(self) -> None:
@@ -4074,6 +4092,10 @@ def test_the_papers_and_the_token_are_the_users(tmp_path, monkeypatch):
   (["reading", "--ids", "OTHER"], 1, "Not in session: 10.5555/other"),
   (["nothing"], 1, "Session not found: nothing"),
   (["reading", "--port", "TAKEN"], 2, "Address already in use"),
+  (["reading", "--tool-groups", "read,edit"], 2,
+   "--tool-groups: no group of tools is named edit. The groups are: read ("),
+  (["reading", "--tool-groups", "synthesis"], 2,
+   "the group synthesis is not given here"),
 ])
 def test_what_cannot_be_served(arguments, status, told, tmp_path,
                                monkeypatch):
@@ -4091,6 +4113,46 @@ def test_what_cannot_be_served(arguments, status, told, tmp_path,
   assert result.exit_code == status
   assert told in " ".join(result.output.split())
   assert "claude mcp add" not in result.output
+
+
+@pytest.mark.parametrize("arguments, given, deciding", [
+  ((), READER_TOOL_NAMES, False),
+  (("--tool-groups", "read"), READ_TOOL_NAMES, False),
+  (("--tool-groups", "Review"), READER_TOOL_NAMES, False),
+  (("--decide", "--limit", "~s pending"),
+   (*READER_TOOL_NAMES, "record_decision"), True),
+  (("--tool-groups", "read", "--decide", "--limit", "~s pending"),
+   (*READ_TOOL_NAMES, "record_decision"), True),
+  (("--tool-groups", "review,decide", "--limit", "~s pending"),
+   (*READER_TOOL_NAMES, "record_decision"), True),
+])
+def test_the_groups_of_the_command(arguments, given, deciding, tmp_path,
+                                   monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  deciding_session(tmp_path, monkeypatch)
+  served = []
+  def serve(shared, *_):
+    served.append(shared)
+    if shared.recorder is not None:
+      shared.recorder.journal.close()
+    return True
+  monkeypatch.setattr(mcpserver, "serve", serve)
+  result = CliRunner().invoke(app, ["mcp", "deciding", *arguments])
+  assert result.exit_code == 0, result.output
+  [shared] = served
+  assert [tool["name"] for tool in shared.offered] == list(given)
+  assert (shared.recorder is not None) == deciding
+
+
+def test_the_help_names_the_groups_that_can_be_given():
+  from typer.main import get_command
+  from scholar.cli import app
+  from scholar.llmtools import TOOL_PLACES
+  [option] = [p for p in get_command(app).commands["mcp"].params
+              if "--tool-groups" in p.opts]
+  for group in TOOL_PLACES["mcp"].gives:
+    assert f"{group} (" in option.help, group
 
 
 def test_a_missing_library_is_named(tmp_path, monkeypatch):
@@ -4210,6 +4272,7 @@ def test_a_save_can_be_asked_for(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("arguments, told", [
   (["--decide"], "--decide needs --limit or --ids"),
+  (["--tool-groups", "decide"], "--decide needs --limit or --ids"),
   (["--by", "x"], "--second-screen and --by go with --decide"),
   (["--second-screen"], "--second-screen and --by go with --decide"),
   (["--decide", "--limit", "~s pending", "--by", " "], "--by: a name"),
