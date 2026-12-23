@@ -73,9 +73,18 @@ reload.
   token. A key per person is planned, so the check of a request's key stays
   in one function (`may_ask`), the agent's name in one (`agent_name`), and
   the name stored in one (`VerdictRecorder.screener`). Batch: the sheet's id, else `mcp-<time>`.
+- *The last verdict of a screener in a run is the whole verdict*: its
+  labels are those of the last call and those from before the screener's
+  first (`before_this_run`; `before` in the verdict and in the journal;
+  `cli.record_verdicts(before=)`). `sessions decide` still adds. The answer
+  is read back from the record (`stored_verdict`).
+- *What was read*: `text_evidence`, the text's sha256, stored as
+  `agent_evidence` (or the screening's `evidence`); `reason_extra_texts`
+  looks for the reason's quotes in that text.
 - *Batch check*: `batch_findings` over a screener's verdicts of the run
   after each one; a new finding is told once, in the answer and on the
-  terminal; never refused. `check-batches` and `reset --batch` work on the
+  terminal, and the verdict stands; after that the same reason, word for
+  word, is refused on a further paper (`repeated_reason`). `check-batches` and `reset --batch` work on the
   stored batch.
 - *Blind*: on a paper anybody else decided the one refusal is "not open for
   a decision of yours"; no other check runs, since the label check names

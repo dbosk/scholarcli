@@ -167,6 +167,12 @@ more counted "; N more quote(s) found joined"), JSON `joined_quotes`
 (`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
 empty); the report's quote sentence adds ", N a quote found only with a
 word joined to its neighbour in the record" per kind when N > 0.
+**An agent's full text (#893)**: an agent that decided over MCP has
+`agent_evidence` (`{"kind": "tools", "via": "mcp", "sha256" | "unknown"}`),
+and its reason's quotes are looked for in that text by the same rule as a
+classifier's below. Not in `AGENT_AUDIT_FIELDS` (so not in the comparison
+of verdicts, the kept baselines or the CSV), but in `MACHINE_AUDIT_FIELDS`;
+in `sessions show -f json` when set.
 **The text a tools reason is checked against (#670, review.nw "The
 checks of a decision and their counts", textsearch.nw "The text a
 verdict was made on")**: `reason_extra_texts(decision, kind,

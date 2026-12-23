@@ -1291,7 +1291,9 @@ single verdict.  It is checked all the same, by the same function
 first time a pattern appears, the agent is told in the answer, with the
 papers concerned, and so is the user on the terminal.  Nothing is taken
 back by itself: the earlier verdicts were accepted one by one, and whether
-they are to be redone is a judgement.  Every verdict of a run carries one
+they are to be redone is a judgement.  But an agent that was told that it
+gave one reason to many papers is refused the same reason, word for word,
+on one more ([[repeated_reason]]).  Every verdict of a run carries one
 batch id, so the same check runs over the stored batch
 ([[sessions check-batches]]), and [[sessions reset --batch]] takes all of
 it back.
@@ -1332,7 +1334,9 @@ class VerdictRecorder:
         self.copied = False
         self.unsaved: list[AgentVerdict] = []
         self.recorded: dict[str, dict[str, tuple]] = {}
+        self.first: dict[tuple, tuple] = {}
         self.told: set[tuple] = set()
+        self.repeated: dict[str, set] = {}
         self.save_at: float | None = None
 
     <<verdict recorder methods>>
@@ -1344,11 +1348,36 @@ from scholar.agentjournal import (
 from scholar.llmtools import DECISION_TOOL, DecidingTools, framed
 from scholar.notes import get_paper_id
 from scholar.review import (
-    SessionNotSaved, decided_by_hand, decision_trace, session_argument,
-    session_file_path,
+    DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
+    decision_trace, session_argument, session_file_path,
 )
 from scholar.utils import utc_now_iso
 @
+
+\paragraph{The last verdict is the whole verdict.}  An agent that reads on
+changes its mind, and calls again.  [[sessions decide]] adds the labels of a
+new decision to those the record has, of which only the category, and what
+does not fit the new status, goes: it cannot know which of them the decider
+meant to take back.  Here it is known: the labels that the screener gave in
+this run.  So a second verdict of the same screener in a run is given to
+the record as it was before their first ([[before_this_run]],
+[[record_verdicts]] with [[before]]), and its labels are exactly those of
+the last call, with the ones that were on the paper before.  What stood
+before is written to the journal with the verdict, since after a kill the
+session may have been saved with the first verdict and without the second.
+A verdict that another screener gave in between is a record like any other.
+
+What the agent is told is read back from the record
+([[stored_verdict]]), not from its request, so that the two cannot differ:
+a trial's agent was answered \enquote{labels: qualifies-claim} while the
+record had a label of its first verdict too.  Labels from before the
+verdict are named, but not to a blind agent; then the user is told.
+
+\paragraph{What was quoted.}  The verdict is stored with the hash of the full
+text that the agent had ([[text_evidence]]), in the form in which the
+classifier's reading is stored, so that [[sessions show]] and the report
+look for the reason's quotes in that text
+(\cref{sec:reason-quotes} in the review module).
 
 The quotes of the reason are looked for in the paper's title, abstract and
 full text; when the text cannot be read, the refusal of a quote says so.
@@ -1372,25 +1401,44 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
             raise ToolInputError("Nothing was recorded: the server is "
                                  "stopping")
         decision = self.only_decision(tools, paper_id)
+        before = self.before_this_run(decision, by)
+        text = tools.text_at_hand(decision.paper)
         if line is not None:
-            text = tools.text_at_hand(decision.paper)
             problems = agent_verdict_problems(
                 self.session, decision, line, by=by,
                 second_screen=self.second_screen, blind=self.blind,
-                extra_texts=[text.text] if text.usable else [])
+                extra_texts=[text.text] if text.usable else [],
+                before=before and {id(decision): (
+                    DecisionStatus(before["status"]), before["tags"])})
+            problems += self.repeated_reason(by, line)
         if problems:
             raise ToolInputError(
-                "Nothing was recorded. Correct this and call again",
+                "Nothing was recorded. What is wrong with it",
                 "\n".join(problems))
         replaced = self.other_decider(decision, by)
-        self.keep(AgentVerdict(
+        held = before or {"status": decision.status.value,
+                          "tags": list(decision.tags)}
+        given = self.keep(AgentVerdict(
             paper_id=paper_id, decision_id=decision.decision_id,
             title=decision.paper.title, verdict=line.status, tags=line.tags,
             reason=line.reason, confidence=line.confidence, by=by,
             at=utc_now_iso(), batch=self.batch,
-            screening=self.second_screen, blind=self.blind))
+            screening=self.second_screen, blind=self.blind,
+            before=before, evidence=text_evidence(text)))
+        self.first[by, id(decision)] = (given.at, held)
         findings = self.check_batch(by, decision, line)
+        stored = stored_verdict(decision, given)
     <<tell the agent what was recorded>>
+
+
+def before_this_run(self, decision, by: str) -> dict | None:
+    """The status and labels that `decision` had before the first verdict
+    of `by` in this run, when the decision is a verdict of theirs from
+    this run; else None: the next verdict is given to it as it stands."""
+    at, held = self.first.get((by, id(decision)), (None, None))
+    standing = (decision.agent_by, decision.agent_decided_at,
+                decision.agent_batch) == (by, at, self.batch)
+    return held if standing and not decided_by_hand(decision) else None
 
 
 def screener(self, agent: str | None) -> str:
@@ -1428,9 +1476,9 @@ def other_decider(self, decision, by: str) -> str | None:
     return None if name == by else name or "another screener"
 
 
-def keep(self, verdict: "AgentVerdict") -> None:
+def keep(self, verdict: "AgentVerdict") -> "AgentVerdict":
     """Write `verdict` to the journal, then put it in the session, so
-    that what the session has the disk has."""
+    that what the session has the disk has; return it."""
     try:
         number = self.journal.add(verdict)
     except OSError as error:
@@ -1450,6 +1498,7 @@ def keep(self, verdict: "AgentVerdict") -> None:
         self.save_at = time.monotonic()
     elif self.save_at is None:
         self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
+    return verdict
 
 
 def check_batch(self, by: str, decision, line) -> list[str]:
@@ -1469,20 +1518,48 @@ def check_batch(self, by: str, decision, line) -> list[str]:
     for finding in batch_findings(rows, runs=True,
                                   kinds=self.session.label_kinds):
         key = (by, finding.kind, finding.reason)
-        if not finding.information and key not in self.told:
+        if finding.information:
+            continue
+        if finding.reason is not None:
+            self.repeated.setdefault(by, set()).update(
+                batch_reason_key(row.reason) for row in rows
+                if row.paper in finding.papers)
+        if key not in self.told:
             self.told.add(key)
             findings += batch_finding_lines([finding])
     for finding in findings:
         self.say(f"{by}: {finding}")
     return findings
+
+
+def repeated_reason(self, by: str, line) -> list[str]:
+    """The problem of a reason that `by` was told is shared by many
+    papers, on one more paper."""
+    key = batch_reason_key(line.reason)
+    given = self.recorded.get(by, {}).get(line.paper)
+    if key not in self.repeated.get(by, ()) or (
+            given and batch_reason_key(given[0].reason) == key):
+        return []
+    return ["you gave this reason, word for word, to so many papers that it "
+            "says nothing of any one of them, and you were told so; read "
+            "this paper, and say what in it decides"]
 <<tell the agent what was recorded>>=
+other = [label for label in stored["tags"] if label not in line.tags]
+shown = [label for label in stored["tags"]
+         if not (self.blind and label in other)]
 told = framed(
-    f"{tools.keys[paper_id]} ({decision.paper.title}): {line.status}; "
-    f"labels: {', '.join(line.tags)}; confidence {line.confidence:g}",
+    f"{tools.keys[paper_id]} ({decision.paper.title}): {stored['status']}; "
+    f"labels: {', '.join(shown)}; confidence {stored['confidence']:g}",
     tools.frame_id)
 told += "\nRecorded" + (" as a second screener's verdict" if
                         self.second_screen else "") + (
     ": it is on disk, and in the session file after the next save.")
+if other and self.blind:
+    self.say(f"{paper_id} keeps labels it had before the verdict of {by}: "
+             + ", ".join(other))
+elif other:
+    told += ("\nLabels that were on the paper before your verdict stay: "
+             + framed(", ".join(other), tools.frame_id))
 if replaced:
     told += (" It replaces another screener's decision, which stays in the "
              "paper's history: " + framed(replaced, tools.frame_id))
@@ -1493,6 +1570,27 @@ if findings:
         "again those you would decide or explain otherwise:\n"
         + framed("\n".join(findings), tools.frame_id))
 return told
+<<mcpserver definitions>>=
+def text_evidence(text) -> dict:
+    """What `text`, a paper's full text as the agent had it, is, for the
+    record: its hash, or why there was none."""
+    evidence = {"kind": "tools", "via": "mcp"}
+    if not text.usable:
+        return {**evidence, "unknown": text.reason}
+    return {**evidence, "sha256": text.sha256,
+            **({"version": text.version} if text.version else {})}
+
+
+def stored_verdict(decision, verdict: "AgentVerdict") -> dict:
+    """`verdict` as the record of `decision` has it: its status, tags and
+    confidence, read back from the decision or from the screening."""
+    if not verdict.screening:
+        return {"status": decision.status.value, "tags": decision.tags,
+                "confidence": decision.llm_confidence}
+    return next(
+        record for record in reversed(decision.screenings)
+        if (record["name"], record["at"]) == (verdict.by, verdict.at)
+        and record["origin"] == "screen")
 @
 
 The recorder is part of the shared session: with one, the readers are
@@ -1788,6 +1886,106 @@ def test_who_decided(tmp_path, monkeypatch):
   ended(shared)
 
 
+def test_the_last_verdict_of_a_run_is_the_whole(tmp_path, monkeypatch):
+  """The labels are those of the last call and those from before the
+  screener's first, whatever was saved in between and after a kill."""
+  session = deciding_session(tmp_path, monkeypatch, save=False)
+  session.label_meanings["old"] = "On the paper before."
+  session.decisions[0].tags = ["old"]
+  from scholar.review import save_session
+  save_session(session)
+  off = {"verdict": "discarded",
+         "labels": ["off-topic-false-hit", "tracing", "dataset-record"]}
+  now = {"labels": ["qualifies-claim", "loops"]}
+  for ending in ("saved", "killed", "saved between, then killed"):
+    shared = deciding(session)
+    decide(shared, agent=ending, **off)
+    if "between" in ending:
+      assert shared.recorder.save()
+    text, failed = decide(shared, agent=ending, **now)
+    assert not failed
+    assert "labels: old, qualifies-claim, loops;" in text
+    assert "before your verdict stay: <paper-data" in text
+    assert session.decisions[0].tags == ["old", "qualifies-claim", "loops"]
+    if ending == "saved":
+      ended(shared)
+    else:
+      recover_agent_journal(killed(shared))
+    assert stored()["10.5555/tracing"].tags == [
+      "old", "qualifies-claim", "loops"], ending
+    if ending != "saved between, then killed":
+      session = again(session, ["old"])
+
+
+def again(session, tags):
+  """The session as saved, its first paper pending with `tags`."""
+  from scholar.review import load_session, reset_decision, save_session
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    session = load_session("deciding")
+    reset_decision(session.decisions[0], "2026-12-23T00:00:00+00:00")
+    session.decisions[0].tags = tags
+    save_session(session)
+  return session
+
+
+def test_labels_of_another_screener_are_a_record_like_any(tmp_path,
+                                                          monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared, labels=["supports-claim", "tracing"])
+  decide(shared, agent="two", labels=["supports-claim", "loops"])
+  text, _ = decide(shared, labels=["supports-claim"])
+  assert set(session.decisions[0].tags) == {"supports-claim", "tracing",
+                                            "loops"}
+  assert "before your verdict stay" in text
+  ended(shared)
+
+
+def test_a_blind_agent_is_not_told_of_labels_from_before(tmp_path,
+                                                         monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  session.decisions[0].tags = ["loops"]
+  said = []
+  shared = deciding(session, said, blind=True)
+  text, failed = decide(shared)
+  assert not failed and "loops" not in text
+  assert any("keeps labels" in line and "loops" in line for line in said)
+  ended(shared)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_a_quote_of_the_full_text_is_found_later(second, tmp_path,
+                                                 monkeypatch):
+  """What the agent read is on the record and in the journal, so the
+  checks of the stored reasons look there; another text is another."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import reason_quote_checks
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session, second_screen=second)
+  quoting = f'It found that "{QUOTED}".'
+  assert not decide(shared, reason=quoting)[1]
+  assert not decide(shared, "10.5555/no-text")[1]
+  recover_agent_journal(killed(shared))
+  decisions = stored()
+  first = decisions["10.5555/tracing"]
+  sha256 = shared.texts["doi:10.5555/tracing"].sha256
+  evidence = (first.agent_evidence if not second
+              else first.screenings[-1]["evidence"])
+  assert evidence == {"kind": "tools", "via": "mcp", "sha256": sha256}
+  if second:
+    return
+  assert decisions["10.5555/no-text"].agent_evidence["unknown"] == "no-pdf"
+  [check] = reason_quote_checks(first)
+  assert (check.checked, check.unmatched) == (1, ())
+  shown = CliRunner().invoke(app, ["sessions", "show", "deciding"])
+  assert "quote not in title or abstract" not in shown.output
+  cache_text(first.paper, paper_text().replace(QUOTED, "they did not"))
+  [check] = reason_quote_checks(first)
+  assert check.text_changed == (QUOTED,)
+
+
 def test_a_paper_held_twice_is_not_decided(tmp_path, monkeypatch):
   import copy
   session = deciding_session(tmp_path, monkeypatch)
@@ -1870,13 +2068,20 @@ def test_a_pattern_of_the_batch_is_told(tmp_path, monkeypatch):
       provider="p"))
   said = []
   shared = deciding(session, said)
-  answers = [decide(shared, f"10.5555/w{number}", verdict="discarded",
-                    labels=["off-topic-false-hit"], reason=reason,
-                    confidence=confidence)
-             for number, (reason, confidence) in enumerate(
-               [("It is about wombats and not about programming.",
-                 0.5 + number / 100) for number in range(12)])]
+  same = "It is about wombats and not about programming."
+  def off_topic(number, reason=same):
+    return decide(shared, f"10.5555/w{number}", verdict="discarded",
+                  labels=["off-topic-false-hit"], reason=reason,
+                  confidence=0.5 + number / 100)
+  answers = [off_topic(number) for number in range(10)]
   assert not any(failed for _, failed in answers)
+  text, failed = off_topic(10, same.replace("wombats and", "Wombats  and"))
+  assert failed and "you gave this reason, word for word" in text
+  assert session.decisions[15].status == DecisionStatus.PENDING
+  assert not off_topic(0)[1]
+  assert not decide(shared, "10.5555/w11", agent="two", verdict="discarded",
+                    labels=["off-topic-false-hit"], reason=same)[1]
+  assert not off_topic(10, "Number ten is about wombats that dig.")[1]
   patterned = [number for number, (text, _) in enumerate(answers)
                if "have a pattern" in text]
   assert 9 in patterned and len(patterned) <= 2
@@ -1886,7 +2091,7 @@ def test_a_pattern_of_the_batch_is_told(tmp_path, monkeypatch):
   assert {d.agent_batch for d in session.decisions[5:]} == {
     shared.recorder.batch}
   ended(shared)
-  assert "12 discarded" in said[-1] and "check-batches deciding" in said[-1]
+  assert "11 discarded" in said[-1] and "check-batches deciding" in said[-1]
   assert f"--batch {shared.recorder.batch}" in said[-1]
   from typer.testing import CliRunner
   from scholar.cli import app
@@ -1981,7 +2186,10 @@ JOURNAL_NAME = re.compile(
 class AgentVerdict:
     """An agent's verdict on a paper, as it was accepted: the screener
     `by`, the time, and whether it is a second screener's (`screening`)
-    who was shown no decision (`blind`)."""
+    who was shown no decision (`blind`). `before` is the status and the
+    tags that the decision had before an earlier verdict of `by` in the
+    same run, whose place this one takes; `evidence` says which full text
+    `by` had."""
 
     paper_id: str
     decision_id: str | None
@@ -1995,6 +2203,8 @@ class AgentVerdict:
     batch: str
     screening: bool = False
     blind: bool = False
+    before: dict | None = None
+    evidence: dict | None = None
 @
 
 A line is a verdict with its number, or the number of a verdict that was
@@ -2207,7 +2417,8 @@ def put_verdict(session, verdict: AgentVerdict) -> str:
             session, decision, name=verdict.by, blind=verdict.blind,
             kind="agent", status=verdict.verdict, tags=list(verdict.tags),
             recorded_at=verdict.at, confidence=verdict.confidence,
-            reason=verdict.reason, batch=verdict.batch)
+            reason=verdict.reason, batch=verdict.batch,
+            evidence=verdict.evidence)
         return "screened"
     line = VerdictLine(1, verdict.paper_id, verdict.verdict,
                        tuple(verdict.tags), verdict.reason,
@@ -2216,7 +2427,13 @@ def put_verdict(session, verdict: AgentVerdict) -> str:
         [decision],
         lambda _: (DecisionStatus(line.status), list(line.tags)),
         source="agent", untag=[], by=verdict.by, at=verdict.at,
-        trace_of={id(decision): line}, session=session)
+        trace_of={id(decision): line}, session=session,
+        evidence=verdict.evidence,
+        before={id(decision): (DecisionStatus(verdict.before["status"]),
+                               verdict.before["tags"])}
+        if verdict.before is not None and (
+            decision.agent_by, decision.agent_batch) == (
+            verdict.by, verdict.batch) else None)
     return "decided"
 
 
