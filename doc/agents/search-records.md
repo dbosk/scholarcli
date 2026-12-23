@@ -153,7 +153,7 @@ Details: `session-integrity.md` (merge, format) and
   (OpenAlex `meta.count`, DBLP `@total`, WoS `total`/`RecordsFound`,
   IEEE `total_records`, HAL `numFound`, Scopus
   `opensearch:totalResults`, arXiv feed header; none with arXiv's
-  client-side year filter; an absent field is `None`, not 0), reset
+  client-side year filter unless it is 0; an absent field is `None`, not 0), reset
   next to `last_error`, and announce it there through
   `first_total_known` (#301, see Search Limit). `search_provider` reads them Mock-safely
   (`provider_total`) into `SearchResult.total`/`total_estimated`,
@@ -221,7 +221,8 @@ Details: `session-integrity.md` (merge, format) and
   `PersistentCache` marks it changed and the merge-on-save keeps other
   processes' facts; reading never marks the cache changed. Old entries
   keep loading and read as "fetch date unknown"; no CACHE_VERSION bump.
-  `not_cached` (#453, both classes): why a zero of a daily-quota
+  `not_cached` (#453, both classes; since #921 also arXiv's reason for a
+  zero its year filter made, which has no total): why a zero of a daily-quota
   provider was not cached (`network-cache-ratelimits.md`, Doubtful
   zeros); `sessions show` marks it and cached zeros on the count.
   `search_dates_label` ("searched 2026-11-18, cached answer fetched

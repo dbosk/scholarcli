@@ -423,7 +423,8 @@ nothing, `keep_copy_before_run(session, "pre-retire-search")`, one
 current, M retired" (only when any is retired), line suffix
 "(retired <date>: note)", JSON `retired` when set.
 
-**`scholar sessions retry S [-p P]... [--incomplete] [--zeros] [--dry-run]`**
+**`scholar sessions retry S [-p P]... [--incomplete] [--zeros]
+[--doubtful-zeros] [--dry-run]`**
 (#376, cli.nw `sec:sessions-retry`) runs again the current searches
 that `failed_outright` (failed without a paper, or skipped for a spent
 quota; retired ones never), with `--incomplete` also those with papers
@@ -525,6 +526,22 @@ asks `limiter.quota_doubt(fetched_at or searched_at)` and the mark is
 "(quota refused that day: <reason>)" (the issue's case: zero at 14:05,
 refusal at 15:05);
 `sessions show -f json` adds `not_cached` when set.
+
+`--doubtful-zeros` (#921, review.nw `sec:unproven-zeros`) selects of the
+zeros only those `unproven_zero(record)` names, and runs and counts them
+as `--zeros` does: hits 0, no error, no total, no `not_cached`, with
+`searched_at` (dates were stored just after totals, so a record without
+it has no total by right), not from an undated cache entry, a bundled
+provider that is not ranked. They may be searches that failed before
+#921; it cannot be told. arXiv with a year filter, which never stored a
+total, is among them in words of its own. `search_outcome_label` puts it
+in the label, "0? (no total was recorded: Scopus may not have
+answered)", so `sessions show`, the report's table, `retry` and
+`explain-miss` say it; show adds one line naming the option, its JSON
+`doubtful_zero`; the audit caption counts "0 hits without proof of an
+answer for n of m queries" (`search_unproven`, tally index 7 of
+`audit_search_shortfalls`). Not findable: old false zeros of arXiv, DBLP
+and HAL whose record says total 0 (an unreadable answer).
 
 Together these let scripted/agent-driven systematic reviews produce the same
 session record and `sessions export` audit trail as TUI reviews.
