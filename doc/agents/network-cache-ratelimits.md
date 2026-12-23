@@ -403,7 +403,8 @@ pause between two downloads from another host: arXiv's robots.txt
   locks are never held across a sleep: `acquire` loops (lock, load,
   refuse/pace check, stamp+save or unlock-sleep-reload) and waits again
   if someone else stamped while it slept. Stamps are wall-clock
-  (`_now`), shared across processes. `acquire()` returns the stamp it
+  (`_now`), shared across processes; a stamp in the future (the clock was
+  set back) costs one interval, never more (#933). `acquire()` returns the stamp it
   paced against (the previous request's, any thread or process; None
   if none), read under the lock; only S2's throttled-key test uses it
   (#441). `acquire(limits=...)` assigns `self.limits` under the lock,
@@ -431,13 +432,34 @@ pause between two downloads from another host: arXiv's robots.txt
   provider with one `logger.warning`; its `SearchResult` has no papers
   and `error="skipped: <reason>; resets <time>"`, so it is recorded
   as a failed search and never overwrites an answered record (#165).
-  Not for a cooldown a search may wait out (`RateLimiter.may_wait_out()`,
+  Not for a cooldown a search waits out (`RateLimiter.may_wait_out()`,
   which `sessions retry` asks too): at most `LONGEST_COOLDOWN_WAIT` (60 s;
-  never a quota), `Limits.cooldown_waits` times a search (arXiv 2, all
-  others 0). The provider waits itself, after its cache and between
-  pages: `wait_out_cooldown()`, only within `waiting_out_cooldowns()`,
-  which `search_provider` opens. Lookups and the
-  preprint fallback are outside it (#928, `sec:ratelimit-waiting`).
+  never a quota), `COOLDOWN_WAITS` = 2 times a search, any provider
+  (#928, #930, `sec:ratelimit-waiting`). **The wait is in `acquire()`**,
+  in the place of the refusal, told in one line, and only within
+  `waiting_out_cooldowns()`, which `search_provider` alone opens; so a
+  cached answer does not wait, and lookups, citations, the preprint
+  fallback, the TUI and `scholar mcp` give up at once. New code that runs
+  a person's search calls `search_provider` (`sessions check` does);
+  code that runs one for a model or a screen must not wait: wrap it in
+  `giving_up_at_once()`, as Scopus's view probe is.
+  A provider without a retry of its own sends through
+  `limiter.send(request, record=...)` (WoS, Scopus, HAL, IEEE) or
+  `OpenAlexProvider._asked` (`pyalex` raises): a refusal (429, IEEE's
+  OVER_QPS) is sent again after a waited cooldown, so 3 requests and
+  122 s at most. S2 and DBLP keep their own 4 attempts and are not
+  repeated on top (14 s, 180 s with `Retry-After: 60`; a longer one ends
+  the search at once, DBLP's too). `SearchRequests` counts what a search
+  sent: refused with nothing sent reads `skipped: ...`.
+  Searches of one process share the patience: a limiter waited for twice
+  without an answer since (`_waits_in_vain`, set back by `answered()`,
+  which `record_response` calls for a status below 400, and `_asked` and
+  arXiv's client for their libraries) is not waited for again, so
+  `-p openalex,preprints` and a `sessions retry` of fifty records wait
+  twice for a limiter, not twice for each search. A request that passes
+  several limiters asks each `let_through()` before any counts it.
+  A quota that outlasts the cooldown is what `_availability` reports
+  (Scopus's 429 with nothing remaining), so it is not waited for.
   The search still exits 0 (as when every provider fails).
   `providers check` reports `quota exhausted`
   (yellow, exit 0) from persisted state without burning a probe.
@@ -453,7 +475,9 @@ pause between two downloads from another host: arXiv's robots.txt
   two child interpreters (the list vs every module of the package).
 - Tests: `tests/conftest.py` isolates `SCHOLAR_DATA_DIR` per test,
   resets the in-memory limiters (`fresh_rate_limiters`, whose snapshot
-  is taken after `import_limiter_modules()`, #131/#742) and
+  is taken after `import_limiter_modules()`, #131/#742), what the
+  registered arXiv and IEEE providers remember of unreadable answers
+  (`forget_unreadable_answers`, #925) and
   no-ops the pacing sleep; `test_ratelimit.py` controls time via the
   module's `_now`/`_sleep` seams.
 - OpenAlex meters requests in credits (a search is 10 credits, $0.001;

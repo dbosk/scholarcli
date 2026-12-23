@@ -2338,7 +2338,8 @@ so: DBLP, Scopus, Semantic Scholar, OpenAlex (with the preprint servers
 pinned on it), HAL, IEEE and Web of Science.  Any of them can sit behind
 a proxy, gateway or anti-bot layer that answers 200 with a page, and the
 search would then fail on [[response.json()]] while a status-only probe
-said ok.  Only arXiv's probe does not, since its Atom feed is XML.
+said ok.  arXiv's feed is XML, so its probe looks for the feed's total
+instead (\cref{sec:arxiv}).
 A search that gets such a body names the same status and type
 ([[response_kind]], \cref{sec:unreadable-answers}), so the health check
 and the search record can be seen to describe one failure.
@@ -6464,9 +6465,9 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
             return None
 
         response.raise_for_status()
-        paper_data = response.json()
-
-        paper = self._convert_paper(paper_data)
+        paper = self._looked_up_paper(
+            answer_object(response), response_kind(response)
+        )
         remember_doi_answers(self._cache, {("doi",): paper}, doi=doi)
         return paper
 
@@ -6482,6 +6483,23 @@ def get_paper_by_doi(self, doi: str | None) -> Paper | None:
         logger.warning("s2: DOI lookup failed: %s", e)
         self.last_lookup_error = lookup_failure_reason(e)
         return None
+@
+
+An object that is no paper is not Semantic Scholar's answer about the DOI
+(\cref{sec:unreadable-answers}).
+[[_convert_paper]] takes every field for optional, so it made a paper of
+[[{}]] too, without a title or anybody who wrote it, and the lookup cached
+that for good (\url{https://github.com/dbosk/scholarcli/issues/925}).
+A paper has an id or a title at least; anything else is a failed lookup,
+here and as an entry of the batch (\cref{sec:s2-doi-batch}).
+The search needs no such check, since its rule is about the list.
+
+<<semantic scholar get paper by doi>>=
+def _looked_up_paper(self, answer: dict, kind: str = "") -> Paper:
+    """The paper in the `answer` to a lookup; `UnreadableAnswer` without."""
+    if not (answer.get("paperId") or answer.get("title")):
+        raise UnreadableAnswer(kind=kind)
+    return self._convert_paper(answer)
 @
 
 \subsubsection{A paper's fields, for another module}
@@ -6958,7 +6976,7 @@ def _cache_batch_entry(
     """Cache the batch's answer `item` to the id `sent` for `spellings`."""
     if isinstance(item, dict):
         try:
-            paper = self._convert_paper(item)
+            paper = self._looked_up_paper(item)
         except Exception as e:
             logger.debug("s2: batch entry for %s skipped: %s", sent, e)
             return 0
@@ -10377,9 +10395,7 @@ def _openalex_pages(self, works, page_size: int):
     ))
     seen: set = set()
     for _ in range(CHAIN_PAGE_CAP):
-        self._limiter.acquire()
-        with openalex_answer():
-            page = next(pages, None)
+        page = self._asked(lambda: next(pages, None))
         if page is None:
             return
         page_ids = {work.get("id") for work in page} - {None}
@@ -10390,6 +10406,55 @@ def _openalex_pages(self, works, page_size: int):
         if not page:
             return
     raise PagingIncomplete(chain_page_cap_reason())
+@
+
+\paragraph{A request that is asked again.}
+\label{sec:openalex-asked-again}
+In a search, a request refused for its pace is sent again when the
+cooldown is short (\cref{sec:ratelimit-waiting}).
+[[pyalex]] raises for the 429, so [[_asked]] does here what the limiter's
+[[send]] does for the providers that see the response.
+A failed page leaves [[pyalex]]'s paginator where it was (read in version
+0.21: [[__next__]] moves on after the request), so the same page is asked
+for again.
+A 429 that says the budget is spent is raised at once.
+One that is raised is recorded again where its reason is worded
+([[_note_http_error]]), which changes nothing: the second record is the
+first with a later time.
+The semantic search has a second limiter, so the limiters of a request are
+a property.
+
+<<openalex paging>>=
+@property
+def _limiters(self) -> tuple:
+    """The limiters that every request of a search passes, in order."""
+    return (self._limiter,)
+
+def _asked(self, request):
+    """What `request()` returns, which sends one request with `pyalex`.
+
+    Passes the limiters first.  In a search, a request refused for its
+    pace is sent again after a cooldown that is waited out.
+    """
+    while True:
+        for limiter in self._limiters:
+            limiter.let_through()
+        for limiter in self._limiters:
+            limiter.acquire()
+        try:
+            with openalex_answer():
+                answer = request()
+            for limiter in self._limiters:
+                limiter.answered()
+            return answer
+        except requests.HTTPError as refusal:
+            response = getattr(refusal, "response", None)
+            if getattr(response, "status_code", None) != 429:
+                raise
+            if self._record_429(response) or not any(
+                limiter.waits_out() for limiter in self._limiters
+            ):
+                raise
 @
 
 An answer that is no page of works (\cref{sec:unreadable-answers}) never
@@ -15017,6 +15082,8 @@ The result contract mirrors [[fetch_preprint_dois]] in the Crossref
 module: an empty list for both \enquote{no preprint host} and
 \enquote{lookup failed}, cached only in the former case so transient
 failures retry.
+Which of the two it was, both lookups say in [[last_lookup_error]], as the
+lookup of a DOI does (\cref{sec:lookup-outcome}).
 
 <<openalex preprint lookups>>=
 def get_preprint_locations(self, doi: str | None) -> list[dict]:
@@ -15043,8 +15110,10 @@ def _work_locations(
     `label` names the lookup in the log: "<label> lookup for <doi>".
 
     An empty list when `doi` is None, the work has none, or the lookup
-    fails; only a definite answer (the work, or a 404) is cached.
+    fails; only a definite answer (the work, or a 404) is cached.  A
+    failure sets `last_lookup_error`.
     """
+    self.last_lookup_error = None
     if not doi:
         return []
 
@@ -15058,8 +15127,9 @@ def _work_locations(
         self._limiter.acquire()
         doi_url = f"https://doi.org/{bare_doi(doi)}"
         work = pyalex.Works()[doi_url]
-    except RateLimited:
+    except RateLimited as e:
         # The limiter already logged the reason once
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
     except requests.exceptions.HTTPError as e:
         if getattr(e.response, "status_code", None) == 404:
@@ -15068,11 +15138,13 @@ def _work_locations(
             remember_doi_answers(self._cache, {prefix: []}, doi=doi)
             return []
         self._note_http_error(e, during=during)
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
     except Exception as e:
         logger.warning(
             "openalex: %s failed: %s", during, network.redact_secrets(e),
         )
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
 
     locations = pick(work or {})
@@ -15365,8 +15437,9 @@ def search_preprints_by_title(
 
     Filters on OpenAlex's work type `preprint`, which covers the
     dedicated preprint servers as well as arXiv and HAL deposits.
-    Returns an empty list on failure.
+    Returns an empty list on failure, with `last_lookup_error` set.
     """
+    self.last_lookup_error = None
     if not title or not title.strip():
         return []
 
@@ -15386,17 +15459,20 @@ def search_preprints_by_title(
             .filter(title={"search": normalized}, type="preprint")
             .get(per_page=limit)
         )
-    except RateLimited:
+    except RateLimited as e:
         # The limiter already logged the reason once
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
     except requests.exceptions.HTTPError as e:
         self._note_http_error(e, during="preprint title search")
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
     except Exception as e:
         logger.warning(
             "openalex: preprint title search failed: %s",
             network.redact_secrets(e),
         )
+        self.last_lookup_error = lookup_failure_reason(e)
         return []
 
     papers = [self._convert_work(work) for work in works or []]
@@ -15752,6 +15828,7 @@ import time
 import pyalex
 
 from scholar.utils import arxiv_doi_from_url, contact_email
+from scholar.utils import arxiv_id_from_url, has_cut_arxiv_doi
 @
 
 \subsection{Testing OpenAlex provider}
@@ -17561,6 +17638,9 @@ another 429 is throttling.
 Throttling is waited out: by [[Retry-After]] when given, else by a
 back-off that doubles, and after [[DBLP_MAX_RETRIES]] repeats the search
 fails.
+A [[Retry-After]] longer than a search waits for a cooldown
+([[LONGEST_COOLDOWN_WAIT]], \cref{sec:ratelimit-waiting}) ends the search
+at once: an hour asked for used to be slept, three times over.
 Only that last 429 is recorded in the persistent limiter, for as long as
 its [[Retry-After]] says: recording the first would make the very next
 [[acquire()]] refuse the retry.
@@ -17645,8 +17725,9 @@ def _ask(self, sparql: str) -> tuple[list[dict], int, bool]:
 retry_after = ratelimit.parse_retry_after(
     response.headers.get("Retry-After")
 )
-if attempt == DBLP_MAX_RETRIES:
-    reason = "rate limited (HTTP 429) after retries"
+if (attempt == DBLP_MAX_RETRIES
+        or (retry_after or 0) > ratelimit.LONGEST_COOLDOWN_WAIT):
+    reason = "rate limited (HTTP 429)" + (" after retries" if attempt else "")
     self._limiter.record_limit_hit(retry_after=retry_after, reason=reason)
     raise DBLPThrottled(reason)
 delay = max(DBLP_RETRY_BACKOFF * 2**attempt, retry_after or 0)
@@ -17737,17 +17818,20 @@ class TestDBLPFailures:
     assert dblp_clock == [DBLP_RETRY_BACKOFF]  # more than the pace's gap
     assert provider._limiter.check_available().ok
 
+  @pytest.mark.parametrize("asked, sleeps", [
+    (60, [60.0] * DBLP_MAX_RETRIES), (61, []), (3600, [])])
   def test_giving_up_is_remembered_as_long_as_asked(
-      self, dblp_service, dblp_clock):
-    sent = dblp_service(self._throttled(120))
+      self, asked, sleeps, dblp_service, dblp_clock):
+    sent = dblp_service(self._throttled(asked))
     provider = DBLPProvider()
     assert provider.search("throttled") == []
-    assert len(sent) == DBLP_MAX_RETRIES + 1
-    assert provider.last_error == "rate limited (HTTP 429) after retries"
-    assert dblp_clock == [120.0] * DBLP_MAX_RETRIES
+    assert len(sent) == len(sleeps) + 1
+    assert provider.last_error == (
+      "rate limited (HTTP 429)" + " after retries" * bool(sleeps))
+    assert dblp_clock == sleeps
     availability = provider._limiter.check_available()
     assert not availability.ok
-    assert availability.retry_at - ratelimit._now() == 120
+    assert availability.retry_at - ratelimit._now() == asked
 @
 
 \subsubsection{Health check}
@@ -18253,15 +18337,12 @@ already-logged failure it is.
 <<wos request helper>>=
 def _get(self, url: str, params: dict):
     """One rate-limited GET with the API key; raises `RateLimited`."""
-    self._limiter.acquire()
-    response = network.get(
+    return self._limiter.send(lambda: network.get(
         url,
         params=params,
         headers={"X-ApiKey": self._api_key},
         timeout=30,
-    )
-    self._limiter.record_response(response)
-    return response
+    ))
 @
 
 Let's verify that the extended methods are now paced and counted: a
@@ -22632,12 +22713,16 @@ against a broad query pages through results 200 records at a time and
 can burn the whole day's budget in one command, and [[scholar enrich]]
 performs one DOI lookup per paper on top of that.
 The provider therefore declares its limits for the persistent tracker of
-\cref{ch:ratelimit} and brackets \emph{every} HTTP request with
-[[acquire()]] (which paces the request rate, counts against the daily
-budget, and refuses when the budget is spent---also when it was spent by
-an \emph{earlier} [[scholar]] invocation) and [[record_response()]] plus
+\cref{ch:ratelimit} and sends its searches and lookups through [[_get]],
+which brackets a request with [[acquire()]] (which paces the request rate,
+counts against the daily budget, and refuses when the budget is
+spent---also when it was spent by an \emph{earlier} [[scholar]]
+invocation) and [[record_response()]] plus
 [[_record_mashery_rejection()]] (which turn the server's rejections into
 persistent state).
+A search that was refused for a moment, by a 429 or for the rate of its
+requests, sends the request again after the moment
+(\cref{sec:ratelimit-waiting}); a spent day it does not wait for.
 
 <<ieee provider>>=
 class IEEEXploreProvider:
@@ -22660,7 +22745,7 @@ class IEEEXploreProvider:
         self._cache: dict = load_cache(self.name)
         register_cache(self.name, self._cache)
         self._limiter = limiter_for(self)
-        self._unread_lookups: set[str] = set()
+        self._unread_lookups: dict[str, str] = {}  # DOI: what was wrong
 
     def is_available(self) -> bool:
         """IEEE Xplore requires an API key to be configured."""
@@ -22755,14 +22840,7 @@ def _search_uncached(
             # Apply filters (IEEE supports some filters natively)
             <<ieee apply filters>>
 
-            self._limiter.acquire()
-            response = network.get(
-                IEEE_API_URL,
-                params=params,
-                timeout=30,
-            )
-            self._limiter.record_response(response)
-            self._record_mashery_rejection(response)
+            response = self._get(params)
             <<ieee handle response errors>>
             data = answer_object(response)
 
@@ -22801,25 +22879,40 @@ def _search_uncached(
         logger.warning("ieee: %s", network.redact_secrets(e))
         return all_papers, False
 
-def _record_mashery_rejection(self, response) -> None:
-    """Persist IEEE gateway rate-limit rejections.
+def _get(self, params: dict):
+    """One rate-limited GET; raises `RateLimited`."""
+    return self._limiter.send(
+        lambda: network.get(IEEE_API_URL, params=params, timeout=30),
+        self._record_answer,
+    )
+
+def _record_answer(self, response) -> bool:
+    """Record an answer; return whether IEEE refused the request."""
+    refused = self._limiter.record_response(response)
+    return self._record_mashery_rejection(response) or refused
+
+def _record_mashery_rejection(self, response) -> bool:
+    """Persist IEEE gateway rate-limit rejections; return if it was one.
 
     Decodes the `X-Mashery-Error-Code` header: `OVER_RATE` marks the
     daily quota as spent, `OVER_QPS` records a short cooldown.
     """
     error_code = response.headers.get("X-Mashery-Error-Code", "")
     if not isinstance(error_code, str):
-        return
+        return False
     if IEEE_OVER_RATE_CODE in error_code:
         self._limiter.record_limit_hit(
             reason="daily quota exhausted (IEEE)",
             exhausted_daily=True,
         )
-    elif IEEE_OVER_QPS_CODE in error_code:
+        return True
+    if IEEE_OVER_QPS_CODE in error_code:
         self._limiter.record_limit_hit(
             retry_after=1.0,
             reason="per-second rate exceeded (IEEE)",
         )
+        return True
+    return False
 @
 
 \subsubsection{Pages that end short of their total}
@@ -22957,6 +23050,7 @@ def test_a_short_answer_on_a_day_of_refusals_names_the_quota(
 @
 
 \subsubsection{DOI lookup (for enrichment)}
+\label{sec:ieee-doi-lookup}
 
 The Scholar enrichment pipeline uses DOI lookups to fill missing metadata.
 IEEE Xplore does not offer a separate DOI lookup endpoint in our integration,
@@ -23022,8 +23116,9 @@ failure and is not cached either, so that a later run asks again.
 Within a run it is not: a session's copies and its several commands may
 look one DOI up more than once, and each request is one of the day's two
 hundred.
-The DOI is remembered until the process ends ([[_unread_lookups]]), and
-a second lookup of it fails with the same reason, unsent.
+The DOI is remembered until the process ends, with the reason
+([[_unread_lookups]]), and a second lookup of it fails with the same
+reason, unsent.
 
 The request is otherwise unchanged.
 IEEE's documentation lists a [[doi]] search parameter, \enquote{the
@@ -23066,24 +23161,17 @@ IEEE_DOI_LOOKUP_PAGE = 25   # hits a DOI lookup looks through
 
         asked = Paper._normalize_doi(doi)
         if asked in self._unread_lookups:
-            self.last_lookup_error = str(UnreadableAnswer())
+            self.last_lookup_error = self._unread_lookups[asked]
             return None
         logger.info(f"ieee: Cache miss for DOI {doi}, fetching from API")
 
         try:
-            self._limiter.acquire()
-            response = network.get(
-                IEEE_API_URL,
-                params={
-                    "querytext": f'"{bare_doi(doi)}"',
-                    "max_records": IEEE_DOI_LOOKUP_PAGE,
-                    "start_record": 1,
-                    "apikey": self.api_key,
-                },
-                timeout=30,
-            )
-            self._limiter.record_response(response)
-            self._record_mashery_rejection(response)
+            response = self._get({
+                "querytext": f'"{bare_doi(doi)}"',
+                "max_records": IEEE_DOI_LOOKUP_PAGE,
+                "start_record": 1,
+                "apikey": self.api_key,
+            })
 
             if response.status_code == 429:
                 logger.warning("ieee: Rate limited during DOI lookup")
@@ -23126,12 +23214,12 @@ IEEE_DOI_LOOKUP_PAGE = 25   # hits a DOI lookup looks through
             self.last_lookup_error = lookup_failure_reason(e)
             return None
         except Exception as e:
-            if isinstance(e, UnreadableAnswer):
-                self._unread_lookups.add(asked)
             logger.warning(
                 "ieee: DOI lookup failed: %s", network.redact_secrets(e)
             )
             self.last_lookup_error = lookup_failure_reason(e)
+            if isinstance(e, UnreadableAnswer):
+                self._unread_lookups[asked] = self.last_lookup_error
             return None
 
     <<convert ieee article>>
@@ -24298,15 +24386,24 @@ class PacedArxivClient(arxiv.Client):
         self._body = reader._session.body
         if first_page:
             <<read the total of arXiv's first page>>
+        self._limiter.answered()
         return feed
 
     def _refuse_unreadable(self, body: bytes):
         """Raise `UnreadableAnswer`; start a cooldown if arXiv throttles."""
-        if ARXIV_THROTTLED.search(body):
-            self._limiter.record_limit_hit(
-                reason="arXiv answered: Rate exceeded"
-            )
+        self.note_throttling(body)
         raise UnreadableAnswer("arXiv")
+
+    def note_throttling(self, body: bytes) -> str | None:
+        """What arXiv says if `body` says that we ask too much, else None.
+
+        Starts the cooldown of a 429.
+        """
+        if not ARXIV_THROTTLED.search(body):
+            return None
+        said = "arXiv answered: Rate exceeded"
+        self._limiter.record_limit_hit(reason=said)
+        return said
 
     <<paced arxiv client methods>>
 <<arxiv constants>>=
@@ -24503,7 +24600,7 @@ class ArxivProvider:
     name = "arxiv"
     MAX_LIMIT: int | None = None  # No documented maximum
     # one request every three seconds
-    LIMITS = Limits(per_second=1 / 3, cooldown_waits=2)
+    LIMITS = Limits(per_second=1 / 3)
     ANSWER_ORDER = ORDER_RELEVANCE  # SortCriterion.Relevance below
     MAX_RETRIES = 5
     INITIAL_BACKOFF = 3.0  # seconds
@@ -24576,6 +24673,12 @@ queries the Atom endpoint directly.  arXiv has no credentials at all, hence
 Bypassing the package does not mean bypassing the limiter: the probe is
 paced, counted and recorded like the requests the package makes.
 
+The other providers' probes hold a 2xx answer to being JSON
+(\cref{sec:provider-health}).
+arXiv's is held to what its searches need, a feed that states a total
+(\cref{sec:arxiv-unreadable}); a page of HTML with status 200 used to read
+as \enquote{ok} while every search failed.
+
 <<arxiv check method>>=
 def check(self) -> tuple[str, str]:
     """Probe the Atom query endpoint with a one-result query."""
@@ -24589,7 +24692,15 @@ def check(self) -> tuple[str, str]:
         timeout=30,
     )
     self._limiter.record_response(response)
-    return classify_check_response(response, authenticated=False)
+    status, message = classify_check_response(response, authenticated=False)
+    if status != HEALTH_OK or arxiv_total(response.content) is not None:
+        return status, message
+    said = self._client.note_throttling(response.content)
+    if said:
+        return HEALTH_RATE_LIMITED, said
+    return HEALTH_HTTP_ERROR, (
+        f"the answer is no list of results ({response_kind(response)})"
+    )
 <<arxiv constants>>=
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ARXIV_EMPTY_PAGE = "arXiv returned an unexpectedly empty page"
@@ -24779,8 +24890,11 @@ class ArxivPage:
 
 
 def arxiv_id(url: str) -> str:
-    """arXiv's id in the URL of an entry, without the version."""
-    return re.sub(r"v\d+$", "", url.strip().rpartition("/abs/")[2])
+    """arXiv's id in the URL of an entry, without the version.
+
+    An entry named by something else than a paper's URL keeps that name.
+    """
+    return arxiv_id_from_url(url) or url.strip()
 
 
 def arxiv_entry_ids(body: bytes, start: int) -> list[str]:
@@ -25034,12 +25148,11 @@ If a request fails after all retries, the reason of the last failure is
 recorded, and nothing is cached, allowing the user to retry immediately.
 
 A cooldown outlasts any backoff.
-A search waits for its end instead, twice at most, if it is short
-([[wait_out_cooldown]], \cref{sec:ratelimit-waiting}); the wait takes the
-place of the backoff.
-A search that begins during a cooldown waits before its first request,
-after the look into the cache.
-A refusal by the rate limiter that is not waited out ends the search.
+A search waits for its end instead, twice at most, if it is short: that is
+the limiter's doing, for every provider (\cref{sec:ratelimit-waiting}).
+So nothing is slept here while a cooldown is on; the next request waits or
+is refused.
+A refusal by the rate limiter ends the search.
 It is a failure like the others and is recorded as one, and the limiter
 has already logged it.
 Its usual cause is arXiv itself: a 429 starts the cooldown, and our own
@@ -25049,8 +25162,6 @@ say that arXiv was asked and what it answered: \enquote{rate limited
 (HTTP 429); not asked again: in a cooldown, resets \dots}.
 What the limiter remembers of a cooldown is often that same 429, so its
 reason is added only when it says something else.
-A search that was refused before it sent anything did not ask arXiv, so
-its error is that of a skipped search ([[skipped_reason]]).
 [[last_retries]] counts the repeats that were sent, those with a smaller
 page among them, over the whole search; a refused one was not sent.
 
@@ -25059,7 +25170,6 @@ reading = ArxivReading()
 failures = repeat = 0  # of this page; 1 when the next request repeats one
 answered: Exception | None = None  # what arXiv last failed with
 self._client.page_size = ARXIV_PAGE_SIZE
-self._limiter.wait_out_cooldown()
 
 while not reading.finished(limit):
     try:
@@ -25072,8 +25182,6 @@ while not reading.finished(limit):
         self._unread = False
         continue
     if isinstance(failure, RateLimited):
-        if self._limiter.wait_out_cooldown():
-            continue
         <<say why arXiv is not asked again>>
         break
     self.last_retries += repeat
@@ -25105,8 +25213,6 @@ reading.take(page, self._convert_result)
 
 <<say why arXiv is not asked again>>=
 search_failed(self, failure)
-if not (answered or reading.pages):
-    self.last_error = skipped_reason(failure)
 if answered:
     reason = arxiv_failure_reason(answered)
     why = "" if self.last_error == reason else f" ({self.last_error})"
@@ -25129,7 +25235,7 @@ if hopeless or failures == self.MAX_RETRIES:
     break
 backoff = self.INITIAL_BACKOFF * (2 ** (failures - 1))
 <<ask arXiv for a smaller page after a server error>>
-if self._limiter.wait_out_cooldown():
+if not self._limiter.check_available().ok:
     continue
 if smaller == size:
     logger.warning(
@@ -25251,6 +25357,7 @@ ARXIV_NO_TOTAL = (
 @
 
 \paragraph{Answers cached before.}
+\label{sec:arxiv-old-answers}
 An answer of several pages that was cached before the pages overlapped
 may lack a paper, hold another twice, and look whole.
 It must not be served any more, so the key of an answer has a fourth part
@@ -25260,6 +25367,10 @@ run again; nothing happens to the searches that a session has recorded.
 An answer of a single page had no border to lose a paper at, and is still
 served from its old key: when the limit was no more than a page, or the
 total recorded with it was not.
+
+Under either key an answer may hold papers of the archive [[solv-int]] with
+the DOI that scholar gave to all of them (\cref{sec:cut-arxiv-doi}).
+Such an answer is asked for anew; the others are served.
 
 <<arxiv answer from the cache>>=
 cache_key = (
@@ -25271,7 +25382,9 @@ one_page = 0 < limit <= ARXIV_PAGE_SIZE or (
     is_total(old_total) and old_total <= ARXIV_PAGE_SIZE
 )
 for key in (cache_key, old_key) if one_page else (cache_key,):
-    if serve_from_cache(self, key):
+    if serve_from_cache(self, key) and not any(
+        has_cut_arxiv_doi(paper) for paper in self._cache[key]
+    ):
         logger.debug(f"arxiv: Cache hit for '{query}'")
         return answer_from_cache(self, key)
 <<arxiv constants>>=
@@ -25281,8 +25394,28 @@ ARXIV_OVERLAP_KEY = "overlapping pages"
 \subsubsection{Applying filters}
 
 arXiv supports category filtering via its query syntax.
-For year filtering, we apply client-side filtering since arXiv does not
-support date range queries natively.
+Years are filtered here, after the results have been read, and that has a
+price: every paper is read before the filter, and a search with a limit
+gets the first papers of all years and may keep none of them
+(\url{https://github.com/dbosk/scholarcli/issues/925}).
+
+\label{sec:arxiv-years}
+arXiv could filter by itself.
+Its manual (\url{https://info.arxiv.org/help/api/user-manual.html}, read
+2026-12-23) has a filter [[submittedDate]] with a range of times in GMT,
+for \enquote{when the data was submitted to arXiv}.
+It does not say which submission that is, for a paper that was revised.
+The year of a paper is that of its first version here, from the element
+[[published]], \enquote{the date in which the first version of this
+article was submitted and processed}.
+If the filter goes by the latest version instead, a paper of 2010 that was
+revised in 2024 would be missing from a search for 2010, without a word,
+and a filter of ours could not bring it back.
+So the filter stays here until arXiv has been asked.
+Two requests tell: an article whose first and latest version are of
+different years, given as [[id_list]], with a [[search_query]] of
+[[submittedDate]] for the one year and then for the other; the manual says
+that the answer holds the articles of the list that match the query.
 
 <<arxiv apply filters>>=
 warn_search_in_ignored(self.name, filters)
@@ -25310,8 +25443,7 @@ if filters:
         logger.warning("arxiv: Citation filtering not supported")
 @
 
-Year filtering is applied after fetching results since arXiv does not support
-date range queries directly:
+The years are applied to the results (see above):
 
 <<arxiv apply year filter>>=
 if filters and filters.year:
@@ -25328,7 +25460,11 @@ if filters and filters.year:
 \subsubsection{Converting result format}
 
 The [[arxiv]] package returns [[arxiv.Result]] objects with typed attributes.
-We extract the relevant fields and convert to our [[Paper]] type:
+We extract the relevant fields and convert to our [[Paper]] type.
+The DOI comes from [[arxiv_doi_from_url]], the function that every other
+place reads an arXiv link with: a cut of our own at the first [[v]] of the
+id once gave all papers of the archive [[solv-int]] one DOI
+(\cref{sec:cut-arxiv-doi}).
 
 <<convert arxiv result>>=
 def _convert_result(self, result: "arxiv.Result") -> Paper:
@@ -25339,15 +25475,8 @@ def _convert_result(self, result: "arxiv.Result") -> Paper:
     # Extract year from published date
     year = result.published.year if result.published else None
 
-    # Use provided DOI or derive from arXiv ID
-    doi = result.doi
-    if not doi and result.entry_id:
-        # entry_id is like "http://arxiv.org/abs/2306.04338v1"
-        arxiv_id = result.entry_id.split("/abs/")[-1]
-        # Remove version suffix for DOI
-        arxiv_id_base = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
-        if arxiv_id_base:
-            doi = f"10.48550/arXiv.{arxiv_id_base}"
+    # The DOI arXiv knows, else arXiv's own for the paper
+    doi = result.doi or arxiv_doi_from_url(result.entry_id)
 
     # Extract primary category as venue
     venue = result.primary_category if result.primary_category else None
@@ -25665,6 +25794,7 @@ class TestArxivProvider:
             mock = Mock()
             mock.status_code = status_code
             mock.ok = 200 <= status_code < 300
+            mock.content = (ATOM % (ATOM_TOTAL % 9)).encode()
             return mock
 
         with patch("requests.get", return_value=response(200)):
@@ -26173,6 +26303,7 @@ class OpenAlexSemanticProvider(OpenAlexProvider):
 
     <<semantic search request>>
     <<semantic search answer source>>
+    <<semantic search limiters>>
     <<semantic search 429 handling>>
     <<semantic search check method>>
 @
@@ -26202,15 +26333,19 @@ provider's: the limits table has to fit 80 columns, its provider
 column is otherwise as narrow as [[unpaywall]], and the seventeen
 characters of [[openalex-semantic]] cut the status column down until
 \enquote{quota exhausted} lost its last letters.
-The group's [[acquire()]] comes first: when the day's budget is spent
-it refuses before the semantic limiter has counted, or waited for, a
-request that will not be made.
+Both are asked whether they let the request through ([[let_through]],
+\cref{sec:ratelimit-acquire}) before either counts it: the group must not
+count, against its budget, a request that the semantic limiter refuses,
+and the semantic limiter need not be waited for when the day's budget is
+spent, which is why the group's comes first.
 
 A refusal by either limiter must read as a failure, not as zero works.
 The semantic limiter is not the one [[Search.execute]] pre-checks, and
 after a 429 (\cref{sec:openalex-semantic-429}) it is the one that
 refuses, so for this provider a refusal at request time is the common
 case, not a race.
+Nothing was sent then, so the search reads \enquote{skipped}
+(\cref{sec:ratelimit-waiting}).
 The refusal needs no handling here: the inherited [[search()]] records
 any limiter's reason in [[last_error]] and caches nothing
 (\cref{sec:openalex-cut-short}), so the session records the search as
@@ -26218,9 +26353,11 @@ failed.
 This request used to set [[last_error]] itself, because the inherited
 [[search()]] did not.
 
-<<pass both limiters>>=
-self._limiter.acquire()
-self._semantic_limiter.acquire()
+<<semantic search limiters>>=
+@property
+def _limiters(self) -> tuple:
+    """The group's limiter, then the semantic search's own."""
+    return (self._limiter, self._semantic_limiter)
 
 <<create the semantic search limiter>>=
 self._semantic_limiter = get_limiter(
@@ -26284,9 +26421,9 @@ def _search_uncached(
         min(limit, self.MAX_LIMIT) if limit and limit > 0
         else self.MAX_LIMIT
     )
-    <<pass both limiters>>
-    with openalex_answer():
-        works = pyalex.Works().similar(query).get(per_page=per_page)
+    works = self._asked(
+        lambda: pyalex.Works().similar(query).get(per_page=per_page)
+    )
     self._fetched_now = True
     return RankedPapers(
         [self._convert_work(work) for work in works],
@@ -27163,13 +27300,11 @@ def _fetch_one_page(
     if filter_queries:
         params["fq"] = filter_queries  # repeated fq params, ANDed by Solr
 
-    self._limiter.acquire()
-    response = network.get(
+    response = self._limiter.send(lambda: network.get(
         HAL_API_URL,
         params=params,
         timeout=30,
-    )
-    self._limiter.record_response(response)
+    ))
     response.raise_for_status()
 
     data = answer_object(response)
@@ -28408,15 +28543,12 @@ cached.
 
     def _get(self, headers: dict, params: dict):
         """One rate-limited GET against the search endpoint."""
-        self._limiter.acquire()
-        response = network.get(
+        return self._limiter.send(lambda: network.get(
             SCOPUS_API_URL,
             headers=headers,
             params=params,
             timeout=30,
-        )
-        self._limiter.record_response(response)
-        return response
+        ))
 @
 
 \subsection{Caching per view}
@@ -28447,6 +28579,8 @@ request in the standard view.
 If the probe fails (no network, quota spent) we still do not know, and
 serve what we have: a cached result must not become unavailable because
 we hoped for a better one.
+For the same reason the probe does not wait for the end of a cooldown, as
+the requests of a search do (\cref{sec:ratelimit-waiting}).
 
 <<say once that scopus falls back to the standard view>>=
 logger.info(
@@ -28488,11 +28622,12 @@ if self._complete_doubt and not self._doubt_reported:
             return self.view_mode == "complete"
         if self._complete_ok is None and self.api_key:
             try:
-                response = self._get_best_view(
-                    self._headers(),
-                    dict(SCOPUS_PROBE_PARAMS),
-                    retry=False,
-                )
+                with ratelimit.giving_up_at_once():
+                    response = self._get_best_view(
+                        self._headers(),
+                        dict(SCOPUS_PROBE_PARAMS),
+                        retry=False,
+                    )
                 if self._complete_ok is None:
                     self._complete_doubt = f"HTTP {response.status_code}"
             except (RateLimited, requests.exceptions.RequestException) as e:
@@ -30388,7 +30523,6 @@ def search_way(monkeypatch):
   has the requests' URLs in `sent`.
   """
   monkeypatch.setattr(time, "sleep", lambda seconds: None)
-  monkeypatch.setattr(PROVIDERS["arxiv"], "_unread", False)
 
   def search(way, answer, limit=3):
     name, _, variant = way.partition(" ")
@@ -30486,18 +30620,14 @@ def test_the_reason_is_in_words(self, way, kind, search_way):
 
 The limiter's refusal is a failure with the limiter's reason, whoever
 the provider is, and nothing is sent.
-arXiv's says \enquote{skipped}, since it may be let in during a cooldown.
 
 <<no false zeros test methods>>=
 @pytest.mark.parametrize("way", SEARCH_WAYS)
 def test_a_refusal_is_a_failure(self, way, search_way, refused_after):
   refused_after(0)
   result = search_way(way, lambda n: http_answer(""))
-  error = "cooling down"
-  if way == "arxiv":
-    error = f"skipped: cooling down; resets {ratelimit.format_retry(0.0)}"
-  assert (result.papers, result.error) == ([], error)
-  assert search_hits_label(result) == f"failed ({error})"
+  assert (result.papers, result.error) == ([], "cooling down")
+  assert search_hits_label(result) == "failed (cooling down)"
   assert result.sent == []
 @
 
@@ -30590,6 +30720,331 @@ def test_a_provider_that_says_nothing_has_failed(
 
   refused = search_way("forgetful", throttled)
   assert refused.error == "rate limited (HTTP 429)"
+@
+
+\paragraph{A cooldown in a search.}
+A search of any provider waits for the end of a short cooldown
+(\cref{sec:ratelimit-waiting}).
+The tests ask every provider in every way it has, against a clock that
+only a sleep moves ([[moving_clock]]), so what they count is what a person
+waits.
+First a cooldown that somebody else met before: one line, one wait, one
+request.
+
+<<test functions>>=
+@pytest.fixture
+def moving_clock(monkeypatch):
+  """A clock that only sleeping moves; returns the sleeps."""
+  now, slept = [1_700_000_000.0], []
+
+  def sleep(seconds):
+    slept.append(seconds)
+    now[0] += seconds
+
+  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
+  monkeypatch.setattr(ratelimit, "_sleep", sleep)
+  return slept
+
+
+def cool_down(way, **hit):
+  """Put the provider asked in `way` in a cooldown."""
+  limiter_for(PROVIDERS[way.split()[0]]).record_limit_hit(
+    reason="too fast", **hit)
+
+
+class TestEverySearchWaitsOutACooldown:
+  """Whoever the provider is, and nobody but a search (#930)."""
+
+  <<cooldown in a search test methods>>
+<<cooldown in a search test methods>>=
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_short_one_before_the_search(
+    self, way, search_way, moving_clock, caplog):
+  cool_down(way, retry_after=23.5)
+  zero = answers_of(ZERO_ANSWERS, way)
+  result = search_way(way, lambda n: http_answer(zero))
+  assert (result.papers, result.error, len(result.sent)) == ([], None, 1)
+  assert moving_clock == [24]
+  group = limiter_for(PROVIDERS[way.split()[0]]).name
+  assert [r.getMessage() for r in caplog.records] == [
+    f"{group}: too fast; waiting 24 s for the end of the cooldown"]
+@
+
+A long cooldown and a spent day are not waited for, and the search says
+that it was skipped.
+Nor is anything waited for when the answer is in the cache.
+Two waits in vain, as when another process is refused meanwhile, end in the
+same words.
+
+<<cooldown in a search test methods>>=
+@pytest.mark.parametrize("hit", [
+  {"retry_after": 61}, {"retry_after": 5, "exhausted_daily": True}],
+  ids=["long", "a spent day"])
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_no_other_is_waited_for(self, way, hit, search_way, moving_clock):
+  cool_down(way, **hit)
+  result = search_way(way, lambda n: http_answer(""))
+  assert result.error.startswith("skipped: ")
+  assert "; resets " in result.error
+  assert (result.sent, moving_clock) == ([], [])
+
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_cached_answer_is_served_at_once(
+    self, way, search_way, moving_clock):
+  answer, limit = self.a_cached_answer(way)
+  search_way(way, lambda n: http_answer(answer), limit)
+  moving_clock.clear()
+  cool_down(way)
+  result = search_way(way, lambda n: http_answer(""), limit)
+  assert (result.from_cache, result.error, result.sent) == (True, None, [])
+  assert moving_clock == []
+
+@staticmethod
+def a_cached_answer(way):
+  """An answer that is cached, and the limit it meets.
+
+  arXiv's zeros are not cached, nor IEEE's on the day of a refusal.
+  """
+  if way in ("arxiv", "ieee"):
+    return FIRST_PAGES[way], 1
+  return answers_of(ZERO_ANSWERS, way), 3
+
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_two_waits_in_vain(
+    self, way, search_way, moving_clock, monkeypatch):
+  sleep = ratelimit._sleep
+
+  def refused_meanwhile(seconds):
+    sleep(seconds)
+    cool_down(way)
+
+  monkeypatch.setattr(ratelimit, "_sleep", refused_meanwhile)
+  cool_down(way)
+  result = search_way(way, lambda n: http_answer(""))
+  assert result.error.startswith("skipped: too fast; resets ")
+  assert (result.sent, moving_clock) == ([], [61, 61])
+@
+
+Scopus asks a question before it serves a cached answer of the standard
+view, whether the better view may be had (\cref{sec:scopus-cache-view}).
+That question must not make the search wait.
+
+<<cooldown in a search test methods>>=
+def test_scopus_serves_the_standard_view_at_once(
+    self, search_way, moving_clock):
+  zero = ZERO_ANSWERS["scopus"]
+  refused_view = http_answer({"service-error": {"status": {
+    "statusCode": "AUTHORIZATION_ERROR"}}}, status=401)
+  asked = search_way("scopus", lambda n: (
+    refused_view if n == 1 else http_answer(zero)))
+  assert (asked.error, len(asked.sent)) == (None, 2)
+  moving_clock.clear()
+  cool_down("scopus")  # and a new process, which must ask for the view
+  result = search_way("scopus", lambda n: http_answer(""))
+  assert (result.from_cache, result.sent, moving_clock) == (True, [], [])
+@
+
+Then the refusals that a search meets itself.
+The table of the test is the most that a search sends and waits when the
+service refuses everything, and when it refuses everything after a first
+page: a provider without a retry of its own sends a request three times,
+with a minute between them; Semantic Scholar and DBLP make their four
+attempts, as before, and no more.
+The last column is the wait when the service asks for 60 seconds, which is
+where those two wait longest, by their own rule.
+A request that is let through after one refusal gives the whole answer.
+
+<<cooldown in a search test methods>>=
+OWN_RETRY = {  # requests, own back-off, waited with a Retry-After of 60 s
+  "s2": (4, 14, 180), "s2 bulk": (4, 14, 180), "dblp": (4, 14, 180)}
+
+@staticmethod
+def refusal(retry_after=None):
+  answer = http_answer("", status=429)
+  if retry_after:
+    answer.headers["Retry-After"] = str(retry_after)
+  return answer
+
+@pytest.mark.parametrize("after_a_page", [0, 1])
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_service_that_refuses_everything(
+    self, way, after_a_page, search_way, moving_clock):
+  if after_a_page and way == "openalex-semantic":
+    pytest.skip("has a single page")
+  requests_sent, waits, _ = self.OWN_RETRY.get(way, (3, 122, 122))
+  first = answers_of(FIRST_PAGES, way)
+  result = search_way(way, lambda n: (
+    http_answer(first) if n <= after_a_page else self.refusal()))
+  assert len(result.sent) == requests_sent + after_a_page
+  assert (len(result.papers), bool(result.error)) == (after_a_page, True)
+  paced = 3 * len(result.sent)  # arXiv's pace is the slowest
+  assert waits - 2 <= sum(moving_clock) <= waits + paced
+  assert max(moving_clock) <= 61
+
+@pytest.mark.parametrize("asked", [60, 61, 3600])
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_retry_after(self, way, asked, search_way, moving_clock):
+  if way == "arxiv":
+    pytest.skip("the arxiv package does not hand the header on")
+  requests_sent, _, waits = self.OWN_RETRY.get(way, (3, 122, 122))
+  result = search_way(way, lambda n: self.refusal(asked))
+  assert result.papers == [] and result.error
+  if asked == 60:
+    assert len(result.sent) == requests_sent
+    assert waits - 2 <= sum(moving_clock) <= waits + 1
+  else:  # longer than a search waits: asked once
+    assert (len(result.sent), moving_clock) == (1, [])
+
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_search_goes_on_after_a_refusal(
+    self, way, search_way, moving_clock):
+  """The first request is refused, and so is the first repeat."""
+  answer, limit = self.a_cached_answer(way)
+  result = search_way(way, lambda n: (
+    http_answer(answer) if n > 2 else self.refusal()), limit)
+  assert (result.error, len(result.sent)) == (None, 3)
+  assert search_way(way, lambda n: http_answer(""), limit).from_cache
+@
+
+The providers that ask through OpenAlex share its limiter, and one command
+may search with all of them.
+When OpenAlex refuses everything, the first of them waits twice, and the
+others are skipped at once.
+So are the later searches of a provider in the same command, with
+Semantic Scholar's own attempts too, which end in a cooldown of their own.
+A service that answers after a wait, only to refuse the next search, is
+waited for each time.
+
+<<cooldown in a search test methods>>=
+@pytest.fixture
+def service(self, monkeypatch):
+  """The requests sent; `service.answer(n)` is the answer to the n-th."""
+  class Sent(list):
+    answer = staticmethod(lambda n: http_answer("", status=429))
+
+  sent = Sent()
+
+  def send(adapter, request, **kwargs):
+    sent.append(request.url)
+    response = sent.answer(len(sent))
+    response.url, response.request = request.url, request
+    return response
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  return sent
+
+def test_providers_with_one_limiter_wait_together(
+    self, service, moving_clock):
+  first, *others = Search("query").execute(
+    ["openalex"] + [name for name, _, _ in PREPRINT_SOURCES])
+  assert first.error == "HTTP 429" and len(others) == 7
+  assert all(
+    r.error.startswith("skipped: rate limited (HTTP 429); resets ")
+    for r in others)
+  assert (len(service), moving_clock.count(61)) == (3, 2)
+
+def test_the_group_of_preprint_servers(self, service, moving_clock):
+  """While arXiv and HAL wait, OpenAlex's cooldown ends: it is asked
+  once more for each server, and never waited for again."""
+  results = Search("query").execute(["openalex", "preprints"])
+  assert len(results) == 10 and all(result.error for result in results)
+  assert moving_clock.count(61) == 3 * 2
+  assert len([u for u in service if "openalex" in u]) <= 3 + 7
+
+@pytest.mark.parametrize("provider, sent", [
+  ("hal", 3), ("arxiv", 3), ("dblp", 3 * 4), ("s2", 3 * 4)])
+def test_later_searches_do_not_wait_again(
+    self, provider, sent, service, moving_clock):
+  results = [
+    Search(f"query {n}").execute([provider])[0] for n in range(10)]
+  assert all(result.error for result in results)
+  assert results[-1].error.startswith("skipped: rate limited (HTTP 429)")
+  assert (moving_clock.count(61), len(service)) == (2, sent)
+
+@pytest.mark.parametrize("way", ["hal", "arxiv", "openalex", "s2"])
+def test_a_wait_that_helped_does_not_count(self, way, service, moving_clock):
+  zero = answers_of(ZERO_ANSWERS, way)
+  service.answer = lambda n: http_answer(zero)
+  for n in range(5):
+    cool_down(way)
+    [result] = Search(f"query {n}").execute([way])
+    assert result.error is None
+  assert moving_clock.count(61) == 5
+
+def test_the_semantic_searchs_own_cooldown(self, service, moving_clock):
+  """Nothing is counted for the group when it refuses."""
+  get_limiter(OPENALEX_SEMANTIC_LIMITER).record_limit_hit(
+    reason="too fast", retry_after=600)
+  [result] = Search("query").execute(["openalex-semantic"])
+  assert result.error.startswith("skipped: too fast; resets ")
+  assert (service, moving_clock) == ([], [])
+  assert get_limiter("openalex").status().day_count == 0
+@
+
+IEEE Xplore says \enquote{too fast} and \enquote{the day is spent} with a
+403 and a code of its gateway.
+The first is a refusal for a moment, and asked again after it; for the
+second nothing is waited.
+OpenAlex says the second with a 429 whose body has the reason, and Scopus
+with a 429 whose header says that nothing remains.
+
+<<cooldown in a search test methods>>=
+def test_ieee_too_fast_and_a_spent_day(self, search_way, moving_clock):
+  def gateway(code):
+    answer = http_answer("", status=403)
+    answer.headers["X-Mashery-Error-Code"] = code
+    return answer
+
+  result = search_way("ieee", lambda n: (
+    http_answer(ZERO_ANSWERS["ieee"]) if n > 1
+    else gateway(IEEE_OVER_QPS_CODE)))
+  assert (result.error, len(result.sent), moving_clock) == (None, 2, [2])
+  moving_clock.clear()
+  PROVIDERS["ieee"]._cache.clear()
+  result = search_way("ieee", lambda n: gateway(IEEE_OVER_RATE_CODE))
+  assert (len(result.sent), bool(result.error)) == (1, True)
+  assert max(moving_clock, default=0) <= 1
+
+@pytest.mark.parametrize("way, body, headers", [
+  ("openalex", {"error": "x", "reason": OPENALEX_BUDGET_SPENT_REASON},
+   {"X-RateLimit-Reset": "3600"}),
+  ("openalex-semantic",
+   {"error": "x", "reason": OPENALEX_BUDGET_SPENT_REASON},
+   {"X-RateLimit-Reset": "3600"}),
+  ("scopus", {},
+   {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "86400"}),
+])
+def test_a_spent_budget_ends_the_search(
+    self, way, body, headers, search_way, moving_clock):
+  def spent(n):
+    answer = http_answer(body, status=429)
+    answer.headers.update(headers)
+    return answer
+
+  result = search_way(way, spent)
+  assert (len(result.sent), bool(result.error)) == (1, True)
+  assert max(moving_clock, default=0) <= 1
+@
+
+Who is not a search does not wait: a lookup, the citations of a paper, and
+a [[search]] called by other code than [[search_provider]], as the preprint
+fallback does.
+
+<<cooldown in a search test methods>>=
+@pytest.mark.parametrize("way", sorted(PROVIDERS))
+def test_nobody_else_waits(self, way, search_way, moving_clock):
+  zero = answers_of(ZERO_ANSWERS, way)
+  search_way(way, lambda n: http_answer(zero))  # makes the provider
+  provider = PROVIDERS[way]
+  provider._cache.clear()
+  moving_clock.clear()
+  cool_down(way, retry_after=5)
+  assert provider.search("another", limit=3) == []
+  assert provider.last_error == "too fast"
+  for ask in ("get_paper_by_doi", "get_paper_citations"):
+    with contextlib.suppress(AttributeError, NotImplementedError):
+      assert not getattr(provider, ask)("10.48550/arXiv.2401.00001")
+  assert moving_clock == []
 @
 
 \paragraph{arXiv's retries and errors.}
@@ -30748,7 +31203,6 @@ def arxiv_shelf(monkeypatch):
   from urllib.parse import parse_qs, urlsplit
 
   monkeypatch.setattr(time, "sleep", lambda seconds: None)
-  monkeypatch.setattr(PROVIDERS["arxiv"], "_unread", False)
 
   def serve(held, trouble=lambda nth, start, size: None, most=100,
             order=None, undated=()):
@@ -30921,22 +31375,8 @@ During a search a short cooldown is waited out
 (\cref{sec:ratelimit-waiting}).
 The first test is the search that asked for it, as far as we know it:
 1\,303 papers, two failures after twelve pages and a 429.
-The clock is a stand-in that a sleep moves forward.
 
 <<arxiv smaller pages test methods>>=
-@pytest.fixture
-def moving_clock(self, monkeypatch):
-  """A clock that only sleeping moves; returns the sleeps."""
-  now, slept = [1_700_000_000.0], []
-
-  def sleep(seconds):
-    slept.append(seconds)
-    now[0] += seconds
-
-  monkeypatch.setattr(ratelimit, "_now", lambda: now[0])
-  monkeypatch.setattr(ratelimit, "_sleep", sleep)
-  return slept
-
 def test_a_throttled_search_goes_on(self, arxiv_shelf, moving_clock, caplog):
   trouble = {13: 500, 14: 500, 15: 429}
   asked = arxiv_shelf(1303, lambda nth, start, size: (
@@ -31438,6 +31878,62 @@ def test_answers_cached_before(self, limit, total, served, arxiv_shelf):
   assert result.from_cache is served
 @
 
+Papers of the archive [[solv-int]] used to come with one DOI for all
+(\cref{sec:cut-arxiv-doi}).
+Each has its own now, in the search, in the session, and in the lookup
+that asks for that DOI.
+An answer cached before that holds the old one is asked for anew, whichever
+of the two keys it has.
+
+<<test functions>>=
+SOLV_INT = ["solv-int/9901001v1", "solv-int/9902001v2", "nlin/0001001v1"]
+
+
+@pytest.fixture
+def solv_int_feed(monkeypatch):
+  """arXiv answers every request with the papers of `SOLV_INT`."""
+  sent = []
+
+  def send(adapter, request, **kwargs):
+    sent.append(request.url)
+    response = http_answer(ATOM % (ATOM_TOTAL % len(SOLV_INT) + "".join(
+      (ATOM_ENTRY % 1).replace("2401.00001v1", each).replace("First", each)
+      for each in SOLV_INT)))
+    response.url, response.request = request.url, request
+    return response
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  return sent
+
+
+def test_every_paper_of_solv_int_has_its_own_doi(solv_int_feed):
+  from scholar.review import create_review_session
+
+  result = search_arxiv()
+  assert [paper.doi for paper in result.papers] == [
+    "10.48550/arXiv.solv-int/9901001", "10.48550/arXiv.solv-int/9902001",
+    "10.48550/arXiv.nlin/0001001"]
+  session = create_review_session([result], "query", session_name="solv")
+  assert len(session.decisions) == 3
+  doi = result.papers[0].doi
+  assert PROVIDERS["arxiv"].get_paper_by_doi(doi).doi == doi
+  assert "id_list=solv-int%2F9901001&" in solv_int_feed[-1]
+
+
+@pytest.mark.parametrize("key", [
+  ("query", 50, "", ARXIV_OVERLAP_KEY), ("query", 50, "")])
+def test_a_cached_answer_with_the_cut_doi_is_not_served(key, solv_int_feed):
+  provider = PROVIDERS["arxiv"]
+  provider._cache[key] = [
+    Paper(title="Other", authors=["B"], doi="10.48550/arXiv.2401.00002"),
+    Paper(title="One of many", authors=["A"], doi="10.48550/arXiv.sol")]
+  remember_fetch(provider._cache, key,
+                 fetched_at="2026-12-01T08:00:00+00:00", total=2)
+  result = search_arxiv(limit=50)
+  assert (len(result.papers), result.from_cache) == (3, False)
+  assert search_arxiv(limit=50).from_cache and len(solv_int_feed) == 1
+@
+
 The lookup by DOI must not remember \enquote{not held} for an answer it
 could not read.
 IEEE Xplore's lookup remembered it too, and Scopus's, which remembers
@@ -31453,7 +31949,9 @@ nothing, counted it as an answer.
   (lambda: ScopusProvider(api_key="k"), "10.1016/x.1",
    {"search-results": {"opensearch:totalResults": "1", "entry": [
      {"dc:title": "First", "prism:doi": "10.1016/x.1"}]}}),
-], ids=["arxiv", "ieee", "scopus"])
+  (SemanticScholarProvider, "10.1145/x.1",
+   {"paperId": "1", "title": "First", "externalIds": {"DOI": "10.1145/x.1"}}),
+], ids=["arxiv", "ieee", "scopus", "s2"])
 @pytest.mark.parametrize("kind", UNREADABLE)
 def test_a_lookup_does_not_remember_an_unreadable_answer(
     make, doi, found, kind, monkeypatch):
@@ -31468,14 +31966,36 @@ def test_a_lookup_does_not_remember_an_unreadable_answer(
   assert provider.last_lookup_error is None
 
 
+@pytest.mark.parametrize("entry", [
+  {}, {"status": "ok"}, {"paperId": None, "title": None}, "text", 7])
+def test_a_batch_entry_that_is_no_paper_is_left_to_a_lookup(
+    entry, monkeypatch):
+  """The batch of Semantic Scholar's lookups caches no empty paper."""
+  provider = SemanticScholarProvider()
+  paper = {"paperId": "1", "title": "First"}
+  answers = [http_answer(json.dumps([entry, paper, None])),
+             http_answer(paper)]
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send",
+                      lambda *args, **kwargs: answers.pop(0))
+  assert provider.prefetch_dois(["10.1145/a", "10.1145/b", "10.1145/c"]) == 2
+  assert provider.get_paper_by_doi("10.1145/b").title == "First"
+  assert provider.get_paper_by_doi("10.1145/c") is None and len(answers) == 1
+  assert provider.get_paper_by_doi("10.1145/a").title == "First"
+  assert answers == []
+
+
 def test_ieee_is_not_asked_twice_in_a_run(monkeypatch):
   provider = IEEEXploreProvider(api_key="k")
-  answers = [http_answer("{}")]
+  page = http_answer("<html></html>")
+  page.headers["Content-Type"] = "text/html"
+  answers = [page]
   monkeypatch.setattr(requests.adapters.HTTPAdapter, "send",
                       lambda *args, **kwargs: answers.pop(0))
   for spelling in ("10.1109/X.1", "https://doi.org/10.1109/x.1"):
     assert provider.get_paper_by_doi(spelling) is None
-    assert "is not a list of results" in provider.last_lookup_error
+    assert provider.last_lookup_error == (
+      "the service answered with something that is not a list of results "
+      "(HTTP 200, text/html)")
 
 
 def test_an_id_arxiv_refuses_is_not_held(monkeypatch):
@@ -31486,6 +32006,49 @@ def test_an_id_arxiv_refuses_is_not_held(monkeypatch):
   for _ in range(2):  # the second from the cache
     assert provider.get_paper_by_doi("10.48550/arXiv.1234.12345") is None
     assert provider.last_lookup_error is None
+@
+
+The health check must not call a provider healthy that a search would find
+unreadable: a page of HTML with status 200 is an error for each of them,
+and a true zero is no error.
+arXiv's probe used to pass the first.
+Its words for being asked too much start the same cooldown as in a search.
+
+<<test functions>>=
+@pytest.mark.parametrize("way", sorted(PROVIDERS))
+def test_a_page_of_html_is_not_healthy(way, search_way):
+  zero = answers_of(ZERO_ANSWERS, way)
+  asked = search_way(way, lambda n: http_answer(zero))  # makes the provider
+  assert asked.error is None
+  assert check_provider(PROVIDERS[way]).status == HEALTH_OK
+
+  def page(n):
+    answer = http_answer(UNREADABLE["HTML"])
+    answer.headers["Content-Type"] = "text/html; charset=utf-8"
+    return answer
+
+  search_way(way, page)
+  health = check_provider(PROVIDERS[way])
+  assert health.status == HEALTH_HTTP_ERROR
+  assert "HTTP 200, text/html" in health.message
+
+
+@pytest.mark.parametrize("body", ["", "Not a feed.", ATOM % ""])
+def test_arxivs_probe_reads_the_answer(body, search_way):
+  search_way("arxiv", lambda n: http_answer(body))
+  health = check_provider(PROVIDERS["arxiv"])
+  assert (health.status, health.message) == (
+    HEALTH_HTTP_ERROR, "the answer is no list of results (HTTP 200)")
+
+
+def test_arxivs_probe_is_throttled(monkeypatch):
+  answers = [http_answer("Rate exceeded.")]
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send",
+                      lambda *args, **kwargs: answers.pop(0))
+  for _ in range(2):  # the second from the cooldown, without a request
+    health = check_provider(PROVIDERS["arxiv"])
+    assert health.status == HEALTH_RATE_LIMITED
+    assert "arXiv answered: Rate exceeded" in health.message
 @
 
 A cached zero without a total is asked again once; one with a total, or
@@ -32155,7 +32718,6 @@ from scholar.ratelimit import (
     Limits,
     RateLimited,
     format_retry,
-    skipped_reason,
     get_limiter,
     limiter_for,
 )

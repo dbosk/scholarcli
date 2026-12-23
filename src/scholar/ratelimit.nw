@@ -155,9 +155,6 @@ Note the units: [[per_second]] is a \emph{rate} (requests per second),
 not the seconds-between-requests convention of the older per-provider
 [[RATE_LIMIT]] attributes in \cref{providers-module}.
 
-[[cooldown_waits]] is no limit but goes with them: how often one search
-may wait for the end of a cooldown (\cref{sec:ratelimit-waiting}).
-
 <<data classes>>=
 @dataclass(frozen=True)
 class Limits:
@@ -165,13 +162,11 @@ class Limits:
 
     `per_second` is a request rate (requests per second); `daily` is the
     maximum number of requests per UTC calendar day.  `None` means
-    unlimited (or unknown).  `cooldown_waits` is how many short cooldowns
-    one search may wait out.
+    unlimited (or unknown).
     """
 
     per_second: float | None = None
     daily: int | None = None
-    cooldown_waits: int = 0
 @
 
 The answer to \enquote{may I make a request?} needs more than a boolean:
@@ -413,9 +408,9 @@ def skipped_reason(blocked: "Availability | RateLimited") -> str:
     return f"skipped: {blocked.reason}; resets {format_retry(blocked.retry_at)}"
 @
 
-[[skipped_reason]] is worded here for the two places where a search can be
-refused at its start: [[search_provider]], and a provider that waited out
-a cooldown (\cref{sec:ratelimit-waiting}) only to be refused again.
+[[search_provider]] gives this reason to a search that it does not let
+begin, and to one that waited out a cooldown (\cref{sec:ratelimit-waiting})
+only to be refused again.
 
 <<test functions>>=
 class TestFormatRetry:
@@ -692,7 +687,12 @@ class TestStateStore:
 Availability is judged from the state record in a fixed order of
 authority.
 A server-imposed cooldown comes first: it is an explicit instruction from
-the provider and overrides everything.
+the provider and overrides everything, with one exception.
+A quota that stays spent when the cooldown has ended is the answer then
+too, with its later reset.
+A 429 for a spent quota sets both, the count in its header and a cooldown
+of a minute, and told as a cooldown alone it would have a search wait that
+minute for nothing (\cref{sec:ratelimit-waiting}).
 The provider's own header-reported budget comes second, for the same
 reason---when the server says zero remaining, our local count is
 irrelevant.
@@ -704,14 +704,21 @@ lets [[check_available]] work from a bare name.
 
 <<state functions>>=
 def _availability(state: dict, limits: Limits) -> Availability:
-    now = _now()
+    spent = _quota_availability(state, limits)
     cooldown = state.get("cooldown_until")
-    if cooldown and cooldown > now:
+    if cooldown and cooldown > _now():
+        if not spent.ok and spent.retry_at > cooldown:
+            return spent
         reason = state.get("cooldown_reason") or "in cooldown"
         return Availability(
             False, reason, cooldown,
             quota=state.get("cooldown_quota", False),
         )
+    return spent
+
+
+def _quota_availability(state: dict, limits: Limits) -> Availability:
+    """The availability as the quotas have it, whatever the cooldown."""
     remaining = state.get("remaining")
     if remaining is not None and remaining <= 0:
         retry_at = state.get("reset_at") or next_daily_reset()
@@ -758,6 +765,7 @@ class RateLimiter:
         self.limits = limits or Limits()
         self._last_request: float | None = None
         self._warned = False
+        self._waits_in_vain = 0  # since the last answer
         self._lock = threading.RLock()
 
     <<rate limiter methods>>
@@ -813,10 +821,13 @@ class TestCheckAvailable:
 @
 
 \subsection{Acquiring permission to make a request}
+\label{sec:ratelimit-acquire}
 
 [[acquire]] does three things, in order: refuse, pace, count.
 Refusal raises [[RateLimited]] (after logging one warning per process,
 see above) so paging loops unwind without status plumbing.
+In a search, [[acquire]] waits for the end of a short cooldown instead
+(\cref{sec:ratelimit-waiting}).
 Pacing sleeps away the remainder of the per-second interval, spacing
 against the later of the in-process and the persisted last-request time,
 so even two back-to-back CLI invocations respect the rate.
@@ -824,8 +835,8 @@ Counting increments the day tally and persists immediately---not at
 exit---so a crash or Ctrl-C cannot lose requests that were actually
 made.
 
-All three happen under the limiter's lock, and the sleep happens
-outside it, which is why [[acquire]] is a loop: it takes the lock,
+Pacing is judged and the request counted under the limiter's lock, and the
+sleep happens outside it, which is why [[acquire]] is a loop: it takes the lock,
 reads the record, and either stamps the request and returns or lets go
 of the lock, sleeps, and reads the record again.
 \Cref{sec:ratelimit-taking-turns} explains why the lock is not held
@@ -849,7 +860,8 @@ def acquire(
     """Gate one imminent HTTP request.
 
     Sleeps as needed to respect the declared request rate; raises
-    `RateLimited` if the request must not be made at all.  Counts the
+    `RateLimited` if the request must not be made at all, after having
+    waited out a short cooldown in a search (`waits_out`).  Counts the
     request against the daily budget and persists the count
     immediately.  Given `limits`, declares them first, under the lock,
     so that this request is paced at them.  Returns the stamp of the previous
@@ -861,33 +873,62 @@ def acquire(
             if limits is not None:
                 self.limits = limits
             state = load_state(self.name)
-            <<refuse while unavailable>>
-            last, wait = self._pacing_wait(state)
-            if wait <= 0 or last == waited_for:
-                <<count and stamp the request>>
-                return last or None
-        _sleep(wait)
-        waited_for = last
+            availability = _availability(state, self.limits)
+            if availability.ok:
+                last, wait = self._pacing_wait(state)
+                if wait <= 0 or last == waited_for:
+                    <<count and stamp the request>>
+                    return last or None
+        if availability.ok:
+            _sleep(wait)
+            waited_for = last
+        else:
+            self._wait_or_refuse(availability)
+
+def let_through(self) -> None:
+    """Refuse or wait for a cooldown as `acquire` does, and count nothing.
+
+    For a request that passes several limiters: none should count it
+    before all of them let it through.
+    """
+    while not (availability := self.check_available()).ok:
+        self._wait_or_refuse(availability)
+
+def _wait_or_refuse(self, availability: Availability) -> None:
+    """Wait for the end of a cooldown that `waits_out`, or raise."""
+    if self.waits_out(availability):
+        <<wait for the end of the cooldown>>
+        return
+    <<refuse the request>>
 @
 
-<<refuse while unavailable>>=
-availability = _availability(state, self.limits)
-if not availability.ok:
-    if not self._warned:
-        logger.warning(
-            f"{self.name}: {availability.reason};"
-            f" retry {format_retry(availability.retry_at)}."
-        )
-        self._warned = True
-    raise RateLimited(
-        self.name, availability.reason, availability.retry_at
+<<refuse the request>>=
+if not self._warned:
+    logger.warning(
+        f"{self.name}: {availability.reason};"
+        f" retry {format_retry(availability.retry_at)}."
     )
+    self._warned = True
+refusal = RateLimited(
+    self.name, availability.reason, availability.retry_at
+)
+<<note the refusal for the search>>
+raise refusal
 @
 
 The wait is measured from the latest request anyone made: the
 in-process stamp or the persisted one, whichever is later.
 [[_pacing_wait]] returns that stamp along with the wait, because the
 loop needs it to decide when it has waited long enough.
+
+The wait is never longer than the interval.
+A stamp in the future says that the computer's clock was set back since,
+and nothing about when the request was sent.
+The sleep used to go on until the stamp had passed, for as long as the
+clock had been set back
+(\url{https://github.com/dbosk/scholarcli/issues/933}).
+One interval is enough whenever that request was sent, since it was sent
+before now.
 
 <<rate limiter methods>>=
 def _pacing_wait(self, state: dict) -> tuple[float, float]:
@@ -898,7 +939,8 @@ def _pacing_wait(self, state: dict) -> tuple[float, float]:
     )
     if not self.limits.per_second:
         return last, 0.0
-    return last, last + 1.0 / self.limits.per_second - _now()
+    interval = 1.0 / self.limits.per_second
+    return last, min(interval, last + interval - _now())
 @
 
 The loop ends when there is nothing left to wait, or when the latest
@@ -937,6 +979,7 @@ state["daily_limit"] = self.limits.daily
 state["last_request"] = _now()
 save_state(self.name, state)
 self._last_request = _now()
+<<note the request for the search>>
 @
 
 <<test functions>>=
@@ -970,6 +1013,26 @@ class TestAcquire:
         limiter.acquire()
         limiter.acquire()
         assert clock["sleeps"] == []
+
+    @pytest.mark.parametrize("same_process", [True, False])
+    def test_a_stamp_in_the_future_costs_one_interval(
+        self, same_process, clock, monkeypatch
+    ):
+        """The computer's clock was set back a day after a request."""
+        def sleep(seconds):
+            clock["sleeps"].append(seconds)
+            clock["now"] += seconds
+
+        monkeypatch.setattr(rl, "_sleep", sleep)
+        limiter = RateLimiter("arxiv", Limits(per_second=1 / 3))
+        limiter.acquire()
+        clock["now"] -= 24 * 3600
+        if not same_process:
+            limiter = RateLimiter("arxiv", Limits(per_second=1 / 3))
+        limiter.acquire()
+        limiter.acquire()  # paced against the new clock again
+        assert clock["sleeps"] == [pytest.approx(3.0)] * 2
+        assert load_state("arxiv")["last_request"] == clock["now"]
 
     def test_raises_when_daily_spent(self, clock):
         limiter = RateLimiter("ieee", Limits(daily=2))
@@ -1194,22 +1257,26 @@ provider knowledge to decode, so the provider calls
 [[record_limit_hit]] itself for those.
 
 <<rate limiter methods>>=
-def record_response(self, response) -> None:
+def record_response(self, response) -> bool:
     """Update persistent state from an HTTP response.
 
     Handles 429 (cooldown, honouring `Retry-After`) and syncs
     `X-RateLimit-Remaining`/`X-RateLimit-Reset` headers when present.
+    Returns whether the response was a refusal, a 429.
     """
     headers = getattr(response, "headers", None) or {}
     <<sync rate-limit headers>>
-    if getattr(response, "status_code", None) == 429:
-        self.record_limit_hit(
-            retry_after=parse_retry_after(_get_header(
-                headers, "Retry-After"
-            )),
-            reason="rate limited (HTTP 429)",
-            refusal=True,
-        )
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int) and status < 400:
+        self.answered()
+    if status != 429:
+        return False
+    self.record_limit_hit(
+        retry_after=parse_retry_after(_get_header(headers, "Retry-After")),
+        reason="rate limited (HTTP 429)",
+        refusal=True,
+    )
+    return True
 @
 
 <<sync rate-limit headers>>=
@@ -1400,7 +1467,11 @@ searches after it were skipped with 24~seconds and 1~second left
 (\url{https://github.com/dbosk/scholarcli/issues/928}).
 Whoever asked would have waited.
 
-So a search may wait, under three conditions.
+That was arXiv, but nothing in it is arXiv's: any other provider's search
+was lost in the same way, and in a script nobody is there to run it again
+(\url{https://github.com/dbosk/scholarcli/issues/930}).
+
+So a search waits, whoever the provider is, under three conditions.
 \begin{description}
 \item[It is a search] [[search_provider]] says so with
   [[waiting_out_cooldowns]].
@@ -1412,129 +1483,372 @@ So a search may wait, under three conditions.
 \item[The cooldown is short] It is at most [[LONGEST_COOLDOWN_WAIT]]
   long, our own default cooldown.
   A spent quota is never waited for, however near midnight is.
-\item[The provider allows it] [[Limits.cooldown_waits]] says how many
-  waits one search has, the one before its first request included.
+\item[The search has waited less than twice] The wait before its first
+  request is one of the [[COOLDOWN_WAITS]].
   A service that throttles us again after that is one to leave alone.
+  With the limit on each wait, two minutes and a few seconds is the most
+  that these waits add to a search.
+\item[The last waits helped] A limiter that was waited for
+  [[COOLDOWN_WAITS]] times without an answer since is not waited for any
+  more in this process, whichever search asks.
 \end{description}
 
-[[may_wait_out]] judges the last two.
+The last is about the searches of one command.
+Eight providers ask OpenAlex through one limiter, and a retry may run fifty
+searches of one provider; when each waited its own two times for a service
+that refuses everything, [[-p openalex,preprints]] took twenty minutes to
+fail.
+Semantic Scholar's and DBLP's searches wait once each, since their own
+attempts are used up after it, so a count for each search would never stop
+them.
+The count is kept in memory, next to [[_warned]]: the next command knows
+nothing of it, and an answer from the service ([[answered]]) sets it back
+to zero, so a service that throttles now and then is waited for each time.
+
+[[may_wait_out]] judges the second and the last.
 It is a question of its own because others ask it before a search begins:
 [[search_provider]], which then lets the provider start, and
 [[scholar sessions retry]], which then runs the search
 (\cref{sec:sessions-retry} in the command-line chapter).
+[[waits_out]] judges all four.
 
-[[wait_out_cooldown]] tells whether it waited, so that the caller goes on
-or gives up as it did before.
-It holds no lock while it sleeps, so other threads and processes are not
-held up, and Ctrl-C ends it as it ends any sleep.
-The wait is rounded up to a whole second, so that the request after it
-does not come a moment too early; the line that announces it shows the
-same number.
+\paragraph{Where the wait is.}
+It is in [[acquire]], in the place of the refusal.
+Every request passes there, so no provider needs code of its own, and a
+search whose answer is in the cache, which sends no request, does not
+wait.
+A provider that asks again by itself after a refusal does so through
+[[acquire]] too, and its count of attempts goes on as it was: the wait
+adds no attempt.
+
+[[acquire]] cannot help a provider that gives up when its own request is
+refused with a 429.
+That is what those without a retry loop do, OpenAlex, HAL, IEEE Xplore,
+Scopus and Web of Science, and a search of fifty pages then ended at the
+page that was throttled.
+[[send]] is the request for them: it asks the limiter, sends, records the
+answer, and when that was a refusal which [[acquire]] would wait out, it
+sends the request again.
+So such a request is sent at most three times in a search, and once
+outside one.
+OpenAlex's requests are sent by [[pyalex]], which raises for a 429, so
+its provider asks [[waits_out]] itself (\cref{sec:openalex-asked-again}).
+The providers with a loop of their own, Semantic Scholar, DBLP and arXiv,
+do not use [[send]]: the attempts would multiply.
+The first two follow a [[Retry-After]] in their loops, but only one of up
+to 60 seconds, as here.
+At a longer one they give up at once and leave a cooldown of that length;
+DBLP's search used to sleep for however long it was told, three times over.
+
+The wait holds no lock, so other threads and processes are not held up,
+and Ctrl-C ends it as it ends any sleep.
+It is rounded up to a whole second, so that the request after it does not
+come a moment too early; the line that announces it shows the same
+number.
+
+A provider in whose search a request may be refused without harm turns
+the waiting off for that request: [[giving_up_at_once]].
+Scopus's is one, which probes for a better view before it serves an
+answer that it already has (\cref{sec:scopus-cache-view}).
 
 <<rate limiter methods>>=
 def may_wait_out(self, blocked: Availability | None = None) -> bool:
     """Whether a search may wait for the end of the cooldown now on.
 
-    False without a cooldown.  `blocked` is what `check_available()` said,
-    if the caller has asked it.
+    False without a cooldown, and when the last waits were in vain.
+    `blocked` is what `check_available()` said, if the caller has asked it.
     """
     blocked = blocked or self.check_available()
     return (
-        self.limits.cooldown_waits > 0
-        and not (blocked.ok or blocked.quota or blocked.retry_at is None)
+        not (blocked.ok or blocked.quota or blocked.retry_at is None)
         and blocked.retry_at - _now() <= LONGEST_COOLDOWN_WAIT
+        and self._waits_in_vain < COOLDOWN_WAITS
     )
 
 
-def wait_out_cooldown(self) -> bool:
-    """Sleep to the end of a short cooldown; return whether it was done.
+def answered(self) -> None:
+    """Note that the service answered, so that waiting for it helps.
 
-    Only within `waiting_out_cooldowns()`, and there as many times as the
-    provider's `cooldown_waits` allows.
+    `record_response` does it; a provider whose client library keeps the
+    response to itself calls this after a request that succeeded.
     """
-    waits = _COOLDOWN_WAITS.get()
-    if waits is None or len(waits) >= self.limits.cooldown_waits:
-        return False
-    blocked = self.check_available()
-    if not self.may_wait_out(blocked):
-        return False
-    seconds = max(0, int(blocked.retry_at - _now())) + 1
-    logger.warning(
-        "%s: %s; waiting %d s for the end of the cooldown",
-        self.name, blocked.reason, seconds,
+    self._waits_in_vain = 0
+
+
+def waits_out(self, blocked: Availability | None = None) -> bool:
+    """Whether `acquire()`, called now, would wait for a cooldown's end.
+
+    That is so within `waiting_out_cooldowns()`, for a cooldown that
+    `may_wait_out`, and `COOLDOWN_WAITS` times.
+    """
+    search = _SEARCH.get()
+    return (
+        search is not None and search.waits < COOLDOWN_WAITS
+        and self.may_wait_out(blocked)
     )
-    waits.append(seconds)
-    _sleep(seconds)
-    return True
-<<constants>>=
-LONGEST_COOLDOWN_WAIT = DEFAULT_COOLDOWN  # seconds a search waits at most
-# The waits of the current search in seconds, or None outside a search.
-_COOLDOWN_WAITS: ContextVar[list | None] = ContextVar(
-    "scholar_cooldown_waits", default=None
+
+
+def send(self, request, record=None):
+    """The response to `request()`, paced, counted and recorded.
+
+    In a search, a refused request is sent again after a cooldown that
+    `waits_out`.  `record` notes a response and returns whether it was a
+    refusal, by default `record_response`.  Raises `RateLimited`.
+    """
+    while True:
+        self.acquire()
+        response = request()
+        refused = (record or self.record_response)(response)
+        if not (refused and self.waits_out()):
+            return response
+<<wait for the end of the cooldown>>=
+seconds = max(0, int(availability.retry_at - _now())) + 1
+logger.warning(
+    "%s: %s; waiting %d s for the end of the cooldown",
+    self.name, availability.reason, seconds,
 )
+_SEARCH.get().waits += 1
+self._waits_in_vain += 1
+_sleep(seconds)
+<<constants>>=
+LONGEST_COOLDOWN_WAIT = DEFAULT_COOLDOWN  # seconds a search waits at once
+COOLDOWN_WAITS = 2                        # how often, and how often in vain
 <<registry functions>>=
 @contextmanager
-def waiting_out_cooldowns():
-    """Within the block, one search, `wait_out_cooldown` may wait."""
-    token = _COOLDOWN_WAITS.set([])
+def waiting_out_cooldowns() -> Iterator["SearchRequests"]:
+    """Within the block, one search, `acquire` waits out short cooldowns."""
+    with _in_search(SearchRequests()) as search:
+        yield search
+
+
+def giving_up_at_once():
+    """Within the block no cooldown is waited for, in a search either."""
+    return _in_search(None)
+
+
+@contextmanager
+def _in_search(search: "SearchRequests | None"):
+    token = _SEARCH.set(search)
     try:
-        yield
+        yield search
     finally:
-        _COOLDOWN_WAITS.reset(token)
+        _SEARCH.reset(token)
 <<imports>>=
 from contextvars import ContextVar
 @
 
+What a search did at the limiters is kept in a [[SearchRequests]]: how
+often it waited, how many requests were let through, and the last
+refusal.
+The last two tell a search that was refused before it asked anything from
+one that was cut short.
+[[search_provider]] reads them when the search has ended, so that the
+first reads \enquote{skipped} from every provider, as it does when the
+search was not let begin.
+
+<<data classes>>=
+@dataclass
+class SearchRequests:
+    """What one search did at the limiters."""
+
+    waits: int = 0
+    sent: int = 0
+    refused: RateLimited | None = None
+
+
+# The search now running, or None outside one.
+_SEARCH: ContextVar[SearchRequests | None] = ContextVar(
+    "scholar_search_requests", default=None
+)
+<<note the request for the search>>=
+if _SEARCH.get() is not None:
+    _SEARCH.get().sent += 1
+<<note the refusal for the search>>=
+if _SEARCH.get() is not None:
+    _SEARCH.get().refused = refusal
+@
+
 <<test functions>>=
 class TestWaitOutCooldown:
-    """A search waits for the end of a short cooldown (#928)."""
+    """A search waits for the end of a short cooldown (#928, #930)."""
 
-    def test_a_search_waits_as_often_as_allowed(self, clock, caplog):
-        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
-        limiter.record_limit_hit(reason="rate limited", retry_after=23.5)
-        with waiting_out_cooldowns():
-            assert [limiter.wait_out_cooldown() for _ in range(3)] == [
-                True, True, False]
-        assert clock["sleeps"] == [24, 24]
-        assert [r.getMessage() for r in caplog.records] == 2 * [
-            "arxiv: rate limited; waiting 24 s for the end of the cooldown"]
-        with waiting_out_cooldowns():  # the next search
-            assert limiter.wait_out_cooldown()
-
-    def test_the_wait_ends_the_cooldown(self, clock, monkeypatch):
+    @pytest.fixture
+    def passing(self, clock, monkeypatch):
+        """The clock, which a sleep moves."""
         def sleep(seconds):
+            clock["sleeps"].append(seconds)
             clock["now"] += seconds
 
         monkeypatch.setattr(rl, "_sleep", sleep)
-        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
-        limiter.record_limit_hit()
-        with waiting_out_cooldowns():
-            assert limiter.wait_out_cooldown()
+        return clock
+
+    def test_the_request_is_let_through_after_it(self, passing, caplog):
+        limiter = RateLimiter("hal")
+        limiter.record_limit_hit(reason="rate limited", retry_after=23.5)
+        with waiting_out_cooldowns() as search:
             limiter.acquire()
-            assert not limiter.wait_out_cooldown()  # nothing to wait for
+        assert passing["sleeps"] == [24]
+        assert [r.getMessage() for r in caplog.records] == [
+            "hal: rate limited; waiting 24 s for the end of the cooldown"]
+        assert (search.waits, search.sent, search.refused) == (1, 1, None)
+
+    def test_twice_and_no_more(self, passing):
+        limiter = RateLimiter("hal")
+        for _ in range(2):  # each search has its own two
+            limiter.answered()
+            passing["sleeps"].clear()
+            with waiting_out_cooldowns() as search:
+                for _ in range(2):
+                    limiter.record_limit_hit()
+                    limiter.acquire()
+                limiter.record_limit_hit()
+                with pytest.raises(RateLimited):
+                    limiter.acquire()
+            assert passing["sleeps"] == [61, 61]
+            assert (search.waits, search.sent) == (2, 2)
+            assert search.refused.reason == "rate limited"
+
+    def test_waits_in_vain_are_counted_over_the_searches(self, passing):
+        """One wait a search, as Semantic Scholar's; an answer resets."""
+        limiter = RateLimiter("s2")
+
+        def search():
+            limiter.record_limit_hit()
+            with waiting_out_cooldowns():
+                limiter.acquire()
+
+        search(), search()
+        with pytest.raises(RateLimited):
+            search()
+        assert not limiter.may_wait_out()
+        limiter.record_response(FakeResponse(500))
+        assert not limiter.may_wait_out()
+        assert RateLimiter("s2").may_wait_out()  # the next command
+        limiter.record_response(FakeResponse(200))
+        search()
+        assert passing["sleeps"] == [61, 61, 61]
+
+    def test_a_clock_that_stands_still(self, clock):
+        """The computer's clock is set back: two waits, then a refusal."""
+        limiter = RateLimiter("hal")
+        limiter.record_limit_hit()
+        with waiting_out_cooldowns(), pytest.raises(RateLimited):
+            limiter.acquire()
+        assert clock["sleeps"] == [61, 61]
 
     @pytest.mark.parametrize("hit, waits", [
         ({"retry_after": 60}, True), ({"retry_after": 61}, False),
         ({"retry_after": 5, "exhausted_daily": True}, False),
     ], ids=["short", "long", "quota"])
-    def test_only_a_short_cooldown(self, hit, waits, clock):
-        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
+    def test_only_a_short_cooldown(self, hit, waits, passing):
+        limiter = RateLimiter("hal")
         limiter.record_limit_hit(**hit)
         assert limiter.may_wait_out() is waits
         with waiting_out_cooldowns():
-            assert limiter.wait_out_cooldown() is waits
-        assert bool(clock["sleeps"]) is waits
+            assert limiter.waits_out() is waits
+            if waits:
+                limiter.acquire()
+            else:
+                with pytest.raises(RateLimited):
+                    limiter.acquire()
+        assert bool(passing["sleeps"]) is waits
 
-    def test_no_wait_without_leave(self, clock):
-        """Outside a search, or for a provider that allows none."""
-        allowed = RateLimiter("arxiv", Limits(cooldown_waits=2))
-        allowed.record_limit_hit()
-        assert not allowed.wait_out_cooldown()
-        assert not RateLimiter("arxiv").may_wait_out()
+    @pytest.mark.parametrize("reset, waits", [(3600, False), (20, True)])
+    def test_a_spent_quota_behind_the_cooldown(self, reset, waits, passing):
+        """A 429 whose header says that nothing remains until the reset."""
+        limiter = RateLimiter("scopus")
+        limiter.record_response(FakeResponse(429, {
+            "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)}))
+        blocked = limiter.check_available()
+        assert limiter.may_wait_out() is waits
+        assert (blocked.quota, blocked.retry_at - passing["now"]) == (
+            (False, DEFAULT_COOLDOWN) if waits else (True, reset))
+
+    def test_no_wait_outside_a_search(self, passing):
+        limiter = RateLimiter("hal")
+        limiter.record_limit_hit()
+        assert limiter.may_wait_out() and not limiter.waits_out()
+        with pytest.raises(RateLimited):
+            limiter.acquire()
+        with waiting_out_cooldowns() as search:
+            with giving_up_at_once(), pytest.raises(RateLimited):
+                limiter.acquire()
+            limiter.acquire()
+        assert (passing["sleeps"], search.waits) == ([61], 1)
+
+    def test_a_wait_holds_no_lock(self, clock, monkeypatch):
+        """Another thread's request is recorded during the wait."""
+        import threading
+
+        limiter = RateLimiter("hal")
+        recorded = []
+
+        def sleep(seconds):
+            clock["now"] += seconds
+            other = threading.Thread(target=lambda: recorded.append(
+                limiter.record_response(FakeResponse(200, {
+                    "X-RateLimit-Remaining": "7"}))))
+            other.start()
+            other.join(10)
+
+        monkeypatch.setattr(rl, "_sleep", sleep)
+        limiter.record_limit_hit()
         with waiting_out_cooldowns():
-            assert not RateLimiter("arxiv").wait_out_cooldown()
-        assert not allowed.wait_out_cooldown()
-        assert clock["sleeps"] == []
+            limiter.acquire()
+        assert recorded == [False]
+
+
+class TestSend:
+    """`send` repeats a refused request in a search, never outside."""
+
+    passing = TestWaitOutCooldown.passing
+
+    @staticmethod
+    def _answers(*statuses, headers=None):
+        """A request with these answers, the last one for ever."""
+        answers = [FakeResponse(status, headers) for status in statuses]
+        sent = []
+
+        def request():
+            sent.append(answers[min(len(sent), len(answers) - 1)])
+            return sent[-1]
+
+        return request, sent
+
+    @pytest.mark.parametrize("statuses, sent, sleeps", [
+        ((200,), 1, []), ((429, 200), 2, [61]), ((429,), 3, [61, 61]),
+        ((500,), 1, []), ((403,), 1, []),
+    ])
+    def test_in_a_search(self, statuses, sent, sleeps, passing):
+        request, asked = self._answers(*statuses)
+        with waiting_out_cooldowns():
+            answer = RateLimiter("hal").send(request)
+        assert answer.status_code == statuses[-1]
+        assert (len(asked), passing["sleeps"]) == (sent, sleeps)
+        assert load_state("hal")["day_count"] == sent
+
+    def test_outside_a_search_it_is_sent_once(self, passing):
+        request, asked = self._answers(429)
+        assert RateLimiter("hal").send(request).status_code == 429
+        assert (len(asked), passing["sleeps"]) == (1, [])
+
+    def test_a_long_retry_after_is_not_waited_for(self, passing):
+        request, asked = self._answers(429, headers={"Retry-After": "61"})
+        with waiting_out_cooldowns():
+            RateLimiter("hal").send(request)
+        assert (len(asked), passing["sleeps"]) == (1, [])
+
+    def test_a_failure_of_its_own_beside_another_cooldown(self, passing):
+        """A 500 is no refusal, though another process met a 429."""
+        limiter = RateLimiter("hal")
+
+        def request():
+            limiter.record_limit_hit()
+            return FakeResponse(500)
+
+        with waiting_out_cooldowns():
+            assert limiter.send(request).status_code == 500
+        assert passing["sleeps"] == []
 @
 
 \subsection{Remembering refusals}
@@ -2058,6 +2372,7 @@ def reset_state(name: str | None = None) -> int:
         if name is None or limiter.name == name:
             limiter._warned = False
             limiter._last_request = None
+            limiter._waits_in_vain = 0
     return count
 @
 
