@@ -30,7 +30,8 @@ in threads (`CALLS_AT_ONCE` 16). Reading changes nothing in the session.
 FILE` (`parse_screen_sheet`: a sheet or a list), both: the pattern selects
 among the listed. There is no `--pending`: `--limit '~s pending'`.
 
-**Blind** (`--blind`, needs a scope): in the tool classes, see
+**Blind** (`--blind`, needs a scope; `--themes` lists the review's themes,
+left out otherwise, `blind_themes`): in the tool classes, see
 llm-screening.md "Labels, readers and blindness". `everything_asked` in
 test_llmtools.py asks every method for everything and
 `session_with_secrets` plants the words; a new tool or a new thing that

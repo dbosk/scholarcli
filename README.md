@@ -354,7 +354,8 @@ Context Protocol: the research context, the labels, the papers and their
 full texts, by passage, section or text search. It prints the line that
 adds it to Claude Code, and runs until Ctrl-C. It serves the kept papers,
 or those that `--limit` or `--ids` choose; `--blind` hides what the review
-has decided. It downloads a PDF only with `--fetch`. It
+has decided, its themes too unless `--themes` is given; the meanings of the
+labels are shown as you wrote them. It downloads a PDF only with `--fetch`. It
 listens on this machine alone (127.0.0.1), and a request needs the token in
 the printed line, which is new at every start unless `SCHOLAR_MCP_TOKEN`
 sets it. A program that runs as you can read that token; and what an agent

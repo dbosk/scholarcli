@@ -2279,11 +2279,22 @@ options", which also says how a new option is added everywhere).
   request. Whether models use the options, and what it costs, is not
   measured.
 
-**Pins moved by #893** (the query optional in `search_text`; the
-session's tools also `list_labels` and `label_examples`): tools
-4f5629f442d07ae1 -> 31949e1143df15ae, with new tags 90bae2d517f24d7b ->
-ab599b87109f37a9, proposal 45ee9b6d48c921d4 -> 00cce2e6f7d5c65f, session
-fa3bb9fcf2c5f253 -> ca0b5844aaef3034. Plain and `--grep` pins stand; the
+**The answer in words (#893)**: `verdict_in_words` ("Verdict: absent,
+since not all groups matched: group 2 (X) has none. Passages below are of
+the others."; for `near` "since the groups never stand that near"),
+`page_limit` ("N more passage(s) not shown, since per_group is 3" or "since
+an answer shows at most 6,000 characters of passages"), with `near` "Only
+matches within N words of every other group are counted.", and in the head
+of a full-text passage "matches at P, Q" (`GrepPassage.matches`, the first
+`MATCHES_PLACED` 10). `sessions grep` prints what it did. The ** marks stand
+where the match does, so they may split a number ("g+ **=0.3**9"): widening
+them would change `sessions grep` too, and was left.
+
+**Pins moved by #893** (the query optional in `search_text`, its
+description; the session's tools also `list_labels` and
+`label_examples`): tools 4f5629f442d07ae1 -> 1c36a143b0111e74, with new tags
+90bae2d517f24d7b -> e8566d3dbd004edb, proposal 45ee9b6d48c921d4 -> 7ff82468ac53045e, session
+fa3bb9fcf2c5f253 -> a6b81c7674df4f45. Plain and `--grep` pins stand; the
 synthesis cache with tools is written anew once more.
 
 ## Tools that read a whole session (#808)
@@ -2296,8 +2307,10 @@ the works never shown); `PaperTools` and `SessionTools` are both one.
 list of `sessions labels`), `label_examples(label, n)` is the paper's
 tool without a paper. `SessionTools(blind=True)`: no themes, no examples,
 `note_of` None, `search_notes` nothing, `paper_info` only the paper's own
-details, `list_labels` without counts, by the alphabet and without labels
-known only from decisions. Never make a reader blind by replacing a
+details, `list_labels` without counts, by the alphabet, with the criteria,
+scholar's own labels (`DEFAULT_LABELS`, `bears-on-claim`, listed for every
+reader, used or not) and, only with `blind_themes`, the review's themes
+(`shown_blind`); never a label known only from decisions. Never make a reader blind by replacing a
 method from outside. `texts=` shares the full texts read between readers;
 `forget_search()` drops `found_before`. `ReaderTools` (tools
 `READER_TOOL_NAMES`/`BLIND_TOOL_NAMES`, `read_context`, `list_papers`,
