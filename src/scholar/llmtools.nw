@@ -96,6 +96,7 @@ synthesis, each text ending in a checked submission.
 @
 
 <<llmtools imports>>=
+import contextlib
 import functools
 import re
 import secrets
@@ -135,7 +136,14 @@ from scholar.review import (
     label_fit,
     label_meaning,
     label_meaning_problem,
+    add_label_proposal,
+    add_model_note,
+    defined_label,
     label_proposal,
+    label_taken,
+    near_labels,
+    proposed_label_kind,
+    written_by_whom,
     meaning_key,
     open_proposals,
     pages_seen,
@@ -1121,11 +1129,9 @@ TOOL_TABLE = (
     ToolRow("define_label", "propose", writes=True, network=False,
             blind=BLIND_IN_PART,
             hides="that the review has the label already, when the reader "
-                  "is not shown it",
-            not_at={"mcp": "it needs a paper's name there: to come"}),
+                  "is not shown it"),
     ToolRow("add_note", "propose", writes=True, network=False,
-            blind=BLIND_OFFERED,
-            not_at={"mcp": "it needs a paper's name there: to come"}),
+            blind=BLIND_OFFERED),
     ToolRow(DECISION_TOOL, "decide", writes=True, network=False,
             blind=BLIND_IN_PART,
             hides="that others decided the paper, and labels hidden "
@@ -1561,9 +1567,13 @@ class LabelTools(TurnTools):
     `no_examples` leave out every unreviewed one or every decided paper,
     `excluded_tags` are the labels left out of the run,
     `withheld_meanings` those whose meaning is not told, and
-    `own_works()` the works that are never an example.
+    `own_works()` the works that are never an example. They also write for
+    the review's author (`keep_proposal`, `keep_note`), once
+    `start_writing` has given them a budget; with `tells_near_names` who
+    proposes a label is told first of those with nearly its name.
     """
 
+    tells_near_names = False
     session = None
     confirmed_examples_only = False
     no_examples = False
@@ -1636,15 +1646,7 @@ class PaperTools(LabelTools):
         self.machine_hidden = machine_hidden or (lambda decision: False)
         self.confirmed_examples_only = confirmed_examples_only
         self.no_examples = no_examples
-        self.writes = writes if writes is not None else WriteBudget()
-        self.proposals: list[dict] = []
-        self.notes: list[dict] = []
-        self.defined: list[str] = []
-        self.adopted: list[str] = []
-        self.mark_writes()
-        self.applied_elsewhere = {"definitions": 0, "notes": 0}
-        self.turn_definitions = 0
-        self.turn_notes = 0
+        self.start_writing(writes if writes is not None else WriteBudget())
         self.hidden_works = frozenset(hidden_works)
         self.excluded_tags = frozenset(t.casefold() for t in excluded_tags)
         self.withheld_meanings: dict[str, str | None] = {}
@@ -4880,8 +4882,9 @@ def meaning_text(session, label: str, held) -> str:
     if label_meaning(session, label) is None:
         if held is not None and held[1].get("status") == "proposed":
             return (
-                "Meaning (proposed by a model, "
-                f"{held[1].get('model') or 'not recorded'}, not yet "
+                f"Meaning (proposed by "
+                f"{'an agent' if held[1].get('agent') else 'a model'}, "
+                f"{written_by_whom(held[1]) or 'not recorded'}, not yet "
                 f"accepted by the review's author): {held[1]['meaning']}"
             )
     return f"Meaning: {glossary_text(session, label)}"
@@ -5522,7 +5525,10 @@ class WriteBudget:
     """What the conversations of one run may write, and have written.
 
     Shared by every conversation of the run; `writable` False makes
-    the writing tools refuse. `full` holds what ("definitions",
+    the writing tools refuse, and `kinds` are the kinds of label that may be
+    proposed. While the review holds `max_open` open proposals, or
+    `max_waiting` notes, no more is taken; None is `MAX_OPEN_PROPOSALS` and
+    `MAX_WAITING_NOTES`. `full` holds what ("definitions",
     "notes") the review refused as full in the run, `told` what of it
     the author was told (`waiting_line`).
     """
@@ -5530,11 +5536,21 @@ class WriteBudget:
     max_definitions: int = MAX_DEFINITIONS_PER_RUN
     max_notes: int = MAX_NOTES_PER_RUN
     writable: bool = True
+    kinds: tuple[str, ...] = DECLARED_LABEL_KINDS
+    max_open: int | None = None
+    max_waiting: int | None = None
     definitions: int = 0
     notes: int = 0
     full: set = field(default_factory=set)
     told: set = field(default_factory=set)
 @
+
+What is checked and kept is the same for every reader that proposes a label
+([[keep_proposal]]); what a tool is called with, and what its reader is
+told, are the tool's.  So the writing is part of [[LabelTools]], beside what
+those tools know of the labels, and [[define_label]] of a paper's tools is
+the words of that conversation around it.  The tools over many papers
+have their own (\cref{sec:llmtools-session-writes}).
 
 [[define_label]] reads its arguments as the other tools do
 ([[text_argument]]), makes the meaning one line, checks the rules and
@@ -5556,6 +5572,38 @@ def define_label(self, label: str, kind: str, meaning: str) -> str:
     one of the review's inclusion or exclusion labels. The author
     accepts, rewords or rejects it.
     """
+    kept = self.keep_proposal(label, kind, meaning)
+    return (
+        framed(f'Proposed label "{kept["label"]}" ({kept["kind"]}): '
+               f'{kept["meaning"]}', self.frame_id)
+        + "\nYou may use it in this paper's answer. The review's author "
+        "will accept, reword or reject it."
+    )
+<<label tools methods>>=
+def start_writing(self, writes: "WriteBudget") -> None:
+    """Begin with nothing written, within the budget `writes`."""
+    self.writes = writes
+    self.proposals: list[dict] = []
+    self.notes: list[dict] = []
+    self.defined: list[str] = []
+    self.adopted: list[str] = []
+    self.near_told: set[str] = set()
+    self.mark_writes()
+    self.applied_elsewhere = {"definitions": 0, "notes": 0}
+    self.turn_definitions = 0
+    self.turn_notes = 0
+
+
+def start_turn(self) -> None:
+    """Give a new turn its own budgets, of writes too."""
+    super().start_turn()
+    self.turn_definitions = 0
+    self.turn_notes = 0
+
+
+def keep_proposal(self, label, kind, meaning, **about) -> dict:
+    """Keep the proposal of a label, with what else it is `about`, for
+    `apply_writes`, and return it; `ToolInputError` when it is not taken."""
     label = label_key(text_argument(label, "label").strip())
     kind = text_argument(kind, "kind").strip().casefold()
     meaning = " ".join(text_argument(meaning, "meaning").split())
@@ -5576,18 +5624,21 @@ def define_label(self, label: str, kind: str, meaning: str) -> str:
             "kind is inclusion (a reason to keep a paper), exclusion (a "
             "reason to discard a paper) or theme (a topic, never a "
             "reason); the categories are fixed", argument_text(kind))
+    if kind not in self.writes.kinds:
+        raise ToolInputError(
+            f"only a label of the kind {' or '.join(self.writes.kinds)} may "
+            "be proposed here: the review's author sets the criteria; if "
+            "one is missing, tell the author in a note (add_note). The kind",
+            argument_text(kind))
     self.refuse_a_label_taken(label)
+    if self.tells_near_names:
+        self.tell_near_names(label)
     self.spend_a_write("definitions", MAX_DEFINITIONS_PER_TURN,
                        "define no more labels")
     self.proposals.append({"label": label, "kind": kind,
-                           "meaning": meaning, "at": utc_now_iso()})
+                           "meaning": meaning, "at": utc_now_iso(), **about})
     self.defined.append(label)
-    return (
-        framed(f'Proposed label "{label}" ({kind}): {meaning}',
-               self.frame_id)
-        + "\nYou may use it in this paper's answer. The review's author "
-        "will accept, reword or reject it."
-    )
+    return self.proposals[-1]
 @
 
 The name is folded first ([[label_key]], \cref{sec:label-key} in the
@@ -5639,7 +5690,7 @@ author's and are named in the words.
 
 <<llmtools definitions>>=
 LEFT_OUT = "this run leaves that label out; do not use it"
-<<paper tools methods>>=
+<<label tools methods>>=
 def refuse_a_label_taken(self, label: str) -> None:
     """Raise `ToolInputError` when the review has `label` already, or
     the run leaves it out."""
@@ -5661,6 +5712,11 @@ def refuse_a_label_taken(self, label: str) -> None:
             "the review's author rejected that label; do not use it, and "
             "define another name if you need one. The label",
             argument_text(held[0]))
+    if held is not None and held[1].get("status") == "accepted":
+        raise ToolInputError(
+            "the review's author accepted that label; use it if it fits. The "
+            "label and its proposed meaning",
+            f"{argument_text(held[0])}: {held[1]['meaning']}")
     if held is not None:
         self.adopted.append(held[0])
         raise ToolInputError(
@@ -5671,7 +5727,8 @@ def refuse_a_label_taken(self, label: str) -> None:
         if name.casefold() == wanted:
             raise ToolInputError("you defined that label already",
                                  argument_text(name))
-<<label tools methods>>=
+
+
 def proposal_shown(self, label: str):
     """`label_proposal` of `label`, or None when the reader may not see
     it: it was proposed for a paper hidden from the reader."""
@@ -5698,6 +5755,13 @@ def add_note(self, about: str, text: str) -> str:
     open and how that bore on your reading. The note is for the author
     only; no other model is shown it.
     """
+    kept = self.keep_note(about, text)
+    return (f"Noted for the review's author, about the {kept['about']}. No "
+            "other model is shown the note.")
+<<label tools methods>>=
+def keep_note(self, about, text, **more) -> dict:
+    """Keep a note, with what `more` it holds, for `apply_writes`, and
+    return it; `ToolInputError` when it is not taken."""
     about = text_argument(about, "about").strip().casefold()
     text = text_argument(text, "text").strip()
     self.refuse_unless_writable()
@@ -5710,9 +5774,9 @@ def add_note(self, about: str, text: str) -> str:
         raise ToolInputError(
             f"a note is at most {NOTE_MAX} characters; say it shorter")
     self.spend_a_write("notes", MAX_NOTES_PER_TURN, "leave no more notes")
-    self.notes.append({"about": about, "text": text, "at": utc_now_iso()})
-    return (f"Noted for the review's author, about the {about}. No other "
-            "model is shown the note.")
+    self.notes.append({"about": about, "text": text, "at": utc_now_iso(),
+                       **more})
+    return self.notes[-1]
 @
 
 The budgets are spent in one place for both tools.  The review's room
@@ -5720,7 +5784,7 @@ is checked first, since a full review refuses every later write as
 well, whatever the turn and the run have left; then the turn's budget,
 then the run's.
 
-<<paper tools methods>>=
+<<label tools methods>>=
 def refuse_unless_writable(self) -> None:
     """Raise `ToolInputError` when this run writes nothing."""
     if not self.writes.writable:
@@ -5754,15 +5818,17 @@ writes applied elsewhere ([[applied_elsewhere]], kept by
 [[apply_writes]]).  A refusal is noted in the run's budget
 ([[full]]), for the command's line to the author.
 
-<<paper tools methods>>=
+<<label tools methods>>=
 def refuse_when_the_review_is_full(self, what: str) -> None:
     """Raise `ToolInputError` when the session holds as many of `what`
     ("definitions" or "notes") waiting for the author as it keeps."""
     if what == "definitions":
-        cap, kind = MAX_OPEN_PROPOSALS, "label proposals"
+        cap, kind = self.writes.max_open, "label proposals"
+        cap = MAX_OPEN_PROPOSALS if cap is None else cap
         waiting = len(open_proposals(self.session)) + len(self.proposals)
     else:
-        cap, kind = MAX_WAITING_NOTES, "notes"
+        cap, kind = self.writes.max_waiting, "notes"
+        cap = MAX_WAITING_NOTES if cap is None else cap
         waiting = len(self.session.model_notes) + len(self.notes)
     if waiting + self.applied_elsewhere[what] < cap:
         return
@@ -5777,40 +5843,67 @@ The caller applies what the tools kept.  A proposal of a label that the
 session has meanwhile (another process defined it, or another paper of
 the run proposed it first) is dropped, the session's standing; a note
 is always added, under a new random id, so that two writers never
-share one.  What [[apply_writes]] returns, the numbers of proposals and
+share one.  Both go in by the session's own functions
+([[add_label_proposal]], [[add_model_note]], \cref{sec:label-proposals} in
+the review module).  What [[apply_writes]] returns, the numbers of proposals and
 notes added, is what the callers count and say.
+
+The writer is a model whose conversation scholar holds, or an agent that
+works by itself and gave a name ([[agent]],
+\cref{sec:mcp-author} in the chapter on the server).  The server also has
+each write on the disk before it is in the session ([[first]]).
 
 <<llmtools constants>>=
 NOTE_ID_BYTES = 6
 <<llmtools definitions>>=
-def apply_writes(session, conversation, *, via: str,
-                 prompt_version: str | None = None) -> tuple[int, int]:
+def apply_writes(
+    session, conversation, *, via: str, prompt_version: str | None = None,
+    agent: str | None = None,
+    first: Callable[[str, str, dict], None] = lambda what, key, record: None,
+    taken: Callable[[str, dict], None] = lambda label, record: None,
+) -> tuple[int, int]:
     """Add what `conversation`'s tools wrote to `session`, once.
 
     `via` names the command, `prompt_version` the classification's
-    version when the writes were made in one. Returns the numbers of
+    version when the writes were made in one, and `agent` the agent that
+    wrote, when no model of scholar's did. `first(what, key, record)` is
+    called before a "proposal" of the label `key`, or a "note" of that id,
+    is added; what it raises ends the adding. `taken(label, record)` is
+    called with a proposal that is dropped, since the session has the label.
+    Returns the numbers of
     label proposals and notes added, also summed in the conversation's
     `written`; the caller saves.
     """
     tools = conversation.tools
-    provenance = {"by": "llm", "model": conversation.model_id, "via": via,
-                  "prompt_version": prompt_version,
-                  "paper_id": tools.paper.id}
+    provenance = {
+        "by": "llm" if agent is None else "agent",
+        "model": conversation.model_id,
+        **({} if agent is None else {"agent": agent}),
+        "via": via, "prompt_version": prompt_version,
+    }
+
+    def about(pending) -> dict:
+        """The provenance, with the paper of `pending`: the one named with
+        it, else the one the tools read."""
+        return {**provenance, "paper_id": pending["paper_id"]
+                if "paper_id" in pending else tools.paper.id}
+
     proposed = 0
     for pending in tools.proposals:
-        taken = label_proposal(session, pending["label"]) is not None or any(
-            name.casefold() == pending["label"].casefold()
-            for name in [*session.label_meanings, *BUILTIN_LABEL_MEANINGS])
-        if taken:
-            continue
-        session.label_proposals[pending["label"]] = {
+        record = {
             "kind": pending["kind"], "meaning": pending["meaning"],
-            "status": "proposed", "at": pending["at"], **provenance,
+            "status": "proposed", "at": pending["at"], **about(pending),
         }
-        proposed += 1
+        if label_taken(session, pending["label"]):
+            taken(pending["label"], record)
+            continue
+        first("proposal", pending["label"], record)
+        proposed += add_label_proposal(session, pending["label"], record)
     for pending in tools.notes:
         key = f"n-{secrets.token_hex(NOTE_ID_BYTES)}"
-        session.model_notes[key] = {**pending, **provenance}
+        record = {**pending, **about(pending)}
+        first("note", key, record)
+        add_model_note(session, key, record)
     noted = len(tools.notes)
     if session is not tools.session:
         tools.applied_elsewhere["definitions"] += proposed
@@ -5852,17 +5945,21 @@ def waiting_line(writes: WriteBudget, session_name: str) -> str | None:
     """The line saying, once a run, that the review refused a model's
     writes as full; None when there is nothing new to say."""
     new = writes.full - writes.told
+    most_open = (MAX_OPEN_PROPOSALS if writes.max_open is None
+                 else writes.max_open)
+    most_waiting = (MAX_WAITING_NOTES if writes.max_waiting is None
+                    else writes.max_waiting)
     writes.told |= new
     lines = []
     if "definitions" in new:
         lines.append(
-            f"The model could propose no more labels: {MAX_OPEN_PROPOSALS} "
+            f"The model could propose no more labels: {most_open} "
             "wait for the review's author, the most models may leave "
             f"(scholar sessions labels {session_name}, accept or reject "
             "LABEL).")
     if "notes" in new:
         lines.append(
-            f"The model could leave no more notes: {MAX_WAITING_NOTES} wait "
+            f"The model could leave no more notes: {most_waiting} wait "
             "for the review's author, the most models may leave (scholar "
             f"sessions labels {session_name}, dismiss ID).")
     return " ".join(lines) or None
@@ -6468,8 +6565,6 @@ def start_turn(self) -> None:
     super().start_turn()
     if self.full_text.reason == CACHE_UNREACHABLE:
         self.full_text = reachable_full_text(self.paper, pdf_sha256=False)
-    self.turn_definitions = 0
-    self.turn_notes = 0
     self.earlier_read = merged_spans(self.read)
 <<turn tools methods>>=
 def stop(self) -> None:
@@ -7496,7 +7591,7 @@ def drop_writes(self) -> str:
     """Drop what the model wrote for the answer that is refused; what it
     was, in words, or "" for tools that write nothing."""
     return ""
-<<paper tools methods>>=
+<<label tools methods>>=
 def mark_writes(self) -> None:
     """Let `drop_writes` drop what is written from now on."""
     self.writes_before = {
@@ -7515,8 +7610,7 @@ def drop_writes(self) -> str:
     return " and ".join(
         f"{count} {what}{'s' * (count != 1)}"
         for count, what in ((labels, "label"), (notes, "note")) if count)
-
-
+<<paper tools methods>>=
 def unreachable(self) -> "PDFCacheUnreachable | None":
     """The same of the paper's text."""
     return self.full_text.unreachable or super().unreachable()
@@ -12046,12 +12140,14 @@ class SessionTools(LabelTools):
         texts: dict[str, object] | None = None,
         blind: bool = False,
         blind_themes: bool = False,
+        writes: "WriteBudget | None" = None,
     ):
         super().__init__(limits, frame_id, watcher, patterns=patterns)
         self.blind_themes = blind_themes
         self.session = session
         self.fetch = fetch
         self.blind = self.no_examples = blind
+        self.start_writing(writes or WriteBudget(writable=False))
         <<gather the papers in scope and their names>>
         <<gather the themes of the papers in scope>>
         self.paper_tools: dict[str, PaperTools] = {}
@@ -13174,6 +13270,7 @@ def list_labels(self, kind: str | None = None, offset: int = 0) -> str:
         for entry in listed
         if kind in (None, group) and self.shows_label(group, entry)
     ]
+    <<add the proposals that the reader is shown>>
     if self.blind:
         entries.sort(key=lambda item: item[1]["label"])
     asked = "" if kind is None else f"{json.dumps(kind)}, "
@@ -13213,10 +13310,25 @@ def hidden_labels(self, labels) -> list[str]:
 
     entries = [(label, label_entry(self.session, label_key(label), {}))
                for label in labels]
+    proposed = self.shown_proposals()
     return [label for label, entry in entries
-            if not self.shows_label(label_group(entry), entry)]
-
-
+            if label_key(label) not in proposed
+            and not self.shows_label(label_group(entry), entry)]
+<<add the proposals that the reader is shown>>=
+defined = {entry["label"] for _, entry in entries if entry["meaning"]}
+proposed = {label: held for label, held in self.shown_proposals().items()
+            if label not in defined}
+entries = [(group, entry) for group, entry in entries
+           if entry["label"] not in proposed]
+uses = {entry["label"]: entry["uses"] for listed in groups.values()
+        for entry in listed}
+entries += [
+    (f"{held['kind']}, {held['said']}",
+     {"label": label, "meaning": held["meaning"], "fits": "",
+      "uses": uses.get(label, {})})
+    for label, held in sorted(proposed.items())
+    if kind in (None, held["kind"])]
+<<session tools methods>>=
 def label_line(self, group: str, entry: dict) -> str:
     """One label of `list_labels`: `entry` of `kind_listing`'s `group`."""
     meaning = " ".join(filter(None, (
@@ -13267,6 +13379,130 @@ def test_the_labels_and_their_examples(tmp_path, monkeypatch):
   assert alone.label_examples("off-topic-false-hit") == shown
   assert TITLE in tools.label_examples("tracing")
   assert TITLE not in alone.label_examples("tracing")
+@
+
+\subsection{A label or a note from a reader of many papers}
+\label{sec:llmtools-session-writes}
+
+A reader of a whole session proposes a label and leaves a note as a reader of
+one paper does (\cref{sec:llmtools-writes}): the same checks, bounds and
+records ([[keep_proposal]], [[keep_note]]).  Three things differ.
+
+The paper must be named.  A proposal is made for a paper, which the author
+sees beside it; a note may be about the review itself, and then no paper is
+named, so [[add_note]] needs no argument that says which of the two it is.
+
+Such a reader is told of nearly the same name ([[tell_near_names]],
+\cref{sec:near-labels} in the review module), of the labels it is shown.  A
+model that classifies one paper has the whole vocabulary in its prompt, and
+is not told, as before; an agent has seen a list some calls ago, and others
+may have added to it since.  It is told once for each name.  When it calls
+again, it has read what the other means and says that its own is another
+thing, so the proposal is taken.
+
+What is written is kept by whoever made the tools ([[kept]]): the server puts
+it on disk before the agent is told that it is recorded
+(\cref{sec:mcp-author} in the chapter on the server).  Session tools that
+nobody gave a budget to refuse to write, so that nothing is answered with
+\enquote{recorded} and lost.
+
+<<session tools methods>>=
+tells_near_names = True
+
+
+def kept(self):
+    """A context: what is written in it is kept when it ends."""
+    return contextlib.nullcontext()
+
+
+@model_tool
+def define_label(self, paper: str, label: str, kind: str,
+                 meaning: str) -> str:
+    """Propose a new label of the review, with what it means, for the
+    review's author to accept, reword or reject.
+
+    paper: the key, paper id or DOI of the paper that shows the need of it.
+    label: a short name, formed as the review's own labels are. kind:
+    "theme", what a paper is about; a criterion that is missing is the
+    author's to set: tell of it with add_note. meaning: one line, at most
+    300 characters: what a paper must have to carry the label, so that
+    another reader would give it to the same papers. Read list_labels
+    first; a label that is there is refused with its meaning, and one with
+    nearly the same name is shown to you before yours is taken. A proposed
+    label is no reason to keep or to discard a paper.
+    """
+    paper_id = self.paper_named(paper)
+    with self.kept():
+        kept = self.keep_proposal(label, kind, meaning, paper_id=paper_id)
+    return framed(f'Proposed label "{kept["label"]}" ({kept["kind"]}): '
+                  f'{kept["meaning"]}', self.frame_id) + (
+        "\nRecorded for the review's author, who will accept, reword or "
+        "reject it. Until then you may give it to papers, beside a label "
+        "that is the reason of the decision.")
+
+
+@model_tool
+def add_note(self, text: str, paper: str | None = None) -> str:
+    """Leave the review's author a note: where the research context or the
+    labels leave a case open and how you read it, or what is wrong with a
+    record.
+
+    text: at most 1,000 characters. paper: the key, paper id or DOI of the
+    paper that the note is about; leave it out for a note about the review
+    itself. The note is for the author alone; no other reader is shown it.
+    """
+    paper_id = (None if paper is None or paper == ""
+                else self.paper_named(paper))
+    with self.kept():
+        kept = self.keep_note("review" if paper_id is None else "paper",
+                              text, paper_id=paper_id)
+    return (f"Recorded for the review's author, about the {kept['about']}. "
+            "No other reader is shown the note.")
+
+
+def tell_near_names(self, label: str) -> None:
+    """Raise `ToolInputError`, once for each `label`, when the reader is
+    shown labels with nearly that name."""
+    from scholar.cli import kind_listing
+
+    if label in self.near_told:
+        return
+    shown = {entry["label"]: self.told_meaning(entry["label"])
+             for group, listed in kind_listing(self.session).items()
+             for entry in listed if self.shows_label(group, entry)}
+    shown.update({name: held["meaning"]
+                  for name, held in self.shown_proposals().items()})
+    near = near_labels(label, shown)
+    if not near:
+        return
+    self.near_told.add(label)
+    raise ToolInputError(
+        "Nothing was recorded yet: there are labels with nearly that name. "
+        "Use one that means the same. If yours means something else, call "
+        "again with the same name, and it is recorded. The labels and what "
+        "they mean", "\n".join(f"{name}: {shown[name]}" for name in near))
+@
+
+What a reader is shown of the proposals ([[shown_proposals]]) is empty here:
+the conversations of a synthesis read of the review's own labels.  A reader
+outside scholar has them (\cref{sec:llmtools-reader}).
+
+<<session tools methods>>=
+def shown_proposals(self) -> dict[str, dict]:
+    """The proposed labels that the reader is shown, not decided or its
+    own: each with its `kind`, its `meaning`, and in words whose it is and
+    what became of it (`said`)."""
+    return {}
+
+
+def rejected_labels(self, labels) -> list[str]:
+    """Those of `labels` that the review's author has rejected, as far as
+    the reader may know."""
+    return [
+        label for label in labels
+        if (held := self.proposal_shown(label)) is not None
+        and held[1].get("status") == "rejected"
+        and defined_label(self.session, label) is None]
 @
 
 \subsection{A paper's details and abstract}
@@ -15294,7 +15530,8 @@ class ReaderTools(SessionTools):
     before it), of the `groups` it is given (`TOOL_GROUPS`; by default
     those of the server). A call shows at most `PAGES_PER_CALL` pages; how
     many in all is the reader's affair, whose client keeps and pays for the
-    images. What it writes goes to `recorder`, which answers for it."""
+    images. What it writes goes to `recorder`, which answers for it and
+    knows what this reader proposed."""
 
     place = "mcp"
 
@@ -15308,6 +15545,8 @@ class ReaderTools(SessionTools):
         self.groups = brought_groups(
             TOOL_PLACES[self.place].default if groups is None else groups)
         self.recorder = recorder
+        if recorder is not None:
+            self.writes = recorder.budget
 
     def described(self, tool):
         """`tool` in the words for a reader that is blind, or has no group
@@ -15319,6 +15558,9 @@ class ReaderTools(SessionTools):
             tool = replace(
                 tool, description=one_paper_wording(tool.description),
                 input_schema=one_paper_schema(tool))
+        if tool.name == "define_label" and len(self.writes.kinds) > 1:
+            tool = replace(tool, description=criteria_wording(
+                tool.description))
         return tool
 
     def guideline(self) -> str:
@@ -15326,8 +15568,16 @@ class ReaderTools(SessionTools):
         text = READER_GUIDELINE
         if not self.searches_all():
             text = one_paper_wording(text)
-        return (text + (BLIND_GUIDELINE if self.blind else "")
-                + (DECIDING_GUIDELINE if "decide" in self.groups else ""))
+        text += BLIND_GUIDELINE if self.blind else ""
+        if "decide" in self.groups:
+            text += DECIDING_GUIDELINE
+        if "propose" in self.groups:
+            text += PROPOSING_GUIDELINE.format(
+                others="" if self.blind and not self.blind_themes
+                else PROPOSED_BY_OTHERS,
+                labels=self.writes.max_definitions,
+                notes=self.writes.max_notes)
+        return text
 
     def searches_all(self) -> bool:
         """Whether the reader has the group `review`."""
@@ -15401,6 +15651,15 @@ def one_paper_wording(text: str) -> str:
     return text
 
 
+def criteria_wording(text: str) -> str:
+    """`text`, the description of `define_label`, for a reader who may
+    propose criteria too."""
+    text = " ".join(text.split())
+    if THEMES_ALONE not in text:
+        raise ValueError(f"define_label does not say {THEMES_ALONE!r}")
+    return text.replace(THEMES_ALONE, CRITERIA_TOO)
+
+
 def one_paper_schema(tool) -> dict:
     """The schema of `tool` for that reader: a search names its paper, and
     counts no papers."""
@@ -15427,6 +15686,21 @@ session's file and the other agents.
 
 <<llmtools constants>>=
 DECISION_TOOL = "record_decision"
+THEMES_ALONE = ('"theme", what a paper is about; a criterion that is missing '
+                "is the author's to set: tell of it with add_note.")
+CRITERIA_TOO = ('"theme", what a paper is about; "inclusion", a reason to '
+                'keep a paper; or "exclusion", a reason to discard one.')
+PROPOSED_BY_OTHERS = (" It lists what others have proposed too, marked as "
+                      "not decided, and you may use those as your own.")
+PROPOSING_GUIDELINE = """
+
+You may propose a label with define_label, when a paper is about something \
+that the research question makes of interest and that no label names: see \
+list_labels first.{others} A proposed label may go with a decision, beside \
+the label that is its reason. Where the research context or the labels leave \
+a case open, tell the review's author with add_note. The author reads each \
+of them: you may propose {labels} labels and leave {notes} notes in all.\
+"""
 DECIDING_GUIDELINE = """
 
 You may record your decision on a paper with record_decision, one paper a \
@@ -15452,6 +15726,92 @@ def record_decision(self, paper: str, verdict: str, labels: list[str],
     """
     return self.recorder.record(self, self.paper_named(paper), verdict,
                                 labels, reason, confidence)
+@
+
+\paragraph{What a reader is shown of the proposals.}
+Agents that work side by side see each other's proposals in [[list_labels]],
+with who made them and that the author has not decided, so that three
+agents do not find three names for one thing.  They may use them.
+
+For a blind reader a proposal is what it was for the second screener of
+\cref{sec:llmtools-writes}: it was made for a paper that somebody read, and a
+theme for one that was probably kept.  So a blind reader is shown its own
+([[own]] of the [[recorder]], by the name that the agent gives), and those of
+others only with the themes ([[blind_themes]]), and then not whose they are.
+What it is not shown must not show in the answers of [[define_label]] either:
+\begin{itemize}
+\item A name that the review has, and that [[list_labels]] does not show this
+  reader, is taken like any other, in the same words
+  ([[meaning_withheld]], [[proposal_shown]]).  The reader may use it from
+  then on, and sees it listed as its own with the meaning it gave.  What the
+  author gets is the server's business
+  (\cref{sec:mcp-author} in the chapter on the server).
+\item The same holds of a name that the author rejected when another reader
+  proposed it.  A verdict may then carry a rejected name; the user is told.
+\item A name nearly the same as a hidden one is not told of.
+\end{itemize}
+What became of its own proposal it is told: the author's answer to it says
+nothing of anybody else's.  The meaning stays the one it gave, since the
+author's wording may tell of other papers.
+
+<<reader tools that write>>=
+def kept(self):
+    """What is written goes to the recorder."""
+    if self.recorder is None:
+        return super().kept()
+    return self.recorder.keeping(self)
+
+
+def own_proposals(self) -> dict[str, dict]:
+    """The labels that this reader proposed: `kind`, `meaning` and
+    `status` ("proposed", "accepted" or "rejected")."""
+    return {} if self.recorder is None else self.recorder.own()
+
+
+def shown_proposals(self) -> dict[str, dict]:
+    """See `SessionTools.shown_proposals`."""
+    own = self.own_proposals()
+    shown = {}
+    if not self.blind or self.blind_themes:
+        for label, record in open_proposals(self.session).items():
+            whose = "" if self.blind else (
+                f" by {written_by_whom(record) or 'a model'}")
+            shown[label] = {
+                "kind": proposed_label_kind(record["kind"]),
+                "meaning": record["meaning"],
+                "said": f"proposed{whose}, not decided"}
+    for label, held in own.items():
+        if held["status"] == "rejected" or held["status"] == "accepted" \
+                and defined_label(self.session, label) is None:
+            shown.pop(label, None)
+        elif self.blind or label in shown:
+            shown[label] = {
+                "kind": held["kind"], "meaning": held["meaning"],
+                "said": "proposed by you, " + (
+                    "not decided" if held["status"] == "proposed"
+                    else "accepted by the review's author")}
+    return shown
+
+
+def proposal_shown(self, label: str):
+    """The proposal of `label` that the reader may know of, or None: to a
+    blind one its own, or with the themes any."""
+    label = label_key(label)
+    if not self.blind:
+        return super().proposal_shown(label)
+    if label in self.own_proposals():
+        return label, self.own_proposals()[label]
+    return super().proposal_shown(label) if self.blind_themes else None
+
+
+def meaning_withheld(self, label: str) -> bool:
+    """Whether the review's own meaning of `label` is kept from the
+    reader: a blind one is not told of a label it is not shown."""
+    from scholar.cli import label_entry, label_group
+
+    entry = label_entry(self.session, label_key(label), {})
+    return super().meaning_withheld(label) or (
+        self.blind and not self.shows_label(label_group(entry), entry))
 @
 
 A reader without [[review]] is offered the tools for the papers it is told to

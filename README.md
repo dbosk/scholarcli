@@ -346,6 +346,7 @@ the kept papers.
 scholar mcp my-review
 scholar mcp my-review --limit '~s pending' --log reading.jsonl
 scholar mcp my-review --ids sheet-001.tsv --blind
+scholar mcp my-review --tool-groups read,review,propose
 ```
 
 `scholar mcp` loads a session once and serves scholar's reading tools on
@@ -376,15 +377,32 @@ instead. A program that runs as you can read the token; and what an agent
 reads goes to its model's provider. The connection is plain HTTP on this
 computer.
 
-For titles and abstracts alone, screen sheets are cheaper
-(`sessions export -f screen-sheet`): in a trial an agent screened a paper for
-0.009 dollars from sheets and for 0.020 over the server. The server is for
-full texts, and for several agents or people at once. Agents of Claude Code
+`--tool-groups` chooses what the agents may do: `read` (a paper, the
+research context and the labels; always given), `review` (the other papers,
+the themes, examples of a label, your notes), `propose` (new labels, and
+notes for you) and `decide` (decisions, with `propose`). Without it they get
+`read,review`, and nothing is written.
+
+Agents can screen over the server or from screen sheets
+(`sessions export -f screen-sheet`). Over the server an agent can look at the
+labels, at examples of them and at the paper's text while it decides, see
+what the others propose, and be told at once what is wrong with a verdict.
+From sheets it costs less: in one small trial on titles and abstracts, 0.009
+dollars a paper against 0.020 over the server. Agents of Claude Code
 did not connect again in that trial when the server had been stopped and
 started, so start them anew after a restart.
 
-Without `--decide` it only reads. With it, agents record decisions on the
-papers served:
+Agents with `propose` suggest labels that the review lacks, themes unless you
+allow criteria too with `--propose-criteria`, and leave you notes where the
+research context leaves a case open. All of them see what is proposed, marked
+as not decided, and may give it to papers; it is never the reason of a
+decision. `scholar sessions labels my-review` lists what waits, about a minute
+after it was written, and there you `accept`, `define` in your own words,
+`reject` or `dismiss` it while the agents work: the server takes up your
+answer within seconds and tells them. A blind agent sees only what it
+proposed itself, and with `--themes` the others' too, without whose.
+
+With `--decide`, agents also record decisions on the papers served:
 
 ```bash
 scholar mcp my-review --ids sheet-001.tsv --decide
@@ -393,9 +411,10 @@ scholar mcp my-review --ids sheet-001.tsv --blind --decide --second-screen --by 
 
 Each decision is checked as `sessions decide --strict` checks a file, is
 stored as an agent's, for you to review, and never replaces a human's. It is
-on disk before the agent is told that it is recorded, and in the session
+on disk before the agent is told that it is recorded, as proposals and notes
+are, and in the session
 file after the next save, at the latest when the server stops; if the server
-was killed, scholar says that verdicts wait and how to put them in.
+was killed, scholar says what waits and how to put it in.
 `sessions check-batches` checks a run's batch as a whole, and
 `sessions reset --batch` takes it back. All agents share the token and each
 gives its own name, so the name stored with a decision is what the agent

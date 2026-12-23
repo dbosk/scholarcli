@@ -1070,7 +1070,9 @@ not a declared kind). `--undefined` is unchanged (meanings only).
 or "rejected", `kind` theme or motivation) and `model_notes` (id `n-`
 + 12 hex -> record, `about` "paper" or "review"), written by the tools
 `define_label`/`add_note` (llm-screening.md, "A model that reads one
-paper with tools") and kept apart from `label_meanings`:
+paper with tools"; agents: mcp-server.md, "Proposing", `by` "agent" and the name
+in `agent`; `written_by_whom` gives either's name) by `add_label_proposal` and
+`add_model_note`, the one way in, and kept apart from `label_meanings`:
 `label_meaning` never reads a proposal, so reports, glossary exports,
 `decide -i`'s glossary, completion, the glossary check and
 `--undefined` treat a proposed label as undefined. Paper notes from
@@ -1112,7 +1114,8 @@ the author never gave; `test_undefine_opens_a_closed_proposal_again`,
 A plain `define` drops a proposal of the label at once, so only a
 proposal merged in after the definition (or closed by a meaning set
 otherwise) can reopen. `sessions labels S` lists open proposals ("Proposed by
-models": `label (kind; model via command, reading PAPER): meaning`)
+models", or "agents": `label (kind; model via command, reading PAPER):
+meaning`, made printable)
 and notes ("Notes from models": `id (about the paper|review; ...):
 text`) after the glossary; rejected ones only in the JSON. Answers:
 `accept LABEL` (meaning into `label_meanings`, proposal dropped; any

@@ -9,11 +9,32 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 `sec:llmtools-reader`) to agents over streamable HTTP on 127.0.0.1. It
 defines no tool of its own: a missing one goes into llmtools.nw.
 
+**Which tools: one table, chosen by groups (#911).** `TOOL_TABLE`
+(llmtools.nw `sec:llmtools-groups`) has a `ToolRow` for each tool of scholar's
+own models and of the agents: group, `writes`, `network`, what it does for a
+blind reader (`BLIND_OFFERED`, `BLIND_IN_PART` with `hides`, `BLIND_WITHHELD`),
+and why a place differs (`not_at`, `also_at`). `offered_names(owner, limits,
+groups, blind)` makes every list from it; there is no other list. **To add a
+tool**: a method marked `@model_tool` on `PaperTools`, `SessionTools` or
+`ReaderTools`, and a complete row. Without one it is offered to nobody at run
+time and `test_every_tool_has_a_complete_row_and_every_row_a_tool` names it; a
+tool that writes in `read`/`review` counts as incomplete. The blind sweep takes
+its tools from the table; an argument it does not know fails by name
+(`ASKED_FOR`). Groups: `read` (always given), `review`, `propose`, `decide`
+(brings `propose`), `synthesis`, `search`, `search-add` (the last two have no
+tools yet, #914). `TOOL_PLACES` says what each place gives and its default:
+`paper` (classify, ask, the TUI), `synthesis` (themes, synthesize), `mcp`.
+`tool_groups(text, place)` reads `--tool-groups` for any place; #913 brings
+the option to the other commands. Without `review` a reader has no list and
+no search of all papers, and its descriptions are changed so that none names
+a tool it lacks (`ONE_PAPER_WORDINGS`; `test_no_reader_is_told_of_a_tool_it_has_not`
+tries every choice of groups).
+
 **Agents are told apart by the argument `agent`, not by a protocol
 session.** The protocol's revision 2026-07-28 has no sessions, Claude Code
 (from 2.1.323) speaks it, and the subagents of one Claude Code session
-share its connection. `offered_tool` adds `agent` to every schema (never
-required), `SharedSession.call` takes it off. Without a name a call has a
+share its connection. `offered_tool` adds `agent` to every schema (required
+of a tool that writes), `SharedSession.call` takes it off. Without a name a call has a
 fresh reader: right answers, but no search goes on. The server is
 `stateless_http`, so older clients get no session id either.
 
@@ -77,11 +98,57 @@ shown, never obeyed): `call_text` for every watcher, the whole line here,
 JSON's escapes in the log. Anything new that prints an agent's words does
 the same. `FileWatch`
 says once per save that another process saved the session; there is no
-reload.
+reload, but a server whose agents may write takes up the labels (below).
 
-**Deciding (`--decide`, `sec:mcp-decide`).** Off by default; without it
-`record_decision` is not listed and a call is the protocol's unknown tool.
-`DecidingTools(ReaderTools)` (llmtools.nw) has the tool, one paper a call;
+**Sheets or server** is a matter of cost, not advice: 0.009 against 0.020
+dollars a paper in one small trial on titles and abstracts. The maintainer
+prefers the server for screening too (#911).
+
+**Proposing (`propose`, `sec:mcp-author`, #911).** `define_label(paper, label,
+kind, meaning)` and `add_note(text, paper)` of `SessionTools`
+(`sec:llmtools-session-writes`): checks and bounds of `keep_proposal`/`keep_note`
+(shared with a paper's tools), stored by `apply_writes(agent=, first=, taken=)`,
+inside `VerdictRecorder.keeping` (under `writing`: of two at once the second is
+told; journal first).
+- *Bounds*: per agent for the server's life `LABELS_PER_AGENT` 50,
+  `NOTES_PER_AGENT` 50 (told in the guideline; each call is a turn, so the turn
+  bounds never bite), and for the review `LABELS_WAITING` 200,
+  `NOTES_WAITING` 200, said once on the terminal. Judgement.
+- *Kinds*: themes; all with `--propose-criteria`. Else refused, pointing at
+  `add_note`.
+- *Near names* (`near_labels`, review.nw `sec:near-labels`): the proposer is
+  told once of shown labels with nearly that name; a second call records it.
+  Not in a paper's conversation (`tells_near_names` False there).
+- *A verdict may carry* any proposal the agent is shown (`shown_proposals`),
+  but the rules of the kinds are asked without it (`reasons` in
+  `agent_verdict_problems`), so it is never a reason. A rejected one is refused
+  (`rejected_labels`).
+- *Second screen*: may propose, as `llm classify`'s second screens may.
+- *Blind*: `own` (by the agent's own name, not `--by`) is what it is shown, with
+  `--themes` all open ones without whose. A name it is not shown (defined, or
+  proposed or rejected by others) is taken in the same words; the author gets
+  the words as a note (`note_instead`) and the terminal says so. Any new
+  answer that depends on such a name belongs in `answers_about`
+  (test_mcpserver.py), which compares four such names answer by answer.
+- *Losing words*: a proposal that another beats in the merge (earlier one
+  stands, `merge_label_book`), or whose label is taken when a journal is put
+  in, becomes such a note too.
+
+**The author's answers reach the running server (`sec:mcp-author`).** The saver
+thread looks at the file's state twice a second (`look_at_the_file`,
+`FileWatch`); if another process saved, `read_label_book` reads the four label
+fields only (`utils.json_file_members`: no parse of the rest) and
+`take_up_label_book` merges them and moves the baseline, without a save. Never
+answer a change by saving: two servers would save in turns for ever. Work rests
+ten times as long as it took (`REST_AFTER_WORK`). `telling_changes` compares
+`label_states` before and after (also around a save's merge); `news` adds one
+framed line to each agent's next answer, `change_for` says what a blind one may
+know. Decisions and papers are not taken up.
+
+**Deciding (`--decide`, `sec:mcp-decide`).** Off by default; without the group
+`decide` `record_decision` is not listed and a call is the protocol's unknown
+tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
+`recorder` (`AgentWriter`: the agent's name and the `VerdictRecorder`);
 `VerdictRecorder.record` checks and stores.
 - *Checks*: `cli.agent_verdict_line` writes the verdict as a line of a
   verdicts file and has `parse_verdicts_file` read it;
@@ -116,11 +183,16 @@ reload.
 - *Second screen* (`--second-screen`): `record_declared_screening` (cli.nw,
   shared with `sessions screen`), blind as the server was.
 
-**Durability (`agentjournal.py`, tangled from mcpserver.nw).** A verdict is
+**Durability (`agentjournal.py`, tangled from mcpserver.nw).** A verdict, a
+proposal or a note is
 appended to `<session>.json.agents-<time>-<random>.jsonl` and fsynced
 before it is put in the session and before the agent is told; the journal
 is emptied after a save that has it (`AgentJournal.clear`) and deleted at an
-orderly stop. The server holds the journal's lock (`file_lock`), which
+orderly stop. Lines: `{"n", "verdict"}` (unchanged since #893), `{"n",
+"proposal"|"note": {"key", "record"}}`, `{"n", "withdrawn"}`; a scholar of #893
+counts the middle ones as unreadable and keeps the file. `put_writing` puts one
+in, once (`held`). Known: a note dismissed between a kill (after the save,
+before the journal was emptied) and the recovery comes back. The server holds the journal's lock (`file_lock`), which
 tells a left journal from one in use. A left one is put in by the next
 `--decide` server or `sessions recover FILE` (`recover_agent_journal`);
 `open_session_argument` names it in every command
@@ -143,7 +215,8 @@ a decision that a human or a later screener made since (`put_verdict`).
 Known: a DOI-less copy decided here while another process folds it comes back
 as a record of its own with the verdict; `sessions reconcile` folds it again.
 
-**Saving**: after 100 verdicts, 600 s after the first unsaved, SIGUSR1, and
+**Saving**: after 100 entries, 600 s after the first unsaved verdict, 60 s
+after a proposal or a note (or ten times the last save, if longer), SIGUSR1, and
 at the stop, in the thread of `VerdictRecorder.saving`; the first after
 `keep_copy_before_run(..., "pre-mcp")`. A save reads the file once. A
 refused save deletes the copy that

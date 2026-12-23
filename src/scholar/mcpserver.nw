@@ -26,7 +26,8 @@ It has four parts, and this chapter takes them in this order.
   the machine can connect to a local server, and so can a web page.
 \item[Agents that decide] (\cref{sec:mcp-decide}): when the user allows
   it, a tool that records decisions, how each is checked, and how none is
-  lost.
+  lost; and how agents propose labels to the review's author, who answers
+  while they work (\cref{sec:mcp-author}).
 \end{description}
 What the user sees, the options of the command and its lines in the
 terminal, is in \cref{sec:mcp-command} of the command-line chapter.
@@ -356,8 +357,10 @@ class SharedSession:
         self.refusals = 0
         self.running = 0
         self.patterns = PatternPool(PATTERNS_AT_ONCE)
-        first = ReaderTools(session, decisions, blind=blind, fetch=fetch,
-                            groups=self.groups)
+        first = ReaderTools(
+            session, decisions, blind=blind, blind_themes=blind_themes,
+            fetch=fetch, groups=self.groups,
+            recorder=recorder and AgentWriter(recorder, None))
         self.guideline = first.guideline()
         self.decisions = list(first.by_id.values())
         self.keys = first.keys
@@ -564,6 +567,8 @@ def call_of(self, tool: str, arguments: dict) -> "ToolCall":
         if isinstance(answer, llm.ToolOutput):
             answer, images = answer.output, tuple(answer.attachments)
         agent = agent.strip() if isinstance(agent, str) else None
+        if self.recorder is not None and agent and not busy:
+            answer += self.recorder.news(agent)
         call = ToolCall(agent or None, tool, arguments, answer, failed,
                         time.monotonic() - started, at, images)
         self.tell(call)
@@ -972,22 +977,7 @@ def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch):
   def told(blind):
     shared = SharedSession(session, session.decisions, blind=blind)
     names = [tool["name"] for tool in shared.offered]
-    answers = []
-
-    class Asked:
-      by_id = dict.fromkeys(d.paper.id for d in session.decisions)
-      start_turn = staticmethod(lambda: None)
-
-      def __getattr__(self, name):
-        def ask(**arguments):
-          if name not in names:
-            with pytest.raises(KeyError):
-              shared.call(name, arguments)
-            return ""
-          return shared.call(name, {**arguments, "agent": "a"})[0]
-        return ask
-
-    answers = everything_asked(Asked())
+    answers = everything_asked(AskedOver(shared, "a"))
     shared.close()
     return names, {
       word for word in HIDDEN_WORDS for arguments, answer in answers
@@ -1440,10 +1430,15 @@ description and of a server's instructions
 server authors}), so scholar's are kept below that.
 
 <<test functions>>=
+@pytest.mark.parametrize("writing", [False, True])
 @pytest.mark.parametrize("blind", [False, True])
-def test_what_an_agent_is_told_is_not_cut(blind, tmp_path, monkeypatch):
-  session = kept_session(tmp_path, monkeypatch)
-  shared = SharedSession(session, session.decisions, blind=blind)
+def test_what_an_agent_is_told_is_not_cut(blind, writing, tmp_path,
+                                          monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = (deciding(session, blind=blind, themes=blind,
+                     kinds=("inclusion", "exclusion", "theme")) if writing
+            else SharedSession(session, session.decisions, blind=blind))
+  assert len(shared.offered) == (10 if blind else 14) + 3 * writing
   assert max(map(len, [shared.guideline] + [
     tool["description"] for tool in shared.offered])) < 4096
 @
@@ -1650,21 +1645,27 @@ SAVE_AFTER_SECONDS = 600
 SAVE_LOOKS_EVERY = 0.5
 <<mcpserver definitions>>=
 class VerdictRecorder:
-    """Records the verdicts of the agents that read `session`.
+    """Records the verdicts of the agents that read `session`, and the
+    labels they propose and the notes they leave.
 
     A verdict is checked, written to a journal beside the session's file
     (`AgentJournal`), put in the session in memory, and saved with others
     later. `by` is the one screener the agents work for, else each is one;
     with `second_screen` the verdicts are stored beside the decisions, and
-    `blind` agents are told of no earlier one. `batch` is the batch they
-    are stored under, by default the run's own. `say` shows the user a
+    `blind` agents are told of no earlier one, nor of the themes without
+    `blind_themes`. `batch` is the batch they
+    are stored under, by default the run's own. `kinds` are the kinds of
+    label that may be proposed; `decides` False says that the agents only
+    propose. `say` shows the user a
     line; `merged` is called after a save, which may have taken in what
     another process had saved.
     """
 
     def __init__(self, session, *, by: str | None = None,
                  second_screen: bool = False, blind: bool = False,
+                 blind_themes: bool = False,
                  batch: str | None = None,
+                 kinds: tuple[str, ...] = ("theme",), decides: bool = True,
                  say: Callable[[str], None] = lambda line: None):
         self.session = session
         self.by = by
@@ -1678,18 +1679,20 @@ class VerdictRecorder:
         self.writing = threading.Lock()
         self.closed = False
         self.copied = False
-        self.unsaved: list[AgentVerdict] = []
+        self.unsaved: list[AgentVerdict | AgentWriting] = []
         self.recorded: dict[str, dict[str, tuple]] = {}
         self.first: dict[tuple, tuple] = {}
         self.told: set[tuple] = set()
         self.repeated: dict[str, set] = {}
         self.save_at: float | None = None
+        <<begin with the proposals of the agents>>
 
     <<verdict recorder methods>>
 <<mcpserver imports>>=
 from dataclasses import replace
 from scholar.agentjournal import (
-    AgentJournal, AgentVerdict, put_verdict, save_verdicts,
+    AgentJournal, AgentVerdict, AgentWriting, counted, put_verdict,
+    save_verdicts,
 )
 from scholar.llmtools import TOOL_PLACES, framed, table_row
 from scholar.notes import get_paper_id
@@ -1764,7 +1767,10 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
                 image_pages=pages_seen({"pages_seen": looked_at}),
                 before=before and {id(decision): (
                     DecisionStatus(before["status"]), before["tags"])},
-                hidden=tools.hidden_labels(line.tags))
+                proposed=tools.shown_proposals(),
+                rejected=(rejected := tools.rejected_labels(line.tags)),
+                hidden=[label for label in tools.hidden_labels(line.tags)
+                        if label not in rejected])
             problems += self.repeated_reason(by, line)
         if problems:
             raise ToolInputError(
@@ -1801,8 +1807,8 @@ def screener(self, agent: str | None) -> str:
     `ToolInputError` for an agent without a name."""
     if agent is None:
         raise ToolInputError("Nothing was recorded: give your own name as "
-                             "agent, since a decision is stored with the "
-                             "name of who made it")
+                             "agent, since what you record is stored with "
+                             "the name of who made it")
     return self.by or agent
 
 
@@ -1835,13 +1841,7 @@ def keep(self, verdict: "AgentVerdict") -> "tuple[AgentVerdict, str]":
     """Write `verdict` to the journal, then put it in the session, so
     that what the session has the disk has; return it, and what
     `put_verdict` did."""
-    try:
-        number = self.journal.add(verdict)
-    except OSError as error:
-        self.say("A verdict could not be written to "
-                 f"{self.journal.path}: {error.strerror or error}")
-        raise ToolInputError("Nothing was recorded: the disk refused it; "
-                             "stop and tell the user") from None
+    number = self.on_disk(verdict)
     try:
         outcome = put_verdict(self.session, verdict)
         if outcome == "missing":
@@ -1850,12 +1850,30 @@ def keep(self, verdict: "AgentVerdict") -> "tuple[AgentVerdict, str]":
     except BaseException:
         self.journal.withdraw(number)
         raise
-    self.unsaved.append(verdict)
-    if len(self.unsaved) % SAVE_AFTER_VERDICTS == 0:
-        self.save_at = time.monotonic()
-    elif self.save_at is None:
-        self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
+    self.to_save(verdict, SAVE_AFTER_SECONDS)
     return verdict, outcome
+
+
+def on_disk(self, entry: "AgentVerdict | AgentWriting") -> int:
+    """Write `entry` to the journal; its number there. `ToolInputError`
+    when the disk refuses it."""
+    try:
+        return self.journal.add(entry)
+    except OSError as error:
+        self.say("What an agent recorded could not be written to "
+                 f"{self.journal.path}: {error.strerror or error}")
+        raise ToolInputError("Nothing was recorded: the disk refused it; "
+                             "stop and tell the user") from None
+
+
+def to_save(self, entry: "AgentVerdict | AgentWriting",
+            within: float) -> None:
+    """Have `entry`, which the session has now, saved `within` so many
+    seconds, or with the hundredth."""
+    self.unsaved.append(entry)
+    due = time.monotonic() + (
+        0 if len(self.unsaved) % SAVE_AFTER_VERDICTS == 0 else within)
+    self.save_at = due if self.save_at is None else min(self.save_at, due)
 
 
 def check_batch(self, by: str, decision, line) -> list[str]:
@@ -2029,6 +2047,19 @@ class AgentWriter:
     def record(self, *verdict) -> str:
         """`VerdictRecorder.record` for this agent."""
         return self.recorder.record(self.name, *verdict)
+
+    @property
+    def budget(self):
+        """What this agent may write (`WriteBudget`), and has written."""
+        return self.recorder.budget_of(self.name)
+
+    def keeping(self, tools):
+        """`VerdictRecorder.keeping` for this agent."""
+        return self.recorder.keeping(self.name, tools)
+
+    def own(self) -> dict[str, dict]:
+        """The labels that this agent proposed."""
+        return self.recorder.own.get(self.name, {})
 @
 
 <<shared session methods>>=
@@ -2086,7 +2117,8 @@ def deciding(session, said=None, themes=False, **options):
   """A `SharedSession` of all papers whose agents may decide; blind ones
   are shown the themes with `themes`."""
   recorder = VerdictRecorder(
-    session, say=(said if said is not None else []).append, **options)
+    session, say=(said if said is not None else []).append,
+    blind_themes=themes, **options)
   return SharedSession(session, session.decisions, recorder=recorder,
                        blind=options.get("blind", False),
                        blind_themes=themes)
@@ -2652,8 +2684,9 @@ honest too.
 
 The journal is a file beside the session, one a server run
 ([[AgentJournal]]), of JSON lines.  A verdict is written to it before it is
-put in the session in memory, and it is emptied when a save has put its
-verdicts in the session file.  A server that stops in order leaves none.
+put in the session in memory, and so is what an agent proposes or notes
+(\cref{sec:mcp-author}), each in its turn.  The journal is emptied when a save
+has put its entries in the session file.  A server that stops in order leaves none.
 One that is killed leaves the verdicts it took since its last save, and
 they are put in by the next server that may decide, or by [[sessions
 recover]]; until then every command that opens the session says that they
@@ -2681,10 +2714,12 @@ package.
 
 <<[[agentjournal.py]]>>=
 """
-The verdicts that agents record through `scholar mcp`, on disk.
+What agents record through `scholar mcp`, on disk.
 
-`AgentJournal` keeps the verdicts a running server has taken and not yet
-saved in the session; `put_verdict` puts one in a session, `save_verdicts`
+`AgentJournal` keeps the verdicts, the proposed labels and the notes that a
+running server has taken and not yet
+saved in the session; `put_verdict` and `put_writing` put one in a session,
+`save_verdicts`
 saves a session that has them, and `recover_agent_journal` does both for a
 journal that a killed server left.
 """
@@ -2734,8 +2769,11 @@ class AgentVerdict:
     evidence: dict | None = None
 @
 
-A line is a verdict with its number, or the number of a verdict that was
-withdrawn because it could not be put in the session after all.  A line that
+A line is an entry with its number, a verdict or a writing for the author,
+or the number of an entry that was
+withdrawn because it could not be put in the session after all.  Writings came
+later than verdicts: a journal without them is what it was, and a scholar from
+before them counts such a line as one that it cannot read and keeps the file.  A line that
 was not written whole, since the process or the machine stopped, has no line
 break at its end; the agent was not told that it is recorded, and it is
 left out.  When a write fails halfway, a full disk say, the file is cut back
@@ -2752,8 +2790,56 @@ leaves it: the number of the closed file may be another file's by then.  The
 verdicts are in both places then, and [[put_back]] leaves them out.
 
 <<agentjournal definitions>>=
+@dataclass(frozen=True)
+class AgentWriting:
+    """What an agent wrote for the review's author: `what` is "proposal",
+    of the label `key`, or "note", with the id `key`; `record` is stored
+    under that key in the session."""
+
+    what: str
+    key: str
+    record: dict
+
+    def __post_init__(self):
+        if self.what not in WRITINGS or not isinstance(self.key, str) \
+                or not isinstance(self.record, dict):
+            raise ValueError(f"no writing of an agent: {self.what!r}")
+
+
+WRITINGS = ("proposal", "note")
+
+
+def entry_data(entry: "AgentVerdict | AgentWriting") -> dict:
+    """`entry` as a line of the journal holds it, without its number."""
+    if isinstance(entry, AgentVerdict):
+        return {"verdict": asdict(entry)}
+    return {entry.what: {"key": entry.key, "record": entry.record}}
+
+
+def entry_of(data: dict) -> "AgentVerdict | AgentWriting":
+    """The entry that a line of the journal holds; `KeyError`, `TypeError`
+    or `ValueError` when it holds none that this version knows."""
+    if "verdict" in data:
+        fields = data["verdict"]
+        return AgentVerdict(**{**fields, "tags": tuple(fields["tags"])})
+    [what] = [what for what in WRITINGS if what in data]
+    return AgentWriting(what, data[what]["key"], data[what]["record"])
+
+
+def counted(entries, unreadable: int = 0) -> str:
+    """How many of what `entries` are, in words, with the lines that cannot
+    be read; "" for nothing."""
+    entries = list(entries)
+    kinds = {"verdict(s)": sum(isinstance(e, AgentVerdict) for e in entries)}
+    for what, words in zip(WRITINGS, ("proposed label(s)", "note(s)")):
+        kinds[words] = sum(getattr(e, "what", None) == what for e in entries)
+    kinds["line(s) that cannot be read"] = unreadable
+    parts = [f"{count} {words}" for words, count in kinds.items() if count]
+    return " and ".join(filter(None, (", ".join(parts[:-1]), *parts[-1:])))
+
+
 class AgentJournal:
-    """The verdicts taken and not yet saved, in a file beside the session
+    """What agents wrote and is not saved yet, in a file beside the session
     file `session_path`; made and closed by one thread, written by any,
     one at a time."""
 
@@ -2796,18 +2882,18 @@ class AgentJournal:
             raise
         self.size += len(line)
 
-    def add(self, verdict: AgentVerdict) -> int:
-        """Write `verdict`; its number."""
-        self.write({"n": self.count + 1, "verdict": asdict(verdict)})
+    def add(self, entry: "AgentVerdict | AgentWriting") -> int:
+        """Write `entry`; its number."""
+        self.write({"n": self.count + 1, **entry_data(entry)})
         self.count += 1
         return self.count
 
     def withdraw(self, number: int) -> None:
-        """Write that the verdict `number` does not count."""
+        """Write that the entry `number` does not count."""
         self.write({"n": number, "withdrawn": True})
 
     def clear(self) -> None:
-        """Forget the verdicts, which the session file has now. Nothing
+        """Forget the entries, which the session file has now. Nothing
         once the journal is closed: they are found there again."""
         with self.using:
             if self.closed:
@@ -2842,24 +2928,24 @@ def delete_journal(path: Path) -> None:
     lock_path(path).unlink(missing_ok=True)
 
 
-def read_journal(path: Path) -> tuple[list[AgentVerdict], int]:
-    """The verdicts of the journal `path` that count, in order, and the
+def read_journal(
+    path: Path,
+) -> "tuple[list[AgentVerdict | AgentWriting], int]":
+    """What the journal `path` holds that counts, in order, and the
     number of lines that cannot be read. An unfinished last line is
     none."""
-    verdicts: dict[int, AgentVerdict] = {}
+    entries: dict[int, AgentVerdict | AgentWriting] = {}
     unreadable = 0
     for line in path.read_bytes().split(b"\n")[:-1]:
         try:
             data = json.loads(line)
             if data.get("withdrawn"):
-                verdicts.pop(data["n"], None)
+                entries.pop(data["n"], None)
             else:
-                fields = data["verdict"]
-                verdicts[data["n"]] = AgentVerdict(
-                    **{**fields, "tags": tuple(fields["tags"])})
+                entries[data["n"]] = entry_of(data)
         except (ValueError, KeyError, TypeError, AttributeError):
             unreadable += 1
-    return list(verdicts.values()), unreadable
+    return list(entries.values()), unreadable
 
 
 def is_agent_journal(name) -> bool:
@@ -2869,10 +2955,11 @@ def is_agent_journal(name) -> bool:
 
 def waiting_verdicts(
     session_path: Path, every_session: bool = False
-) -> list[tuple[Path, int, bool]]:
-    """The journals beside `session_path` that hold verdicts, its own or
-    with `every_session` those of its whole directory: each with their
-    number and whether a running server holds it, another process than
+) -> list[tuple[Path, str, bool]]:
+    """The journals beside `session_path` that hold something, its own or
+    with `every_session` those of its whole directory: each with what it
+    holds in words (`counted`) and whether a running server holds it,
+    another process than
     this one. An empty one that no server holds, left by a kill before the
     first verdict, is deleted."""
     from scholar.utils import LockNotTaken, file_lock
@@ -2899,11 +2986,9 @@ def waiting_verdicts(
     return waiting
 
 
-def count_of(path: Path) -> int:
-    """How many verdicts the journal `path` holds, with the lines that
-    cannot be read."""
-    verdicts, unreadable = read_journal(path)
-    return len(verdicts) + unreadable
+def count_of(path: Path) -> str:
+    """What the journal `path` holds, in words; "" for nothing."""
+    return counted(*read_journal(path))
 @
 
 A verdict finds its decision by the paper's id, followed along the renames
@@ -2987,10 +3072,13 @@ def put_verdict(session, verdict: AgentVerdict) -> str:
     return "decided"
 
 
-def last_verdicts(verdicts) -> list[AgentVerdict]:
-    """Of `verdicts`, in order, the last of each screener on a paper."""
+def last_verdicts(entries) -> list[AgentVerdict]:
+    """Of the verdicts among `entries`, in order, the last of each screener
+    on a paper."""
     last = {}
-    for verdict in verdicts:
+    for verdict in entries:
+        if not isinstance(verdict, AgentVerdict):
+            continue
         key = (verdict.paper_id, verdict.by, verdict.screening)
         last.pop(key, None)
         last[key] = verdict
@@ -3035,6 +3123,51 @@ in a file beside it.  Here the journal is that file, smaller and already
 there, so the copy is deleted and the error names the journal.
 
 <<agentjournal definitions>>=
+def put_writing(session, writing: AgentWriting) -> str:
+    """Put `writing` in `session`, in memory: `proposed` or `noted`, or
+    `held` when the session has it. The proposal of a label that is taken
+    goes in as a note (`note_instead`)."""
+    from scholar.review import (
+        add_label_proposal, add_model_note, label_proposal,
+    )
+
+    if writing.what == "note":
+        added = add_model_note(session, writing.key, writing.record)
+        return "noted" if added else "held"
+    if add_label_proposal(session, writing.key, writing.record):
+        return "proposed"
+    held = label_proposal(session, writing.key)
+    if held is not None and same_proposal(held[1], writing.record) or (
+            session.label_meanings.get(writing.key)
+            == writing.record["meaning"]):
+        return "held"
+    return put_writing(session, note_instead(writing.key, writing.record))
+
+
+def same_proposal(record: dict, other: dict) -> bool:
+    """Whether two records of a label are one proposal, answered or not."""
+    return all(record.get(name) == other.get(name)
+               for name in ("meaning", "at", "agent"))
+
+
+def note_instead(label: str, record: dict) -> AgentWriting:
+    """The proposal `record` of `label` as a note to the review's author,
+    since the label is taken: its own words are not lost. The same proposal
+    gives the same note."""
+    from hashlib import sha256
+
+    told = [label, *(record.get(name) for name in ("meaning", "at", "agent"))]
+    digest = sha256(json.dumps(told).encode()).hexdigest()
+    return AgentWriting("note", f"n-{digest[:12]}", {
+        "about": "paper" if record.get("paper_id") else "review",
+        "text": f'Proposed the label "{label}" ({record["kind"]}) too, with '
+                f'the meaning: {record["meaning"]}',
+        **{name: value for name, value in record.items()
+           if name != "status"},
+        "label": label,
+    })
+
+
 def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
     """Save `session`, which has the `verdicts`, with a human's decision
     made meanwhile standing over an agent's; return the verdicts that so
@@ -3065,9 +3198,9 @@ def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
 
 @dataclass
 class Recovered:
-    """What became of the verdicts of a journal: how many went where, the
-    papers the session does not hold, and the lines that cannot be
-    read. The journal is kept when there is either."""
+    """What became of the verdicts and the writings of a journal: how many
+    went where, the papers the session does not hold, and the lines that
+    cannot be read. The journal is kept when there is either."""
 
     path: Path
     session: Path
@@ -3084,6 +3217,8 @@ class Recovered:
             "decided": "recorded as decisions",
             "screened": "stored beside a decision, as a screening",
             "held": "in the session already",
+            "proposed": "label(s) proposed, for you to accept or reject",
+            "noted": "note(s) for you",
         }
         lines = [
             f"Verdicts of agents from {self.path.name}, in "
@@ -3126,11 +3261,11 @@ class OrphanedJournal:
     """A journal whose session is gone, and how much it holds."""
 
     path: Path
-    count: int
+    count: str
 
 
 def journal_without_session(name) -> OrphanedJournal | None:
-    """The journal `name` when it holds verdicts and its session is gone;
+    """The journal `name` when it holds anything and its session is gone;
     None for any other."""
     path, session = journal_in_place(name, needs_session=False)
     if session.exists() or not (count := count_of(path)):
@@ -3160,6 +3295,11 @@ def recover_agent_journal(name) -> Recovered:
             recovered = Recovered(path, target, unreadable=unreadable)
             if verdicts:
                 session = read_session_file(target, refuse_newer=True)
+                for writing in verdicts:
+                    if isinstance(writing, AgentWriting):
+                        outcome = put_writing(session, writing)
+                        recovered.outcomes[outcome] = (
+                            recovered.outcomes.get(outcome, 0) + 1)
                 for verdict in last_verdicts(verdicts):
                     outcome = put_back(session, verdict)
                     if outcome == "missing":
@@ -3222,8 +3362,8 @@ def test_a_left_journal_is_put_in_once(tmp_path, monkeypatch):
     journal.write(b'{"n": 4, "verdict": {"paper_id": "doi:10.5555/no-te')
   shutil.copy(path, tmp_path / "kept")
   assert stored()["10.5555/tracing"].status == DecisionStatus.PENDING
-  [(found, count, held)] = waiting_verdicts(shared.recorder.path)
-  assert (found, count, held) == (path, 3, False)
+  assert waiting_verdicts(shared.recorder.path) == [
+    (path, "3 verdict(s)", False)]
   recovered = recover_agent_journal(path.name)
   assert recovered.outcomes == {"decided": 2} and not recovered.unreadable
   decisions = stored()
@@ -3730,17 +3870,20 @@ def save(self) -> bool:
         if not self.copied:
             keep_copy_before_run(self.session, "pre-mcp")
             self.copied = True
-        with self.writing:
+        began = time.monotonic()
+        with self.writing, self.telling_changes():
             beside = save_verdicts(self.session, self.unsaved,
                                    self.journal.path)
-            count, self.unsaved, self.save_at = len(self.unsaved), [], None
+            saved, self.unsaved, self.save_at = self.unsaved, [], None
             self.journal.clear()
+            self.watch.changed()
             self.merged()
+        self.save_took = time.monotonic() - began
     except (SessionNotSaved, OSError) as error:
         self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
         self.say(f"Not saved yet: {error}")
         return False
-    self.say(f"Saved {count} verdict(s) in {self.path.name}.")
+    self.say(f"Saved {counted(saved)} in {self.path.name}.")
     for verdict in beside:
         self.say(f"{verdict.paper_id} was decided by a human meanwhile; the "
                  f"verdict of {verdict.by} stands beside that decision.")
@@ -3762,6 +3905,8 @@ def saving(self):
                     self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
                     logger.error("The verdicts could not be saved, and are "
                                  "in %s: %r", self.journal.path, error)
+            else:
+                self.look_at_the_file()
 
     saver = threading.Thread(target=watch, daemon=True)
     saver.start()
@@ -3771,13 +3916,14 @@ def saving(self):
         stop.set()
         try:
             if self.unsaved:
-                self.say(f"Saving {len(self.unsaved)} verdict(s); wait. "
+                self.say(f"Saving {counted(self.unsaved)}; wait. "
                          "Ctrl-C ends it without saving, and they stay in "
                          f"{self.journal.path.name}.")
             with self.writing:
                 self.closed = True
             saver.join()
             self.save()
+            self.save()  # what the first save found to tell the author
         except KeyboardInterrupt:
             self.say("Interrupted while saving.")
         finally:
@@ -3794,6 +3940,13 @@ def save_now(self, *signal_and_frame) -> None:
 def opening(self, decisions) -> str:
     """What the user is told of the deciding when the server starts, with
     `decisions` in scope."""
+    return " ".join(filter(None, (
+        self.decides and self.opening_of_deciding(decisions),
+        self.opening_of_proposing())))
+
+
+def opening_of_deciding(self, decisions) -> str:
+    """The same of the decisions alone."""
     who = (f"as the screener {self.by}" if self.by
            else "each under its own name")
     what = ("verdicts of a second screen, stored beside the decisions,"
@@ -3808,12 +3961,20 @@ def opening(self, decisions) -> str:
 
 
 def closing(self) -> str:
-    """What the user is told of the deciding when the server stops."""
+    """What the user is told of the deciding when the server stops, and of
+    what waits for an answer."""
     if self.unsaved:
         return (
-            f"{len(self.unsaved)} verdict(s) are not in the session's file. "
+            f"{counted(self.unsaved)} are not in the session's file. "
             f"They are in {self.journal.path}; put them in with: scholar "
             f"sessions recover {self.journal.path.name}")
+    return " ".join(filter(None, (
+        self.decides and self.closing_of_deciding(),
+        self.waiting_for_an_answer())))
+
+
+def closing_of_deciding(self) -> str:
+    """The same of the decisions alone."""
     if not self.recorded:
         return "No verdict was recorded."
     counts = []
@@ -3899,6 +4060,1185 @@ def test_when_it_is_time_to_save(tmp_path, monkeypatch):
   decide(shared, "10.5555/no-text")
   assert recorder.due()
   ended(shared)
+@
+
+
+\subsection{Labels, notes, and the author's answers}
+\label{sec:mcp-author}
+
+In an exploratory review the themes are the result, and the reader meets
+them: in one review 17 declared themes became 357 while agents screened with
+sheets.  Over the server an agent could use the labels that were there, and
+one that nobody had expected was lost, or stood in a reason
+(\url{https://github.com/dbosk/scholarcli/issues/911}).  So agents propose
+labels and leave notes with the tools that scholar's own models have
+(\cref{sec:llmtools-writes}, \cref{sec:llmtools-session-writes}), and the
+author, who is there, answers in [[sessions labels]] while they work.  Nothing
+but the author's answer makes a proposal a label of the review.
+
+\paragraph{Kept like a verdict.}  A proposal goes in under the lock of the
+verdicts, so of two agents that propose one name at once the second is told
+of the first; it is on disk before the agent is told, in the same journal, in
+order, and in the session at the next save ([[keeping]]).  It is applied by
+the function that applies what scholar's models write ([[apply_writes]]).  A
+second screener may propose too: scholar's own second screens may, what is
+proposed changes no decision, and agreement is computed on the verdicts.
+
+\paragraph{Bounds.}  A model's bounds are per turn and per run
+(\cref{sec:llmtools-writes}).  An agent has no turn, since each call is one,
+and so it has a budget for as long as the server runs, which its instructions
+tell: [[LABELS_PER_AGENT]] labels and [[NOTES_PER_AGENT]] notes.  The names of
+agents are what they say, so a second bound holds for all: beyond
+[[LABELS_WAITING]] open proposals or [[NOTES_WAITING]] notes no more is taken
+until the author has answered some, and the terminal says so.  These are far
+above the bounds of a run, which a person reads through afterwards: agents
+work side by side for hours, on hundreds of papers, and a theme that is
+refused is lost.  They are judgement, against an agent that loops.
+
+\paragraph{Which kinds.}  Themes, unless the user allows more
+([[--propose-criteria]]).  A criterion that an agent proposes changes what the
+screen is, for all papers and also those that were judged before, and the
+wording that invites a theme for each aspect of a paper would invite a
+criterion for each too
+(\url{https://github.com/dbosk/scholarcli/issues/877}).  An agent that
+misses one tells the author in a note, and the refusal says so.
+
+\paragraph{A name that is hidden.}  A blind agent proposes a name that the
+review has and that it is not shown.  It gets the answer that it would get for
+a new one, and may use the label.  The label stands as it is, and the author
+gets the agent's proposal as a note, in its own words ([[note_instead]]): that
+a blind reader came to the same theme by itself is worth knowing.  The user
+sees on the terminal what happened.  The same note keeps the words of a
+proposal that lost: two servers on one session, or a server and [[llm
+classify]], propose one name between two saves, and the merge lets the earlier
+stand (\cref{sec:label-proposals} in the review module); the server that
+finds its agent's proposal gone tells the author of it.  And so it is when a
+left journal is put in and the label was taken meanwhile.
+
+What a blind agent proposed is kept by its name in [[own]], as the agent wrote
+it, for its [[list_labels]] and its verdicts.  A server that is started again
+builds it from the session: from the open and rejected proposals, and from
+those notes.
+
+<<mcpserver constants>>=
+LABELS_PER_AGENT = 50
+NOTES_PER_AGENT = 50
+LABELS_WAITING = 200
+NOTES_WAITING = 200
+VIA = "scholar mcp"
+<<begin with the proposals of the agents>>=
+self.blind_themes = blind_themes
+self.kinds = kinds
+self.decides = decides
+self.budgets: dict[str | None, WriteBudget] = {}
+self.written = {"proposal": 0, "note": 0}
+self.own: dict[str, dict[str, dict]] = {}
+for label, record in [
+    *session.label_proposals.items(),
+    *((record["label"], {**record, "status": "proposed"})
+      for record in session.model_notes.values() if record.get("label"))]:
+    if record.get("agent"):
+        self.note_own(record["agent"], label, record)
+self.changes: list[LabelChange] = []
+self.news_told: dict[str, int] = {}
+self.watch = FileWatch(self.path)
+self.look_at = 0.0
+self.save_took = 0.0
+<<verdict recorder methods>>=
+def budget_of(self, agent: str | None) -> WriteBudget:
+    """What `agent` may propose and note, and has."""
+    return self.budgets.setdefault(agent, WriteBudget(
+        LABELS_PER_AGENT, NOTES_PER_AGENT, kinds=self.kinds,
+        max_open=LABELS_WAITING, max_waiting=NOTES_WAITING))
+
+
+def note_own(self, agent: str, label: str, record: dict) -> None:
+    """Remember that `agent` proposed `label`."""
+    self.own.setdefault(agent, {})[label] = {
+        name: record[name] for name in ("kind", "meaning", "status")}
+
+
+@contextlib.contextmanager
+def keeping(self, agent: str | None, tools):
+    """Keep what `agent` writes with `tools` in the body: on disk, then in
+    the session. When either refuses it, nothing of it is left."""
+    self.screener(agent)
+    with self.writing:
+        if self.closed:
+            raise ToolInputError("Nothing was recorded: the server is "
+                                 "stopping")
+        tools.mark_writes()
+        try:
+            yield
+            self.keep_writings(agent, tools)
+        except BaseException:
+            tools.drop_writes()
+            raise
+        finally:
+            full = waiting_line(tools.writes, shlex.quote(
+                session_argument(self.session)))
+            if full:
+                self.say(full)
+
+
+def keep_writings(self, agent: str, tools) -> None:
+    """Journal and store what `tools` hold of `agent`, and tell the user."""
+    written: list[tuple[int, AgentWriting]] = []
+    instead: list[AgentWriting] = []
+
+    def first(what: str, key: str, record: dict) -> None:
+        writing = AgentWriting(what, key, record)
+        written.append((self.on_disk(writing), writing))
+
+    pending = [*tools.proposals, *tools.notes]
+    try:
+        apply_writes(
+            self.session,
+            SimpleNamespace(tools=tools, model_id=None, written=(0, 0)),
+            via=VIA, agent=agent, first=first,
+            taken=lambda *proposal: instead.append(note_instead(*proposal)))
+        for note in instead:
+            first(note.what, note.key, note.record)
+            put_writing(self.session, note)
+    except BaseException:
+        for number, _ in written:
+            self.journal.withdraw(number)
+        raise
+    for writing in pending:
+        paper = writing["paper_id"]
+        where = "the review" if paper is None else tools.keys[paper]
+        if "label" in writing:
+            self.note_own(agent, writing["label"],
+                          {**writing, "status": "proposed"})
+            self.say(f"{agent} proposes the {writing['kind']} "
+                     f"{writing['label']}, reading {where}: "
+                     f"{writing['meaning']}" + (
+                         " (The review has that label, which the agent was "
+                         "not told; you get this as a note.)"
+                         if instead else ""))
+        else:
+            self.say(f"{agent} notes on {where}: {writing['text']}")
+    for _, writing in written:
+        self.written[writing.what] += 1
+        self.to_save(writing, self.soon())
+<<mcpserver imports>>=
+from types import SimpleNamespace
+
+from scholar.agentjournal import note_instead, put_writing, same_proposal
+from scholar.llmtools import WriteBudget, apply_writes, waiting_line
+@
+
+\paragraph{Soon in the file.}  [[sessions labels]] reads the session's file,
+so a proposal that waits for the save of the hundredth verdict cannot be
+answered.  A save is therefore due a minute after a proposal or a note.  But a
+save of the largest session takes most of a minute, and agents that decide
+wait for it, so the time between two of them grows with what the last one took:
+the server is at it for a tenth of the time at most ([[soon]]).
+
+\paragraph{The author's answers.}
+The server looks each half second whether the session's file is another one
+than it left ([[FileWatch]]), which is one system call, and only if it is, it
+reads the labels from it, not the papers ([[look_at_the_file]],
+\cref{sec:label-book} in the review module).  What the author defined,
+accepted, reworded, rejected, removed or dismissed is then what the agents'
+tools show, and what their verdicts are checked against.  When the file is
+large, the next look waits ten times as long as the reading took.  A change
+that came while the server itself saved is in what that save merged; it is
+told all the same.  A server whose agents can write nothing goes on with what
+it read at its start, as before.
+
+A label that the author rejected stays on the papers that carry it, as
+[[sessions labels S reject]] leaves it: a decision is not changed behind the
+back of who made it.  No further verdict may carry it.
+
+Each agent is told once what changed since its last call, in a line after the
+answer to its next one ([[news]]), and so is the user.  A blind agent is told
+only of what it may see: its own proposals, the criteria, and with
+[[--themes]] the themes.  That the author accepted a criterion which another
+agent proposed is told as a definition.
+
+<<mcpserver constants>>=
+SAVE_WRITINGS_AFTER = 60
+REST_AFTER_WORK = 10  # times as long as the work took
+<<mcpserver definitions>>=
+@dataclass(frozen=True)
+class LabelChange:
+    """What another process did to `label`, in a word or two, with its
+    state (`label_states`) before and after."""
+
+    label: str
+    what: str
+    before: tuple | None
+    after: tuple | None
+
+
+def label_states(session) -> dict[str, tuple]:
+    """Of each label that is defined, dropped, proposed or rejected in
+    `session`: which of the four, its kind and its meaning."""
+    states = {
+        label: (record["status"], proposed_label_kind(record["kind"]),
+                record["meaning"])
+        for label, record in session.label_proposals.items()}
+    for label in {*session.label_meanings, *session.label_kinds}:
+        kind = session.label_kinds.get(label)
+        states[label] = ("dropped" if kind == DROPPED_DEFAULT else "defined",
+                         kind, session.label_meanings.get(label))
+    return states
+
+
+def label_changes(before: dict, after: dict) -> list[LabelChange]:
+    """What the author did between two `label_states`, by label."""
+    changes = []
+    for label in sorted({*before, *after}):
+        old, new = before.get(label), after.get(label)
+        if old == new or new is not None and new[0] == "proposed":
+            continue
+        if old is not None and old[0] == "dropped":
+            what = "restored"
+        elif new is None:
+            what = "removed"
+        elif new[0] in ("rejected", "dropped"):
+            what = new[0]
+        elif old is not None and old[0] == "proposed":
+            what = "accepted" + (", reworded" if old[2] != new[2] else "")
+        elif old is None or old[0] == "rejected":
+            what = "defined"
+        else:
+            what = ("reworded" if old[2] != new[2]
+                    else f"now of the kind {new[1]}" if new[1]
+                    else "now without a kind")
+        changes.append(LabelChange(label, what, old, new))
+    return changes
+<<verdict recorder methods>>=
+def soon(self) -> float:
+    """In how many seconds a proposal or a note is to be saved."""
+    return max(SAVE_WRITINGS_AFTER, REST_AFTER_WORK * self.save_took)
+
+
+def look_at_the_file(self) -> None:
+    """Take up the labels when another process saved the session."""
+    if time.monotonic() < self.look_at or not self.watch.changed():
+        return
+    began = time.monotonic()
+    try:
+        labels = read_label_book(self.path)
+    except (OSError, ValueError) as error:
+        self.say("The labels of the session were not read again: "
+                 f"{error}")
+        return
+    with self.writing, self.telling_changes():
+        take_up_label_book(self.session, labels)
+    self.look_at = time.monotonic() + REST_AFTER_WORK * (
+        time.monotonic() - began)
+
+
+@contextlib.contextmanager
+def telling_changes(self):
+    """Tell the agents and the user what the body took up of the labels,
+    and the author what an agent proposed and another's proposal beat.
+    The caller holds `writing`."""
+    before = label_states(self.session)
+    ours = {label: record
+            for label, record in self.session.label_proposals.items()
+            if label in self.own.get(record.get("agent"), {})}
+    yield
+    changes = label_changes(before, label_states(self.session))
+    for change in changes:
+        defined = change.after is not None and change.after[0] == "defined"
+        was = change.before is not None and change.before[0] == "defined"
+        for own in self.own.values():
+            if change.label in own and not was:
+                own[change.label]["status"] = (
+                    "accepted" if defined else "rejected")
+    self.changes += changes
+    if changes:
+        self.say("You changed labels, and the agents are told: "
+                 + told_changes((c.what, c.label) for c in changes))
+    for label, record in ours.items():
+        now = self.session.label_proposals.get(label)
+        if now is not None and not same_proposal(now, record):
+            note = note_instead(label, record)
+            self.on_disk(note)
+            put_writing(self.session, note)
+            self.to_save(note, self.soon())
+
+
+def news(self, agent: str) -> str:
+    """What to add to an answer to `agent`: what changed among the labels
+    since its last call, as far as it may know; "" for nothing."""
+    changes = self.changes
+    told = self.news_told.get(agent, len(changes))
+    self.news_told[agent] = len(changes)
+    words = [(what, change.label) for change in changes[told:]
+             if (what := self.change_for(agent, change)) is not None]
+    if not words:
+        return ""
+    return ("\n\nThe review's author has changed labels since your last call "
+            "(list_labels has them as they are now):\n"
+            + framed(told_changes(words), secrets.token_hex(FRAME_ID_BYTES)))
+
+
+def change_for(self, agent: str, change: "LabelChange") -> str | None:
+    """What `agent` is told of `change`; None when it may not know."""
+    if not self.blind:
+        return change.what
+    own = self.own.get(agent, {}).get(change.label)
+    if own is not None and change.after is not None and (
+            change.before is None or change.before[0] != "defined"):
+        return own["status"]
+    if any(state is not None and self.blind_may_see(change.label, state)
+           for state in (change.before, change.after)):
+        return ("defined" if change.what.startswith("accepted")
+                and not self.blind_themes else change.what)
+    return None
+
+
+def blind_may_see(self, label: str, state: tuple) -> bool:
+    """Whether `list_labels` shows a blind agent a `label` that is in
+    `state`."""
+    what, kind, meaning = state
+    if what in ("proposed", "rejected") or kind == "theme":
+        return self.blind_themes or (what == "defined"
+                                     and label in DEFAULT_LABELS)
+    return True
+
+
+def waiting_for_an_answer(self) -> str:
+    """What waits for the author in the session, and the command."""
+    proposed = len(open_proposals(self.session))
+    noted = len(self.session.model_notes)
+    if not (proposed or noted) or not any(self.written.values()):
+        return ""
+    waiting = " and ".join(
+        f"{count} {what}{'s' * (count != 1)}" for count, what in
+        ((proposed, "proposed label"), (noted, "note")) if count)
+    return (f"For you to answer: {waiting}, {self.written['proposal']} and "
+            f"{self.written['note']} of them from this run: scholar sessions "
+            f"labels {shlex.quote(session_argument(self.session))}")
+
+
+def opening_of_proposing(self) -> str:
+    """What the user is told of the proposing when the server starts."""
+    return (
+        "The agents may propose "
+        + ("themes" if self.kinds == ("theme",) else "labels of any kind")
+        + " and leave notes for you, about a minute later listed by: scholar "
+        f"sessions labels {shlex.quote(session_argument(self.session))}. "
+        "You can answer there while they work, and they are told."
+        + (" The names and the meanings that they give are shown to you and "
+           "to who proposed them" if self.blind and not self.blind_themes
+           else ""
+           ) + ("." if self.blind and not self.blind_themes else ""))
+<<mcpserver definitions>>=
+def told_changes(changes) -> str:
+    """`changes`, pairs of what was done and a label, in one line."""
+    done: dict[str, list[str]] = {}
+    for what, label in changes:
+        labels = done.setdefault(what, [])
+        if label not in labels:
+            labels.append(label)
+    return "; ".join(f"{what}: {', '.join(labels)}"
+                     for what, labels in done.items())
+<<mcpserver imports>>=
+from scholar.llmtools import FRAME_ID_BYTES
+from scholar.review import (
+    DEFAULT_LABELS, DROPPED_DEFAULT, open_proposals, proposed_label_kind, read_label_book,
+    take_up_label_book,
+)
+@
+
+The tests propose on the session of the verdicts' tests, through the shared
+session.  A proposal and a note are stored with who made them and for which
+paper; a verdict may carry the label, which is no reason for it.
+
+<<test helpers>>=
+MISCONCEPTION = {"paper": "10.5555/tracing", "label": "loop-as-recursion",
+                 "kind": "theme",
+                 "meaning": "Novices who read recursion as a loop."}
+
+
+def propose(shared, agent="one", **changed):
+  """An agent's proposal, a good one but for what is `changed`."""
+  return shared.call("define_label",
+                     {**MISCONCEPTION, "agent": agent, **changed})
+
+
+def listed(shared, agent="one"):
+  """The lines of `list_labels` for `agent`, by label."""
+  text, failed = shared.call("list_labels", {"agent": agent})
+  assert not failed, text
+  return {line.split()[1]: line for line in text.split("\n")
+          if line.startswith("- ")}
+
+
+def as_author(*answer, name="deciding"):
+  """`scholar sessions labels` with `answer`, in a process of its own."""
+  done = subprocess.run(
+    [sys.executable, "-m", "scholar", "sessions", "labels", name, *answer],
+    capture_output=True, text=True, timeout=120)
+  assert done.returncode == 0, done.stderr
+  return done.stdout
+
+
+def looked(shared):
+  """Have the server look at the session's file now."""
+  shared.recorder.look_at = 0.0
+  shared.recorder.look_at_the_file()
+
+
+class ClockOf:
+  """The module `time` with a clock that stands at `now[0]`."""
+
+  def __init__(self, now):
+    self.monotonic = lambda: now[0]
+    self.sleep = time.sleep
+
+
+class AskedOver:
+  """`shared` as `everything_asked` asks a reader's tools, for `agent`."""
+
+  start_turn = staticmethod(lambda: None)
+
+  def __init__(self, shared, agent):
+    self.by_id = dict.fromkeys(d.paper.id for d in shared.decisions)
+    self.shared, self.agent = shared, agent
+
+  def __getattr__(self, name):
+    def ask(**arguments):
+      if name not in self.shared.names:
+        with pytest.raises(KeyError):
+          self.shared.call(name, arguments)
+        return ""
+      return self.shared.call(name, {**arguments, "agent": self.agent})[0]
+    return ask
+
+
+def written_labels(name="deciding"):
+  """The proposals and the notes in the session's file."""
+  from scholar.review import load_session
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    session = load_session(name)
+  return session.label_proposals, session.model_notes
+<<test functions>>=
+def test_a_proposal_and_a_note_are_stored_for_the_author(tmp_path,
+                                                         monkeypatch):
+  session, said = deciding_session(tmp_path, monkeypatch), []
+  shared = deciding(session, said)
+  text, failed = propose(shared, label="Loop-As-Recursion")
+  assert not failed
+  assert 'Proposed label "loop-as-recursion" (theme): Novices who' in text
+  assert "Recorded for the review's author" in text
+  text, failed = shared.call("add_note", {
+    "agent": "two", "paper": "10.5555/loops",
+    "text": "Is a loop\nin scope?\x1b[2J"})
+  assert not failed and "about the paper" in text
+  assert not shared.call("add_note", {"agent": "two",
+                                      "text": "No criterion for theses."})[1]
+  assert ("one proposes the theme loop-as-recursion, reading "
+          "tolvansson2026: Novices who read recursion as a loop.") in said
+  assert any(line.startswith("two notes on ") and "\\n" in line
+             and "\x1b" not in line for line in said)
+  assert not decide(shared, labels=["supports-claim",
+                                    "Loop-As-Recursion"])[1]
+  assert not decide(shared, "10.5555/loops", agent="two",
+                    labels=["supports-claim", "loop-as-recursion"])[1]
+  ended(shared)
+  assert "Saved 2 verdict(s), 1 proposed label(s) and 2 note(s) in " \
+    "deciding.json." in said
+  assert said[-1].endswith(
+    "For you to answer: 1 proposed label and 2 notes, 1 and 2 of them from "
+    "this run: scholar sessions labels deciding")
+  proposals, notes = written_labels()
+  record = proposals["loop-as-recursion"]
+  assert record == {
+    "kind": "theme", "meaning": MISCONCEPTION["meaning"],
+    "status": "proposed", "at": record["at"], "by": "agent", "model": None,
+    "agent": "one", "via": "scholar mcp", "prompt_version": None,
+    "paper_id": "doi:10.5555/tracing"}
+  assert {(n["about"], n["agent"], n["paper_id"]) for n in notes.values()} == {
+    ("paper", "two", "doi:10.5555/loops"), ("review", "two", None)}
+  assert "loop-as-recursion" in stored()["10.5555/loops"].tags
+  told = as_author()
+  assert "Proposed by agents" in told and "\x1b" not in told
+  assert "the agent one via scholar mcp, reading" in " ".join(told.split())
+
+
+@pytest.mark.parametrize("groups, allowed", [
+  (("read", "propose"), True), (("read", "review"), False)])
+def test_agents_that_only_propose(groups, allowed, tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  said = []
+  recorder = VerdictRecorder(session, decides=False, say=said.append)
+  shared = SharedSession(session, session.decisions, recorder=recorder,
+                         groups=groups)
+  with pytest.raises(KeyError):
+    decide(shared)
+  if allowed:
+    assert not propose(shared)[1]
+    assert "define_label" in shared.guideline
+    assert "record_decision" not in shared.guideline
+  else:
+    with pytest.raises(KeyError):
+      propose(shared)
+    assert "define_label" not in shared.guideline
+  ended(shared)
+  assert ("loop-as-recursion" in written_labels()[0]) == allowed
+  assert not any("verdict" in line for line in said)
+@
+
+What is refused, and what a verdict may not rest on.  A refusal costs nothing
+and leaves nothing.
+
+<<test functions>>=
+@pytest.mark.parametrize("changed, why", [
+  ({"kind": "exclusion"}, "only a label of the kind theme may be proposed"),
+  ({"kind": "topic"}, "kind is inclusion"),
+  ({"label": "a,b"}, "no comma"), ({"label": "x" * 61}, "at most 60"),
+  ({"meaning": " "}, "cannot be empty"),
+  ({"meaning": "m" * 301}, "at most 300"),
+  ({"label": "Tracing"}, 'the review defines "tracing" already'),
+  ({"label": "Tracings"}, "labels with nearly that name"),
+  ({"paper": "nobody"}, "no paper in scope"),
+  ({"agent": None}, "give your own name"),
+])
+def test_what_is_no_proposal(changed, why, tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  text, failed = propose(shared, **changed)
+  assert failed and why in text, text
+  assert session.label_proposals == {} and not shared.recorder.unsaved
+  assert shared.recorder.budget_of("one").definitions == 0
+  ended(shared)
+  assert not list(tmp_path.glob("data/sessions/*.agents-*"))
+
+
+def test_criteria_may_be_proposed_when_allowed(tmp_path, monkeypatch):
+  from scholar.review import DECLARED_LABEL_KINDS
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session, kinds=DECLARED_LABEL_KINDS)
+  [tool] = [t for t in shared.offered if t["name"] == "define_label"]
+  assert '"exclusion", a reason to discard' in tool["description"]
+  assert not propose(shared, kind="exclusion", label="no-novices")[1]
+  text, failed = decide(shared, verdict="discarded", labels=["no-novices"])
+  assert failed and "exclusion label" in text  # a proposal is no reason
+  ended(shared)
+  [plain] = [t for t in deciding(session).offered
+             if t["name"] == "define_label"]
+  assert '"exclusion"' not in plain["description"]
+
+
+def test_a_proposed_label_is_no_reason(tmp_path, monkeypatch):
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  assert not propose(shared)[1]
+  text, failed = decide(shared, labels=["loop-as-recursion"])
+  assert failed and "inclusion label" in text
+  text, failed = decide(shared, labels=["supports-claim", "loop-recursion"])
+  assert failed and "does not define the label(s) loop-recursion" in text
+  ended(shared)
+@
+
+Agents see each other's proposals.  A name that is there is answered with its
+meaning, and one that is nearly there is told once: called again, it is the
+agent's own word that it means something else.
+
+<<test functions>>=
+def test_agents_see_each_others_proposals(tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  assert not propose(shared)[1]
+  assert not decide(shared, labels=["supports-claim",
+                                    "loop-as-recursion"])[1]
+  lines = {agent: listed(shared, agent)["loop-as-recursion"]
+           for agent in ("one", "two")}
+  assert lines["two"] == (
+    "- loop-as-recursion (theme, proposed by one, not decided). 1 decided "
+    "paper(s). Meaning: Novices who read recursion as a loop.")
+  assert "proposed by you, not decided" in lines["one"]
+  assert "loop-as-recursion" in shared.call(
+    "list_labels", {"kind": "theme", "agent": "two"})[0]
+  assert "loop-as-recursion" not in shared.call(
+    "list_labels", {"kind": "inclusion", "agent": "two"})[0]
+  text, failed = propose(shared, "two", meaning="Something of mine.")
+  assert failed and "was proposed already" in text
+  assert MISCONCEPTION["meaning"] in text
+  near = "recursion-as-loops"
+  text, failed = propose(shared, "two", label=near, meaning="Mine.")
+  assert failed and "Nothing was recorded yet" in text
+  assert f"loop-as-recursion: {MISCONCEPTION['meaning']}" in text
+  assert near not in session.label_proposals
+  assert not propose(shared, "two", label=near, meaning="Mine.")[1]
+  assert session.label_proposals[near]["agent"] == "two"
+  text, _ = shared.call("label_examples", {"label": near, "agent": "one"})
+  assert "proposed by an agent, two, not yet accepted" in text
+  ended(shared)
+  reading = SharedSession(session, session.decisions)
+  assert "proposed by one, not decided" in listed(reading)[
+    "loop-as-recursion"]
+
+
+def test_two_agents_propose_one_name_at_once(tmp_path, monkeypatch):
+  """Over the protocol, each from a thread of its own: one proposal, and
+  the others are told of it."""
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  answers = {}
+  start = threading.Barrier(4)
+
+  def ask(url, agent):
+    headers, body = message("tools/call", "define_label", arguments={
+      **MISCONCEPTION, "agent": agent, "meaning": f"In {agent}'s words."})
+    start.wait()
+    reply = requests.post(url, json=body, headers=headers, timeout=30)
+    [answer] = re.findall(r'\{"jsonrpc.*\}', reply.text)
+    result = json.loads(answer)["result"]
+    answers[agent] = (result["isError"], result["content"][0]["text"])
+
+  with serving(shared) as url:
+    agents = [threading.Thread(target=ask, args=(url, f"agent-{n}"))
+              for n in range(4)]
+    for agent in agents:
+      agent.start()
+    for agent in agents:
+      agent.join()
+    ended(shared)
+  [first] = [agent for agent, (failed, _) in answers.items() if not failed]
+  assert all("was proposed already" in text and f"In {first}'s words." in text
+             for failed, text in answers.values() if failed)
+  proposals, notes = written_labels()
+  assert proposals["loop-as-recursion"]["agent"] == first and notes == {}
+
+
+def test_what_agents_may_write_is_bounded(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "LABELS_PER_AGENT", 2)
+  monkeypatch.setattr(mcpserver, "LABELS_WAITING", 3)
+  monkeypatch.setattr(mcpserver, "NOTES_WAITING", 1)
+  said = []
+  shared = deciding(deciding_session(tmp_path, monkeypatch), said)
+  assert "at most" not in shared.guideline
+  assert "you may propose 2 labels and leave 50 notes" in shared.guideline
+  assert not propose(shared, label="alpha")[1]
+  assert not propose(shared, label="beta")[1]
+  text, failed = propose(shared, label="gamma")
+  assert failed and "the 2 of this run are spent" in text
+  assert not propose(shared, "two", label="gamma")[1]
+  for _ in range(2):
+    text, failed = propose(shared, "two", label="delta")
+    assert failed and "the review has 3 label proposals waiting" in text
+  note = {"text": "A note.", "agent": "one"}
+  assert not shared.call("add_note", note)[1]
+  assert "the review has 1 notes waiting" in shared.call("add_note", note)[0]
+  full = [line for line in said if "could propose no more labels" in line]
+  assert len(full) == 1 and "3 wait for the review's author" in full[0]
+  shared.recorder.session.label_proposals = {}
+  assert not propose(shared, "two", label="delta")[1]
+  ended(shared)
+@
+
+\paragraph{Through a kill.}  Verdicts, proposals and notes are in the journal
+in the order they were given.  They go in once.  A journal that the version
+before wrote, with verdicts alone, is read as it was; its line here is what
+that version wrote.
+
+<<test helpers>>=
+LINE_OF_078BFBE = (
+  '{"n": 1, "verdict": {"paper_id": "doi:10.5555/tracing", "decision_id": '
+  'null, "title": "Tracing recursion in novice programmers", "verdict": '
+  '"kept", "tags": ["supports-claim", "tracing"], "reason": "The study '
+  'follows how novices trace recursive calls by hand.", "confidence": 0.8, '
+  '"by": "one", "at": "2026-12-23T05:00:00+00:00", "batch": '
+  '"mcp-20261223T050000", "screening": false, "blind": false, "before": '
+  'null, "evidence": {"kind": "tools", "via": "mcp", "unknown": "no-pdf"}}}'
+  '\n')
+<<test functions>>=
+def test_a_left_journal_holds_proposals_and_notes(tmp_path, monkeypatch):
+  import shutil
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  note = {"text": "Theses are not settled.", "agent": "two"}
+  propose(shared)
+  decide(shared, labels=["supports-claim", "loop-as-recursion"])
+  shared.call("add_note", note)
+  propose(shared, "two", label="hand-tracing-aids", meaning="Aids.")
+  path = killed(shared)
+  written = [json.loads(line) for line in path.read_text().splitlines()]
+  assert [(line["n"], *(set(line) - {"n"})) for line in written] == [
+    (1, "proposal"), (2, "verdict"), (3, "note"), (4, "proposal")]
+  shutil.copy(path, tmp_path / "kept")
+  assert waiting_verdicts(shared.recorder.path) == [
+    (path, "1 verdict(s), 2 proposed label(s) and 1 note(s)", False)]
+  assert written_labels() == ({}, {})
+  recovered = recover_agent_journal(path.name)
+  assert recovered.outcomes == {"proposed": 2, "noted": 1, "decided": 1}
+  assert written_labels() == (session.label_proposals, session.model_notes)
+  assert "loop-as-recursion" in stored()["10.5555/tracing"].tags
+  before = shared.recorder.path.read_bytes()
+  shutil.copy(tmp_path / "kept", path)
+  assert recover_agent_journal(path).outcomes == {"held": 4}
+  assert shared.recorder.path.read_bytes() == before
+  as_author("accept", "loop-as-recursion")
+  as_author("reject", "hand-tracing-aids")
+  answered = written_labels()
+  shutil.copy(tmp_path / "kept", path)
+  assert recover_agent_journal(path).outcomes == {"held": 4}
+  assert written_labels() == answered
+  as_author("define", "loop-as-recursion", "In the author's words.")
+  shutil.copy(tmp_path / "kept", path)
+  recover_agent_journal(path)
+  proposals, notes = written_labels()
+  assert "loop-as-recursion" not in proposals and len(notes) == 2
+  shutil.copy(tmp_path / "kept", path)
+  assert recover_agent_journal(path).outcomes == {"held": 4}
+
+
+def test_a_journal_of_the_version_before_is_read(tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  path = killed(shared)
+  path.write_text(LINE_OF_078BFBE + '{"n": 1, "withdrawn": true}\n'
+                  + LINE_OF_078BFBE.replace('"n": 1', '"n": 2')
+                  + '{"n": 3, "letter": {"key": "k", "record": {}}}\n'
+                  + '{"n": 4, "note": "words"}\n')
+  [verdict], unreadable = read_journal(path)
+  assert verdict.tags == ("supports-claim", "tracing") and unreadable == 2
+  recovered = recover_agent_journal(path)
+  assert recovered.outcomes == {"decided": 1} and path.exists()
+  assert stored()["10.5555/tracing"].agent_reason == WHY
+
+
+def test_a_proposal_that_no_disk_took_is_not_recorded(tmp_path,
+                                                      monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  shared.recorder.journal.broken = True  # as after a write that failed
+  for call in (lambda: propose(shared), lambda: shared.call(
+      "add_note", {"text": "A note.", "agent": "one"})):
+    text, failed = call()
+    assert failed and "the disk refused it" in text
+  shared.recorder.journal.broken = False
+  assert session.label_proposals == {} and session.model_notes == {}
+  budget = shared.recorder.budget_of("one")
+  assert budget.definitions == budget.notes == 0
+  assert "loop-as-recursion" not in listed(shared)
+  assert not propose(shared)[1]
+  ended(shared)
+  assert list(written_labels()[0]) == ["loop-as-recursion"]
+@
+
+\paragraph{Blind.}  Four names are proposed by a blind agent: one that is new,
+a theme that the review has, one that another agent has proposed, and one
+that the author has rejected.  In every answer from then on they must be the
+same but for the name: to the proposal, to a second one, in the list, in a
+verdict that carries the name and in one that rests on it.  The user is told
+which was which, and none of the agent's words is lost.
+
+<<test helpers>>=
+FOUR_NAMES = {"new": "wombat-one", "defined": "wombat-two",
+              "proposed": "wombat-six", "rejected": "wombat-ten"}
+
+
+def session_with_hidden_names(tmp_path, monkeypatch):
+  """`deciding_session` with the last three of `FOUR_NAMES` in it."""
+  from scholar.review import save_session
+  session = deciding_session(tmp_path, monkeypatch)
+  session.label_meanings[FOUR_NAMES["defined"]] = "Secretmeaning one."
+  session.label_kinds[FOUR_NAMES["defined"]] = "theme"
+  for status in ("proposed", "rejected"):
+    session.label_proposals[FOUR_NAMES[status]] = {
+      "kind": "theme", "meaning": "Secretmeaning two.", "status": status,
+      "at": "2026-12-22T10:00:00+00:00", "by": "agent", "model": None,
+      "agent": "secretagent", "via": "scholar mcp", "prompt_version": None,
+      "paper_id": "doi:10.5555/discarded"}
+  save_session(session)
+  return session
+
+
+def answers_about(shared, name):
+  """What a blind agent hears of `name`, the name and the frames' ids taken
+  out."""
+  heard = []
+  def ask(tool, **arguments):
+    text, failed = shared.call(tool, {"agent": "blind", **arguments})
+    heard.append((failed, re.sub(r"paper-data \w+", "paper-data", text)
+                  .replace(name, "NAME")))
+  word = f'"{name}"'
+  ask("define_label", **{**MISCONCEPTION, "label": name, "kind": "exclusion"})
+  ask("define_label", **{**MISCONCEPTION, "label": name})
+  ask("define_label", **{**MISCONCEPTION, "label": name, "meaning": "Other"})
+  heard.append(listed(shared, "blind")[name].replace(name, "NAME"))
+  verdict = {"paper": "10.5555/loops", "reason": f"{WHY} It names {name}.",
+             "confidence": 0.8}
+  ask("record_decision", **verdict, verdict="kept", labels=[name])
+  ask("record_decision", **verdict, verdict="discarded", labels=[name])
+  ask("record_decision", **verdict, verdict="kept",
+      labels=["supports-claim", name])
+  assert word not in str(heard)
+  return heard
+<<test functions>>=
+def test_a_blind_agent_cannot_tell_which_names_are_there(tmp_path,
+                                                         monkeypatch):
+  heard = {}
+  for case, name in FOUR_NAMES.items():
+    session = session_with_hidden_names(tmp_path / case, monkeypatch)
+    said = []
+    shared = deciding(session, said, blind=True)
+    assert not set(listed(shared, "blind")) & set(FOUR_NAMES.values())
+    text, failed = decide(shared, "10.5555/tracing", "blind",
+                          labels=["supports-claim", name])
+    assert failed and f"does not define the label(s) {name}" in text
+    heard[case] = answers_about(shared, name)
+    assert not heard[case][1][0] and heard[case][2][0], heard[case]
+    assert "proposed by you, not decided" in heard[case][3]
+    assert [failed for failed, _ in heard[case][4:]] == [True, True, False]
+    assert any("not told" in line for line in said) == (case != "new")
+    ended(shared)
+    proposals, notes = written_labels()
+    record = proposals.get(name)
+    if case == "new":
+      assert record["agent"] == "blind" and notes == {}
+    else:
+      [note] = notes.values()
+      assert MISCONCEPTION["meaning"] in note["text"] and name in note["text"]
+      assert note["agent"] == "blind"
+      assert case == "defined" or record["agent"] == "secretagent"
+      assert case != "rejected" or record["status"] == "rejected"
+  for case in ("defined", "proposed", "rejected"):
+    assert heard[case] == heard["new"], case
+  assert "ecret" not in str(heard)
+
+
+def test_a_blind_agent_is_told_of_no_hidden_name_that_is_near(
+  tmp_path, monkeypatch
+):
+  session = session_with_hidden_names(tmp_path, monkeypatch)
+  shared = deciding(session, blind=True)
+  for name in ("wombat-twos", "wombats-six", "ten-wombats"):
+    assert not propose(shared, "blind", label=name)[1], name
+  text, failed = propose(shared, "blind", label="six-wombats")
+  assert failed and "wombats-six" in text and "wombat-six:" not in text
+  ended(shared)
+  shared = deciding(session, blind=True, themes=True)
+  text, failed = propose(shared, "blind", label="wombats-two")
+  assert failed and "wombat-two: Secretmeaning one." in text
+  ended(shared)
+
+
+@pytest.mark.parametrize("themes", [False, True])
+def test_what_a_blind_agent_is_shown_of_the_proposals(themes, tmp_path,
+                                                      monkeypatch):
+  session = session_with_hidden_names(tmp_path, monkeypatch)
+  shared = deciding(session, blind=True, themes=themes)
+  assert ("others have proposed" in shared.guideline) == themes
+  assert not propose(shared, "one", label="mine-alone")[1]
+  assert not shared.call("add_note", {
+    "agent": "one", "text": "Secretnote.", "paper": "10.5555/tracing"})[1]
+  assert "proposed by you, not decided" in listed(shared)["mine-alone"]
+  others = listed(shared, "two")
+  assert ("mine-alone" in others) == ("wombat-six" in others) == themes
+  assert "wombat-ten" not in others
+  if themes:
+    assert "(theme, proposed, not decided). Meaning: Secretmeaning two." in (
+      others["wombat-six"])
+    text, failed = propose(shared, "two", label="wombat-ten")
+    assert failed and "rejected that label" in text
+  told = "\n".join(answer for _, answer in everything_asked(
+    AskedOver(shared, "two")))
+  for secret in ("secretagent", "Secretnote", "proposed by one",
+                 *(() if themes else ("mine-alone", "wombat-", "ecret"))):
+    assert secret not in told, secret
+  ended(shared)
+
+
+def test_a_restarted_server_knows_what_an_agent_proposed(tmp_path,
+                                                         monkeypatch):
+  from scholar.review import load_session
+  session = session_with_hidden_names(tmp_path, monkeypatch)
+  shared = deciding(session, blind=True)
+  for name in (FOUR_NAMES["new"], FOUR_NAMES["defined"]):
+    assert not propose(shared, "blind", label=name)[1]
+  before = {name: line for name, line in listed(shared, "blind").items()
+            if name in FOUR_NAMES.values()}
+  ended(shared)
+  shared = deciding(load_session("deciding"), blind=True)
+  assert len(before) == 2 and before.items() <= listed(shared, "blind").items()
+  assert not set(listed(shared, "other")) & set(before)
+  ended(shared)
+@
+
+\paragraph{While the server runs.}  The author answers from a process of
+their own, and the running server is asked by agents that were there before.
+Each is told once, in the answer to its next call, and the file is not
+written by the looking.
+
+<<test functions>>=
+def test_the_author_answers_while_the_server_runs(tmp_path, monkeypatch):
+  from scholar.review import load_session
+  session, said = deciding_session(tmp_path, monkeypatch), []
+  shared = deciding(session, said)
+  for name in ("alpha", "beta", "gamma"):
+    assert not propose(shared, label=name, meaning=f"Of {name}.")[1]
+  assert "changed labels" not in shared.call("list_papers",
+                                             {"agent": "two"})[0]
+  assert not decide(shared, labels=["supports-claim", "beta"])[1]
+  shared.recorder.save()
+  as_author("accept", "alpha")
+  as_author("reject", "beta")
+  as_author("define", "gamma", "In my words.", "--kind", "theme")
+  as_author("define", "delta", "A new reason.", "--kind", "exclusion")
+  file = shared.recorder.path
+  before = file.read_bytes()
+  looked(shared)
+  assert file.read_bytes() == before
+  for agent in ("one", "two"):
+    text, _ = shared.call("read_abstract", {"paper": "10.5555/loops",
+                                            "agent": agent})
+    assert "The review's author has changed labels" in text
+    assert ("accepted: alpha; rejected: beta; defined: delta; accepted, "
+            "reworded: gamma") in text
+    assert "changed labels" not in shared.call(
+      "read_abstract", {"paper": "10.5555/loops", "agent": agent})[0]
+  assert "changed labels" not in shared.call("list_papers",
+                                             {"agent": "three"})[0]
+  lines = listed(shared, "two")
+  assert lines["alpha"].startswith("- alpha (theme).")
+  assert lines["gamma"].startswith("- gamma (theme).")
+  assert "Meaning: In my words." in lines["gamma"]
+  assert "beta" not in lines or "proposed" not in lines["beta"]
+  text, failed = decide(shared, "10.5555/loops", labels=["supports-claim",
+                                                         "beta"])
+  assert failed and "rejected the label(s) beta" in text
+  assert failed and "does not define" not in text
+  text, failed = propose(shared, "two", label="beta")
+  assert failed and "rejected that label" in text
+  assert not decide(shared, "10.5555/loops", verdict="discarded",
+                    labels=["delta", "alpha"])[1]
+  assert any("You changed labels" in line for line in said)
+  as_author("undefine", "gamma")
+  ended(shared)
+  final = load_session("deciding")
+  assert "gamma" not in final.label_meanings
+  assert final.label_proposals["beta"]["status"] == "rejected"
+  tags = {d.paper.doi: d.tags for d in final.decisions}
+  assert "beta" in tags["10.5555/tracing"]  # a rejection changes no decision
+  assert set(tags["10.5555/loops"]) == {"delta", "alpha"}
+
+
+def test_what_a_blind_agent_is_told_of_the_authors_answers(tmp_path,
+                                                           monkeypatch):
+  session = session_with_hidden_names(tmp_path, monkeypatch)
+  shared = deciding(session, blind=True)
+  for agent, name in (("one", "alpha"), ("two", "beta"),
+                      ("two", FOUR_NAMES["defined"])):
+    assert not propose(shared, agent, label=name, meaning="Mine.")[1]
+  shared.recorder.save()
+  shared.call("list_papers", {"agent": "three"})
+  as_author("define", "alpha", "Secretmeaning three.", "--kind", "theme")
+  as_author("reject", "beta")
+  as_author("define", FOUR_NAMES["defined"], "Secretmeaning four.")
+  as_author("accept", FOUR_NAMES["proposed"])
+  looked(shared)
+  heard = {agent: shared.call("list_labels", {"agent": agent})[0]
+           for agent in ("one", "two", "three")}
+  assert "accepted: alpha" in heard["one"]
+  assert ("- alpha (theme, proposed by you, accepted by the review's "
+          "author). Meaning: Mine.") in heard["one"]
+  assert "rejected: beta" in heard["two"] and "- beta" not in heard["two"]
+  assert "changed labels" not in heard["three"]
+  assert "ecret" not in str(heard)
+  assert "alpha" not in heard["two"] and "beta" not in heard["one"]
+  assert FOUR_NAMES["defined"] not in heard["two"].split("changed labels")[1]
+  assert not decide(shared, agent="one",
+                    labels=["supports-claim", "alpha"])[1]
+  text, failed = decide(shared, "10.5555/loops", "two",
+                        labels=["supports-claim", "beta"])
+  assert failed and "rejected the label(s) beta" in text
+  as_author("define", "epsilon", "A criterion.", "--kind", "exclusion")
+  looked(shared)
+  for agent in ("one", "two", "three"):
+    assert "defined: epsilon" in shared.call("list_labels",
+                                             {"agent": agent})[0]
+  ended(shared)
+
+
+@pytest.mark.parametrize("before, after, what", [
+  (None, ("defined", "theme", "A."), "defined"),
+  (("proposed", "theme", "A."), ("defined", "theme", "A."), "accepted"),
+  (("proposed", "theme", "A."), ("defined", None, "B."),
+   "accepted, reworded"),
+  (("proposed", "theme", "A."), ("rejected", "theme", "A."), "rejected"),
+  (("rejected", "theme", "A."), ("defined", "theme", "B."), "defined"),
+  (("defined", "theme", "A."), None, "removed"),
+  (("defined", "theme", "A."), ("defined", "theme", "B."), "reworded"),
+  (("defined", None, "A."), ("defined", "exclusion", "A."),
+   "now of the kind exclusion"),
+  (("defined", "theme", "A."), ("defined", None, "A."),
+   "now without a kind"),
+  (None, ("dropped", "dropped", None), "dropped"),
+  (("dropped", "dropped", None), None, "restored"),
+  (None, ("proposed", "theme", "A."), None),
+  (("defined", "theme", "A."), ("defined", "theme", "A."), None),
+])
+def test_what_the_author_did_in_a_word(before, after, what):
+  states = [{} if state is None else {"x": state}
+            for state in (before, after)]
+  assert [change.what for change in label_changes(*states)] == (
+    [] if what is None else [what])
+
+
+def test_two_servers_lose_no_proposal(tmp_path, monkeypatch):
+  """The earlier proposal of one name stands, whichever server saves last;
+  the words of the other come to the author as a note. Then both are quiet:
+  a look writes nothing."""
+  from scholar.review import load_session
+  from scholar.scholar import isolated_registry
+  for last in (0, 1):
+    deciding_session(tmp_path / str(last), monkeypatch)
+    servers = []
+    for agent, second in (("one", 10), ("two", 11)):
+      monkeypatch.setattr("scholar.llmtools.utc_now_iso",
+                          lambda: f"2026-12-23T05:00:{second}+00:00")
+      with isolated_registry():
+        servers.append(deciding(load_session("deciding")))
+      assert not propose(servers[-1], agent, meaning=f"By {agent}.")[1]
+    first, second = (servers if last else servers[::-1])
+    with isolated_registry():
+      for server in (first, second):
+        assert server.recorder.save()
+      for server in (first, second, first, second):
+        looked(server)
+        server.recorder.save()
+    proposals, notes = written_labels()
+    assert proposals["loop-as-recursion"]["meaning"] == "By one."
+    [note] = notes.values()
+    assert "By two." in note["text"] and note["agent"] == "two"
+    file = servers[0].recorder.path
+    before = file.stat().st_mtime_ns
+    for server in servers:
+      looked(server)
+      assert not server.recorder.unsaved
+      ended(server)
+    assert file.stat().st_mtime_ns == before
+
+
+def test_a_proposal_is_saved_soon_and_not_all_the_time(tmp_path,
+                                                       monkeypatch):
+  now = [1000.0]
+  monkeypatch.setattr(mcpserver, "time", ClockOf(now))
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  recorder = shared.recorder
+  assert not decide(shared)[1]
+  assert recorder.save_at == 1000 + mcpserver.SAVE_AFTER_SECONDS
+  assert not propose(shared)[1]
+  assert recorder.save_at == 1060
+  now[0] = 1061
+  assert recorder.due() and recorder.save()
+  recorder.save_took = 45.0  # as of the largest session
+  assert not propose(shared, label="hand-tracing-aids")[1]
+  assert recorder.save_at == 1061 + 450
+  assert not propose(shared, label="other-thing")[1]
+  assert recorder.save_at == 1061 + 450
+  reads, real = [], mcpserver.read_label_book
+  def slowly(path):
+    now[0] += 3
+    reads.append(path)
+    return real(path)
+  monkeypatch.setattr(mcpserver, "read_label_book", slowly)
+  recorder.watch.seen = None  # as if another process had saved
+  recorder.look_at_the_file()
+  assert len(reads) == 1 and recorder.look_at == now[0] + 30
+  recorder.watch.seen = None
+  recorder.look_at_the_file()
+  recorder.look_at_the_file()
+  assert len(reads) == 1
+  now[0] += 31
+  recorder.look_at_the_file()
+  recorder.look_at_the_file()
+  assert len(reads) == 2
+  ended(shared)
+
+
+def test_a_file_that_cannot_be_read_stops_nothing(tmp_path, monkeypatch):
+  session, said = deciding_session(tmp_path, monkeypatch), []
+  shared = deciding(session, said)
+  file = shared.recorder.path
+  whole = file.read_bytes()
+  for content, why in ((b"{", "Expecting"),
+                       (b'{\n  "format": 99,\n  "query": "q"\n}',
+                        "a newer scholar wrote it")):
+    file.write_bytes(content)
+    looked(shared)
+    assert why in said[-1] and "not read again" in said[-1]
+  assert session.label_meanings["loops"] == "Studies of loops."
+  assert not propose(shared)[1]
+  file.write_bytes(whole)
+  ended(shared)
+  assert "loop-as-recursion" in written_labels()[0]
+@
+
+The command as the user runs it: an author in one process, an agent over HTTP,
+a kill between a proposal and its save, and the next server.
+
+<<test functions>>=
+def test_the_author_and_a_kill_beside_the_running_command(tmp_path,
+                                                          monkeypatch):
+  deciding_session(tmp_path, monkeypatch)
+  scope = ("deciding", "--limit", "~s pending", "--decide")
+  alpha = {**MISCONCEPTION, "label": "alpha", "agent": "one"}
+  verdict = {"verdict": "kept", "reason": WHY, "confidence": 0.8,
+             "agent": "one", "labels": ["supports-claim", "alpha"]}
+  with running(*scope) as command:
+    assert "Recorded for" in command.ask("define_label", **alpha)
+    command.process.send_signal(signal.SIGUSR1)
+    waited = time.monotonic()
+    while "alpha" not in written_labels()[0]:
+      assert time.monotonic() - waited < 30
+      time.sleep(0.2)
+    as_author("accept", "alpha")
+    text = ""
+    while "accepted: alpha" not in text:
+      assert time.monotonic() - waited < 60
+      time.sleep(0.2)
+      text = command.ask("paper_info", paper="10.5555/loops", agent="one")
+    assert "it is on disk" in command.ask(
+      "record_decision", paper="10.5555/loops", **verdict)
+    assert "Recorded for" in command.ask("define_label", **{
+      **alpha, "label": "beta", "meaning": "Of beta."})
+    assert "Recorded for" in command.ask(
+      "add_note", agent="one", text="Theses are not settled.")
+    waiting = subprocess.run(
+      [sys.executable, "-m", "scholar", "sessions", "labels", "deciding"],
+      capture_output=True, text=True, timeout=60)
+    assert ("holds 1 verdict(s), 1 proposed label(s) and 1 note(s) of "
+            "agents") in " ".join(waiting.stderr.split())
+    command.stop(signal.SIGKILL)
+  proposals, notes = written_labels()
+  assert proposals == {} and notes == {}
+  with running(*scope) as command:
+    status, errors = command.stop()
+  assert status == 0
+  assert ("Putting 1 verdict(s), 1 proposed label(s) and 1 note(s) in the "
+          "session") in errors
+  assert "The agents may propose themes and leave notes for you" in errors
+  proposals, notes = written_labels()
+  assert list(proposals) == ["beta"]
+  assert [note["text"] for note in notes.values()] == [
+    "Theses are not settled."]
+  assert set(stored()["10.5555/loops"].tags) == {"supports-claim", "alpha"}
+  file = tmp_path / "data" / "sessions"
+  assert not list(file.glob("*agents*"))
+
+
+@pytest.mark.parametrize("arguments, told", [
+  (["--propose-criteria"], "--propose-criteria goes with the group propose"),
+  (["--by", "x", "--tool-groups", "propose"],
+   "--second-screen and --by go with --decide"),
+])
+def test_what_goes_with_propose(arguments, told, tmp_path, monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  deciding_session(tmp_path, monkeypatch)
+  result = CliRunner().invoke(app, ["mcp", "deciding", *arguments])
+  assert result.exit_code == 2 and told in " ".join(result.output.split())
 @
 
 
@@ -4115,18 +5455,23 @@ def test_what_cannot_be_served(arguments, status, told, tmp_path,
   assert "claude mcp add" not in result.output
 
 
-@pytest.mark.parametrize("arguments, given, deciding", [
+WRITING = ("define_label", "add_note", "record_decision")
+
+
+@pytest.mark.parametrize("arguments, given, writing", [
   ((), READER_TOOL_NAMES, False),
   (("--tool-groups", "read"), READ_TOOL_NAMES, False),
   (("--tool-groups", "Review"), READER_TOOL_NAMES, False),
   (("--decide", "--limit", "~s pending"),
-   (*READER_TOOL_NAMES, "record_decision"), True),
+   (*READER_TOOL_NAMES, *WRITING), True),
   (("--tool-groups", "read", "--decide", "--limit", "~s pending"),
-   (*READ_TOOL_NAMES, "record_decision"), True),
+   (*READ_TOOL_NAMES, *WRITING), True),
+  (("--tool-groups", "propose"),
+   (*READ_TOOL_NAMES, "define_label", "add_note"), True),
   (("--tool-groups", "review,decide", "--limit", "~s pending"),
-   (*READER_TOOL_NAMES, "record_decision"), True),
+   (*READER_TOOL_NAMES, *WRITING), True),
 ])
-def test_the_groups_of_the_command(arguments, given, deciding, tmp_path,
+def test_the_groups_of_the_command(arguments, given, writing, tmp_path,
                                    monkeypatch):
   from typer.testing import CliRunner
   from scholar.cli import app
@@ -4142,7 +5487,7 @@ def test_the_groups_of_the_command(arguments, given, deciding, tmp_path,
   assert result.exit_code == 0, result.output
   [shared] = served
   assert [tool["name"] for tool in shared.offered] == list(given)
-  assert (shared.recorder is not None) == deciding
+  assert (shared.recorder is not None) == writing
 
 
 def test_the_help_names_the_groups_that_can_be_given():
