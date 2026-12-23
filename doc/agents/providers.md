@@ -531,7 +531,10 @@ IEEE's used to cache it as "not held". An entry's DOI without a journal's
 is `utils.arxiv_doi_from_url` of its URL, never a cut of our own: a split
 at the first "v" gave all of the old archive solv-int one DOI (#933); a
 cached answer with that DOI (`has_cut_arxiv_doi`) is asked for anew. IEEE is not asked for the same DOI
-again in the process (`_unread_lookups`). arXiv's error feed for an id
+again in the process (`_unread_lookups`, with the reason). `--year` is
+applied to arXiv's results after reading them: its `submittedDate` filter
+is documented, but not which version's date it means, so it waits for a
+live check (`sec:arxiv-years`, #925). arXiv's error feed for an id
 stays "not held", cached. The code needs `arxiv>=4.1.0,<5`.
 
 DOI lookups (#259, providers.nw `sec:lookup-outcome`): every
