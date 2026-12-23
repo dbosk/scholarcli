@@ -506,10 +506,15 @@ arXiv's relevance order moves between requests (`sec:arxiv-overlap`,
 #931): a page begins `ARXIV_OVERLAP` = 10 places before the end of the
 last, doubles go by arXiv's id, and after each page the entries (undated
 ones included, from the body) are counted against the places read; a gap
-is looked for once, by a page around that border. What stays missing, and
-entries without a date, are told ("1,302 of 1,303" and a warning) but are
-no error, so `sessions retry` leaves them; a search with a paper not found
-is not cached and says why in `not_cached`. Cache keys end in
+is looked for once, by a page around that border, and what it finds goes
+to its place in the order. What stays missing, and entries without a date,
+go to `not_cached` and so into every label (`hits_shortfall`; under a year
+filter with the numbers from before it); such an answer is not cached. It
+is an error, for `sessions retry`, only if arXiv's total changed meanwhile
+or more than max(2, min(10, 1 %)) papers were lost. A page of known papers
+is asked for in another size; `ArxivReading.spent` bounds the pages. A
+search refused before it sent anything says `skipped: ...`
+(`ratelimit.skipped_reason`). Cache keys end in
 `ARXIV_OVERLAP_KEY`; older answers are served only if they were one page. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
