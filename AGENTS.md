@@ -414,6 +414,10 @@ instead (`TestIndexLeavesOut`).
 
 ## Dependencies
 
+`uv.lock` is the only lock file: after a change of the dependencies run
+`uv lock` and commit it (`uv lock --check` tells whether it is current).
+`poetry.lock` was removed (#907).
+
 - `requests` - HTTP client (PySocks, optional, for `socks5h://` proxies)
 - `typer` - CLI framework
 - `rich` - Terminal formatting
