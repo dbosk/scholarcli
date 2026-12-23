@@ -359,7 +359,11 @@ labels are shown as you wrote them. Blind holds for agents that have no file
 or shell tools of their own: one with them can read the session's file, your
 notes and an earlier `--log`. Without `--blind` the choice of papers hides
 nothing: the labels' examples and counts are those of the whole review. It
-downloads a PDF only with `--fetch`.
+downloads a PDF only with `--fetch`. An agent whose model takes images can
+look at pages of a PDF as they are printed (`page_image`, at most four a
+call), for a figure, a table, or a minus sign that the text has lost; each
+costs most models some 1,600 tokens for as long as it stays in the
+conversation.
 
 It listens on this machine alone (127.0.0.1), and a request needs a token,
 which is new at every start unless `SCHOLAR_MCP_TOKEN` sets it. Keep the
@@ -426,6 +430,7 @@ the `scholar search` command that repeats the search. Lesson `scholar-with-an-ag
 ```bash
 scholar pdf quote https://arxiv.org/pdf/2301.00001.pdf --claim "Literate programs are easier to maintain."
 scholar pdf import paper.pdf --doi 10.5555/example.1 --from "the publisher's site, by hand"
+scholar pdf page 10.5555/example.1 8 --part lower -o table3.png
 ```
 
 `pdf quote` downloads a PDF (or uses the cached copy) and lists the
@@ -433,7 +438,12 @@ passages that best match a claim, ranked by words and then by the
 language model. Where a publisher answers scripts with a bot check,
 Scholar stops; `pdf import` puts a PDF you fetched yourself in the cache
 under its DOI or URL, where `pdf quote` and `llm classify --full-text`
-find it.
+find it. `pdf page` writes a page of a PDF, or a part of it larger, as an
+image: what a text does not have, such as a figure, a table's columns, or
+the signs that the text of some PDFs has lost. Pages are counted in the
+file; the number printed on the page is told when it is another. The models
+that `llm ask`, `llm classify` and `llm synthesize` ask can look at the same
+images when they take any.
 
 ## What protects a session
 

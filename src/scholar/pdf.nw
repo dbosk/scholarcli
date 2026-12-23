@@ -2139,9 +2139,11 @@ thread: the downloads of a run that go at once check their files
 (\cref{sec:pdf-downloads-at-once}), and the TUI fetches a text in the
 background while its screen goes on (\cref{sec:tui-decide-fetch} in the
 TUI module).  So every function of this module that opens a document
-holds one lock, [[PDFIUM_LOCK]], while PDFium works; the three that do
-are this check, the test for text below, and [[extract_pdf_pages]]
-(\cref{sec:quote-extraction}).  A reentrant lock, so that a function
+holds one lock, [[PDFIUM_LOCK]], while PDFium works; those that do
+are this check, the test for text below, [[extract_pdf_pages]]
+(\cref{sec:quote-extraction}), [[page_image]], which draws a page
+(\cref{sec:pdf-page-image}), and [[lost_signs]]
+(\cref{sec:pdf-lost-signs}).  A reentrant lock, so that a function
 holding it may call another that takes it.
 
 <<pdf check functions>>=
@@ -2225,7 +2227,7 @@ def pdf_has_text(path: Path) -> bool:
             document.close()
 @
 
-Each of the three holds the lock while PDFium works.  The test stands
+Each of them holds the lock while PDFium works.  The test stands
 in for [[PdfDocument]] with one that opens the real document after
 asking, from another thread, whether the lock is free: only a mock can
 see a lock at the moment PDFium is called, and a lock that does nothing
@@ -2259,6 +2261,10 @@ def test_pdfium_runs_under_its_lock(monkeypatch, tmp_path):
   pdf_has_text(path)
   extract_pdf_pages(path)
   assert free == [False, False, False]
+  page_image(path, 1)
+  drawn = len(free)
+  lost_signs(path, "")
+  assert len(free) > drawn > 3 and not any(free)
 @
 
 A cached file is used only when it is readable.
@@ -6487,10 +6493,27 @@ def pdf_text(pdf_path: Path) -> str:
         pages = extract_pdf_pages(pdf_path)
     except pdfium.PdfiumError as error:
         raise PDFTextError(f"PDFium cannot read it ({error})") from error
+    return pages_as_text(pages)
+
+
+def pages_as_text(pages: list[str]) -> str:
+    """The `pages` that `extract_pdf_pages` gave as `pdf_text`'s text."""
     return "".join(
         page.replace("\r\n", "\n").replace("\r", "\n") + PAGE_END
         for page in pages
     )
+
+
+def text_at_hand(pdf_path: Path) -> str:
+    """The text of the PDF: the one cached beside it when it is current,
+    else read from the PDF now and not kept. Raises as `pdf_text`."""
+    text_path = pdf_text_path(pdf_path)
+    try:
+        if text_is_current(text_path, pdf_path):
+            return text_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return pdf_text(pdf_path)
 @
 
 \paragraph{The file must not outlive its PDF.}
@@ -6764,6 +6787,1221 @@ def test_an_xml_full_text_is_kept_beside_a_pdf_and_cleared(
   assert list(get_pdf_cache_dir().glob("*.txt")) == []
 @
 
+\section{A page as an image}
+\label{sec:pdf-page-image}
+
+A text holds less than its page.  A figure is not in it at all, a table
+loses its columns, and some PDFs lose signs on the way to the text: a
+minus before a number, an equals sign
+(\url{https://github.com/dbosk/scholarcli/issues/903}).  So scholar can
+show the page itself, to a model that reads a paper with tools
+(\cref{sec:llmtools-page-image} in the tools' chapter), to an agent over
+[[scholar mcp]], and to a person ([[scholar pdf page]]).  One function
+draws it for all of them, [[page_image]].  PDFium, which reads the text,
+draws the page too, so nothing new is needed, and what is drawn is the
+file whose text was read.  What is drawn is the page as a viewer shows it: when
+its [[CropBox]] is smaller than the sheet, a text outside it, a printer's mark
+or an earlier version's footer, is in the text and not in the image.
+
+\paragraph{How large.}  An image costs a model tokens by its size in
+pixels, and an image larger than the provider takes is made smaller there
+without a word, so that a page sent too large is read at a resolution that
+nobody chose.  Both speak for one size: the largest that is left as it is.
+The providers' own pages, read on 2026-12-23, say this:
+\begin{description}
+\item[Anthropic] A token for each patch of 28 by 28 pixels, begun ones
+  counted.  Models before Claude~4.7 take 1,568 tokens and 1,568 pixels on
+  the long side, later ones 4,784 and 2,576
+  (\url{https://platform.claude.com/docs/en/build-with-claude/vision}).
+\item[OpenAI] For most current models 1.2 tokens for each patch of 32 by
+  32 pixels.  For the older ones (GPT-4o, GPT-4.1) the shortest side is
+  first scaled down to 768 pixels, and then each tile of 512 pixels costs
+  170, and 85 besides
+  (\url{https://developers.openai.com/api/docs/guides/images-vision}).
+\item[Google] 1,120 tokens an image for Gemini~3, whatever its size
+  (\url{https://aistudio.google.com/docs/media-resolution}); for older
+  ones 258 for each tile, whose side is some two thirds of the image's
+  shorter one, so that a narrow strip of a page costs several times as much as
+  the whole page
+  (\url{https://aistudio.google.com/docs/image-understanding}).
+\item[Mistral] A token for each 28 by 28 pixels, up to 1,540 by 1,540
+  (\url{https://docs.mistral.ai/capabilities/vision/}).
+\end{description}
+The smallest of these limits is that of Anthropic's older models, so
+an image has at most [[PAGE_IMAGE_PATCHES]] patches of 28 pixels and
+[[PAGE_IMAGE_EDGE]] pixels on its long side.  Only the older OpenAI models
+make it smaller still, a whole page to 768 pixels across.  A page of A4 is
+then 924 by 1,308 pixels, 112 to the inch, and costs some 1,550 tokens at
+Anthropic, 1,430 at OpenAI (1,105 with an older model), 1,120 to 1,550 at
+Google and 1,540 at Mistral, computed from the rules above.  That is what
+4,000 characters of text cost, at the 2.6 characters a token of
+\cref{sec:llmtools-limits}.
+
+A part of a page gets the same number of pixels, so it is shown larger: the
+upper or lower half of A4 at 1.35 times the whole page's resolution, and a
+box of a quarter of the page at twice.  That is for small print; there is
+no option for a larger image, which some providers would silently make
+smaller again.  The halves overlap a little, so that a table's row that
+one of them cuts is whole in the other.  A box is given in percent of the
+page, since the reader of an image knows no other measure.  A poster is drawn
+to the same size as a page of A4, and its print shrinks with it: A0 comes to 28
+pixels to the inch.  So an image of less than [[PAGE_IMAGE_DPI_LEAST]] says its
+resolution, and that a part is larger.  A small part is
+not enlarged beyond [[PAGE_IMAGE_SCALE]] times 72 pixels to the inch, where
+print has long been sharp and further pixels only cost.
+
+\paragraph{Colour.}  The curves of a figure may differ in nothing but
+their colour, and colour costs no tokens, so a page is drawn in colour.
+Most pages have none, and are written in gray, at a third of the bytes.
+
+\paragraph{The file.}  The image is a PNG, which every provider takes and
+which loses nothing, where JPEG blurs the edges that make small print
+legible.  pypdfium2 leaves writing images to Pillow, a package that
+scholar does not need for anything else.  A PNG of one gray or RGB picture
+is a signature and three chunks, and its compression is that of the
+standard library's [[zlib]], so [[png_bytes]] writes it.
+
+<<pdf constants>>=
+PAGE_IMAGE_PATCH = 28
+PAGE_IMAGE_PATCHES = 1568
+PAGE_IMAGE_EDGE = 1568
+PAGE_IMAGE_SCALE = 4.0
+PAGE_HALVES = {"upper": (0, 0, 100, 54), "lower": (0, 46, 100, 100)}
+PAGE_BOX_LEAST = 5
+PAGE_IMAGE_DPI_LEAST = 100
+<<pdf imports>>=
+import math
+import struct
+import zlib
+<<pdf text functions>>=
+class PDFPageError(ValueError):
+    """A page that cannot be shown; the message says why, and names no
+    local path."""
+
+
+@dataclass(frozen=True)
+class PageImage:
+    """A page of a PDF, or a part of one, as a PNG.
+
+    `page` of the PDF's `pages`, the first being 1; `part` is None for the
+    whole page, else what is shown of it, in words; `width` and `height`
+    are in pixels.
+    """
+
+    page: int
+    pages: int
+    part: str | None
+    width: int
+    height: int
+    colour: bool
+    png: bytes
+    dpi: int
+
+    @property
+    def tokens(self) -> int:
+        """What the image costs a model, roughly: its patches."""
+        return image_patches(self.width, self.height)
+
+    @property
+    def size_in_words(self) -> str:
+        """The size in pixels, and that a part is larger when the page is
+        so large that its print is drawn small (`PAGE_IMAGE_DPI_LEAST`)."""
+        size = f"{self.width} x {self.height} pixels"
+        if self.dpi >= PAGE_IMAGE_DPI_LEAST:
+            return size
+        return (f"{size}, only {self.dpi} to the inch: a part of the page "
+                "shows small print larger")
+
+
+def image_patches(width: int, height: int) -> int:
+    """The patches of an image of `width` by `height` pixels, those that
+    it only begins to fill counted."""
+    return (math.ceil(width / PAGE_IMAGE_PATCH)
+            * math.ceil(height / PAGE_IMAGE_PATCH))
+
+
+def page_part(part: str | None) -> tuple[tuple, str | None]:
+    """What `part` shows of a page: (left, top, right, bottom) in percent
+    of the page from its upper left corner, and its name, None for the
+    whole page.
+
+    Raises:
+        PDFPageError: If `part` is no half and no box.
+    """
+    name = " ".join((part or "").split()).lower().replace("%", "")
+    if name in ("", "whole", "all"):
+        return (0, 0, 100, 100), None
+    if name in PAGE_HALVES:
+        return PAGE_HALVES[name], f"the {name} half"
+    try:
+        box = tuple(float(edge) for edge in name.strip("[]()").split(","))
+        left, top, right, bottom = box
+        fits = (0 <= left < right <= 100 and 0 <= top < bottom <= 100
+                and min(right - left, bottom - top) >= PAGE_BOX_LEAST)
+    except ValueError:
+        fits = False
+    if not fits:
+        raise PDFPageError(
+            'part must be "upper", "lower", or a box as four numbers '
+            '"left,top,right,bottom" in percent of the page from its upper '
+            f"left corner, at least {PAGE_BOX_LEAST} wide and high, such as "
+            '"0,50,100,75"')
+    return box, "the box " + ",".join(f"{edge:g}" for edge in box)
+
+
+def page_image(path: Path, number: int, part: str | None = None) -> PageImage:
+    """
+    Page `number` of the PDF at `path`, or the `part` of it, as an image.
+
+    `part` is as `page_part` reads it. The image is as large as every
+    provider's models take whole.
+
+    Raises:
+        PDFPageError: If the PDF cannot be read or has no such page.
+    """
+    import pypdfium2 as pdfium
+
+    box, named = page_part(part)
+    with PDFIUM_LOCK:
+        try:
+            problem = pdf_file_problem(path)
+        except OSError:
+            problem = "the file is not there"
+        if problem:
+            raise PDFPageError(f"the PDF cannot be shown: {problem}")
+        document = pdfium.PdfDocument(str(path))
+        try:
+            pages = len(document)
+            if not 1 <= number <= pages:
+                raise PDFPageError(
+                    f"the PDF has {pages} page(s), numbered from 1")
+            <<draw the box of the page>>
+        except pdfium.PdfiumError as error:
+            raise PDFPageError(
+                f"PDFium cannot draw the page ({error})") from error
+        finally:
+            document.close()
+    return PageImage(number, pages, named, width, height, colour,
+                     png_bytes(width, height, rows, colour),
+                     round(72 * scale))
+@
+
+PDFium counts in points, and cuts from a page what is outside the box
+([[crop]]).  Its sizes are those of the page as it is turned.  The scale
+that would fill the patches exactly is a little too large, since begun
+patches count, so it is taken down until the image fits; the sizes are
+computed as pypdfium2 computes them, before anything is drawn, so that a
+page of any size takes the memory of one image, some four megabytes.  The
+rows are taken out of PDFium's memory before the document is closed.
+
+<<draw the box of the page>>=
+page = document[number - 1]
+page_width, page_height = page.get_size()
+crop = (page_width * box[0] / 100, page_height * (100 - box[3]) / 100,
+        page_width * (100 - box[2]) / 100, page_height * box[1] / 100)
+across, down = (page_width - crop[0] - crop[2],
+                page_height - crop[1] - crop[3])
+if across <= 0 or down <= 0:
+    raise PDFPageError("the page has no size")
+
+
+def drawn_size(scale: float) -> tuple[int, int]:
+    """The pixels of the box at `scale`, as pypdfium2 rounds them."""
+    left, bottom, right, top = (math.ceil(edge * scale) for edge in crop)
+    return (math.ceil(page_width * scale) - left - right,
+            math.ceil(page_height * scale) - bottom - top)
+
+
+scale = min(PAGE_IMAGE_SCALE, PAGE_IMAGE_EDGE / max(across, down),
+            PAGE_IMAGE_PATCH * math.sqrt(PAGE_IMAGE_PATCHES / across / down))
+while (image_patches(*drawn_size(scale)) > PAGE_IMAGE_PATCHES
+       or max(drawn_size(scale)) > PAGE_IMAGE_EDGE):
+    scale *= 0.999
+if min(drawn_size(scale)) < 1:
+    raise PDFPageError("the page is too narrow to show")
+bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
+width, height = bitmap.width, bitmap.height
+data = bytes(bitmap.buffer)
+rows = [data[start:start + 3 * width]
+        for start in range(0, height * bitmap.stride, bitmap.stride)]
+bitmap.close()
+page.close()
+colour = any(row[0::3] != row[1::3] or row[1::3] != row[2::3]
+             for row in rows)
+if not colour:
+    rows = [row[0::3] for row in rows]
+<<pdf text functions>>=
+def png_bytes(width: int, height: int, rows: Iterable[bytes],
+              colour: bool) -> bytes:
+    """A PNG of `height` rows of `width` pixels, a byte each, or three
+    (red, green, blue) when it has `colour`."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2 if colour else 0,
+                         0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(
+                b"".join(b"\0" + row for row in rows)))
+            + chunk(b"IEND", b""))
+@
+
+\paragraph{Two numbers for one page.}  A page has its place in the file,
+which is what scholar's texts, passages and images count, and often another
+number printed on it, which is what a reference gives: page 8 of a file may
+be page 361 of a volume.  A reader who takes one for the other looks at the
+wrong page, so the printed number is said when the text shows it.  It
+stands first or last in one of the page's first or last lines, among other
+numbers, such as the year, the volume, a heading's number and what a table
+ends with.  What tells it from those is that it is ahead of the page's own
+number by the same on every page: a difference is taken only when at least
+half of the pages have it, and more pages than any other.  Half, since some
+pages print none, the first one often.
+
+<<pdf constants>>=
+PAGE_EDGE_LINES = 2
+<<pdf imports>>=
+from collections import Counter
+<<pdf text functions>>=
+def printed_page_number(text: str, number: int) -> int | None:
+    """The number printed on page `number` of a PDF whose text is `text`
+    (pages ended by form feeds), or None when the text does not show it."""
+    pages = text.removesuffix("\f").split("\f")
+
+    def ahead(index: int) -> set[int]:
+        """How far ahead of the page's own number the numbers at its
+        edges are."""
+        lines = [line.split() for line in pages[index].split("\n")
+                 if line.strip()]
+        return {int(word) - index - 1
+                for line in lines[:PAGE_EDGE_LINES] + lines[-PAGE_EDGE_LINES:]
+                for word in (line[0], line[-1])
+                if word.isascii() and word.isdigit() and len(word) < 6}
+
+    if not 1 <= number <= len(pages):
+        return None
+    counted = Counter(
+        by for index in range(len(pages)) for by in ahead(index))
+    (by, most), (_, second) = (counted.most_common(2) + [(0, 0)] * 2)[:2]
+    if most < max(2, len(pages) / 2) or most == second \
+            or by not in ahead(number - 1):
+        return None
+    return number + by
+@
+
+\paragraph{Testing the images.}  A right size proves little: a white page
+has it too, and so has the page before.  So the tests draw real PDFs, made
+as the tests of the texts make theirs, and look at the pixels.  Each page of
+the drawn paper has a black square at a place of its own, page 3 a red one
+too, and near the foot a line of small print.  The PNG is read back by a
+reader written for the tests, which knows the format from its other side:
+it checks every chunk's sum and undoes what [[png_bytes]] did.
+
+<<test functions>>=
+SMALL_PRINT = "Table 1: d = -0.42, p < .05 [small print]"
+
+
+def drawn_pdf(path, pages, size=(595, 842), rotate=0):
+  """Write a real PDF with a page per content stream in `pages`."""
+  count = len(pages)
+  kids = b" ".join(b"%d 0 R" % (3 + 2 * n) for n in range(count))
+  objects = [
+    b"@<< /Type /Catalog /Pages 2 0 R >>",
+    b"@<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, count),
+  ]
+  for n, stream in enumerate(pages):
+    objects.append(
+      b"@<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Rotate %d "
+      b"/Contents %d 0 R /Resources @<< /Font @<< /F1 %d 0 R >> >> >>"
+      % (*size, rotate, 4 + 2 * n, 3 + 2 * count))
+    objects.append(
+      b"@<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
+  objects.append(b"@<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+  data, offsets = b"%PDF-1.4\n", []
+  for number, body in enumerate(objects, 1):
+    offsets.append(len(data))
+    data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+  xref = len(data)
+  data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+  data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+  data += b"trailer\n@<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+    len(objects) + 1, xref)
+  path.write_bytes(data)
+  return path
+
+
+def page_with_squares(number, colour=False):
+  """A page's content: a black square 100 points wide, 100 further down
+  for each page, a red one when asked, a text and small print."""
+  red = b"1 0 0 rg 400 50 100 100 re f 0 g " if colour else b""
+  return (red + b"0 g 50 %d 100 100 re f BT /F1 10 Tf 250 700 Td (Page %d of "
+          b"the drawn paper) Tj ET BT /F1 6 Tf 250 100 Td (%s) Tj ET" % (
+            842 - 100 * number - 50, number, SMALL_PRINT.encode()))
+
+
+def drawn_paper(path, count=4, **options):
+  """`count` pages told apart by where their square is; the third in
+  colour."""
+  return drawn_pdf(path, [page_with_squares(n, n == 3)
+                          for n in range(1, count + 1)], **options)
+
+
+def png_pixels(png):
+  """Read a PNG back: width, height, bytes a pixel, and a function from a
+  point (x, y) to its pixel."""
+  import struct
+  import zlib
+  assert png[:8] == b"\x89PNG\r\n\x1a\n"
+  at, chunks = 8, []
+  while at < len(png):
+    [length] = struct.unpack(">I", png[at:at + 4])
+    kind, data = png[at + 4:at + 8], png[at + 8:at + 8 + length]
+    assert struct.unpack(">I", png[at + 8 + length:at + 12 + length]) == (
+      zlib.crc32(kind + data),)
+    chunks.append((kind, data))
+    at += 12 + length
+  assert [kind for kind, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+  width, height, depth, colour, *rest = struct.unpack(
+    ">IIBBBBB", chunks[0][1])
+  assert depth == 8 and colour in (0, 2) and rest == [0, 0, 0]
+  each = 3 if colour else 1
+  data = zlib.decompress(chunks[1][1])
+  step = 1 + each * width
+  assert len(data) == step * height
+  assert set(data[::step]) == {0}
+
+  def pixel(x, y):
+    """The bytes of the pixel at (`x`, `y`)."""
+    start = int(y) * step + 1 + each * int(x)
+    return data[start:start + each]
+
+  return width, height, each, pixel
+
+
+def squares_at(png, box=(0, 0, 100, 100)):
+  """The pages whose square is black in the image of `box`, by the pixel
+  at the square's middle, and whether the corner is white."""
+  width, height, each, pixel = png_pixels(png)
+  across, down = 5.95 * (box[2] - box[0]), 8.42 * (box[3] - box[1])
+  dark = []
+  for number in range(1, 8):
+    x = (100 - 5.95 * box[0]) / across
+    y = (100 * number - 8.42 * box[1]) / down
+    if 0 <= x < 1 and 0 <= y < 1 and not any(pixel(x * width, y * height)):
+      dark.append(number)
+  return dark, pixel(0, 0) == b"\xff" * each
+@
+
+A sheet much larger than A4 says that its print is small, and a part of it is
+drawn larger.
+
+<<test functions>>=
+def test_a_poster_says_its_resolution(tmp_path):
+  poster = drawn_paper(tmp_path / "a0.pdf", 1, size=(2384, 3370))
+  whole, part = (page_image(poster, 1, part)
+                 for part in (None, "0,0,20,20"))
+  assert whole.dpi == 28
+  assert whole.size_in_words == (
+    f"{whole.width} x {whole.height} pixels, only 28 to the inch: a part of "
+    "the page shows small print larger")
+  assert part.dpi > 100 and part.size_in_words.endswith(" pixels")
+  assert page_image(drawn_paper(tmp_path / "a4.pdf", 1), 1).dpi == 112
+@
+
+The page is the one asked for, in the middle of the file and at both ends,
+the size is what the limits allow and little less, and only the page with
+a red square has colour, in which the square is red.
+
+<<test functions>>=
+def test_the_image_is_of_the_page_asked_for(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf")
+  for number in (1, 2, 3, 4):
+    image = page_image(path, number)
+    assert (image.page, image.pages, image.part) == (number, 4, None)
+    assert squares_at(image.png) == ([number], True)
+    assert png_pixels(image.png)[:2] == (image.width, image.height)
+    assert (image.width, image.height) == (924, 1308)
+    assert 0.95 * PAGE_IMAGE_PATCHES < image.tokens <= PAGE_IMAGE_PATCHES
+    assert image.colour == (number == 3)
+  width, height, each, pixel = png_pixels(page_image(path, 3).png)
+  assert each == 3
+  assert pixel(450 / 595 * width, (842 - 100) / 842 * height) == b"\xff\0\0"
+  for number in (0, 5, -1):
+    with pytest.raises(PDFPageError, match=r"has 4 page\(s\), numbered"):
+      page_image(path, number)
+
+
+@pytest.mark.parametrize("size, rotate, drawn", [
+  ((595, 842), 90, (1308, 924)), ((842, 595), 0, (1308, 924)),
+  ((2000, 2000), 0, (1092, 1092)), ((20, 20), 0, (80, 80)),
+  ((14400, 100), 0, None), ((100, 14400), 0, None),
+])
+def test_an_image_of_any_page_is_within_the_limits(tmp_path, size, rotate,
+                                                   drawn):
+  path = drawn_paper(tmp_path / "paper.pdf", 1, size=size, rotate=rotate)
+  image = page_image(path, 1)
+  assert image.tokens <= PAGE_IMAGE_PATCHES
+  assert max(image.width, image.height) <= PAGE_IMAGE_EDGE
+  if drawn:
+    assert (image.width, image.height) == drawn
+  else:
+    assert max(image.width, image.height) > PAGE_IMAGE_EDGE - 10
+@
+
+A half shows its half, larger: page 1's square is only in the upper half
+and page 7's in the lower; page 4's, in the overlap, is in both.  The small
+print is there to be read: in a box around it, its letters are drawn in
+enough pixels to be strokes apart from each other, which the test counts
+along one row of them.
+
+<<test functions>>=
+def test_a_part_of_a_page_is_shown_larger(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf", 7)
+  whole = page_image(path, 4)
+  for part, box, larger, shown in (
+      ("upper", PAGE_HALVES["upper"], 1.35, {1: [1], 4: [4], 7: []}),
+      ("lower", PAGE_HALVES["lower"], 1.35, {1: [], 4: [4], 7: [7]}),
+      (" 0, 0,50,50 ", (0, 0, 50, 50), 2.0, {1: [1], 4: [4], 7: []})):
+    for number, dark in shown.items():
+      image = page_image(path, number, part)
+      assert squares_at(image.png, box)[0] == dark, (part, number)
+      assert image.tokens <= PAGE_IMAGE_PATCHES
+    assert image.width / (box[2] - box[0]) * 100 / whole.width == \
+      pytest.approx(larger, abs=0.02)
+  assert page_image(path, 1, "upper").part == "the upper half"
+  assert page_image(path, 1, "0,0,50,50").part == "the box 0,0,50,50"
+  assert page_part("0%, 50 %,100%,75%") == page_part("0,50,100,75")
+  assert page_image(path, 1, "whole").part is None
+
+
+def strokes(png, box):
+  """How many dark strokes a row through the small print crosses."""
+  width, height, each, pixel = png_pixels(png)
+  scale = width / (5.95 * (box[2] - box[0]))
+  y = (842 - 102 - 8.42 * box[1]) * scale
+  start, end = ((x - 5.95 * box[0]) * scale for x in (250, 365))
+  row = [pixel(x, y)[0] < 128 for x in range(int(start), int(end))]
+  return sum(dark and not before for before, dark in zip([False] + row, row))
+
+
+def test_small_print_is_legible_in_a_part(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf", 1)
+  part = strokes(page_image(path, 1, "40,80,70,95").png, (40, 80, 70, 95))
+  whole = strokes(page_image(path, 1).png, (0, 0, 100, 100))
+  assert part > 30 and part > whole
+
+
+@pytest.mark.parametrize("part", [
+  "left", "0,0,50", "0,0,50,x", "50,0,50,100", "0,60,100,50", "0,0,101,50",
+  "0,0,4,50", "-5,0,50,50", "nan,0,50,50", "0,0,50,50,60"])
+def test_what_is_no_part_of_a_page_is_refused(part, tmp_path):
+  with pytest.raises(PDFPageError, match='part must be "upper"'):
+    page_image(drawn_paper(tmp_path / "paper.pdf", 1), 1, part)
+@
+
+What is no readable PDF is an error in words, without the path of the file;
+a page whose object is missing is one too, and its neighbours are shown.
+
+<<test functions>>=
+def test_a_pdf_that_cannot_be_drawn_says_why(tmp_path):
+  broken = tmp_path / "broken.pdf"
+  broken.write_bytes(b"<html>Log in</html>")
+  for path, why in (
+      (make_pdf(tmp_path / "locked.pdf", encrypted=True), "is encrypted"),
+      (broken, "begins like an HTML page"),
+      (tmp_path / "gone.pdf", "is not there")):
+    with pytest.raises(PDFPageError, match=why) as refused:
+      page_image(path, 1)
+    assert str(tmp_path) not in str(refused.value)
+  path = drawn_paper(tmp_path / "paper.pdf", 3)
+  data = path.read_bytes()
+  path.write_bytes(data.replace(b"/Kids [3 0 R 5 0 R", b"/Kids [3 0 R 99 0 R"))
+  with pytest.raises(PDFPageError, match="cannot draw the page"):
+    page_image(path, 2)
+  assert squares_at(page_image(path, 3).png)[0] == [3]
+@
+
+The printed number is found among others, on the first page and the last
+too, and among the numbers of headings that happen to keep pace with some of
+the pages; numbers that do not go up with the page are none, and neither is
+one of two that do so equally often.
+
+<<test functions>>=
+def test_the_number_printed_on_a_page():
+  page = "{} TOLVANSSON\nA study of 2006\n\n0.5 12\nMore text\nVol 132\n"
+  text = "\f".join(page.format(n) for n in range(354, 360)) + "\f"
+  assert [printed_page_number(text, n) for n in (1, 2, 6, 7, 0)] == [
+    354, 355, 359, None, None]
+  below = "\f".join(f"Header\nText {n * 3}.\nmore\n{n}\n"
+                    for n in range(1, 4)) + "\f"
+  assert printed_page_number(below, 2) == 2
+  assert printed_page_number("Text\nHeader 2006\n\f" * 3, 2) is None
+  assert printed_page_number("5 x 9\n\f6 x 10\n\f", 1) is None
+  headings = ["Title\n\nText\n12"] + [
+    f"{n} Heading\nText\n\n{n + 11}" for n in (2, 3)] + ["Text\n\n15"]
+  assert [printed_page_number("\f".join(headings) + "\f", n)
+          for n in (1, 2, 3, 4)] == [12, 13, 14, 15]
+  few = "1 First\nText\f2 Second\nText\f" + "Text\nMore\f" * 4
+  assert printed_page_number(few, 2) is None
+@
+
+
+\section{Signs that a text has lost}
+\label{sec:pdf-lost-signs}
+
+A paper prints a difference of $-0.9$, and its text says [[0.9]].  Nothing in
+the text shows that a sign stood there, and a reader who quotes the number
+word for word still turns the finding round
+(\url{https://github.com/dbosk/scholarcli/issues/903}).  Such texts are few,
+so nobody expects them.  So scholar looks for them and says so where the text
+is read, with the pages, which can be looked at (\cref{sec:pdf-page-image}).
+
+\paragraph{How a sign is lost.}  A PDF draws glyphs by numbers of its fonts'
+own, and says what they mean in either of two ways: a table from the numbers
+to Unicode ([[ToUnicode]]), or the glyphs' names, of which Adobe's glyph list
+gives the meaning.  Some publishers' fonts for signs have neither.  In the
+papers of the issue the table is missing, and the glyphs are called
+[[H11005]] (an equals sign), [[H11002]] (a minus) or [[C0]] (a minus, in
+the font [[AdvP4C4E74]]), which no list has; one font calls its equals sign
+[[equals]] where the list has [[equal]].  The names were read from the
+fonts in the files with fontTools.
+
+PDFium then gives the glyph's bare number as if it were its character
+([[CPDF_TextPage]], in PDFium's [[cpdf_textpage.cpp]], which calls such a
+character [[kNotUnicode]]), so an equals sign becomes [[\x01]], a control
+character.  And there are a few
+numbers that PDFium keeps for itself, 2 among them, its mark for a hyphen at
+the end of a line: a character with one of those that is no such hyphen is
+left out of the text ([[IsControlChar]], in the same file).  That is how a
+minus is gone without a trace: it is glyph number 2 of its font.
+
+PDFium knows it, though.  It says of every character whether it could tell
+its meaning ([[FPDFText_HasUnicodeMapError]]), of those left out of the text
+too.  So [[lost_signs]] asks that of the PDF, rather than search the text for
+traces.
+
+\paragraph{Which of them are signs.}  A text may lose much else.  A glyph
+counts when a number follows it, after a space or without: that is where a
+minus, an equals sign or a \enquote{$<$} stands, and where it matters.  Two
+kinds of font are left out, on what the maintainer's cache shows.
+\begin{description}
+\item[Brackets and icons.]  The large brackets of mathematics are glyphs of
+  fonts of their own, which TeX calls extension fonts, and the most common
+  of all the unknown glyphs before a number: they are in most of the papers
+  that have any.  A missing bracket changes no value.  Icons are the second.
+  Both are told by the font's name ([[NOT_SIGNS]]).
+\item[Whole alphabets.]  A chart may be drawn with a font whose letters and
+  digits all lack their meaning, so a font with more than
+  [[SIGN_GLYPHS_MOST]] unknown glyphs is taken for an alphabet.  Unless its
+  name says that it is made for signs ([[SIGN_FONTS]]): a paper with much
+  mathematics may use a dozen of them.
+\end{description}
+
+A sign may also become another character, of which PDFium need not know that
+it is wrong.  These are told by the text alone, if they stand before a number.
+\begin{description}
+\item[A letter] of Latin-1 or with an accent ([[SIGN_AS_LETTER]]).  Some
+  publishers' fonts write [[N]]~=~24 with a quarter ([[\u00bc]]) for the
+  equals sign and a thorn ([[\u00fe]]) for the plus.  The signs of TeX's
+  [[mathabx]] have the numbers of letters in an old encoding of its own: a
+  minus is an acute accent ([[\u00b4]]), and \enquote{$<$}, \enquote{$\leq$}
+  and \enquote{$\geq$} are a, d and e with an accent.  Such a letter stands
+  alone, which no language that uses it lets it do before a number.  The
+  other letters that such fonts give, for brackets, are not looked for.
+\item[An inverted exclamation mark] stands for the minus of TeX's symbol font,
+  [[CMSY10]], when a program such as matplotlib puts it into a chart: glyph 161
+  of the font, and 161 is that mark's number in Unicode.  The other sign it
+  stands for is a \enquote{$<$} typed as text in TeX's old text fonts, which
+  print the mark itself.  A number follows neither in prose
+  ([[SIGN_AS_MARK]]).
+\item[The digit 5] is what one publisher's fonts call their equals sign, as in
+  [[r 5 .34]] for $r = .34$.  Only the sense of the text tells it: a
+  statistic followed by a lone 5 and a decimal number, three times or more and
+  more often than with a sign ([[SIGN_AS_DIGIT]]).
+\end{description}
+
+\paragraph{What the rule finds.}  It was measured on 2026-12-23 on the
+9,464 PDFs in the maintainer's cache that have a text, by reading them.
+\begin{itemize}
+\item The first rule planned, a control character before a number, holds for
+  1,748 of them, more than one in six, of which 1,638 have the large brackets
+  of TeX's fonts in them.  A warning on so many texts would be read by nobody.
+\item Glyphs that PDFium does not know, by the rule above, are in the texts
+  of 61 that PDFium wrote (0.6 percent).  The print around the glyphs was looked
+  at for every kind of font among them.  In some 40 it is a sign: a minus above
+  all, in 22 papers with [[AdvP4C4E74]] and 8 with the fonts of the issue.  In
+  some 21 it is not: labels of charts, Greek letters, bullets, brackets.  That
+  a font for signs may have more unknown glyphs than nine adds one of these 61,
+  with brackets; alphabets are what the bound keeps out of 34 others.
+\item 27 more have such glyphs in the PDF and a text of another program.  In 12
+  of these the text has the glyphs' numbers before numbers of its own; in 8
+  they are signs, in 4 others not.  Of 15 it could not be checked.
+\item In 24 of the 60 with nine or fewer some of the signs are gone without a trace, in 6 all.
+  No search of the text could find those.
+\item 84 have the inverted mark before a number, nearly all in a chart or a
+  power of ten from TeX's symbol font; in some 9 the page prints the mark.
+  In 3 the signs are digits.
+\item 37 have letters for signs, 27 of them nothing else that is warned of.
+  The print was looked at in 32 of the 37, and it is a sign in each.
+\end{itemize}
+Together 187 texts of 9,464 are warned of, 2.0 percent, and some 35 of
+them, one text in 270, needlessly; of 15 more it is said that they could not
+be checked.  The function below was run on these 202 and on 300 others, and
+found in each what the measurement had counted.  The measurement can be made again with [[doc/eval/lost-signs/measure.py]].
+
+\paragraph{Why not a second reader.}  Poppler's [[pdftotext]] gives the
+signs in the papers of the issue, so comparing the two texts would find
+them, where the program is installed.  Over 1,500 of the PDFs, drawn at
+random, it was compared: numbers that have a sign in its text and none in
+ours.  It pointed to 22 texts that [[lost_signs]] does not.  In 21 of them
+no sign is lost (names such as \enquote{GPT-5.4}, labels along the axis of a
+chart, white space); in one the minus of nine numbers in a table stands
+elsewhere in our text than its number.  And where the font is
+[[AdvP4C4E74]], [[pdftotext]] loses the minus itself, without the trace that
+PDFium leaves (looked at in three of the 22 papers).  At 0.2 seconds a text it
+would find little that PDFium does not tell, and miss the most common case.
+So scholar does not ask it.
+
+What the rule misses is therefore: a sign that the extraction puts in
+another place, seen in one of 1,500; a sign that a font gives a wrong name,
+beyond the letters, the mark and the digit above; and signs that the PDF draws as lines
+or pictures.  No warning is no promise.
+
+\paragraph{No repair.}  The glyphs' names would tell most of these signs,
+and the text could be mended with a table of a handful of names.  It is not
+done here.  The names are in the fonts' data, which PDFium hands out only
+whole, so that reading them needs a parser of fonts; the name [[C0]] says
+minus in one font and may say something else in another;
+and the cached texts, whose hashes the evidence of decisions names, would
+all have to be told apart from the mended ones.
+
+\paragraph{When, and once.}  A PDF takes some 0.3 seconds (the median; a tenth
+take more than 0.6), and one of a thousand pages some ten.  So only a text that
+is shown is asked about, never those that are only searched, and each once:
+the answer, that nothing is lost too, is kept in a cache of scholar's
+([[LOST_SIGNS_CACHE]]), for every later command.  It is filed under what the
+text and the PDF hold, by their hashes, and under the number of the rule, so
+that it holds for them wherever they lie, on a drive that cannot be written
+to as well, and [[pdf clear]] has nothing to clear.  [[scholar cache clear]]
+empties it, which costs the time to ask again.  A PDF that cannot be read now
+leaves no answer.  While a PDF is looked at, PDFium's lock is given up after
+every page, so that another agent of a server waits for a page and not for the
+book.
+
+\paragraph{A text that PDFium did not write.}  The text at hand may be from
+another program.  Before [[pdf fetch --text]], people's and agents' scripts
+put the text of [[pdftotext -layout]] beside the PDFs (\cref{sec:pdf-text}),
+and 27 of the 88 texts whose PDF has such glyphs before numbers are not
+PDFium's; their columns stand side by side, as that program sets them.  Or a
+later version of PDFium may give the page otherwise.  So the first page with
+such a sign is compared with the text.  When its words are not there, as PDFium
+gives them, the text may have the sign, since [[pdftotext]] knows some that
+PDFium does not, or it has the number of the glyph, as PDFium's own would.  The
+second is looked for: the numbers of the glyphs that PDFium names on a page,
+before a number on the same page of the text ([[traces_left]]).  They are signs
+lost, and counted from the text.  Without any, the answer is that it could
+not be checked ([[checked]]), with the pages.  An answer from before pypdfium2
+was replaced stays right, since it is about a text that is the same still; so
+the version is kept with the answer, and is not part of what it is filed under.
+
+<<pdf constants>>=
+NOT_SIGNS = re.compile(
+    r"cmex|mtex|txex|mathex|extension"
+    r"|awesome|bbding|dingbat|wingding|emmentaler", re.IGNORECASE)
+SIGN_FONTS = re.compile(
+    r"mathpi|mathematicalpi|commpi|mpi-|symbol|advp\d|cmsy|mtsy|msbm",
+    re.IGNORECASE)
+SIGN_GLYPHS_MOST = 9
+UNMAPPED_CODES = frozenset(
+    {*range(1, 32), *range(0x7F, 0xA0), 0xFFFE}) - {9, 10, 13}
+STATISTIC = (
+    r"(?<![\w.])(?:[pdgr]|t\s?\(\s?\d+\s?\)"
+    r"|F\s?\(\s?\d+\s?,\s?\d+\s?\))")
+SIGN_AS_DIGIT = re.compile(STATISTIC + r" 5 -?\d?\.\d")
+SIGN_AS_SIGN = re.compile(STATISTIC + r"\s{0,3}[=<>\u2264\u2265]")
+SIGNS_AS_DIGITS_LEAST = 3
+SIGN_AS_MARK = re.compile("\u00a1\\s?\\.?\\d")
+SIGN_AS_LETTER = re.compile(
+    "(?:(?<=[A-Za-z)\\]])|(?<=[A-Za-z)\\]] ))\u00bc ?-?\\.?\\d"
+    "|(?<![^\\W\\d_])[\u00fe\u0103\u0105\u010f\u011b] ?\\.?\\d"
+    "|(?<![\\w\u00b4])\u00b4\\.?\\d")
+LOST_SIGNS_RULE = 2
+LOST_SIGNS_CACHE = load_cache("lost_signs")
+register_cache("lost_signs", LOST_SIGNS_CACHE)
+<<pdf imports>>=
+from scholar.cache import load_cache, register_cache
+<<pdf text functions>>=
+@dataclass(frozen=True)
+class LostSigns:
+    """The signs before numbers that a text lacks or has wrong: how many
+    `places`, and on which `pages` of the PDF, the first being 1. Not
+    `checked` when the PDF has such signs and the text is not what PDFium
+    gives for it, so that it may have them or not."""
+
+    places: int
+    pages: tuple[int, ...]
+    checked: bool = True
+
+    @classmethod
+    def of(cls, kept: dict | None) -> "LostSigns | None":
+        """What `as_dict` gave; None for None."""
+        return None if kept is None else cls(
+            kept["places"], tuple(kept["pages"]), kept.get("checked", True))
+
+    def in_words(self, text: str = "this text") -> str:
+        """What is lost and where; `text` names the text."""
+        where = f"on page(s) {number_ranges(self.pages)}"
+        if not self.checked:
+            return (
+                f"it could not be checked whether {text} has all signs before "
+                "numbers, such as a minus, = or <: its PDF prints them in a "
+                f"way that scholar's reader does not know, at {self.places} "
+                f"place(s), {where}, and another program or version wrote the "
+                "text")
+        return (f"signs before numbers, such as a minus, = or <, are missing "
+                f"or wrong in {self.places} place(s) of {text}, {where}")
+
+    def mark(self) -> str:
+        """The same in few words, of a text that a decision rests on."""
+        where = f"p. {number_ranges(self.pages)}"
+        return (f"the text read had lost signs before numbers, {where}"
+                if self.checked else
+                "not known whether the text read has all signs before "
+                f"numbers, {where}")
+
+    def as_dict(self) -> dict:
+        """The same as JSON-ready data; `checked` only when it is false."""
+        return {"places": self.places, "pages": list(self.pages),
+                **({} if self.checked else {"checked": False})}
+
+
+def number_ranges(numbers: Iterable[int]) -> str:
+    """Rising `numbers` as text, those that follow one another as a
+    range: `3, 5-8, 12`."""
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ", ".join(str(first) if first == last else f"{first}-{last}"
+                     for first, last in runs)
+
+
+def lost_signs(path: Path, text: str) -> LostSigns | None:
+    """
+    The signs before numbers that `text`, the text of the PDF at `path`,
+    has lost, or None when none are known to be.
+
+    None too when the PDF cannot be read. The PDF is looked at once
+    (`look_for_lost_signs`); the answer is kept in scholar's cache.
+    """
+    from importlib.metadata import version
+
+    import pypdfium2 as pdfium
+
+    try:
+        key = ("signs", LOST_SIGNS_RULE, remembered_sha256(path),
+               hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
+        kept = LOST_SIGNS_CACHE.get(key)
+        if kept is None:
+            found = look_for_lost_signs(path, text)
+            kept = {"found": found.as_dict() if found else None,
+                    "pypdfium2": version("pypdfium2")}
+            LOST_SIGNS_CACHE[key] = kept
+    except (OSError, pdfium.PdfiumError):
+        return None
+    return LostSigns.of(kept["found"])
+
+
+def look_for_lost_signs(path: Path, text: str) -> LostSigns | None:
+    """What `lost_signs` says of a text that was not asked about before.
+    Raises what PDFium raises for a PDF that it cannot read, or `OSError`."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    with PDFIUM_LOCK:
+        document = pdfium.PdfDocument(str(path))
+        pages = len(document)
+    known: dict[str, set[int]] = {}
+    before: list[tuple[str, int, int]] = []
+    checked = True
+    try:
+        for index in range(pages):
+            with PDFIUM_LOCK:
+                <<find the unknown glyphs before numbers on the page>>
+        signs = [(index + 1, glyph) for font, index, glyph in before
+                 if not NOT_SIGNS.search(font)
+                 and (len(known[font]) <= SIGN_GLYPHS_MOST
+                      or SIGN_FONTS.search(font))]
+        places = [page for page, _ in signs]
+        if places:
+            with PDFIUM_LOCK:
+                textpage = document[places[0] - 1].get_textpage()
+                checked = pdf_page_text(textpage) in text
+                textpage.close()
+            if not checked and (left := traces_left(text, pages, signs)):
+                places, checked = left, True
+    finally:
+        with PDFIUM_LOCK:
+            document.close()
+
+    def pages_of(pattern) -> list[int]:
+        """The page of each match of `pattern` in the text."""
+        return [text.count("\f", 0, match.start()) + 1
+                for match in pattern.finditer(text)]
+
+    wrong = pages_of(SIGN_AS_MARK) + pages_of(SIGN_AS_LETTER)
+    digits = pages_of(SIGN_AS_DIGIT)
+    if len(digits) >= max(SIGNS_AS_DIGITS_LEAST,
+                          len(SIGN_AS_SIGN.findall(text)) + 1):
+        wrong += digits
+    if wrong and not checked:
+        places, checked = [], True
+    places += wrong
+    return LostSigns(len(places), tuple(sorted(set(places))), checked) \
+        if places else None
+@
+
+The fonts are judged when the whole document is read, since how many of a
+font's glyphs are unknown shows only then.  Beside each unknown glyph the
+name of its font is asked for; a glyph before a number is kept with its page.
+Between a sign and its number may stand a space, a decimal point, and
+another lost sign: in \enquote{$= -.9$} both are.
+
+<<find the unknown glyphs before numbers on the page>>=
+page = document[index]
+textpage = page.get_textpage()
+count = textpage.count_chars()
+
+
+def code(at: int) -> int:
+    """The character at `at`, or 0 after the last."""
+    return pdfium_c.FPDFText_GetUnicode(textpage, at) if at < count else 0
+
+
+unknown = {at for at in range(count)
+           if pdfium_c.FPDFText_HasUnicodeMapError(textpage, at) == 1
+           and code(at) in UNMAPPED_CODES}
+for at in sorted(unknown):
+    font = font_name_at(textpage, at)
+    known.setdefault(font, set()).add(code(at))
+    after = at + 1
+    while after in unknown or code(after) in (0x20, 0xA0):
+        after += 1
+    if code(after) == ord("."):
+        after += 1
+    if ord("0") <= code(after) <= ord("9"):
+        before.append((font, index, code(at)))
+textpage.close()
+page.close()
+<<pdf text functions>>=
+def traces_left(text: str, pages: int,
+                signs: list[tuple[int, int]]) -> list[int]:
+    """The pages of the numbers before which `text`, written by another
+    program for the PDF's `pages`, has the number of a glyph instead of
+    a sign: one of the glyphs of `signs`, (page, glyph), on its page."""
+    parts = text.split(PAGE_END)
+    if len(parts) not in (pages, pages + 1):
+        return []
+    glyphs: dict[int, set[str]] = {}
+    for page, glyph in signs:
+        glyphs.setdefault(page, set()).add(re.escape(chr(glyph)))
+    return [
+        page for page in sorted(glyphs)
+        for _ in re.finditer(
+            rf"[{''.join(sorted(glyphs[page]))}][\s\x01-\x1f]*\.?\d",
+            parts[page - 1])]
+
+
+def pdf_page_text(textpage) -> str:
+    """The text of a page as `pdf_text` writes it, without the page's
+    end."""
+    return textpage.get_text_range().replace("\r\n", "\n").replace("\r", "\n")
+
+
+def font_name_at(textpage, at: int) -> str:
+    """The name of the font of the character at `at`, "" for none."""
+    import ctypes
+
+    import pypdfium2.raw as pdfium_c
+
+    flags = ctypes.c_int()
+    length = pdfium_c.FPDFText_GetFontInfo(textpage, at, None, 0, flags)
+    name = ctypes.create_string_buffer(max(length, 1))
+    pdfium_c.FPDFText_GetFontInfo(textpage, at, name, length, flags)
+    return name.value.decode("utf-8", "replace")
+@
+
+\paragraph{Tests.}  The PDFs are made for the tests, with fonts whose glyphs
+have the names of the real cases and invented sentences.  The fonts are not
+in the files, which leaves the page blank where they are used and changes
+nothing for the text, for PDFium asks the names alone.  The first test is the
+case of the issue, and it states what PDFium makes of it, since all rests on
+that: the glyph numbered 1 is a control character in the text, and the one
+numbered 2 is gone.
+
+<<test functions>>=
+SIGN_FONT = "ABCDEF+Universal-GreekwithMathPi"
+SIGN_GLYPHS = ("H11005", "H11002", "H11021")  # =, minus, <
+EQUALS, MINUS, LESS = b"\\001", b"\\002", b"\\003"
+
+
+def signs_pdf(path, pages, font=SIGN_FONT, glyphs=SIGN_GLYPHS):
+  """Write a real PDF whose pages are lists of lines, each line a list of
+  strings in Helvetica and, as tuples of one, in `font`, whose glyphs
+  from 1 on are called `glyphs`."""
+  count = len(pages)
+  objects = [
+    b"@<< /Type /Catalog /Pages 2 0 R >>",
+    b"@<< /Type /Pages /Kids [%s] /Count %d >>" % (
+      b" ".join(b"%d 0 R" % (3 + 2 * n) for n in range(count)), count)]
+  for n, lines in enumerate(pages):
+    stream = b"BT 14 TL 50 780 Td " + b" T* ".join(
+      b" ".join(
+        b"/F2 10 Tf (%s) Tj" % part[0] if isinstance(part, tuple)
+        else b"/F1 10 Tf (%s) Tj" % part.replace(
+          "(", "\\(").replace(")", "\\)").encode()
+        for part in line) for line in lines) + b" ET"
+    objects += [
+      b"@<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents"
+      b" %d 0 R /Resources @<< /Font @<< /F1 %d 0 R /F2 %d 0 R >> >> >>" % (
+        4 + 2 * n, 3 + 2 * count, 4 + 2 * count),
+      b"@<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream)]
+  objects += [
+    b"@<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    b"@<< /Type /Font /Subtype /Type1 /BaseFont /%s /FirstChar 1 /LastChar %d"
+    b" /Widths [%s] /Encoding @<< /Type /Encoding /Differences [1 %s] >> "
+    b"/FontDescriptor %d 0 R >>" % (
+      font.encode(), len(glyphs), b"600 " * len(glyphs),
+      b" ".join(b"/" + name.encode() for name in glyphs), 5 + 2 * count),
+    b"@<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [0 0 600 "
+    b"700] /ItalicAngle 0 /Ascent 700 /Descent 0 /CapHeight 700 /StemV 80 >>"
+    % font.encode()]
+  data, offsets = b"%PDF-1.4\n", []
+  for number, body in enumerate(objects, 1):
+    offsets.append(len(data))
+    data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+  xref = len(data)
+  data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+  data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+  data += b"trailer\n@<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+    len(objects) + 1, xref)
+  path.write_bytes(data)
+  return path
+
+
+def signs_of(path):
+  """`lost_signs` of a PDF with its own text."""
+  return lost_signs(path, pdf_text(path))
+
+
+def test_a_minus_lost_without_a_trace_is_found(tmp_path):
+  path = signs_pdf(tmp_path / "a.pdf", [
+    [["The groups differed in the gain, t(12) ", (EQUALS,), " 1.8."]],
+    [["No number here."], ["It fell by ", (MINUS,), "0.9 points."]],
+    [["It rose by 0.9 points."]],
+    [["We found d ", (EQUALS,), " ", (MINUS,), ".6, p ", (LESS,), " .05."]]])
+  text = pdf_text(path)
+  assert "t(12) \x01 1.8." in text and "It fell by 0.9 points." in text
+  found = lost_signs(path, text)
+  assert found == LostSigns(5, (1, 2, 4))
+  assert found.in_words() == (
+    "signs before numbers, such as a minus, = or <, are missing or wrong in "
+    "5 place(s) of this text, on page(s) 1-2, 4")
+  assert found.as_dict() == {"places": 5, "pages": [1, 2, 4]}
+  assert number_ranges([1, 2, 3, 7, 9, 10]) == "1-3, 7, 9-10"
+@
+
+What is no sign is no alarm: a sign that the font names as the list does, a
+glyph before a word, a bracket of an extension font, an icon, and a chart
+whose whole alphabet is unknown.  Nor is a PDF that cannot be read.
+
+<<test helpers of the lost signs>>=
+MANY_GLYPHS = tuple(f"g{n}" for n in range(1, 18))
+ALL_OF_MANY = b"\\001\\002\\003\\004\\005\\006\\007\\010\\016\\017\\020\\021"
+<<test functions>>=
+<<test helpers of the lost signs>>
+@pytest.mark.parametrize("options, line", [
+  ({"glyphs": ("equal", "minus", "less")}, ["d ", (EQUALS,), " 0.5"]),
+  ({}, ["a ", (MINUS,), " word, and 5 ", (EQUALS,)]),
+  ({"font": "ABCDEF+CMEX10", "glyphs": ("parenrightbig",)},
+   ["f", (EQUALS,), " 2"]),
+  ({"font": "LMMathExtension10-Regular"}, ["f", (EQUALS,), " 2"]),
+  ({"font": "FontAwesome5Brands-Regular"}, [(EQUALS,), " 2 stars"]),
+  ({"font": "ABCDEF+Calibri", "glyphs": MANY_GLYPHS},
+   [(ALL_OF_MANY,), "2"]),
+], ids=["named", "before-a-word", "bracket", "extension", "icon", "alphabet"])
+def test_what_is_no_lost_sign(options, line, tmp_path):
+  path = signs_pdf(tmp_path / "a.pdf", [[["Some text."], line]], **options)
+  assert "Some text." in pdf_text(path)
+  assert signs_of(path) is None
+
+
+def test_a_hyphen_at_a_lines_end_is_no_lost_sign(tmp_path):
+  """PDFium gives it the number 2 too, and knows what it is."""
+  path = signs_pdf(tmp_path / "a.pdf", [[["The spread of COVID-"],
+                                         ["19 in schools."]]])
+  assert "COVID\ufffe19 in schools" in pdf_text(path)
+  assert signs_of(path) is None
+
+
+@
+
+A font that is made for signs may lack the meaning of a dozen of them, and each
+is a sign: how many there are does not make it an alphabet.
+
+<<test functions>>=
+@pytest.mark.parametrize("font", [
+  SIGN_FONT, "MathematicalPi-One", "AdvP4C4E74", "XYZABC+AdvminionSymbols",
+  "CMSY10"])
+def test_a_font_for_signs_may_lack_many(font, tmp_path):
+  path = signs_pdf(tmp_path / "a.pdf", [
+    [["All of them: ", (ALL_OF_MANY,), " here."]],
+    [["It fell by ", (MINUS,), "0.9."]]], font=font, glyphs=MANY_GLYPHS)
+  assert signs_of(path) == LostSigns(1, (2,))
+@
+
+A text that is not what PDFium gives for the page, from another program or
+another version, may have the sign: that it could not be checked is said.  When
+it has the glyph's number there, on that page, it has lost the sign as well.
+
+<<test functions>>=
+def test_a_text_of_another_program_could_not_be_checked(tmp_path):
+  path = signs_pdf(tmp_path / "a.pdf", [[["d ", (EQUALS,), " 0.5"]]])
+  assert signs_of(path) == LostSigns(1, (1,))
+  other = lost_signs(path, "d = 0.5\n\f")
+  assert other == LostSigns(1, (1,), checked=False)
+  assert other.as_dict() == {"places": 1, "pages": [1], "checked": False}
+  assert other.in_words("the text").startswith(
+    "it could not be checked whether the text has all signs before numbers")
+  assert "at 1 place(s), on page(s) 1" in other.in_words()
+  assert LostSigns.of(other.as_dict()) == other
+  assert lost_signs(tmp_path / "gone.pdf", "d 0.5") is None
+  path.write_bytes(b"no PDF")
+  assert lost_signs(path, "d 0.5") is None
+@
+
+@
+
+<<test functions>>=
+def test_a_text_of_another_program_that_lost_them_too(tmp_path):
+  path = signs_pdf(tmp_path / "a.pdf", [
+    [["d ", (EQUALS,), " 0.5"]], [["No sign, 3."]],
+    [["r ", (EQUALS, MINUS), " .4"]]])
+  assert signs_of(path) == LostSigns(2, (1, 3))
+  # by columns, the glyphs' numbers where PDFium leaves out some
+  other = ("left        d  \x01 0.5\n\f"
+           "a bracket \x01 2, and 3.\n\f"
+           "r \x01\x02.4       r \x01 \x02 .5\n\f")
+  assert lost_signs(path, other) == LostSigns(3, (1, 3))
+  for text in (other.replace("\x01", "=").replace("\x02", "-"),
+               other.replace("\f", "\n")):
+    assert lost_signs(path, text) == LostSigns(2, (1, 3), checked=False)
+@
+
+The answer is kept, that there is none too, by what the text and the PDF
+hold: the same text is not asked about again in another process, which has
+the same cache, and one that changed is.  The lock is given up between
+pages, so that others who need PDFium wait for a page and not for a book.
+
+<<test functions>>=
+def test_a_text_is_asked_about_once(tmp_path, monkeypatch):
+  import scholar.pdf
+  asked = []
+  look = scholar.pdf.look_for_lost_signs
+  monkeypatch.setattr(scholar.pdf, "look_for_lost_signs",
+                      lambda path, text: asked.append(1) or look(path, text))
+  lost = signs_pdf(tmp_path / "a.pdf", [[["It fell by ", (MINUS,), "0.9."]]])
+  kept = make_pdf(tmp_path / "b.pdf", text="It rose by 0.9.")
+  for number, path in enumerate((lost, kept), 1):
+    first = signs_of(path)
+    scholar.pdf.HASHES_SEEN.clear()
+    scholar.pdf.LOST_SIGNS_CACHE.close()  # as another process finds it
+    assert signs_of(path) == first == (
+      LostSigns(1, (1,)) if path == lost else None)
+    assert len(asked) == number
+  lost_signs(kept, "Another text.")
+  assert len(asked) == 3
+  lost.unlink()
+  signs_pdf(lost, [[["It rose by 0.9."]]])
+  assert signs_of(lost) is None and len(asked) == 4
+  # the text of one PDF is another's, whose minus PDFium leaves out
+  path = signs_pdf(tmp_path / "c.pdf", [[["It rose by ", (MINUS,), "0.9."]]])
+  assert pdf_text(path) == pdf_text(kept)
+  assert signs_of(kept) is None and signs_of(path) == LostSigns(1, (1,))
+
+
+def test_the_lock_is_given_up_between_pages(tmp_path, monkeypatch):
+  import scholar.pdf
+  real, held, taken = scholar.pdf.PDFIUM_LOCK, [0], [0]
+
+  class Counted:
+    """The lock, counting how often it is taken when nobody has it."""
+    def __enter__(self):
+      real.acquire()
+      held[0] += 1
+      taken[0] += held[0] == 1
+    def __exit__(self, *_):
+      held[0] -= 1
+      real.release()
+
+  path = signs_pdf(tmp_path / "a.pdf", [[["A page."]]] * 12)
+  text = pdf_text(path)
+  monkeypatch.setattr(scholar.pdf, "PDFIUM_LOCK", Counted())
+  assert scholar.pdf.look_for_lost_signs(path, text) is None
+  assert taken[0] >= 12 and held[0] == 0
+@
+
+A minus of TeX's symbol font is an inverted exclamation mark in the text, which
+in Spanish stands before a word.
+
+<<test functions>>=
+def test_a_minus_written_as_an_inverted_mark(tmp_path):
+  path = make_pdf(tmp_path / "a.pdf", 400, ["\\241Hola! A gain of 3.",
+                                            "from \\2410.3 to 10 \\241 6"])
+  text = pdf_text(path)
+  assert "from \u00a10.3 to 10 \u00a1 6" in text and "\u00a1Hola" in text
+  assert lost_signs(path, text) == LostSigns(2, (1,))
+@
+
+Letters are the third disguise: some fonts write an equals sign as a quarter, a
+plus as a thorn, and the signs of TeX's [[mathabx]] are accents and letters with
+accents.  A letter within a word is none, nor is a quarter of something.
+
+<<test functions>>=
+def test_signs_written_as_letters(tmp_path):
+  assert lost_signs(make_pdf(tmp_path / "a.pdf", text="Any."),
+                    "No.\n\f(N \u00bc 24)\n\f") == LostSigns(1, (2,))
+  signs = ("(N \u00bc 24)", "p \u0103 0.01", "K \u0105 1", "from \u00b41 to",
+           "x \u010f 8", "y \u011b 0", "a \u00fe2,71")
+  words = ("1\u00bc 3 inches", "s\u0103 5", "wi\u0119c\u0105 1", "a\u00b4 2",
+           "Ji\u010f 2", "\u00bc cup")
+  assert [bool(SIGN_AS_LETTER.search(text)) for text in signs] == [True] * 7
+  assert [bool(SIGN_AS_LETTER.search(text)) for text in words] == [False] * 6
+@
+
+A font that calls its equals sign a five leaves the digit in the text.  Three
+statistics written so are enough, unless as many have a sign; a five that
+belongs to the text is none.
+
+<<test functions>>=
+def test_signs_written_as_digits(tmp_path):
+  wrong = ["r 5 .34 for one", "t(12) 5 1.80", "F(1, 30) 5 4.10, p , .05"]
+  right = ["d = 0.5", "p < .05", "r = .2"]
+  def found(lines):
+    return signs_of(make_pdf(tmp_path / "a.pdf", 400, [
+      line.replace("(", "\\(").replace(")", "\\)") for line in lines]))
+  assert found(wrong) == LostSigns(3, (1,))
+  assert found(wrong + right[:2]) == LostSigns(3, (1,))
+  assert found(wrong + right) is None
+  assert found(wrong[:2]) is None
+  assert found(["group 5 0.3", "Table 5 1.2", "step 5 .4", "x 5 2.0"]) is None
+@
+
+
 \section{Fetching a batch of sources}
 \label{sec:pdf-fetch}
 
@@ -6812,7 +8050,8 @@ class PDFFetch:
     PDF was had, and `not_found` says that no source named a copy.
     `via` names the route that delivered a DOI's PDF, when its download
     record says so, and `other_version` that the copy is another
-    version of the work than the published one.
+    version of the work than the published one. `lost_signs` are the signs
+    before numbers that the text has lost of its PDF, None for none known.
     """
 
     source: str
@@ -6826,6 +8065,7 @@ class PDFFetch:
     not_found: bool = False
     via: str | None = None
     other_version: bool = False
+    lost_signs: "LostSigns | None" = None
 
     <<the kind of a failed fetch>>
 
@@ -6842,6 +8082,9 @@ class PDFFetch:
         if self.text_check is None:
             return None
         summary = fetched_text_summary(self.text_check)
+        if self.lost_signs is not None:
+            summary += (f"; {self.lost_signs.in_words()}: see how the page "
+                        "prints them (scholar pdf page)")
         if self.text_source == EUROPEPMC_TEXT_SOURCE:
             return f"{EUROPEPMC_TEXT_SUMMARY}: {summary}"
         if self.other_version:
@@ -6918,6 +8161,8 @@ def write_fetched_text(outcome: PDFFetch) -> None:
         outcome.text = write_pdf_text(outcome.path)
         outcome.text_source = PDF_TEXT_SOURCE
         outcome.text_check = judge_fetched_text(outcome.text)
+        outcome.lost_signs = lost_signs(
+            outcome.path, outcome.text_check.text or "")
     except PDFTextError as error:
         outcome.error = f"text not written: {error}"
     except OSError as error:
@@ -8091,6 +9336,26 @@ class TestFetchTextFromEuropePMC:
     import_pdf(make_pdf(tmp_path / "a.pdf", text="Words."), doi="10.9999/p")
     outcome = fetch_pdf("10.9999/p", text=True)
     assert (outcome.text_source, outcome.pdf_error) == ("pdf", None)
+@
+
+The text of a PDF that has lost signs (\cref{sec:pdf-lost-signs}) is said to
+have, in the summary, with the pages: the one who fetches a text is the
+first who can look.
+
+<<test functions>>=
+def test_a_fetched_text_that_lost_signs_says_so(tmp_path, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  lines = [["The gain was ", (MINUS,), "0.9 points."]]
+  for doi, options, lost in (("10.5555/lost", {}, LostSigns(1, (2,))),
+                             ("10.5555/kept", {"glyphs": (
+                               "equal", "minus", "less")}, None)):
+    import_pdf(signs_pdf(tmp_path / "a.pdf", [[["Title"]], lines], **options),
+               doi=doi)
+    outcome = fetch_pdf(doi, text=True)
+    assert outcome.error is None and outcome.lost_signs == lost
+    assert ("missing or wrong in 1 place(s) of this text, on page(s) 2: see "
+            "how the page prints them (scholar pdf page)"
+            in outcome.text_summary) == (lost is not None)
 @
 
 \section{Fetching a known link for a reader}
@@ -11179,7 +12444,7 @@ Page numbers are 1-based throughout, matching how a reader cites \enquote{p.3}.
 <<quote imports>>=
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 @
 
 <<quote extraction functions>>=
@@ -11198,12 +12463,15 @@ class QuoteCandidate:
     ``score`` is the lexical overlap score in [0, 1] (0.0 when the passage
     was not lexically ranked). ``relevance`` is the LLM's judgement
     ("high", "medium", or "low"), or ``None`` when no LLM rerank ran.
+    ``lost_signs`` says that it holds a number and that its page has lost
+    signs before numbers (`lost_signs`).
     """
 
     page: int
     text: str
     score: float = 0.0
     relevance: str | None = None
+    lost_signs: bool = False
 @
 
 \subsection{Extracting page text}
@@ -11971,7 +13239,8 @@ def find_quote_candidates(
                 raise PDFDownloadError("no cached PDF (offline)")
         else:
             path = get_pdf(source, progress_callback)
-        passages = segment_passages(extract_pdf_pages(path))
+        pages = extract_pdf_pages(path)
+        passages = segment_passages(pages)
     except ImportError:
         logger.warning(
             "pypdfium2 is required for quote extraction; returning no quotes"
@@ -11995,7 +13264,40 @@ def find_quote_candidates(
 
     <<select candidate passages>>
     <<optionally rerank with the LLM>>
-    return candidates[:limit]
+    return with_lost_signs(candidates[:limit], path, pages)
+@
+
+A passage is proposed to be quoted, and one whose page has lost the signs
+before its numbers would be quoted wrong.  So the passages that hold a number
+have their page looked up in the answer about the whole text
+(\cref{sec:pdf-lost-signs}), which the other readers of the same PDF share.
+
+<<quote extraction functions>>=
+def with_lost_signs(candidates: list[QuoteCandidate], path: Path,
+                    pages: list[str]) -> list[QuoteCandidate]:
+    """`candidates` from the PDF at `path` with the text of `pages`, those
+    marked that hold a number on a page that has lost signs."""
+    numbers = [c for c in candidates if re.search(r"\d", c.text)]
+    lost = lost_signs(path, pages_as_text(pages)) if numbers else None
+    if lost is None:
+        return candidates
+    return [replace(c, lost_signs=c in numbers and c.page in lost.pages)
+            for c in candidates]
+<<test functions>>=
+def test_a_passage_to_quote_says_that_its_page_lost_signs(
+    tmp_path, monkeypatch):
+  body = "The recursion scores of the novices fell by "
+  path = signs_pdf(tmp_path / "a.pdf", [
+    [[body, (MINUS,), "0.9 points in all."]], [[body + "a lot, all told."]],
+    [[body + "0.4 points this year."]]])
+  monkeypatch.setattr("scholar.pdf.get_pdf", lambda *_, **__: path)
+  found = find_quote_candidates("https://x/a.pdf", "recursion scores fell",
+                                use_llm=False)
+  assert {c.page: c.lost_signs for c in found} == {
+    1: True, 2: False, 3: False}
+  kept = lost_signs(path, pdf_text(path))
+  monkeypatch.setattr("scholar.pdf.look_for_lost_signs", None)
+  assert lost_signs(path, pdf_text(path)) == kept == LostSigns(1, (1,))
 @
 
 When the lexical stage is on, it does double duty: as a prefilter (shortlist of

@@ -216,6 +216,16 @@ reached now", a yellow mark `TEXT_UNREACHABLE_MARK`, JSON
 `text_unreachable_quotes` per decision; and stderr "Quotes of full
 texts not checked for N papers: <the error>". The report raises, so
 the export ends with exit 2 and writes nothing.
+**Words read off an image (#904, review.nw `sec:image-quotes`)**: a quote
+found in no text and marked `"the words" (image, p. 8)` with a page among
+the evidence's `pages_seen` was not checked: `split_image_quotes(reason,
+unmatched, pages)`, one function for every place: `ReasonQuoteCheck.from_image`
+(`image_quotes_of`; tally key `from_image`, only when > 0; the summary line,
+the dimmed mark `IMAGE_QUOTE_MARK`, JSON `image_quotes`, the report's
+clause), `print_reason_quote_misses`, `PaperAnswer.from_image` (`llm ask`,
+the TUI's pane), and `reason_quote_problems(image_pages=)`, which only
+`scholar mcp` gives pages: an agent that decides with `sessions decide` has
+no record of what it saw. The mark without such a page is a miss.
 `reason_quote_checks(decision)` (one `ReasonQuoteCheck` per
 `agent_reason`/`llm_reason`, with `short` = quotes too short to
 check), `quote_check_tally` (per kind: reasons, checked, unmatched

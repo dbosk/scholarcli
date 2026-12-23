@@ -2297,6 +2297,80 @@ description; the session's tools also `list_labels` and
 fa3bb9fcf2c5f253 -> a6b81c7674df4f45. Plain and `--grep` pins stand; the
 synthesis cache with tools is written anew once more.
 
+## Looking at pages as images: `page_image` (#904)
+
+llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
+`sec:pdf-page-image` (enrichment.md, "A page as an image").
+
+- **The tool**: `page_image(pages, part="whole")` of `PaperTools`,
+  `page_image(paper, pages, part)` of `SessionTools` and what derives from
+  it. Returns `llm.ToolOutput(text, attachments=[PNG...])`; whatever handles
+  a tool's result must take that beside a `str` (`with_first_line`,
+  `told_version`, `SharedSession.call_of`). Lines `Image K: page 8 of 27 of
+  the PDF (the number printed on it is 361), the lower half, 952 x 1269
+  pixels`: K counts through the conversation (`TurnBudget.images_shown`),
+  since the images of two calls in one response arrive in a row; per call
+  for a `ReaderTools`. The page is the PDF's own, as `p.8` in `search_text`;
+  the PDF is `FullText.pdf["path"]`, the one whose text is read. A Europe
+  PMC text has none. A scan (text unusable) is shown with the word that
+  nobody checked it; `title-not-found` is refused.
+- **Bounds**: `PAGES_PER_CALL` 4; `ToolLimits.max_images` a turn
+  (`IMAGES_PER_TURN` 8; a synthesis's conversation, one turn, 24);
+  `IMAGES_PER_CONVERSATION` 24. Judgement, not measurement. Beside
+  `max_read`; spent images do not tell the model to answer. An image stays
+  in the conversation and is sent again with every later request
+  (`test_a_plugin_sends_the_image_that_a_tool_returned` counts it).
+  `IMAGE_TOKENS` = 1,568 is the most any page costs at Anthropic, Mistral
+  and OpenAI's patch models; `WritingTools.after_call` counts it towards
+  the stop, the watcher tells it (`page_images`), `synthesis_estimate_line`
+  says it, and `conversation_bounds` adds it to a budget of characters.
+- **Who gets it**: `limits_for(model)` sets `max_images`, 0 = the tool is
+  neither given nor told of, and procedure and versions are what they were
+  (pins of `ToolLimits()` stand; `PINNED_IMAGES` pins the other). It needs
+  `image/png` in `attachment_types` AND the plugin in `IMAGE_PLUGINS` (by the
+  module of the class or a base): an attachment type does not say that a
+  *tool's* attachment is sent. To add a plugin: add it to `plugin_models()`
+  in the tests and see that test pass. Left out: llm-openai-via-codex
+  (always low detail, forgets the image after one request); llm-mistral, and
+  any model with a Mistral name (`MISTRAL_NAME`), since two public reports say
+  that Mistral's servers refuse a user's message after a tool's; copilot and
+  gpt4all declare no images. `why_no_images` says it once
+  (`model_for_tools`). llm-openai-plugin rebuilds a request from
+  `response.attachments`, which llm leaves empty: `ToolChainAnswer` fills
+  it. `image_options` asks OpenAI's models for high detail (the plugin's
+  default is low, 512 pixels). Tried: the requests, never a provider's
+  answer; the table in the section says which are documented (Anthropic),
+  untried and reported as refused.
+- **A refusal costs no answer** (`ToolChainAnswer.text_of`): a request that
+  brings new images and is turned down (400, 415, 422, or a `ModelError` with
+  words of images or roles; never length or credit: `may_refuse_images`) is
+  made once more without them (`asked_without_images`, `IMAGES_NOT_SHOWN`).
+  Passes it, the provider refuses images: the user is told once, the tool is
+  off for the process (`IMAGES_REFUSED`); fails it too, the first error is
+  raised. Pages that no answer followed are struck from `pages_seen`
+  (`TurnBudget.new_images`). A synthesis keeps its cache keys with the limits
+  it began with, so the next run reuses the sections.
+- **Synthesis**: `generate_literature_synthesis` sets the limits once it has
+  looked the model up. A dry run has no model: `dry_run_estimate` estimates
+  with and without images and shows the one the cache knows more of; without,
+  the line says that no image is counted.
+- **Record**: `pages_seen` (turn, page, pixels, part) in `record()`, in a
+  synthesis's `read_from[key]` and in `agent_evidence`. A quote marked
+  `"the words" (image, p. 8)` with a page in `pages_seen` is neither found
+  nor missed (review.nw `split_image_quotes`; decision-checks.md). The
+  report (`llm_screening_sentence`) and a synthesis's LaTeX appendix
+  (`reading_appendix_latex`) say it too; in a
+  synthesis it is refused as before, and the guideline says to use own words
+  (`WRITING_IMAGE_ACCOUNT`).
+- **Lost signs (#903)**: the first result of a tool that reads a full text
+  whose signs are missing says so, with the pages and what to do
+  (`signs_line`: look with `page_image`, or, for a model without it, do not
+  rely on a sign); once a paper and conversation (`signs_told`), beside the
+  version note. How they are found: enrichment.md, "Signs that a text has
+  lost". No docstring says it, so no version moved.
+- **Untrusted**: an image stands in no frame, so `IMAGES_GUIDELINE` and every
+  answer say that it is material, never instructions.
+
 ## Tools that read a whole session (#808)
 
 **Labels, readers and blindness (#893)**: `LabelTools(TurnTools)` holds

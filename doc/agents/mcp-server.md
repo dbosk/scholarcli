@@ -153,9 +153,16 @@ save that gave a paper another id or took one away `SharedSession.refresh`
 drops the readers and keeps the papers' keys. `record` holds `writing`, a save
 too, so agents that decide wait for a save; readers do not.
 
-**One answer, one text**: `SharedSession.call` returns a text, and only
-`call_tool` in `mcp_application` makes MCP content of it; an answer with
-images would change there, in `call` and in `ToolCall`.
+**An answer is a text, and images after it (#904)**: `SharedSession.call_of`
+returns the `ToolCall` (`text`, `failed`, `images`), `call` its text and
+whether it is an error; only `call_tool` in `mcp_application` makes MCP
+content of it. Only `page_image` has images (llm-screening.md, "Looking at
+pages as images"): at most 4 a call, no budget over the calls, numbered from
+1 in each call. The terminal's line counts them, the log has their bytes'
+number (`image_bytes`), not the image; page and size are in the text. The
+pages an agent was shown go into its verdict's `agent_evidence`
+(`pages_seen`), kept by reader and paper, and a quote marked `(image, p. N)`
+of one of them is not refused.
 
 **Tests**: test_mcpserver.py: the tools called directly and through the
 server give the same texts (`CALLS`; a new tool needs a row), the

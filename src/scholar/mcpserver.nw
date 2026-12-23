@@ -64,6 +64,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import llm
+
 from scholar.llmtools import (
     ReaderTools,
     ToolInputError,
@@ -106,6 +108,7 @@ from scholar.llmtools import (
 from scholar.mcpserver import *
 from scholar.review import DecisionStatus
 from test_pdf import recorded_hosts  # a fixture
+from test_pdf import drawn_paper, squares_at
 from test_llmtools import (
   CONTROL, HIDDEN_WORDS, QUOTED, TITLE, cache_text, everything_asked,
   kept_session, paper_text, session_with_secrets,
@@ -471,6 +474,15 @@ given; the user who wants that check keeps a log ([[as_json]],
 the session, the texts and the version of scholar of that day to say what
 was read.
 
+An answer may hold images, of the pages that an agent asked to look at
+([[page_image]], \cref{sec:llmtools-page-image}).  They go to the agent as the
+protocol's image content, after the text, in the order in which the text
+numbers them.  The terminal and the log get how many there were and their
+bytes, not the images: the answer's text has the paper's page, the part and
+the size, from which the same image can be drawn again.  At most
+[[CALLS_RUNNING]] calls hold images at a time, a few megabytes each, and
+PDFium draws one page at a time, under its lock.
+
 Everything in a call was written by an agent, and an agent may be steered
 by a paper it reads.  So the line is [[printable]] as a whole
 (\cref{sec:llmtools-budget}): no part of it can move the terminal's cursor
@@ -484,7 +496,8 @@ answer reads back unchanged.
 @dataclass(frozen=True)
 class ToolCall:
     """One call and its answer: who asked for what, when, the answer
-    `text`, whether it is an error, and the seconds it took."""
+    `text`, whether it is an error, the seconds it took, and the `images`
+    that came with the text (`llm.Attachment`s)."""
 
     agent: str | None
     tool: str
@@ -493,11 +506,14 @@ class ToolCall:
     failed: bool
     seconds: float
     at: datetime
+    images: tuple = ()
 
     def line(self) -> str:
         """The call as a line of the terminal, all of it printable."""
         ended = (self.text.split("\n")[0] if self.failed
                  else f"{len(self.text):,} characters")
+        if self.images:
+            ended += f" and {len(self.images)} page image(s)"
         return printable(
             f"{self.at:%H:%M:%S} {self.agent or '-'}: "
             f"{call_text(self.tool, self.arguments)} -> {ended}, "
@@ -511,13 +527,22 @@ class ToolCall:
             "agent": self.agent, "tool": self.tool,
             "arguments": self.arguments, "error": self.failed,
             "seconds": round(self.seconds, 3), "answer": self.text,
+            **({"image_bytes": [len(image.content) for image in self.images]}
+               if self.images else {}),
         }, ensure_ascii=False)
         return "".join(c if c.isprintable() else json.dumps(c)[1:-1]
                        for c in text)
 <<shared session methods>>=
 def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
-    """Call `tool` as an agent asked: the answer, and whether it is an
-    error. `KeyError` for a tool that is not offered."""
+    """The text that `call_of` answers with, and whether it is an
+    error."""
+    call = self.call_of(tool, arguments)
+    return call.text, call.failed
+
+
+def call_of(self, tool: str, arguments: dict) -> "ToolCall":
+    """Call `tool` as an agent asked: the call with its answer. `KeyError`
+    for a tool that is not offered."""
     at, started = datetime.now(), time.monotonic()
     arguments = dict(arguments)
     agent = arguments.pop("agent", None)
@@ -531,19 +556,23 @@ def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
         busy = self.running >= CALLS_RUNNING
         self.running += 1
     try:
-        text, failed = self.answered(agent, tool, arguments, busy)
+        answer, failed = self.answered(agent, tool, arguments, busy)
+        images = ()
+        if isinstance(answer, llm.ToolOutput):
+            answer, images = answer.output, tuple(answer.attachments)
         agent = agent.strip() if isinstance(agent, str) else None
-        self.tell(ToolCall(agent or None, tool, arguments, text, failed,
-                           time.monotonic() - started, at))
-        return text, failed
+        call = ToolCall(agent or None, tool, arguments, answer, failed,
+                        time.monotonic() - started, at, images)
+        self.tell(call)
+        return call
     finally:
         with self.lock:
             self.running -= 1
 
 
-def answered(self, agent, tool: str, arguments: dict,
-             busy: bool) -> tuple[str, bool]:
-    """The answer to a call, and whether it is an error."""
+def answered(self, agent, tool: str, arguments: dict, busy: bool):
+    """The answer to a call, a text or an `llm.ToolOutput` with images,
+    and whether it is an error."""
     if busy:
         return ("Error: the server is busy with other calls, some of them "
                 "given up by who asked; try again in a minute"), True
@@ -557,7 +586,7 @@ def answered(self, agent, tool: str, arguments: dict,
         return f"Error: the tool failed ({type(error).__name__})", True
 
 
-def answer(self, agent: str | None, tool: str, arguments: dict) -> str:
+def answer(self, agent: str | None, tool: str, arguments: dict):
     """What the reader's `tool` returns for `arguments`."""
     with self.reader_of(agent) as tools:
         return tools.guarded(getattr(tools, tool))(**arguments)
@@ -588,7 +617,10 @@ CALLS = [
   ("outline", {"paper": "tolvansson2026"}),
   ("read_passage", {"paper": "tolvansson2026", "start": 50, "length": 90}),
   ("read_section", {"paper": "tolvansson2026", "index": 1}),
+  ("page_image", {"paper": "tolvansson2026", "pages": [1]}),
+  ("page_image", {"paper": "loops", "pages": [1]}),
   # and what a tool refuses
+  ("page_image", {"paper": "tolvansson2026", "pages": [7]}),
   ("search_text", {}), ("outline", {}), ("outline", {"paper": "nobody"}),
   ("read_passage", {"paper": "tolvansson2026", "start": "here"}),
   ("outline", {"paper": "tolvansson2026", "depth": 2}),
@@ -606,6 +638,7 @@ def test_a_tool_answers_as_it_does_when_called_directly(
   for name, arguments in CALLS:
     try:
       expected = direct[name](**arguments), False
+      expected = getattr(expected[0], "output", expected[0]), False
     except ToolInputError as error:
       expected = f"Error: {error}", True
     text, failed = shared.call(name, {**arguments, "agent": "reader-1"})
@@ -868,6 +901,65 @@ def test_a_call_of_what_is_not_offered_is_told(tool, tmp_path, monkeypatch):
   assert len(call.tool) <= 100 and "\x1b" not in call.line()
 @
 
+A page comes to an agent as an image of the protocol, after the text that
+says which it is, with the library's own client in both generations of the
+protocol; the terminal's line and the log name the page and its size, and hold
+no image.  The images of each call are numbered from one, since an agent's
+client, not the server, knows what came before.
+
+<<test helpers>>=
+def drawn_session(tmp_path, monkeypatch):
+  """`kept_session` whose first paper's PDF has pages told apart."""
+  from scholar.pdf import get_cached_doi_pdf_path
+  session = kept_session(tmp_path, monkeypatch)
+  text = get_cached_doi_pdf_path("10.5555/tracing").with_suffix(".txt")
+  held = text.read_text()
+  drawn_paper(get_cached_doi_pdf_path("10.5555/tracing"))
+  text.write_text(held)
+  return session
+<<test functions>>=
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_an_agent_gets_the_pages_it_asks_for(mode, tmp_path, monkeypatch):
+  import base64
+  told = []
+  shared = SharedSession(drawn_session(tmp_path, monkeypatch),
+                         tell=told.append)
+  async def work(client):
+    return [await client.call_tool("page_image", {
+      "paper": "tolvansson2026", "pages": pages, "agent": "one"})
+      for pages in ([3, 1], [2], [9])]
+  with serving(shared) as url:
+    both, one, none = with_client(url, work, mode)
+  for answer, pages in ((both, [3, 1]), (one, [2])):
+    text, *images = answer.content
+    assert not answer.is_error and text.type == "text"
+    assert [line.split(" of ")[0] for line in text.text.split("\n")
+            if line.startswith("Image ")] == [
+      f"Image {number}: page {page}" for number, page in enumerate(pages, 1)]
+    assert [image.type for image in images] == ["image"] * len(pages)
+    assert {image.mime_type for image in images} == {"image/png"}
+    assert [squares_at(base64.b64decode(image.data))[0]
+            for image in images] == [[page] for page in pages]
+  assert none.is_error and len(none.content) == 1
+  assert "Page 9 is not shown" in none.content[0].text
+  assert "characters and 2 page image(s), " in told[0].line()
+  logged = json.loads(told[0].as_json())
+  assert "page 3 of 4 of the PDF, 924 x 1308 pixels" in logged["answer"]
+  assert len(logged["image_bytes"]) == 2
+  assert both.content[1].data[:200] not in told[0].as_json()
+  assert "image_bytes" not in json.loads(told[2].as_json())
+  assert not shared.readers
+
+
+def test_a_call_shows_at_most_its_pages(tmp_path, monkeypatch):
+  shared = SharedSession(drawn_session(tmp_path, monkeypatch))
+  for _ in range(9):  # no budget over the calls
+    call = shared.call_of("page_image", {
+      "paper": "tolvansson2026", "pages": [1, 2, 3, 4, 5], "agent": "one"})
+    assert len(call.images) == 4 and "Not shown: page(s) 5" in call.text
+  shared.close()
+@
+
 A blind session's tools show no verdict through the server either, and the
 tools that would are not there to be called.
 
@@ -980,16 +1072,19 @@ def mcp_application(shared: SharedSession, port: int, token: str):
 
     async def call_tool(context, params):
         try:
-            text, failed = await anyio.to_thread.run_sync(
-                shared.call, params.name, params.arguments or {},
+            call = await anyio.to_thread.run_sync(
+                shared.call_of, params.name, params.arguments or {},
                 abandon_on_cancel=True, limiter=limiter)
         except KeyError:
             raise MCPError(
                 types.INVALID_PARAMS,
                 f"Unknown tool: {params.name[:AGENT_NAME_MAX]}") from None
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=text)],
-            is_error=failed)
+            content=[types.TextContent(type="text", text=call.text)] + [
+                types.ImageContent(type="image", data=image.base64_content(),
+                                   mime_type=image.type)
+                for image in call.images],
+            is_error=call.failed)
 
     server = Server(
         SERVER_NAME, version=scholar_version(),
@@ -1597,7 +1692,7 @@ from scholar.llmtools import DECISION_TOOL, DecidingTools, framed
 from scholar.notes import get_paper_id
 from scholar.review import (
     DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
-    decision_trace, session_argument, session_file_path,
+    decision_trace, pages_seen, session_argument, session_file_path,
 )
 from scholar.utils import utc_now_iso
 @
@@ -1629,6 +1724,12 @@ look for the reason's quotes in that text
 
 The quotes of the reason are looked for in the paper's title, abstract and
 full text; when the text cannot be read, the refusal of a quote says so.
+The pages of the paper that the agent looked at as images are stored beside
+the hash ([[pages_seen]]), and words that the reason marks as read off one of
+them are no reason to refuse it, since no text can hold them.  They are the
+pages that this agent was shown, under the name it gives: an agent without a
+name is a new reader at every call, and has seen none, but it cannot decide
+either.
 The paper is taken from the reader's own scope, and must be the only one of
 its id in the session: two decisions under one id are copies that somebody
 decided apart, or two works that lack a DOI and share a title, and which of
@@ -1651,11 +1752,13 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
         decision = self.only_decision(tools, paper_id)
         before = self.before_this_run(decision, by)
         text = tools.text_at_hand(decision.paper)
+        looked_at = tools.pages_seen.get(paper_id, [])
         if line is not None:
             problems = agent_verdict_problems(
                 self.session, decision, line, by=by,
                 second_screen=self.second_screen, blind=self.blind,
                 extra_texts=[text.text] if text.usable else [],
+                image_pages=pages_seen({"pages_seen": looked_at}),
                 before=before and {id(decision): (
                     DecisionStatus(before["status"]), before["tags"])},
                 hidden=tools.hidden_labels(line.tags))
@@ -1673,7 +1776,7 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
             reason=line.reason, confidence=line.confidence, by=by,
             at=utc_now_iso(), batch=self.batch,
             screening=self.second_screen, blind=self.blind,
-            before=before, evidence=text_evidence(text)))
+            before=before, evidence=text_evidence(text, looked_at)))
         self.first[by, id(decision)] = (given.at, held)
         findings = self.check_batch(by, decision, line)
         stored = stored_verdict(decision, given, outcome)
@@ -1825,10 +1928,16 @@ if findings:
         + framed("\n".join(findings), tools.frame_id))
 return told
 <<mcpserver definitions>>=
-def text_evidence(text) -> dict:
+def text_evidence(text, looked_at: list[dict]) -> dict:
     """What `text`, a paper's full text as the agent had it, is, for the
-    record: its hash, or why there was none."""
+    record: its hash, or why there was none; the signs that it has lost,
+    when a reader was told so; and the pages of the paper that the agent
+    `looked_at` as images."""
     evidence = {"kind": "tools", "via": "mcp"}
+    if looked_at:
+        evidence["pages_seen"] = [dict(seen) for seen in looked_at]
+    if text.lost_signs_told():
+        evidence["lost_signs"] = text.lost_signs_told()
     if not text.usable:
         return {**evidence, "unknown": text.reason}
     return {**evidence, "sha256": text.sha256,
@@ -1847,6 +1956,58 @@ def stored_verdict(decision, verdict: "AgentVerdict",
         record for record in reversed(decision.screenings)
         if (record["name"], record["at"]) == (verdict.by, verdict.at)
         and record["origin"] == "screen")
+@
+
+A reason that quotes a page's image is recorded when this agent was shown
+that page of this paper, with the pages; it is refused for another page, and
+for another agent, who was shown none.
+
+<<test functions>>=
+def test_a_reason_may_quote_a_page_the_agent_was_shown(tmp_path,
+                                                       monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  drawn_paper(scholar_pdf_of("10.5555/tracing"))
+  shared = deciding(session)
+  reason = f'{WHY} Table 1 prints "a drop of nine points" (image, p. %d).'
+  asked = {"paper": "10.5555/tracing", "agent": "one"}
+  assert not shared.call("page_image", {**asked, "pages": [2]})[1]
+  for agent, page, refused in (("two", 2, True), ("one", 3, True),
+                               ("one", 2, False)):
+    text, failed = decide(shared, agent=agent, reason=reason % page)
+    assert failed == refused, text
+    assert ("a drop of nine points" in text) == refused
+  ended(shared)
+  from scholar.review import reason_quote_checks
+  decision = stored()["10.5555/tracing"]
+  assert decision.agent_evidence["pages_seen"] == [
+    {"turn": 1, "page": 2, "pixels": [924, 1308]}]
+  [check] = reason_quote_checks(decision)
+  assert check.from_image == ("a drop of nine points",)
+  assert check.unmatched == ()
+@
+
+A verdict on a paper whose text has lost signs says so in its record, when the
+agent was told: a number in its reason may lack a minus.
+
+<<test functions>>=
+def test_a_verdict_says_that_the_text_had_lost_signs(tmp_path, monkeypatch):
+  from test_llmtools import signless_text
+  session = deciding_session(tmp_path, monkeypatch)
+  signless = signless_text(tmp_path)
+  with open(signless.pdf["path"], "rb") as drawn:
+    scholar_pdf_of("10.5555/tracing").write_bytes(drawn.read())
+  scholar_pdf_of("10.5555/tracing").with_suffix(".txt").write_text(
+    signless.text)
+  shared = deciding(session)
+  text, _ = shared.call("outline", {"paper": "10.5555/tracing",
+                                    "agent": "one"})
+  assert text.startswith("Note: signs before numbers")
+  assert "with page_image" in text.split("\n")[0]
+  assert not decide(shared)[1] and not decide(shared, "10.5555/loops")[1]
+  ended(shared)
+  assert stored()["10.5555/tracing"].agent_evidence["lost_signs"] == {
+    "places": 2, "pages": [2]}
+  assert "lost_signs" not in stored()["10.5555/loops"].agent_evidence
 @
 
 The recorder is part of the shared session: with one, the readers are
@@ -1926,6 +2087,15 @@ def ended(shared):
   with shared.recorder.saving():
     pass
   shared.close()
+
+
+def scholar_pdf_of(doi):
+  """Where the PDF of `doi` is cached; its text stays as new as it."""
+  from scholar.pdf import get_cached_doi_pdf_path
+  path = get_cached_doi_pdf_path(doi)
+  text = path.with_suffix(".txt")
+  os.utime(text, (time.time() + 60,) * 2)
+  return path
 
 
 def stored(name="deciding"):

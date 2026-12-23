@@ -430,6 +430,82 @@ account of it.
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
 
+## A page as an image (#904)
+
+pdf.nw `sec:pdf-page-image`: `page_image(path, number, part)` ->
+`PageImage`, the one function that draws a page: for the model's tool and
+`scholar mcp` (llm-screening.md, "Looking at pages as images"), and for
+`scholar pdf page SOURCE N [--part P] [-o FILE]` (cli.nw `sec:pdf-page-cli`;
+source as for `pdf open`; without `-o` never over an existing file).
+- **Size**: as large as every provider takes without making it smaller:
+  at most `PAGE_IMAGE_PATCHES` 1,568 patches of 28 pixels and 1,568 pixels
+  on the long side (Anthropic's older models; the section cites each
+  provider's page). A4: 924 x 1308, 112 dpi. A `part` ("upper", "lower",
+  or "l,t,r,b" in percent) gets the same pixels, so it is larger.
+- An image under `PAGE_IMAGE_DPI_LEAST` 100 dpi (a poster) says so and
+  advises a part (`PageImage.size_in_words`).
+- PNG written with zlib (no Pillow): gray when no pixel has colour.
+- Errors: `PDFPageError`, words without a path. Drawn under `PDFIUM_LOCK`,
+  one page in memory at a time.
+- `printed_page_number(text, n)`: the number printed on page n when at
+  least half of the pages are ahead of their own number by the same.
+- Tests: `drawn_paper`/`squares_at`/`png_pixels` in test_pdf.py (used by
+  other modules' tests too): each page's square stands at a place of its
+  own, so a test sees which page an image shows.
+
+## Signs that a text has lost (#903, point 4)
+
+pdf.nw `sec:pdf-lost-signs`: `lost_signs(path, text)` -> `LostSigns(places,
+pages, checked)` or None. A minus before a number may be missing from a text without
+a trace.
+- **Cause**: fonts for signs without a ToUnicode table whose glyph names no
+  list has (`H11002`, `C0`). PDFium then gives the glyph's number as the
+  character (`\x01` for =) and leaves out numbers 2, 3 and a few more, which
+  it keeps for itself (`IsControlChar` in cpdf_textpage.cpp). It says so of
+  each character: `FPDFText_HasUnicodeMapError`.
+- **Rule**: such a glyph before a number, in a font that is no extension
+  font of mathematics (large brackets) and no icons (`NOT_SIGNS`) and has at
+  most `SIGN_GLYPHS_MOST` 9 unknown glyphs (else it is a chart's alphabet)
+  unless its name is that of a font for signs (`SIGN_FONTS`; not CambriaMath,
+  whose glyphs are letters);
+  or, from the text alone, an inverted exclamation mark before a number
+  (`SIGN_AS_MARK`: TeX's minus in charts), a letter that stands alone before
+  one (`SIGN_AS_LETTER`: a quarter for =, a thorn for +, mathabx's accents) or
+  statistics with a lone 5 for = (`SIGN_AS_DIGIT`).
+- **A text that is not PDFium's** (its first such page is not in it; mostly
+  `pdftotext -layout` from before `pdf fetch --text`): lost too where it has
+  the glyph's number before a number on that page (`traces_left`), else
+  `checked=False`: "could not be checked", since `pdftotext` knows some signs.
+- **Measured** on the maintainer's 9,464 PDFs (2026-12-23): 187 warned (2.0
+  percent), some 35 needlessly, and 15 that could not be checked. "A control character before a number" alone
+  holds for 1,748, nearly all with TeX's brackets: do not go back to it.
+  `doc/eval/lost-signs/measure.py` measures again.
+  `pdftotext` was compared on 1,500 and is not used: it finds one text more
+  and itself loses the minus of the most common font (`AdvP4C4E74`).
+- **When, and once**: 0.2 to 0.3 s a text (10 s for 1,000 pages), asked by
+  whoever shows a text, never for those only searched. `lost_signs` keeps the
+  answer, "none" too, in the cache `lost_signs` under `LOST_SIGNS_RULE` (raise
+  it when the rule changes) and the hashes of the text and the PDF, so nothing
+  is written beside the PDFs; the version of pypdfium2 is in the value, not in
+  the key. `look_for_lost_signs` does the work and gives `PDFIUM_LOCK` up after
+  every page. `lost_signs_told()` for records asks nothing.
+- **Said**: the tools' first result from a text, and a session's search for
+  the papers it shows (`signs_line`, `SessionTools.signs_note`); whoever
+  shows passages of a `GrepRecord` asks its `lost_signs(shown)`, which asks
+  the text only for a passage with a digit (`sessions grep` and its JSON, not
+  `-l`/`-L`/`-c`; `GrepEvidence`: prompt, record, the TUI's passages);
+  `QuoteCandidate.lost_signs` (`pdf quote`, the passages of `llm classify
+  --no-tools --full-text`); the record (`lost_signs` in `llm_evidence`,
+  `read_from[key]`, `agent_evidence`); from the record alone
+  (review.nw `lost_signs_read`): `sessions show`, the report
+  (`lost_signs_sentence`), the TUI's reason and machine record;
+  `pdf fetch --text`'s summary and JSON `lost_signs`.
+- **No repair**: the extraction is unchanged, since stored evidence names
+  texts by their hash. A repair would read the glyphs' names from the font's
+  data (`FPDFFont_GetFontData` and a parser of CFF).
+- Tests: `signs_pdf` in test_pdf.py makes a PDF with such a font; the font
+  is not in the file, which PDFium does not need for the text.
+
 ## Readers fetch a missing PDF just in time (#672)
 
 pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.
