@@ -6,8 +6,11 @@ SCHOLAR_CACHE_DIR set to scratch directories:
     measure.py make N [--emoji]   saves the session "syn" of N decisions
     measure.py run                loads it, saves it unchanged and saves it
                                   with one decision changed
+    measure.py add                loads it, then adds a search with 2,000 new
+                                  papers to its file, as an agent of `scholar
+                                  mcp` does while the session is in memory
 
-`run` prints, for each step, its time, the highest resident memory of the
+`run` and `add` print, for each step, its time, the highest resident memory of the
 process during the step (VmHWM, reset before it), that memory's growth
 since the start in multiples of the file's size, and the memory held after
 it. To compare two versions, run both on the same data directory.
@@ -66,7 +69,7 @@ def status(field):
                     for line in lines if line.startswith(field))
 
 
-def run():
+def run(add=False):
     path = review._get_sessions_dir() / "syn.json"
     size = os.path.getsize(path) / 2**20
     start = status("VmRSS")
@@ -85,6 +88,21 @@ def run():
         return result
 
     session = step("load", lambda: review.load_session("syn"))
+    if add:
+        from scholar.scholar import SearchResult
+        from scholar.searching import save_search
+        found = SearchResult(
+            query="added", provider="openalex", timestamp="t", limit=0,
+            papers=[Paper(title=f"Added {n}", authors=["A"], year=2026,
+                          doi=f"10.5555/added-{n}", abstract="word " * 185,
+                          sources=["openalex"]) for n in range(2_000)])
+        before = status("VmRSS")
+        print(f"held before the search: {before:.0f} MB")
+        saved = step("add a search",
+                     lambda: save_search([found], "added", "syn"))
+        print(f"it takes {(status('VmHWM') - before) / size:.1f} x file more; "
+              f"{len(saved.new)} new")
+        return
     step("save, nothing changed", lambda: review.save_session(session))
     session.decisions[7].status = review.DecisionStatus.KEPT
     session.decisions[7].tags = ["changed"]
@@ -94,4 +112,4 @@ def run():
 if sys.argv[1] == "make":
     make(int(sys.argv[2]), "--emoji" in sys.argv)
 else:
-    run()
+    run(add=sys.argv[1] == "add")

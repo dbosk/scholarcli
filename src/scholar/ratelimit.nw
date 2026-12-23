@@ -875,9 +875,11 @@ def acquire(
             state = load_state(self.name)
             availability = _availability(state, self.limits)
             if availability.ok:
+                <<refuse what the guard refuses>>
                 last, wait = self._pacing_wait(state)
                 if wait <= 0 or last == waited_for:
                     <<count and stamp the request>>
+                    <<tell the guard of the request>>
                     return last or None
         if availability.ok:
             _sleep(wait)
@@ -893,6 +895,7 @@ def let_through(self) -> None:
     """
     while not (availability := self.check_available()).ok:
         self._wait_or_refuse(availability)
+    <<refuse what the guard refuses>>
 
 def _wait_or_refuse(self, availability: Availability) -> None:
     """Wait for the end of a cooldown that `waits_out`, or raise."""
@@ -1267,7 +1270,7 @@ def record_response(self, response) -> bool:
     headers = getattr(response, "headers", None) or {}
     <<sync rate-limit headers>>
     status = getattr(response, "status_code", None)
-    if isinstance(status, int) and status < 400:
+    if isinstance(status, int) and status < 500 and status != 429:
         self.answered()
     if status != 429:
         return False
@@ -1551,6 +1554,16 @@ the waiting off for that request: [[giving_up_at_once]].
 Scopus's is one, which probes for a better view before it serves an
 answer that it already has (\cref{sec:scopus-cache-view}).
 
+Whoever runs a whole search that must not wait puts the search in the same
+block: a model's tool call holds up others while it waits
+(\cref{sec:desk-bounds}).
+The search itself opens [[waiting_out_cooldowns]] inside that block, so to
+give up is a word of its own ([[_GIVES_UP]]) which no search within takes
+back.
+It also ends the patience of the providers with a loop of their own: they
+leave a service at its first 429, whether it names the seconds to wait or not
+([[longest_wait]]).
+
 <<rate limiter methods>>=
 def may_wait_out(self, blocked: Availability | None = None) -> bool:
     """Whether a search may wait for the end of the cooldown now on.
@@ -1583,7 +1596,8 @@ def waits_out(self, blocked: Availability | None = None) -> bool:
     """
     search = _SEARCH.get()
     return (
-        search is not None and search.waits < COOLDOWN_WAITS
+        search is not None and not _GIVES_UP.get()
+        and search.waits < COOLDOWN_WAITS
         and self.may_wait_out(blocked)
     )
 
@@ -1613,6 +1627,8 @@ _sleep(seconds)
 <<constants>>=
 LONGEST_COOLDOWN_WAIT = DEFAULT_COOLDOWN  # seconds a search waits at once
 COOLDOWN_WAITS = 2                        # how often, and how often in vain
+# Whether nothing is waited for, whichever search begins.
+_GIVES_UP: ContextVar[bool] = ContextVar("scholar_gives_up", default=False)
 <<registry functions>>=
 @contextmanager
 def waiting_out_cooldowns() -> Iterator["SearchRequests"]:
@@ -1621,9 +1637,22 @@ def waiting_out_cooldowns() -> Iterator["SearchRequests"]:
         yield search
 
 
+@contextmanager
 def giving_up_at_once():
-    """Within the block no cooldown is waited for, in a search either."""
-    return _in_search(None)
+    """Within the block no cooldown is waited for, in a search either,
+    whether the search is around the block or begins in it."""
+    token = _GIVES_UP.set(True)
+    try:
+        with _in_search(None):
+            yield
+    finally:
+        _GIVES_UP.reset(token)
+
+
+def longest_wait() -> float:
+    """The longest wait in seconds that a service may ask of us now, for a
+    provider that waits by itself; none within `giving_up_at_once()`."""
+    return 0.0 if _GIVES_UP.get() else LONGEST_COOLDOWN_WAIT
 
 
 @contextmanager
@@ -1728,6 +1757,16 @@ class TestWaitOutCooldown:
         search()
         assert passing["sleeps"] == [61, 61, 61]
 
+    @pytest.mark.parametrize("status, helps", [
+        (200, True), (400, True), (404, True), (429, False), (500, False),
+        (503, False)])
+    def test_which_statuses_are_an_answer(self, status, helps, clock):
+        """A 404, or a 400 to a bad query, comes from a service that works."""
+        limiter = RateLimiter("hal")
+        limiter._waits_in_vain = COOLDOWN_WAITS
+        limiter.record_response(FakeResponse(status))
+        assert (limiter._waits_in_vain == 0) is helps
+
     def test_a_clock_that_stands_still(self, clock):
         """The computer's clock is set back: two waits, then a refusal."""
         limiter = RateLimiter("hal")
@@ -1775,6 +1814,24 @@ class TestWaitOutCooldown:
                 limiter.acquire()
             limiter.acquire()
         assert (passing["sleeps"], search.waits) == ([61], 1)
+
+    def test_a_search_within_a_block_that_gives_up(self, passing):
+        """The search opens its own block, and still does not wait; the
+        refusal is noted, so that it reads as skipped."""
+        limiter = RateLimiter("hal")
+        limiter.record_limit_hit()
+        with giving_up_at_once():
+            assert longest_wait() == 0
+            with waiting_out_cooldowns() as search:
+                assert limiter.may_wait_out() and not limiter.waits_out()
+                with pytest.raises(RateLimited):
+                    limiter.acquire()
+        assert passing["sleeps"] == [] and limiter._waits_in_vain == 0
+        assert search.refused is not None and search.sent == 0
+        assert longest_wait() == LONGEST_COOLDOWN_WAIT
+        with waiting_out_cooldowns():
+            limiter.acquire()
+        assert passing["sleeps"] == [61]
 
     def test_a_wait_holds_no_lock(self, clock, monkeypatch):
         """Another thread's request is recorded during the wait."""
@@ -2447,4 +2504,123 @@ class TestRegistry:
             r for r in caplog.records if r.levelname == "WARNING"
         ]
         assert len(warnings) == 2
+@
+
+
+\section{Bounds that a caller sets on the requests}
+\label{sec:ratelimit-guard}
+
+The limits above are the services'.  A caller may have tighter ones: a model
+that tries queries (\cref{sec:search-desk}) may spend a part of a day's quota
+and not the rest, which the person needs for their own work.  Only the
+limiter sees every request, the second page of a search and its repeats
+included, so a caller's bound that is to hold must be asked here.
+
+So a caller may set a guard for the block it runs.  [[acquire]] asks its
+[[refusal]] with the limiter's status before each request, and refuses the
+request with the words it gets: a provider
+then ends its search and keeps the pages it has, with those words as the
+reason that the answer is incomplete.  It is not a refusal of the service's,
+though, so it is raised past everything that is about those: it is not
+waited out, not among a search's refusals (which would read
+\enquote{skipped}), and nothing is counted or remembered of it
+(\cref{sec:ratelimit-waiting}).  The service's own refusals come first, and a
+request that passes several limiters is asked about at each before any counts
+it ([[let_through]]).  [[made]] is called once a request is let through and
+counted, also for one that is sent again.  Without a guard nothing changes.  It is a context
+variable, so it holds for the caller's own thread.
+
+<<refuse what the guard refuses>>=
+guard = _GUARD.get()
+refusal = guard.refusal(self.status()) if guard is not None else None
+if refusal:
+    raise RateLimited(self.name, refusal)
+<<tell the guard of the request>>=
+if guard is not None:
+    guard.made(self.name, cost)
+<<constants>>=
+# What the caller asks before each request, or None.
+_GUARD: ContextVar = ContextVar("scholar_request_guard", default=None)
+<<registry functions>>=
+@contextmanager
+def guarded_requests(guard):
+    """Within the block, ask `guard` before each request of any limiter.
+
+    `guard.refusal(status)`, given a `QuotaStatus`, returns why the request
+    is refused, or None; `guard.made(name, cost)` hears of each one that is
+    let through.
+    """
+    token = _GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _GUARD.reset(token)
+@
+
+<<test functions>>=
+class TestGuardedRequests:
+    """A caller's own bound on the requests (#914)."""
+
+    class AtMost:
+        def __init__(self, most):
+            self.most, self.count, self.asked = most, 0, []
+
+        def refusal(self, status):
+            self.asked.append((status.name, status.day_count))
+            return "that is enough" if self.count >= self.most else None
+
+        def made(self, name, cost):
+            self.count += cost
+
+    def test_the_guard_refuses_and_counts(self, clock):
+        limiter = RateLimiter("ieee", Limits(per_second=10.0, daily=200))
+        limiter.acquire()
+        guard = self.AtMost(2)
+        with guarded_requests(guard):
+            limiter.acquire()
+            limiter.acquire()
+            with pytest.raises(RateLimited) as refused:
+                limiter.acquire()
+        assert refused.value.reason == "that is enough"
+        assert guard.count == 2
+        assert limiter.status().day_count == 3
+        limiter.acquire()  # outside the block nobody is asked
+        assert guard.asked[-1] == ("ieee", 3)
+
+    def test_a_guards_refusal_is_not_the_services(self, clock):
+        """In a search: no wait, no refusal noted, no wait in vain, nothing
+        on disk; also before any of several limiters counts."""
+        limiter = RateLimiter("hal")
+        limiter.acquire()
+        before = _state_file("hal").read_text()
+        for ask in (limiter.acquire, limiter.let_through,
+                    lambda: limiter.send(lambda: None)):
+            with guarded_requests(self.AtMost(0)), \
+                    waiting_out_cooldowns() as search, \
+                    pytest.raises(RateLimited, match="that is enough"):
+                ask()
+            assert (search.waits, search.sent, search.refused) == (0, 0, None)
+        assert limiter._waits_in_vain == 0 and clock["sleeps"] == []
+        assert _state_file("hal").read_text() == before
+
+    def test_a_request_sent_again_is_asked_about_and_counted(self, clock,
+                                                             monkeypatch):
+        def sleep(seconds):
+            clock["now"] += seconds
+
+        monkeypatch.setattr(rl, "_sleep", sleep)
+        guard = self.AtMost(2)
+        with guarded_requests(guard), waiting_out_cooldowns(), \
+                pytest.raises(RateLimited, match="that is enough"):
+            RateLimiter("hal").send(lambda: FakeResponse(429))
+        assert guard.count == 2
+
+    def test_what_the_service_refuses_is_not_asked_about(self, clock):
+        limiter = RateLimiter("ieee", Limits(daily=1))
+        limiter.acquire()
+        guard = self.AtMost(2)
+        with guarded_requests(guard), pytest.raises(RateLimited) as refused:
+            limiter.acquire()
+        assert "daily quota spent" in refused.value.reason
+        assert guard.asked == []
 @

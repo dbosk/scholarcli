@@ -1364,10 +1364,11 @@ and consume API quotas, but the provider implementations handle paging
 and rate limiting automatically:
 
 <<execute search and display results>>=
-from scholar import Search, SearchFilters, SearchResult
+from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers, expand_provider_names, listening_for_totals,
 )
+from scholar.searching import run_search
 import sys
 
 # Determine which providers will be used. Group aliases (e.g.
@@ -1410,18 +1411,14 @@ if any([
 if name or review:
     <<refuse an append the save would refuse>>
 
-s = Search(query)
 with listening_for_totals(large_total_notices() if limit is None else None):
-    results = s.execute(
-        providers=None if provider is None else provider_names,
+    merged_results = run_search(
+        query,
+        None if provider is None else provider_names,
         limit=effective_limit,
         filters=filters,
+        dedup=dedup,
     )
-
-logger.debug(f"Retrieved {len(results)} result sets")
-
-# Merge results from all providers (deduplicates and consolidates data)
-<<merge search results>>
 
 # Optionally enrich papers with missing abstracts
 <<enrich papers if requested>>
@@ -1713,8 +1710,9 @@ list]] showed nothing and [[sessions export]] failed---the audit trail
 existed only for TUI users, and scripted runs had to reassemble the session
 JSON by hand (\url{https://github.com/dbosk/scholar/issues/66}).
 
-We reuse [[create_review_session]], the same factory the TUI and [[rq]] use:
-it loads any previous session with the same name, merges the accumulated
+[[save_search]] (\cref{sec:save-search}) does it, as it does for a search that
+a model or an agent asks for.  Its [[create_review_session]] is the same
+factory the TUI and [[rq]] use: it loads any previous session with the same name, merges the accumulated
 search records (query, provider, filters, limit per search), and preserves
 earlier decisions while adding new papers as pending.  Repeating [[-n]] over
 several searches therefore appends, exactly as the flag's help text always
@@ -1728,20 +1726,17 @@ stdout may be machine-read ([[-f json]]/[[-f bibtex]] in pipelines) and must
 stay pure.
 
 <<persist search to named session>>=
-from scholar.review import (
-    create_review_session, save_session, SessionFileError,
-)
+from scholar.review import SessionFileError
+from scholar.searching import save_search
 
 try:
-    session = create_review_session(merged_results, query, session_name=name,
-                                    group=group)
+    saved = save_search(merged_results, query, name, group=group)
 except SessionFileError as error:
     exit_on_unreadable_session(error)
-session_path = save_session(session)
 saved_line = (
-    f"[green]Saved session:[/green] {escape(str(session_path))} "
-    f"({len(session.decisions)} papers, "
-    f"{len(session.pending_papers())} pending)"
+    f"[green]Saved session:[/green] {escape(str(saved.path))} "
+    f"({len(saved.session.decisions)} papers, "
+    f"{len(saved.session.pending_papers())} pending)"
 )
 saves_said_later = SEARCH_SAVES_SAID_LATER.get()
 if saves_said_later is None:
@@ -2729,41 +2724,6 @@ class TestSearchCommand:
         assert result.exit_code == 0
         # Both providers' result sets were sent through enrichment.
         assert set(seen) == {"Alpha", "Beta"}
-@
-
-\subsection{Merging results from multiple providers}
-
-When searching multiple providers, the same paper may appear from different
-sources.
-Rather than showing duplicates, we merge all results into a single
-[[SearchResult]], consolidating data from each provider.
-
-For example, a paper found in both DBLP (no abstract) and Semantic Scholar
-(with abstract) will appear once with the abstract from Semantic Scholar.
-The [[source]] field tracks which providers found the paper.
-
-Cross-provider [[merge]] already deduplicates, but it only runs when more than
-one provider responds.
-A single provider can also return the same paper twice (across paginated
-pages), so when [[dedup]] is enabled we additionally call [[deduplicate]] on
-the lone result---guaranteeing a duplicate-free list in every case.
-With [[--no-dedup]] we skip all of this and hand back the raw per-provider
-results untouched, since merging is itself what removes duplicates.
-
-<<merge search results>>=
-from functools import reduce
-
-if not dedup:
-    merged_results = results
-elif len(results) > 1:
-    logger.info(f"Merging {len(results)} result sets")
-    merged = reduce(lambda a, b: a.merge(b), results)
-    merged_results = [merged]
-elif len(results) == 1:
-    merged_results = [results[0].deduplicate()]
-else:
-    logger.warning("No search results returned")
-    merged_results = []
 @
 
 \subsection{Enriching papers}
@@ -16015,6 +15975,16 @@ def _record_group_parts(record) -> list:
     return [(f" — group: {group}", "dim")] if group else []
 
 
+def _record_added_parts(record) -> list:
+    """The part saying who asked for a search and that it was added after
+    the screening had begun, if either is so."""
+    from scholar.review import added_label
+    from scholar.utils import printable
+
+    label = printable(added_label(record))
+    return [(f" — {label}", "yellow")] if label else []
+
+
 def _record_retired_parts(record) -> list:
     """The parts of a retired search's mark, "(retired <date>: note)"."""
     from scholar.review import retired_label
@@ -17274,6 +17244,7 @@ def sessions_show(
                         if r.retired is not None else {}
                     ),
                     **({"group": r.group} if r.group else {}),
+                    **({"added": r.added} if r.added else {}),
                     **(
                         {"linked_papers": linked[r.key]}
                         if papers_linked_beyond(r, linked.get(r.key))
@@ -17448,6 +17419,7 @@ def sessions_show(
                         *_record_order_parts(record),
                         *_record_dates_parts(record),
                         *_record_group_parts(record),
+                        *_record_added_parts(record),
                         *_record_retired_parts(record),
                     )
                 <<show how to ask the doubtful zeros again>>
@@ -20226,7 +20198,8 @@ limit_text: Annotated[
 <<cli imports>>=
 from scholar.limit import command_atoms_help
 from scholar.toolgroups import (
-    OTHERS_MAY_TELL, TOOL_PLACES, ChosenGroups, chosen_groups, groups_help,
+    NEW_RECORDS_MOST, OTHERS_MAY_TELL, TOOL_PLACES, ChosenGroups,
+    chosen_groups, groups_help,
 )
 @
 
@@ -48444,21 +48417,6 @@ with a provider it has, whatever it then ran; a reason found after the
 call would come too late to keep the file as it was.
 
 <<sessions retry helpers>>=
-def retry_session_problem(session) -> str | None:
-    """Why `search -n` cannot append to `session`, or None if it can."""
-    from scholar.review import own_session_file_name, session_file_path
-
-    if not session.name:
-        return ("the session has no name, and scholar search -n appends "
-                "only to a named session")
-    own = own_session_file_name(session.name, session.query)
-    path = session_file_path(session)
-    if path.name != own:
-        return (f"the session is in {path.name}, not in {own}, the file "
-                f"scholar search -n {session.name} appends to")
-    return None
-
-
 def retry_record_problem(record) -> str | None:
     """Why `record`'s search is not run again, or None to run it."""
     from scholar.providers import DBLP_CAP_WORDS, get_provider
@@ -48798,7 +48756,9 @@ def sessions_retry(
             doubtful_zeros,
         ), soft_wrap=True)
         return
-    session_problem = retry_session_problem(session)
+    from scholar.searching import append_problem
+
+    session_problem = append_problem(session)
     if dry_run:
         <<list the searches a retry would run>>
         return
@@ -50155,7 +50115,7 @@ It does not say the searches were never run again (a retry may have
 run them and failed again), nor where the papers of a screen come
 from (the screen sheet may go to a file, and every search may have
 failed).  For a session [[sessions retry]] cannot write to
-([[retry_session_problem]]: no name, or a copy in a file of another
+([[append_problem]]: no name, or a copy in a file of another
 name) the command would run nothing, so the line names its dry run
 instead, which prints the search lines to run by hand.  Retired
 searches are left out of both counts: retiring a search
@@ -50173,6 +50133,7 @@ def unretried_failures_warning(session) -> str | None:
     from scholar.review import (
         current_records, failed_outright, session_argument,
     )
+    from scholar.searching import append_problem
 
     current = current_records(session.search_records)
     failed = [r for r in current if failed_outright(r)]
@@ -50181,7 +50142,7 @@ def unretried_failures_warning(session) -> str | None:
     one = len(failed) == 1
     them = "it" if one else "them"
     argument = shlex.quote(session_argument(session))
-    if retry_session_problem(session):
+    if append_problem(session):
         retry = (f"scholar sessions retry {argument} --dry-run prints "
                  + ("its search line" if one else "their search lines")
                  + " to run by hand")
@@ -62766,6 +62727,43 @@ def chosen_tool_groups(console, place: str, text: str | None,
     return without_tool_groups(console, chosen, lacking)
 
 
+def search_desk(session, groups, via: str, most_new: int | None, saved):
+    """The `SearchDesk` for a model or for agents that are given `groups`,
+    or None when they cannot search. Nobody is asked about an added search
+    here, so `most_new` bounds each one, by default `NEW_RECORDS_MOST`;
+    `saved` hears of it.
+
+    Raises `ValueError` when searches cannot be added to `session`.
+    """
+    if "search" not in groups:
+        return None
+    from scholar.searching import SearchDesk
+
+    desk = SearchDesk(
+        session, via=via, adds="search-add" in groups,
+        most_new=most_new or NEW_RECORDS_MOST, saved=saved,
+    )
+    problem = desk.adding_problem() if desk.adds else None
+    if problem:
+        raise ValueError(f"The group search-add cannot be given: {problem}.")
+    return desk
+
+
+def added_search_line(added) -> str:
+    """The line that tells the user of the `AddedSearch` `added`."""
+    from scholar.searching import OTHERS_SAVED
+    from scholar.utils import printable
+
+    plan = added.plan
+    return printable(
+        f"{plan.by} added the search {plan.query!r} at "
+        f"{', '.join(plan.names)}: {added.new:,} new record(s), pending. "
+        + (OTHERS_SAVED + " " if added.others_saved else "")
+        + f"Its reason: {plan.why}"
+        + (f" {added.not_whole()}" if added.failures else "")
+    )
+
+
 def without_tool_groups(console, chosen, lacking) -> "ChosenGroups":
     """`chosen` without the groups of `lacking`, pairs of a group and why
     the run does without it; ends the command with status 2 when
@@ -62952,6 +62950,51 @@ def test_what_was_typed_is_never_dropped_in_silence(self, tmp_path,
                            "--tool-groups", "propose")
   assert result.exit_code == 2 and model.prompts == []
 
+def test_ask_may_search_and_add(self, tmp_path, monkeypatch, databases):
+  """The group on the command line is the consent: the search is made at
+  once, and the user is told of it and of the bounds."""
+  import typerconf
+  from scholar.review import load_session
+  from test_llmtools import call
+  databases.holds("loops", range(7), "openalex")
+  step = [[call("add_search", query="loops", why="No query has loops.",
+                providers=["openalex"])]]
+  result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
+                           "search-add", steps=step)
+  output = " ".join(result.output.split())
+  assert result.exit_code == 0, output
+  assert "The model may try queries in the databases: at most 100" in output
+  assert "each with at most 2,000 new records" in output
+  assert ("added the search 'loops' at openalex: 7 new record(s), pending. "
+          "Its reason: No query has loops.") in output
+  [record] = load_session("groups").search_records
+  assert record.added["via"] == "scholar llm ask" and record.added["by"]
+  assert "Added to the review: 7" in model.prompts[1].tool_results[0].output
+  result, model = self.run(
+    "ask", tmp_path, monkeypatch, "--tool-groups", "search-add",
+    "--max-new-records", "6", steps=step)
+  assert "one search may bring 6" in model.prompts[1].tool_results[0].output
+  assert load_session("groups").search_records == []
+  result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
+                           "search", steps=step)
+  assert "add_search" not in self.given(model)
+  assert load_session("groups").search_records == []
+  assert databases.asked("openalex") == 2  # each run has a cache of its own
+
+  for options, said in (
+    (["--tool-groups", "search", "--max-new-records", "6"],
+     "--max-new-records goes with the group search-add"),
+    (["--tool-groups", "search-add", "--read-only"],
+     "--read-only lets the model write nothing")):
+    result, model = self.run("ask", tmp_path, monkeypatch, *options)
+    assert result.exit_code == 2 and model.prompts == []
+    assert said in " ".join(result.output.split())
+  for place in ("ask", "mcp"):
+    with pytest.raises(Exception, match="cannot hold the group search-add"):
+      typerconf.set(f"tools.{place}", "search-add")
+      from scholar.toolgroups import TOOL_SETTINGS
+      TOOL_SETTINGS[place].get()
+
 def test_no_usage_error_follows_the_line_on_a_setting(self, tmp_path,
                                                       monkeypatch):
   import typerconf
@@ -63110,6 +63153,18 @@ def test_a_full_disk_costs_no_section(self, tmp_path, monkeypatch,
   assert (result.exit_code == 0) == room_again
   assert isinstance(result.exception, SessionNotSaved) != room_again
 <<llm command helpers>>=
+MaxNewRecordsOption = Annotated[
+    int | None,
+    typer.Option(
+        "--max-new-records", min=1, show_default=f"{NEW_RECORDS_MOST:,}",
+        help="With the group search-add: the new records that one added "
+             "search may bring. One that brings more is refused, and says "
+             "how many it would be.",
+    ),
+]
+MAX_NEW_RECORDS_ALONE = (
+    "--max-new-records goes with the group search-add (--tool-groups)."
+)
 MaxToolCallsOption = Annotated[
     int | None,
     typer.Option(
@@ -63242,6 +63297,7 @@ def llm_ask(
     max_tool_calls: MaxToolCallsOption = None,
     max_read: AskMaxReadOption = None,
     groups_text: Annotated[str | None, tool_groups_option("ask")] = None,
+    max_new_records: MaxNewRecordsOption = None,
     without_decision: WithoutDecisionOption = False,
     by: Annotated[
         str | None,
@@ -63316,7 +63372,16 @@ def llm_ask(
     a new label (define_label) or leave the review's author a note
     (add_note); those are saved in the session for `scholar sessions
     labels`. --read-only lets the model write nothing and notes
-    nothing. A review with as many proposals or notes waiting for its
+    nothing. With --tool-groups search the model may try queries in the
+    bibliographic databases, and with search-add it adds searches to the
+    session by itself, stored with its name and its reason. It may make 100
+    requests of each service, of one with a daily quota a quarter of it
+    (IEEE: 50), and none once half of such a quota is used; a search that
+    would bring more than --max-new-records is refused. --no-fetch is about
+    the paper's full text and does not stop searches. The queries are the
+    model's, written after reading the paper, which others wrote; they go to
+    the databases under your keys and address, and each is shown here, cut at
+    some 200 characters unless it is added. A review with as many proposals or notes waiting for its
     author as it keeps takes no more until the author answers some
     there. An answer cut short by the
     turn's limits (--max-read characters, --max-tool-calls
@@ -63343,8 +63408,11 @@ def llm_ask(
         console.print("[red]--by: empty name[/red]")
         raise typer.Exit(2)
     chosen = chosen_tool_groups(console, "ask", groups_text, [
-        ("propose", "--read-only lets the model write nothing")]
-        if read_only else [])
+        (group, "--read-only lets the model write nothing")
+        for group in ("propose", "search-add")] if read_only else [])
+    if max_new_records is not None and "search-add" not in chosen.groups:
+        console.print(f"[red]{MAX_NEW_RECORDS_ALONE}[/red]", soft_wrap=True)
+        raise typer.Exit(2)
     if without_decision:
         chosen = blind_tool_groups(console, chosen, OTHERS_MAY_TELL.format(
             "the decision that --without-decision leaves out"))
@@ -63369,6 +63437,19 @@ def llm_ask(
         console.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
         raise typer.Exit(2)
     tell_tool_groups(console, chosen)
+    try:
+        searches = search_desk(
+            session, chosen.groups, "scholar llm ask", max_new_records,
+            lambda added: console.print(
+                added_search_line(added), markup=False, highlight=False,
+                soft_wrap=True),
+        )
+    except ValueError as error:
+        console.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
+        raise typer.Exit(1)
+    if searches is not None:
+        console.print(searches.opening("The model"), style="dim",
+                      markup=False, highlight=False, soft_wrap=True)
     conversation = PaperConversation(
         session,
         decision,
@@ -63380,6 +63461,7 @@ def llm_ask(
         machine_hidden=lambda other: id(other) in hidden,
         fetch=reader_fetch(no_fetch),
         blind=bool(hidden),
+        searches=searches,
     )
     console.print(
         f"Asking {conversation.model_id} about {decision.paper.id}: "
@@ -74553,6 +74635,7 @@ def mcp(
         ),
     ] = 0,
     groups_text: Annotated[Optional[str], tool_groups_option("mcp")] = None,
+    max_new_records: MaxNewRecordsOption = None,
     decide: Annotated[
         bool,
         typer.Option(
@@ -74610,8 +74693,8 @@ def mcp(
     context, the labels, the papers in scope and their full texts, by
     passage, section or text search. It speaks the Model Context Protocol
     on 127.0.0.1 until Ctrl-C, and prints the line that adds it to Claude
-    Code. The agents only read, and no decision, label or note is stored,
-    unless --tool-groups or --decide lets them write.
+    Code. The agents only read, and no decision, label, note or search is
+    stored, unless --tool-groups or --decide lets them write.
 
     An agent can also look at pages of a PDF as they are printed, for a
     figure, a table or a sign that the text has lost: page_image gives at
@@ -74661,6 +74744,25 @@ def mcp(
     about a minute after it was written, and there you accept, reword
     (define), reject or dismiss it while the agents work.
 
+    With the group search (--tool-groups read,review,search) the agents may
+    try queries in the bibliographic databases, which records nothing. They
+    may make 100 requests of each service in a run, of one with a daily quota
+    a quarter of it (IEEE: 50), and none once half of such a quota is used:
+    the quotas are yours too. With search-add they also add searches to the
+    session's file, as `scholar search -n` does, without asking you: starting
+    the server with the group is your consent, so no setting gives it. A
+    search that would bring more than --max-new-records is refused. Each one
+    is stored with the agent's name, its reason and how far the screening had
+    come, which `sessions show`, the report and the audit table tell. The new
+    records are pending and do not join the papers served; screen them in a
+    new run (--limit '~s pending'). Without these groups no search leaves
+    this computer; --fetch is about the PDFs alone. The queries are the
+    model's, written after reading the papers, which others wrote; they go to
+    the databases under your keys and address, and each is shown in the
+    terminal, when its call has ended, and the log (--log). A line of the
+    terminal is cut at some 200 characters, but for an added search; the log
+    has a query of up to 4,000 whole.
+
     With --decide agents record their decisions on the papers served. Each
     is checked as `sessions decide --strict` checks a file: labels the
     review defines and their rules, a reason, its quotes word for word, a
@@ -74689,6 +74791,7 @@ def mcp(
         scholar mcp my-review --ids sheet-001.tsv --decide
         scholar mcp my-review --ids sheet-001.tsv --tool-groups read,decide
         scholar mcp my-review --tool-groups read,review,propose
+        scholar mcp my-review --tool-groups read,review,search
         scholar mcp my-review --ids sheet-001.tsv --blind --decide \\
             --second-screen --by second-screener
     """
@@ -74738,6 +74841,8 @@ if decide:
     groups = brought_groups((*groups, "decide"))
 decide = "decide" in groups
 writes = "propose" in groups
+if max_new_records is not None and "search-add" not in groups:
+    problems.append(MAX_NEW_RECORDS_ALONE)
 if criteria and not writes:
     problems.append("--propose-criteria goes with the group propose, which "
                     "--decide brings along.")
@@ -74917,7 +75022,22 @@ if writes:
             f"{escape(str(error))}[/red]", soft_wrap=True)
         raise typer.Exit(1)
 reader = reader_fetch() if fetch else None
+def added_search(added) -> None:
+    """Tell the user of a search that an agent added, whose save is not
+    another process's."""
+    watch.changed()
+    say(added_search_line(added))
+
+
+try:
+    searches = search_desk(session, groups, "scholar mcp", max_new_records,
+                           added_search)
+except ValueError as error:
+    bound.close()
+    errors.print(f"[red]{escape(str(error))}[/red]", soft_wrap=True)
+    raise typer.Exit(1)
 shared = SharedSession(session, chosen, blind=blind, blind_themes=themes,
+                       searches=searches,
                        fetch=reader, tell=tell, recorder=recorder,
                        groups=groups)
 papers = [decision.paper for decision in shared.decisions]
@@ -74974,6 +75094,9 @@ def ready() -> None:
             errors.print(f"[yellow]{escape(line)}[/yellow]", soft_wrap=True)
     if recorder is not None:
         errors.print(escape(recorder.opening(shared.decisions)),
+                     soft_wrap=True, highlight=False)
+    if searches is not None:
+        errors.print(escape(searches.opening("The agents")),
                      soft_wrap=True, highlight=False)
 
 

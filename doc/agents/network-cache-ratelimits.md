@@ -442,7 +442,10 @@ pause between two downloads from another host: arXiv's robots.txt
   fallback, the TUI and `scholar mcp` give up at once. New code that runs
   a person's search calls `search_provider` (`sessions check` does);
   code that runs one for a model or a screen must not wait: wrap it in
-  `giving_up_at_once()`, as Scopus's view probe is.
+  `giving_up_at_once()`, as Scopus's view probe and the `SearchDesk` are.
+  It holds for a search that begins inside the block too (`_GIVES_UP`: the
+  search's own `waiting_out_cooldowns()` does not undo it), and then S2's and
+  DBLP's loops leave at the first 429 (`longest_wait()`).
   A provider without a retry of its own sends through
   `limiter.send(request, record=...)` (WoS, Scopus, HAL, IEEE) or
   `OpenAlexProvider._asked` (`pyalex` raises): a refusal (429, IEEE's
@@ -453,7 +456,7 @@ pause between two downloads from another host: arXiv's robots.txt
   sent: refused with nothing sent reads `skipped: ...`.
   Searches of one process share the patience: a limiter waited for twice
   without an answer since (`_waits_in_vain`, set back by `answered()`,
-  which `record_response` calls for a status below 400, and `_asked` and
+  which `record_response` calls for a status below 500 but 429, and `_asked` and
   arXiv's client for their libraries) is not waited for again, so
   `-p openalex,preprints` and a `sessions retry` of fifty records wait
   twice for a limiter, not twice for each search. A request that passes
@@ -463,6 +466,14 @@ pause between two downloads from another host: arXiv's robots.txt
   The search still exits 0 (as when every provider fails).
   `providers check` reports `quota exhausted`
   (yellow, exit 0) from persisted state without burning a probe.
+- A caller's own bounds (#914, `sec:ratelimit-guard`):
+  `guarded_requests(guard)` (a ContextVar) has every `acquire()` in the block
+  ask `guard.refusal(status)` after the limiter's own checks, and refuse with
+  the words it gets (`RateLimited`, no cooldown, nothing persisted);
+  `guard.made(name, cost)` hears of each request let through, repeats too
+  (`send`, `_asked`). Asked in `acquire` and `let_through`, never waited out,
+  not noted in `SearchRequests`, no wait in vain. The searches of
+  models and agents use it (`searching.RequestGuard`, tool-groups.md).
 - CLI: `scholar providers limits` shows usage/remaining/reset per
   quota group; `--reset <name|all>` clears state (use after a key
   rotation or when the real quota is known to have rolled over).

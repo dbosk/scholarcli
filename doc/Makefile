@@ -19,6 +19,7 @@ SRC_TEX+=	../src/scholar/llm_review.tex
 SRC_TEX+=	../src/scholar/agreement.tex
 SRC_TEX+=	../src/scholar/query.tex
 SRC_TEX+=	../src/scholar/textsearch.tex
+SRC_TEX+=	../src/scholar/searching.tex
 SRC_TEX+=	../src/scholar/toolgroups.tex
 SRC_TEX+=	../src/scholar/llmtools.tex
 SRC_TEX+=	../src/scholar/mcpserver.tex
