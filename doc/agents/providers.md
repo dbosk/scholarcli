@@ -843,8 +843,9 @@ per-provider optional `check()` method in `providers.py`.
 `classify_check_response(..., expect_json=True)` turns a 2xx body that is
 not JSON into `http error` "non-JSON response (HTTP 200, text/html)"
 (`non_json_reason()`); every JSON probe uses it (DBLP, Scopus, S2,
-OpenAlex and its preprint servers, HAL, IEEE, WoS), only arXiv's
-Atom probe does not. DBLP's probe asks the SPARQL service's text index
+OpenAlex and its preprint servers, HAL, IEEE, WoS); arXiv's Atom probe
+needs a feed with a total instead (`arxiv_total`, #925), and reads "Rate
+exceeded" as rate limited. DBLP's probe asks the SPARQL service's text index
 for one title; without it `ok` with a message (searches are slower).
 S2's probe (#441): with a key and a search answer of ok it also looks up
 `S2_CHECK_DOI` (10.18653/v1/N18-3011, S2's own paper, `fields=title`)

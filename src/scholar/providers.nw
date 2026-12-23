@@ -2338,7 +2338,8 @@ so: DBLP, Scopus, Semantic Scholar, OpenAlex (with the preprint servers
 pinned on it), HAL, IEEE and Web of Science.  Any of them can sit behind
 a proxy, gateway or anti-bot layer that answers 200 with a page, and the
 search would then fail on [[response.json()]] while a status-only probe
-said ok.  Only arXiv's probe does not, since its Atom feed is XML.
+said ok.  arXiv's feed is XML, so its probe looks for the feed's total
+instead (\cref{sec:arxiv}).
 A search that gets such a body names the same status and type
 ([[response_kind]], \cref{sec:unreadable-answers}), so the health check
 and the search record can be seen to describe one failure.
@@ -24365,11 +24366,19 @@ class PacedArxivClient(arxiv.Client):
 
     def _refuse_unreadable(self, body: bytes):
         """Raise `UnreadableAnswer`; start a cooldown if arXiv throttles."""
-        if ARXIV_THROTTLED.search(body):
-            self._limiter.record_limit_hit(
-                reason="arXiv answered: Rate exceeded"
-            )
+        self.note_throttling(body)
         raise UnreadableAnswer("arXiv")
+
+    def note_throttling(self, body: bytes) -> str | None:
+        """What arXiv says if `body` says that we ask too much, else None.
+
+        Starts the cooldown of a 429.
+        """
+        if not ARXIV_THROTTLED.search(body):
+            return None
+        said = "arXiv answered: Rate exceeded"
+        self._limiter.record_limit_hit(reason=said)
+        return said
 
     <<paced arxiv client methods>>
 <<arxiv constants>>=
@@ -24639,6 +24648,12 @@ queries the Atom endpoint directly.  arXiv has no credentials at all, hence
 Bypassing the package does not mean bypassing the limiter: the probe is
 paced, counted and recorded like the requests the package makes.
 
+The other providers' probes hold a 2xx answer to being JSON
+(\cref{sec:provider-health}).
+arXiv's is held to what its searches need, a feed that states a total
+(\cref{sec:arxiv-unreadable}); a page of HTML with status 200 used to read
+as \enquote{ok} while every search failed.
+
 <<arxiv check method>>=
 def check(self) -> tuple[str, str]:
     """Probe the Atom query endpoint with a one-result query."""
@@ -24652,7 +24667,15 @@ def check(self) -> tuple[str, str]:
         timeout=30,
     )
     self._limiter.record_response(response)
-    return classify_check_response(response, authenticated=False)
+    status, message = classify_check_response(response, authenticated=False)
+    if status != HEALTH_OK or arxiv_total(response.content) is not None:
+        return status, message
+    said = self._client.note_throttling(response.content)
+    if said:
+        return HEALTH_RATE_LIMITED, said
+    return HEALTH_HTTP_ERROR, (
+        f"the answer is no list of results ({response_kind(response)})"
+    )
 <<arxiv constants>>=
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 ARXIV_EMPTY_PAGE = "arXiv returned an unexpectedly empty page"
@@ -25727,6 +25750,7 @@ class TestArxivProvider:
             mock = Mock()
             mock.status_code = status_code
             mock.ok = 200 <= status_code < 300
+            mock.content = (ATOM % (ATOM_TOTAL % 9)).encode()
             return mock
 
         with patch("requests.get", return_value=response(200)):
@@ -31837,6 +31861,49 @@ def test_an_id_arxiv_refuses_is_not_held(monkeypatch):
   for _ in range(2):  # the second from the cache
     assert provider.get_paper_by_doi("10.48550/arXiv.1234.12345") is None
     assert provider.last_lookup_error is None
+@
+
+The health check must not call a provider healthy that a search would find
+unreadable: a page of HTML with status 200 is an error for each of them,
+and a true zero is no error.
+arXiv's probe used to pass the first.
+Its words for being asked too much start the same cooldown as in a search.
+
+<<test functions>>=
+@pytest.mark.parametrize("way", sorted(PROVIDERS))
+def test_a_page_of_html_is_not_healthy(way, search_way):
+  zero = answers_of(ZERO_ANSWERS, way)
+  asked = search_way(way, lambda n: http_answer(zero))  # makes the provider
+  assert asked.error is None
+  assert check_provider(PROVIDERS[way]).status == HEALTH_OK
+
+  def page(n):
+    answer = http_answer(UNREADABLE["HTML"])
+    answer.headers["Content-Type"] = "text/html; charset=utf-8"
+    return answer
+
+  search_way(way, page)
+  health = check_provider(PROVIDERS[way])
+  assert health.status == HEALTH_HTTP_ERROR
+  assert "HTTP 200, text/html" in health.message
+
+
+@pytest.mark.parametrize("body", ["", "Not a feed.", ATOM % ""])
+def test_arxivs_probe_reads_the_answer(body, search_way):
+  search_way("arxiv", lambda n: http_answer(body))
+  health = check_provider(PROVIDERS["arxiv"])
+  assert (health.status, health.message) == (
+    HEALTH_HTTP_ERROR, "the answer is no list of results (HTTP 200)")
+
+
+def test_arxivs_probe_is_throttled(monkeypatch):
+  answers = [http_answer("Rate exceeded.")]
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send",
+                      lambda *args, **kwargs: answers.pop(0))
+  for _ in range(2):  # the second from the cooldown, without a request
+    health = check_provider(PROVIDERS["arxiv"])
+    assert health.status == HEALTH_RATE_LIMITED
+    assert "arXiv answered: Rate exceeded" in health.message
 @
 
 A cached zero without a total is asked again once; one with a total, or
