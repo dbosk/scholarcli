@@ -117,13 +117,21 @@ context (#107). `review.save_session` now:
   two writers' proposals of one label in two cases are two entries;
   the merge ends with `one_proposal_per_label` (#601, review-sessions.md
   "One proposal per label": rejected over open, then earliest, then
-  name), and every read folds likewise (`stored_proposals`), the
+  name; the same precedence, `proposal_precedence`, decides between a
+  proposal of ours and one the file got meanwhile, so an author's rejection is
+  never undone by a run, #911), and every read folds likewise
+  (`stored_proposals`), the
   save's read of the file included, so ours, the baseline's and the
   file's side agree and a dropped record never comes back. A
   proposal whose label the glossary defines (any case, built-ins too:
   `defined_label`) stays in the file but is not open (`open_proposals`):
   a run may merge it in after the author defined the label (#583
   review F2); `undefine` opens it again (#594, review-sessions.md).
+  The four label fields merge in one function, `merge_label_book`, also
+  without a save: `read_label_book(path)` reads only them
+  (`utils.json_file_members`, which parses no other member of a file that
+  scholar wrote and the whole of any other) and `take_up_label_book` merges
+  them and moves their baseline, for a running `scholar mcp` (#911).
   The saved grouping of the synthesis `synthesis_sections` (#809,
   review.nw `sec:synthesis-sections`; a list of `SynthesisSection`:
   name, theme labels folded, why) is saved only when not empty (an
@@ -819,8 +827,8 @@ atexit cache save still happens) prints `Interrupted: saved K of N
 papers; run again to continue` and exits 130.
 
 **Verdicts of agents beside a session**: `<session>.json.agents-*.jsonl`
-is the journal of a `scholar mcp --decide` (mcp-server.md). It holds
-verdicts, not a session; `sessions recover` takes it as it takes a kept
+is the journal of a `scholar mcp` whose agents write (mcp-server.md). It holds
+what agents recorded, not a session; `sessions recover` takes it as it takes a kept
 file, and every command that opens the session says that it waits.
 
 **Listing and deleting copies**
