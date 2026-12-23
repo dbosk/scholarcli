@@ -40,7 +40,12 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   the chapter's own content, so it goes in body prose, not `\ltnote`.
 - **Sandbox.** `tutorial_shell_runner` sets `SCHOLAR_DATA_DIR` to
   `<workspace>/scholar-data` (per run, so `--restart` is a clean slate
-  and practice sessions never reach the real session list) and prepends
+  and practice sessions never reach the real session list),
+  `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config` holding a copy of
+  the learner's configuration file, made once per workspace
+  (`copy_learner_config`, #940: the lessons keep the learner's email
+  and proxy, and a lesson's `config -s` never writes the real file),
+  and prepends
   the interpreter's bin dir to `PATH` (so `uv run scholar tutorial run`
   finds the same `scholar` and `llm`). The cache is shared on purpose.
   Rate-limit memory lives in the data dir, so lessons only use keyless

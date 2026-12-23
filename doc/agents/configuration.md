@@ -26,6 +26,12 @@ module that reads it. `scholar config` is typerconf's command
   `PYTEST_CURRENT_TEST` is set raises `RuntimeError`.
 - Write it in code with `typerconf.set(name, value)` (`None` removes);
   there is no scholar writer.
+- The tutorial shell (cli.nw `tutorial_shell_environment`, #940) sets
+  `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config` and copies the
+  learner's `config_path()` file there once per workspace
+  (`copy_learner_config`, mode 600, dir 700; a failed copy is a
+  warning): lessons read the learner's email, proxy, User-Agent, keys
+  and so on, and a lesson's `config -s` writes only the copy.
 
 ## Declared settings (the owners)
 
