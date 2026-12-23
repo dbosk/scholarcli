@@ -22,6 +22,7 @@ MODULES+=	agreement.py
 MODULES+=	query.py
 MODULES+=	textsearch.py
 MODULES+=	limit.py
+MODULES+=	toolgroups.py
 MODULES+=	llmtools.py
 MODULES+=	mcpserver.py
 MODULES+=	agentjournal.py
@@ -49,6 +50,7 @@ DOC+=		agreement.tex
 DOC+=		query.tex
 DOC+=		textsearch.tex
 DOC+=		limit.tex
+DOC+=		toolgroups.tex
 DOC+=		llmtools.tex
 DOC+=		mcpserver.tex
 

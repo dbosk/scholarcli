@@ -134,6 +134,7 @@ scholar config tui.keys --settings   # the review TUI's keys and their ids
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | the routes a fetch by DOI asks, in order: `s2`, `publisher`, `unpaywall` |
 | `pdf.retry_user_agent` | `SCHOLAR_PDF_RETRY_USER_AGENT` | User-Agent of one more try of a link a publisher refused with a plain 403 (no retry when unset; `pdf fetch --user-agent` wins) |
 | `tui.keys.<binding id>` | none | keys of the review TUI (see below) |
+| `tools.classify`, `tools.ask`, `tools.tui`, `tools.themes`, `tools.synthesize`, `tools.mcp` | `SCHOLAR_TOOLS_CLASSIFY`, ... | the groups of tools a model or an agent gets there (see "Which tools a model gets"; `--tool-groups` wins over both) |
 
 The environment variable wins over the file, so scripts that set a
 variable keep working. The file is `config.json` in the platform's
@@ -215,9 +216,10 @@ tools: `?` opens a conversation about the paper (Enter asks, `ctrl+o`
 asks for more of the last answer, `ctrl+g` stops the model or goes
 back), `m` a classification, which is
 stored unreviewed for you to confirm or change; every tool call is
-shown with the tokens. In the conversation, `ctrl+t` gives the model a
-tool to propose its classification, so that you can classify the paper
-together; nothing is recorded until you leave the conversation, when
+shown with the tokens. In the conversation, `ctrl+t` lists the groups of
+tools that the model can have ("Which tools a model gets"); the first gives
+it a tool to propose its classification, so that you can classify the paper
+together. Nothing is recorded until you leave the conversation, when
 you record the proposal (as the model's, confirmed by you), edit it
 (your answer then confirms or changes the model's), or leave it; a
 quit asks first while a proposal waits. The review TUI (`sessions resume`) has
@@ -340,6 +342,58 @@ llm models default MODEL    # MODEL: one of those
 Lesson `llm-synthesis`; `scholar llm synthesize` writes an overview of
 the kept papers.
 
+## Which tools a model gets
+
+A model that classifies a paper, answers about one, groups the themes or
+writes the synthesis does it with tools, and you choose which, in groups. The
+choice is made in the same way in every command, and in `scholar mcp`:
+
+```bash
+scholar llm ask my-review --doi 10.5555/example.3 --tool-groups read,review \
+  "How does this one differ from what I kept on the same subject?"
+scholar llm classify my-review --tool-groups read,review,propose
+scholar config tools.ask -s read,review,propose   # from now on
+```
+
+The groups are `read` (a paper, the research context and the labels),
+`review` (the other kept papers with what was decided on them, the themes,
+your notes, and a search of all of them), `propose` (new labels, and notes for
+you, which you answer in `scholar sessions labels`), `decide` (decisions, with
+`propose`) and `synthesis` (the grouping, the sections and the conclusion).
+What each place gives by itself, and what it can give:
+
+|  | `read` | `review` | `propose` | `decide` | `synthesis` |
+| --- | --- | --- | --- | --- | --- |
+| `classify` | always | when asked | yes | - | - |
+| `ask` | always | when asked | yes | - | - |
+| `tui` | always | when asked | yes | when asked | - |
+| `themes` | always | always | when asked | - | always |
+| `synthesize` | always | always | when asked | - | always |
+| `mcp` | always | yes | when asked | when asked | - |
+
+`tui` are the conversations of the review TUI and of `sessions decide -i`.
+There `ctrl+t` lists the groups with those that are on ticked: Space turns one
+on or off, Enter gives the model what is ticked, for the rest of the
+conversation, and the line under the conversation names what is on. `decide`,
+the first of the list, gives it a tool to propose its classification, which
+you record, edit or leave. In `llm themes` `ctrl+t` lists what can be given
+there.
+
+Every group makes each request longer: `review` by some 4,600 characters,
+`propose` by some 1,800 (the help of each command says its own). After a
+change in the middle of a conversation a provider that keeps a cache of it,
+as Anthropic does, reads the whole of it anew.
+
+A model with `review` still answers about its own paper. An answer from
+another paper says that it is, and the quotes of a verdict are looked for in
+its own paper alone. Who judges without others' verdicts is not given
+`review`: not the model of a `--second-screen`, of `--no-examples` or of
+`--without-decision`, and none in blind review. If you ask for it all the
+same the command refuses; a setting that gives it is left aside, with a line
+that says so. In the same way `llm ask --read-only` is `llm ask` without
+`propose`. A setting never lets the agents of `scholar mcp` record decisions:
+that takes `--decide`, or `decide` in `--tool-groups`, each time.
+
 ## Agents that read a review
 
 ```bash
@@ -377,10 +431,9 @@ instead. A program that runs as you can read the token; and what an agent
 reads goes to its model's provider. The connection is plain HTTP on this
 computer.
 
-`--tool-groups` chooses what the agents may do: `read` (a paper, the
-research context and the labels; always given), `review` (the other papers,
-the themes, examples of a label, your notes), `propose` (new labels, and
-notes for you) and `decide` (decisions, with `propose`). Without it they get
+`--tool-groups` chooses what the agents may do, as for scholar's own models
+("Which tools a model gets"): `read` (always given), `review`, `propose` and
+`decide`. Without it, and without the setting `tools.mcp`, they get
 `read,review`, and nothing is written.
 
 Agents can screen over the server or from screen sheets
