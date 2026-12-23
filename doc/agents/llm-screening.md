@@ -1311,7 +1311,8 @@ in `excluded_tags` is refused first, without its meaning and without
 a write (`LEFT_OUT`, PR #715 review); bounds `LABEL_NAME_MAX` 60,
 `LABEL_MEANING_MAX` 300 (one line), `NOTE_MAX` 1000, 2 definitions and
 2 notes per turn, 10 and 20 per run (`WriteBudget`, shared by a run's
-conversations; `writable=False` for `llm ask --read-only`), judgement
+conversations; `writable=False` for `llm ask --read-only`, which since #913
+does not offer the writing tools either), judgement
 not measurement, all in the prompt version (`as_dict()["writes"]`,
 the tools' specs, `TOOLS_GUIDELINE`). The checks and the keeping are
 `LabelTools.keep_proposal`/`keep_note`, shared with the agents of `scholar mcp`,
@@ -1963,13 +1964,13 @@ own `--max-read` sets one; it does not read `SCHOLAR_MAX_READ` or
 `sec:llmtools-proposal`, tui.nw `sec:tui-proposal`).** The tool
 `propose_classification(decision, tags, reasoning, confidence)`
 (`PROPOSAL_TOOL`, defined in review.nw since #659, imported by
-llmtools) exists only when `ToolLimits.proposals` is True:
-`PaperConversation.grant_proposals()` sets it for the rest of the
-conversation; `tool_specs(names)`, `PaperTools.tools()` and
+llmtools) is the group `decide` of a paper's conversation (#913,
+tool-groups.md): `PaperConversation.choose_groups(groups)` gives it for the
+rest of the conversation; `tool_specs(names)`, `PaperTools.tools()` and
 `as_dict()` (adds `procedure["proposal"]`) see it, so without the grant
 tools, prompt and every pinned version are unchanged
 (`test_the_tool_is_offered_only_once_given`); `classification_turn`
-(the TUI's `m`) runs with `proposals=False` even after a grant, so `m`
+(the TUI's `m`) runs without the group even after a grant, so `m`
 keeps the classifier's version (PR #634 review N1,
 `test_a_classification_after_a_grant_is_the_classifiers`). The grant is told once,
 in the next question turn's text (`granted_text`: the
@@ -1986,16 +1987,17 @@ check: the category rule covers its category part, its
 `bears-on-claim` part is never in a proposal's vocabulary (tried), and
 both record paths apply it again. Each refusal is a
 `ToolInputError`, so the model can correct it. A valid one is held
-(`PaperTools.proposal`, `Proposal(answer, at, excluded)`; a later one
+(`PaperTools.proposal`, `Proposal(answer, at, excluded, limits)`, the limits
+it was made under, since the tools may change before it is recorded; a later one
 replaces it); nothing is stored. `proposal_batch(proposal)` makes the
 `LLMBatchResult` that `apply_llm_decisions` stores: evidence =
 `record()` + `proposed: at`, version `proposal_version(...)` (a
 procedure of kind "proposal": limits, `ASK_GUIDELINE`, research
 context, excluded tags, tool examples; `TestProposalVersionPinned`
-2a4e9d3aeb565edf). TUI: `ctrl+t` on `ConversationScreen` (footer
-"Classify tool"; free in Textual 8.2.8's App/Screen/Input bindings,
-`ctrl+c` was taken) → `grant_proposals(chat)`: refused while `busy`
-(a turn's tools are fixed at its start), and where `m` is refused
+2a4e9d3aeb565edf). TUI: `ctrl+t`, Space, Enter in the pane (the list of
+groups, tool-groups.md; the key alone before #913; free in Textual 8.2.8's
+App/Screen/Input bindings, `ctrl+c` was taken) → `give_groups`: refused while
+`busy` (a turn's tools are fixed at its start), and where `m` is refused
 (`tool_turns_allowed(...)` "classification": decided, copy decided by
 hand, hidden by blind rule), a dim log line on success. Each turn's
 start passes `hidden_labels()` as `tools.proposal_excluded` (app

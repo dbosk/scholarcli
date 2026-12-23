@@ -13,7 +13,8 @@ defines no tool of its own: a missing one goes into llmtools.nw.
 (llmtools.nw `sec:llmtools-groups`) has a `ToolRow` for each tool of scholar's
 own models and of the agents: group, `writes`, `network`, what it does for a
 blind reader (`BLIND_OFFERED`, `BLIND_IN_PART` with `hides`, `BLIND_WITHHELD`),
-and why a place differs (`not_at`, `also_at`). `offered_names(owner, limits,
+and why a kind of reader differs (`not_at`, `also_at`, `only_with`).
+`offered_names(owner, limits,
 groups, blind)` makes every list from it; there is no other list. **To add a
 tool**: a method marked `@model_tool` on `PaperTools`, `SessionTools` or
 `ReaderTools`, and a complete row. Without one it is offered to nobody at run
@@ -22,10 +23,10 @@ tool that writes in `read`/`review` counts as incomplete. The blind sweep takes
 its tools from the table; an argument it does not know fails by name
 (`ASKED_FOR`). Groups: `read` (always given), `review`, `propose`, `decide`
 (brings `propose`), `synthesis`, `search`, `search-add` (the last two have no
-tools yet, #914). `TOOL_PLACES` says what each place gives and its default:
-`paper` (classify, ask, the TUI), `synthesis` (themes, synthesize), `mcp`.
-`tool_groups(text, place)` reads `--tool-groups` for any place; #913 brings
-the option to the other commands. Without `review` a reader has no list and
+tools yet, #914). The groups, the places that give them (`TOOL_PLACES`), the
+option and the settings are the same for the agents and for scholar's own
+models: tool-groups.md. The setting `tools.mcp` can give all but `decide`.
+Without `review` a reader has no list and
 no search of all papers, and its descriptions are changed so that none names
 a tool it lacks (`ONE_PAPER_WORDINGS`; `test_no_reader_is_told_of_a_tool_it_has_not`
 tries every choice of groups).

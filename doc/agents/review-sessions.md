@@ -1566,8 +1566,9 @@ is stored unreviewed, revealed (`classified` hook) and saved, and the
 answer reviews it (`mark_as_reviewed`), keeping the call and recording
 a screening that is not blind (`shown="call"`, #764). The paper screen
 ends with how the answer will be recorded (`answer_record_words`). `ctrl+t` in the pane
-(#624, llm-screening.md "A classification proposed in the
-conversation") gives the model `propose_classification` where `m` is
+(#913, tool-groups.md) lists the groups of tools to turn on and off; the
+first, `decide` (#624, llm-screening.md "A classification proposed in the
+conversation"), gives the model `propose_classification` where `m` is
 allowed; leaving the pane with a proposal asks `r`/`e`/`l`, and the
 answer goes to the paper's waiting `next_verdict()`: `r` stores the
 model's decision and records the proposal's verdict and tags through
@@ -1792,9 +1793,10 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   #688; `x` left out), `j`/Enter `k`/Backspace a line, Space/`-` a page (chunk
   `<<pager keys of a paper screen>>`, shared with `DecideScreen`).
 - Model pane: `ctrl+o` go on (was `ctrl+g`), `ctrl+g` abort (stop the
-  turn if `chat.busy`, else back), `ctrl+s` stop, `ctrl+t`, Escape;
+  turn if `chat.busy`, else back), `ctrl+s` stop, `ctrl+t` the model's
+  groups of tools (id `classify-tool`, tool-groups.md), Escape;
   the pane of `llm themes` (`ThemesScreen`, #832) has the same keys
-  less `ctrl+t`, Escape named "End" (id `back`), and `ctrl+y` saves the
+  (`ctrl+t` since #913), Escape named "End" (id `back`), and `ctrl+y` saves the
   proposal (id `save-grouping`; `Input` does not bind it);
   all shown in the footer (maintainer's wish). PgUp/PgDn page HALF the
   log's height (#750, maintainer 2026-12-14: a whole page moved the line
