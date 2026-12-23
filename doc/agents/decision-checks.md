@@ -7,6 +7,13 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 These paragraphs continue `sessions decide` (review-sessions.md) and
 apply to `sessions screen` too.
 
+**One function (#893, cli.nw `sec:check-verdicts`)**: `check_verdicts`
+makes every check of a run's verdicts and returns `VerdictChecks`; it
+changes and prints nothing. `sessions decide`, `sessions screen` and an
+agent's verdict over MCP (`agent_verdict_problems`, mcp-server.md) read its
+fields. A new check goes in there, as a field that all three say
+(`test_an_agent_is_told_of_every_check`).
+
 **Batch ids (#292, cli.nw `sec:batch-ids-in-files`,
 `sec:batch-against-sheet`, `sec:sheet-batches`; review.nw
 `sec:stored-batches`).** Since #349 every source stores it:

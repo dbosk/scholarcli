@@ -62,9 +62,9 @@ reload.
 `VerdictRecorder.record` checks and stores.
 - *Checks*: `cli.agent_verdict_line` writes the verdict as a line of a
   verdicts file and has `parse_verdicts_file` read it;
-  `cli.agent_verdict_problems` runs the checks of `sessions decide
-  --strict` (or of `sessions screen --strict`) by the same functions. A new
-  check of those commands goes in there too: the test
+  `cli.agent_verdict_problems` says what `check_verdicts` found, the
+  checks of `sessions decide` and `sessions screen` (decision-checks.md,
+  "One function"): what `--strict` refuses is refused. The test
   `test_what_is_refused_is_what_decide_refuses` gives each bad line to
   both. Quotes may also be of the full text. All problems are told at once,
   framed. A paper held twice is refused.
