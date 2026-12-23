@@ -1256,10 +1256,10 @@ spelling would tell no more than the prompt's vocabulary, which lists
 every decided tag as stored)), a
 machine's example with its own reason cut
 (`cut_reason`); a machine decision the caller hides (`machine_hidden`
-predicate: decide -i `hides(session)` (made once per conversation:
-`(d.paper.id in selected or copy(d)) and is_hidden(d)`, `copy` =
-`same_work_as_any` of the chosen hidden decisions, #589; the same
-predicate drives its `label_counts`/`hidden_labels`), TUI a
+predicate, always `cli.hidden_from_model(session, rule)`, over the whole
+session: decide -i `is_hidden`, on papers outside the run too since #913; its
+`label_counts`/`hidden_labels` keep to the works of the run,
+`copy_of_hidden`), TUI a
 snapshot of blind mode's hidden decisions and the copies of their works
 by `id(d)` taken in `start_turn` (`hidden_decisions`/`copy_of_hidden`,
 #589; its `hidden_labels` also counts an unreviewed machine decision

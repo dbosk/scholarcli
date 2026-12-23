@@ -386,9 +386,17 @@ as Anthropic does, reads the whole of it anew.
 
 A model with `review` still answers about its own paper. An answer from
 another paper says that it is, and the quotes of a verdict are looked for in
-its own paper alone. Who judges without others' verdicts is not given
-`review`: not the model of a `--second-screen`, of `--no-examples` or of
-`--without-decision`, and none in blind review. If you ask for it all the
+its own paper alone.
+
+`review` shows reasons and notes on other papers, and one of them may tell
+what was decided on a paper whose verdict is to stay hidden. So it is not
+given while a verdict is hidden from you: in blind review, with `--by NAME`
+and in `sessions decide -i` as long as the session holds a machine's verdict
+that nobody has reviewed and you have not seen, and in `llm ask` as long as a
+review sample is not reviewed. Nor is it given with `--second-screen` and
+`--without-decision`, or with `--no-examples`, which is a run without decided
+papers. (Examples of a label come with `read`, as before: a few papers, never
+one whose verdict is hidden.) If you ask for `review` all the
 same the command refuses; a setting that gives it is left aside, with a line
 that says so. In the same way `llm ask --read-only` is `llm ask` without
 `propose`. A setting never lets the agents of `scholar mcp` record decisions:

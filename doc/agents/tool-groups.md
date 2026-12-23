@@ -29,16 +29,19 @@ Places with one kind of reader share the default, since a version or a record
 without `groups` means the default
 (`test_a_reader_has_the_same_default_wherever_it_reads`).
 
-**A choice** is a `ChosenGroups(place, groups, by)`; `by` is `--tool-groups`,
-the setting's name, or "". `without(group, why)`: refused (`ValueError`, exit
-2) when the option gave it, a line when a setting did, silent for the default.
+**A choice** is a `ChosenGroups(place, groups, by, left_out)`; `by` is
+`--tool-groups`, the setting's name, or "". `without(group, why)`: refused
+(`ValueError`, exit 2) when the option gave it, a line in `left_out` when a
+setting did (printed by `tell_tool_groups`, after the usage checks), silent
+for the default.
 
 | Option | Together with the groups |
 |--------|--------------------------|
 | `llm ask --read-only` | takes `propose` away; since #913 the two writing tools are not offered (before, offered and refused at each call) |
 | `--no-tools`, and `--full-text`/`--grep` in classify | refuse a typed `--tool-groups`; a setting says nothing about such a run |
 | `--allow-new-tags` | agrees with any choice; without `propose` a new theme has no meaning told |
-| `--second-screen`, `--no-examples`, `llm ask --without-decision`, `--by` (a verdict hidden from the name anywhere), the review sample (this paper hidden) | take the groups away that show what others decided (`hidden_from_blind`: `review`) |
+| `--second-screen`, `llm ask --without-decision`, `--by` and the review sample while a verdict of the session is hidden from the asker | take `review` away (`hidden_from_blind`): a reason or a note on another paper may tell the verdict (`OTHERS_MAY_TELL`) |
+| `--no-examples` | takes `review` away: it shows decided papers |
 | `--confirmed-examples-only`, `--exclude-tag` | agree with `review`: the scope and the labels follow them |
 | `scholar mcp --decide` | adds `decide` to the choice |
 
@@ -74,20 +77,34 @@ paper's words fail the quote check. Keys are given once per conversation
 `groups_given`): `blind` (second screen, the TUI's `asks_blind`), no stored
 decision, this paper hidden now, no examples. Asked at each turn, whoever
 turned the group on. A group is hidden from a blind reader when it has a tool
-of the class beside that the table withholds (`hidden_from_blind`). In the TUI
-blind mode counts; in `decide -i`, which always hides machines' verdicts, a
-chosen paper with one still hidden. The proof is
-`test_a_blind_asker_learns_nothing_through_a_group`: every tool called, with
-everything on, answers as with the defaults.
+of the class beside that the table withholds (`hidden_from_blind`).
+`label_examples` stays (it is there without the group), without what is hidden.
+
+**One rule for one asker** (cli.nw `hidden_from_model(session, rule)`, called
+by `llm ask` and by the TUI's `hidden_decisions`): every decision of the
+session that the asker's rule hides, whatever paper is asked about and whatever
+papers a run was started for, is no example and in no scope, and while there is
+one the asker is blind (no `review`). The rules: a screener with a name or in
+`decide -i`, `machine_hidden_from`; `llm ask` without a name, the copies of the
+sampled papers; the TUI's blind mode, `copy_of_hidden`. `decide -i` left out
+only the papers of its run before, for `label_examples` too. Which machine
+proposed what a human then decided is not covered: that record is told of other
+papers. Proofs: `test_a_verdict_on_any_other_paper_is_not_told` (the four
+askers), `test_a_blind_asker_learns_nothing_through_a_group` (every tool
+called, with everything on, answers as with the defaults).
 
 **The TUI**: `ctrl+t` (id `classify-tool`, footer "Tools") in every
 conversation's pane: a `ChecklistModal`, `decide` first and highlighted, so
 `ctrl+t`, Space, Enter is what `ctrl+t` alone was. Under it the highlighted
 group's tools, its size here, and why not now (`group_refusal`). Refused while
-a turn runs. The status line always names what is on (`tools_text`). In `llm
+a turn runs. A line under the status always names what is on, and the key as
+the keymap has it (`tools_text`, `key_of`). In `llm
 themes` the one choice is `propose`; what the model writes is saved at the end
 of each turn (`ThemesApp.keep_writes`), and in `llm synthesize` after each
-conversation, also a failed one (`text_written`).
+conversation, also a failed one (`text_written`). A save that fails ends
+neither (`review.save_for_now` gives the reason and drops the kept file): the
+conversation's tools hold the writes until a save took them, the last try is at
+the end; the synthesis's session holds them, and the section is cached.
 
 **Sizes** (characters a request, counted 2026-12-23, `group_size`): a paper's
 reader 6,400 with its default, `review` +4,600, `propose` 1,800, `decide`

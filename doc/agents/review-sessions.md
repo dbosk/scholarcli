@@ -1508,7 +1508,10 @@ Blind rule = decide -i's, plugged into the TUI's hooks (tui.nw
 `noted_seen=noted_ids`; `copy_of_hidden` hides the hidden decisions
 on copies of a chosen paper's work (`same_work_as_any`, broad, #589;
 since #636 of every chosen paper's work, not only of a hidden one's, so
-a pending paper's hidden preprint is covered) from label examples;
+a pending paper's hidden preprint is covered) from the screens; what the
+MODEL may tell nothing of is more, `hidden_decisions`: every verdict of the
+session that `is_hidden` holds for, in the run or not (#913, tool-groups.md
+"One rule for one asker");
 `paper_hidden` (overridden, #636) is true when such a hidden decision
 is a copy of the paper's work, so `m`, `ctrl+t` (and `store_proposal`)
 refuse and `?` asks first on a pending paper whose copy is hidden;
