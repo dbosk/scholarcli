@@ -846,7 +846,9 @@ whose search API answers programs with a robot check since Sep 2026
 `("and"|"or", parts)`, `("not", part)`, `("term", [TitleWord])`. A word
 is a run of Unicode letters and decimal digits, whole, any case, not
 stemmed (`attack` does not match "attacks"; the old API matched
-prefixes); `word*` is a prefix; a phrase or hyphenated word is its words
+prefixes; `lint` says so once per query, `last_via` = `DBLP_VIA` in the
+record, and the report and audit caption name it, `dblp_note`);
+`word*` is a prefix; a phrase or hyphenated word is its words
 in a row; accents count; a `+`/`#` after a word and a `.` before one are
 matched as written (C++, C#, .NET). Refused (`DBLPQueryRefused`, "not
 sent: ...", recorded as failed, no request; `scholar lint` shows it
@@ -855,13 +857,19 @@ through `dblp_refusal`): unreadable queries, field codes of any database
 
 **SPARQL.** `dblp_sparql(condition, restrictions, count, offset,
 by_index)`. The text index (`ql:contains-word`, `title_candidates`)
-narrows, `FILTER(REGEX(...))` (`title_filter`) decides: the index alone
-finds too much (phrases, C++, prefixes ignore accents) and missed
-nothing in 21 queries (table `tab:dblp-index`, 2026-12-23). One request
-gives the total, a page and a row that proves the index answers
+narrows, `FILTER(REGEX(LCASE(?title), ...))` (`title_filter`) decides:
+the index alone finds too much (phrases, C++, prefixes ignore accents).
+**Never REGEX's `"i"`**: the index lowers with the function that is
+SPARQL's LCASE (QLever's source), RE2 folds more (µ = μ, ϵ = ε), and the
+index missed 777 of 3,709 titles for four Greek letters. Words are
+lowered with `str.lower` (equals ICU's on every letter, compared);
+`LOOK_ALIKES`/`spellings` ask for both spellings of a word with one such
+letter, in index and filter alike. Counts agree in 21 of 22 queries
+(table `tab:dblp-index`, 2026-12-23; one filter ran out of time). One request
+gives the total (no total row = no answer), a page and a row that proves the index answers
 (`?indexed`, `DBLP_INDEX_WORD`). Total 0 without that row, or a query
 error of the service: asked once more by the filter alone (all 8.9
-million titles, about 7 s per AND-ed group; the service stops a query at
+million titles, about 10 s per AND-ed group; the service stops a query at
 30 s), with a warning. Without an index QLever gives no rows and no
 error, so never drop the `?indexed` check.
 
@@ -876,10 +884,10 @@ before it parses, so an escape is no protection. Keep it so.
 after `?work` is bound, else the service joins everything (timed out).
 
 **Pages.** 1000 works a request, `ORDER BY DESC(year) work`
-(`ORDER_DATE`), `DBLP_CAP` = 20,000 works without a limit, told as
-incomplete.
+(`ORDER_DATE`), `DBLP_CAP` = 20,000 works, told as incomplete;
+`sessions retry --incomplete` does not run such a search again.
 
-**Errors.** QLever sends 429 for its own time-out, with a JSON
+**Errors.** `_answer` sends every query, `check`'s too. QLever sends 429 for its own time-out, with a JSON
 `exception`: `DBLPQueryFailed`, not retried, no cooldown. A 429 without
 one is throttling: waited out up to `DBLP_MAX_RETRIES` times, then a
 cooldown of its `Retry-After`. The cache key ends in `DBLP_SEARCH_KEY`,

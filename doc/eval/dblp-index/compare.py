@@ -19,6 +19,8 @@ like its searches. A count the service did not finish is printed as "-".
 
 The table was made on 2026-12-23 with the same patterns, several counts
 in one request to spare the service, which changes none of the numbers.
+The Greek letters are there because a filter that ignores case (REGEX's
+flag "i") finds more of them than the index, which lowers them.
 """
 
 import sys
@@ -33,6 +35,7 @@ QUERIES = [
     "Überwachung OR Straße OR "
     "обучение",
     '"e learning" AND C++', '"side channel*" AND (AES OR RSA) NOT survey',
+    "\u03b5 OR \u03bc OR \u03c6 OR \u03b8",
     '(novice* OR student*) AND programming AND '
     '(misconception* OR "mental model*")',
 ]
