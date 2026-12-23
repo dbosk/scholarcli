@@ -309,6 +309,23 @@ Details: `session-integrity.md` (merge, format) and
   `sessions show`: " — group: G" after the dates; JSON `group` only
   when set. Used by the rest sample per group (screen-sheets-tiers.md).
 
+- How a search came into the review (#914, review.nw
+  `sec:added-searches`, `sec:mark-added`, `sec:added-in-merge`).
+  `SearchRecord.added`: `{"at"}` with `by`, `via`, `why` (a model or an
+  agent asked for it: its name or id, `scholar mcp` ..., its reason) and
+  `decided`, `of` (how many of how many papers were judged, by a decision
+  or a second screener, when it was added); None when there is nothing to
+  say (a person's search from before the screening) and for old records.
+  Saved only when set. Of the adding, not of a run: a re-run keeps the
+  mark or its lack; a search that had failed outright is marked when it
+  answers. Made in `create_review_session(added=)`, which counts the
+  judged papers of the file (`judged_papers`) and takes a larger number in
+  `added["decided"]` (a server's unsaved verdicts). Merge: the earlier
+  mark stands (`earlier_mark`). Told by `added_label`: `sessions show`
+  (JSON `added`), the report's table of searches (`search_marks`) and its
+  items, the abstract and the audit caption (`audit_added_sentence`, en and
+  sv): "Searches added after the screening had begun: n of m."
+
 ## Search Limit (#301)
 
 `scholar search` and `scholar rq` fetch everything unless `--limit` is
