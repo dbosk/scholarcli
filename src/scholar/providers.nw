@@ -10438,10 +10438,15 @@ def _asked(self, request):
     """
     while True:
         for limiter in self._limiters:
+            limiter.let_through()
+        for limiter in self._limiters:
             limiter.acquire()
         try:
             with openalex_answer():
-                return request()
+                answer = request()
+            for limiter in self._limiters:
+                limiter.answered()
+            return answer
         except requests.HTTPError as refusal:
             response = getattr(refusal, "response", None)
             if getattr(response, "status_code", None) != 429:
@@ -24381,6 +24386,7 @@ class PacedArxivClient(arxiv.Client):
         self._body = reader._session.body
         if first_page:
             <<read the total of arXiv's first page>>
+        self._limiter.answered()
         return feed
 
     def _refuse_unreadable(self, body: bytes):
@@ -26327,15 +26333,19 @@ provider's: the limits table has to fit 80 columns, its provider
 column is otherwise as narrow as [[unpaywall]], and the seventeen
 characters of [[openalex-semantic]] cut the status column down until
 \enquote{quota exhausted} lost its last letters.
-The group's [[acquire()]] comes first: when the day's budget is spent
-it refuses before the semantic limiter has counted, or waited for, a
-request that will not be made.
+Both are asked whether they let the request through ([[let_through]],
+\cref{sec:ratelimit-acquire}) before either counts it: the group must not
+count, against its budget, a request that the semantic limiter refuses,
+and the semantic limiter need not be waited for when the day's budget is
+spent, which is why the group's comes first.
 
 A refusal by either limiter must read as a failure, not as zero works.
 The semantic limiter is not the one [[Search.execute]] pre-checks, and
 after a 429 (\cref{sec:openalex-semantic-429}) it is the one that
 refuses, so for this provider a refusal at request time is the common
 case, not a race.
+Nothing was sent then, so the search reads \enquote{skipped}
+(\cref{sec:ratelimit-waiting}).
 The refusal needs no handling here: the inherited [[search()]] records
 any limiter's reason in [[last_error]] and caches nothing
 (\cref{sec:openalex-cut-short}), so the session records the search as
@@ -30894,6 +30904,81 @@ def test_a_search_goes_on_after_a_refusal(
     http_answer(answer) if n > 2 else self.refusal()), limit)
   assert (result.error, len(result.sent)) == (None, 3)
   assert search_way(way, lambda n: http_answer(""), limit).from_cache
+@
+
+The providers that ask through OpenAlex share its limiter, and one command
+may search with all of them.
+When OpenAlex refuses everything, the first of them waits twice, and the
+others are skipped at once.
+So are the later searches of a provider in the same command, with
+Semantic Scholar's own attempts too, which end in a cooldown of their own.
+A service that answers after a wait, only to refuse the next search, is
+waited for each time.
+
+<<cooldown in a search test methods>>=
+@pytest.fixture
+def service(self, monkeypatch):
+  """The requests sent; `service.answer(n)` is the answer to the n-th."""
+  class Sent(list):
+    answer = staticmethod(lambda n: http_answer("", status=429))
+
+  sent = Sent()
+
+  def send(adapter, request, **kwargs):
+    sent.append(request.url)
+    response = sent.answer(len(sent))
+    response.url, response.request = request.url, request
+    return response
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  return sent
+
+def test_providers_with_one_limiter_wait_together(
+    self, service, moving_clock):
+  first, *others = Search("query").execute(
+    ["openalex"] + [name for name, _, _ in PREPRINT_SOURCES])
+  assert first.error == "HTTP 429" and len(others) == 7
+  assert all(
+    r.error.startswith("skipped: rate limited (HTTP 429); resets ")
+    for r in others)
+  assert (len(service), moving_clock.count(61)) == (3, 2)
+
+def test_the_group_of_preprint_servers(self, service, moving_clock):
+  """While arXiv and HAL wait, OpenAlex's cooldown ends: it is asked
+  once more for each server, and never waited for again."""
+  results = Search("query").execute(["openalex", "preprints"])
+  assert len(results) == 10 and all(result.error for result in results)
+  assert moving_clock.count(61) == 3 * 2
+  assert len([u for u in service if "openalex" in u]) <= 3 + 7
+
+@pytest.mark.parametrize("provider, sent", [
+  ("hal", 3), ("arxiv", 3), ("dblp", 3 * 4), ("s2", 3 * 4)])
+def test_later_searches_do_not_wait_again(
+    self, provider, sent, service, moving_clock):
+  results = [
+    Search(f"query {n}").execute([provider])[0] for n in range(10)]
+  assert all(result.error for result in results)
+  assert results[-1].error.startswith("skipped: rate limited (HTTP 429)")
+  assert (moving_clock.count(61), len(service)) == (2, sent)
+
+@pytest.mark.parametrize("way", ["hal", "arxiv", "openalex", "s2"])
+def test_a_wait_that_helped_does_not_count(self, way, service, moving_clock):
+  zero = answers_of(ZERO_ANSWERS, way)
+  service.answer = lambda n: http_answer(zero)
+  for n in range(5):
+    cool_down(way)
+    [result] = Search(f"query {n}").execute([way])
+    assert result.error is None
+  assert moving_clock.count(61) == 5
+
+def test_the_semantic_searchs_own_cooldown(self, service, moving_clock):
+  """Nothing is counted for the group when it refuses."""
+  get_limiter(OPENALEX_SEMANTIC_LIMITER).record_limit_hit(
+    reason="too fast", retry_after=600)
+  [result] = Search("query").execute(["openalex-semantic"])
+  assert result.error.startswith("skipped: too fast; resets ")
+  assert (service, moving_clock) == ([], [])
+  assert get_limiter("openalex").status().day_count == 0
 @
 
 IEEE Xplore says \enquote{too fast} and \enquote{the day is spent} with a

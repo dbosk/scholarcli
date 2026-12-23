@@ -5717,7 +5717,8 @@ def test_a_preprint_that_was_not_looked_for(self, tmp_path, monkeypatch):
     retry_after=3600, reason=self.REASON)
   result = self._invoke([name, "--fields", "pdf_url"], None)
   assert result.exit_code == 0, result.stdout
-  assert ("No PDF link, and not every service was asked for a preprint: "
+  assert ("No PDF link, and not every service answered when a preprint "
+          "was looked for: "
           "1 paper.\n"
           f"  openalex: {self.REASON} (1)\n"
           "  Run again to retry the failed lookups.") in result.stdout
@@ -18107,18 +18108,24 @@ def one_doi_for_many_line(session) -> str:
     to all of arXiv's solv-int papers, or "" without one."""
     from scholar.utils import CUT_ARXIV_DOI, has_cut_arxiv_doi
 
-    found = [d.paper for d in session.decisions if has_cut_arxiv_doi(d.paper)]
+    found = [d for d in session.decisions if has_cut_arxiv_doi(d.paper)]
     if not found:
         return ""
+    queries = dict.fromkeys(
+        link[0] for d in found for link in d.found_by if link[1] == "arxiv")
+    run = " or ".join(
+        f"scholar search {shlex.quote(query)}" for query in queries
+    ) or "scholar search QUERY"
+    into = f" -n {shlex.quote(session.name)}" if session.name else ""
     return (
-        f"One DOI for many papers: \"{found[0].title}\" has the DOI "
+        f"One DOI for many papers: \"{found[0].paper.title}\" has the DOI "
         f"{CUT_ARXIV_DOI}, which earlier versions of scholar gave to all "
         "papers of arXiv's old archive solv-int without a journal DOI. The "
         "record may stand for "
         "several papers, and scholar cannot tell which. Run the arXiv "
-        "search again (scholar search QUERY -p arxiv -n SESSION): it adds "
-        "each paper under its own DOI. Then check the decision on this "
-        "record."
+        f"search again ({run}, with -p arxiv{into} and its filters): it "
+        "adds each paper under its own DOI. Then check the decision on "
+        "this record."
     )
 @
 
@@ -18140,14 +18147,16 @@ class TestOneDoiForManyPapers:
 
     monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
 
-    def save(doi):
+    def save(doi, links=()):
+      links = list(links)
       save_session(ReviewSession(
         query="toda", providers=["arxiv"], timestamp=datetime(2026, 12, 1),
         name="solv", search_records=[
           SearchRecord("toda", "arxiv", None, 5, hits=2)],
         decisions=[ReviewDecision(
           paper=Paper(title="A lattice", authors=["A. Author"], doi=doi),
-          provider="arxiv", status=DecisionStatus.KEPT, tags=["t"])]))
+          provider="arxiv", status=DecisionStatus.KEPT, tags=["t"],
+          found_by=links)]))
 
     return save
 
@@ -18189,6 +18198,18 @@ class TestOneDoiForManyPapers:
       ("10.48550/arXiv.sol", "A lattice", "kept"),
       ("10.48550/arXiv.solv-int/9901001", "A lattice", "pending"),
       ("10.48550/arXiv.solv-int/9902001", "Another", "pending")]
+
+  @pytest.mark.parametrize("links, run", [
+    ([("toda AND lattice", "arxiv", ""), ("kdv", "openalex", ""),
+      ("toda", "arxiv", ""), ("toda", "arxiv", '{"year": "1999"}')],
+     "(scholar search 'toda AND lattice' or scholar search toda, with "
+     "-p arxiv -n solv and its filters)"),
+    ([], "(scholar search QUERY, with -p arxiv -n solv and its filters)")])
+  def test_the_searches_are_named(self, links, run, saved):
+    saved("10.48550/arXiv.sol", links)
+    shown = runner.invoke(app, ["sessions", "show", "solv"])
+    assert f"Run the arXiv search again {run}: it adds" in " ".join(
+      shown.output.split())
 
   def test_no_line_for_other_papers(self, saved):
     saved("10.48550/arXiv.solv-int/9901001")
@@ -49962,6 +49983,9 @@ def test_an_unreadable_answer_from_search_to_retry(self, monkeypatch):
   sent = self._arxiv(monkeypatch, "", status=429)
   _, flat = self._retry()
   assert "failed again (rate limited (HTTP 429); not asked again" in flat
+  _, flat = self._retry()  # waited for in vain already, so not again
+  assert "not run again: rate limited (HTTP 429); resets " in flat
+  get_limiter("arxiv").answered()  # as in the next command
   _, flat = self._retry()
   assert "skipped: rate limited (HTTP 429); resets " in flat
   get_limiter("arxiv").record_limit_hit(
@@ -59719,6 +59743,38 @@ Nothing is lost, and each wait is one line on standard error.
 <<test functions>>=
 class TestCommandsWaitOutACooldown:
   """No command that searches loses a search to a cooldown (#930)."""
+
+  @pytest.mark.parametrize("provider, sent", [
+    ("hal", 3), ("openalex", 3), ("s2", 3 * 4)])
+  def test_a_retry_of_many_searches_waits_twice(
+      self, provider, sent, service, monkeypatch):
+    """The service refuses everything; the command must come to an end."""
+    import requests
+    from scholar import ratelimit
+    from scholar.review import ReviewSession, SearchRecord, save_session
+
+    save_session(ReviewSession(
+      query="q", providers=[provider], timestamp=datetime(2026, 12, 1),
+      name="many", search_records=[
+        SearchRecord(f"q{n}", provider, None, 5, hits=0, error="HTTP 503")
+        for n in range(8)]))
+    asked, slept, sleep = [], [], ratelimit._sleep
+
+    def refused(adapter, request, **kwargs):
+      asked.append(request.url)
+      response = requests.Response()
+      response.status_code, response._content = 429, b""
+      response.url, response.request = request.url, request
+      return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", refused)
+    monkeypatch.setattr(ratelimit, "_sleep", lambda seconds: (
+      slept.append(seconds), sleep(seconds)))
+    result = runner.invoke(app, ["sessions", "retry", "many"])
+    assert result.exit_code in (0, 1), result.output
+    assert (slept.count(61), len(asked)) == (2, sent)
+    assert "not run again: rate limited (HTTP 429)" in " ".join(
+      result.output.split())
 
   @pytest.fixture
   def service(self, monkeypatch, tmp_path):

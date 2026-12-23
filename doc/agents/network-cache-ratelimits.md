@@ -451,6 +451,13 @@ pause between two downloads from another host: arXiv's robots.txt
   repeated on top (14 s, 180 s with `Retry-After: 60`; a longer one ends
   the search at once, DBLP's too). `SearchRequests` counts what a search
   sent: refused with nothing sent reads `skipped: ...`.
+  Searches of one process share the patience: a limiter waited for twice
+  without an answer since (`_waits_in_vain`, set back by `answered()`,
+  which `record_response` calls for a status below 400, and `_asked` and
+  arXiv's client for their libraries) is not waited for again, so
+  `-p openalex,preprints` and a `sessions retry` of fifty records wait
+  twice for a limiter, not twice for each search. A request that passes
+  several limiters asks each `let_through()` before any counts it.
   A quota that outlasts the cooldown is what `_availability` reports
   (Scopus's 429 with nothing remaining), so it is not waited for.
   The search still exits 0 (as when every provider fails).
