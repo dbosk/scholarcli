@@ -462,9 +462,16 @@ it. Four pieces, all shared:
 - `answer_object(response)` (a JSON object, else `UnreadableAnswer`) and
   `require_an_answer(records, total)` (neither records nor an int total
   = `UnreadableAnswer`, "the service answered with something that is not
-  a list of results"), called for EVERY page. OpenAlex:
-  `openalex_answer()` around pyalex. `short_answer_reason` says the same
-  for zero works without a total.
+  a list of results", with "(HTTP 200, text/html)" when it is no JSON),
+  called for EVERY page. OpenAlex: `openalex_answer()` around pyalex; it
+  turns only errors raised while an answer is READ (`raised_reading`, by
+  the traceback), not a KeyError of our request code or pyalex's
+  ValueError for a bad `per_page`; the cause is logged at `-vv`.
+  `short_answer_reason` says the same for zero works without a total.
+  Seen: true zeros with a total from S2, WoS, IEEE, Scopus, OpenAlex
+  (records with total 0, set only from the field) and arXiv (asked
+  2026-12-23). NOT seen: DBLP, HAL, the S2 snippet search; if one leaves
+  the field out, its true zeros read as failed and are asked every run.
 - A page that fails after others keeps them: `N, incomplete (reason)`,
   in DBLP and HAL through `PagesCutShort` since #921 (they dropped them),
   and in WoS when the Starter fallback brings fewer.
@@ -490,14 +497,18 @@ per request) and reads the total from it (`arxiv_total`): an empty first
 page without a stated total = `UnreadableAnswer("arXiv")`; papers
 without a total are kept, incomplete (`ARXIV_NO_TOTAL`), not cached; the
 manual's error feed (`/api/errors#`) = `ArxivSaysError`, not retried;
-0 results of a total above 0 = `PagingIncomplete`. These but the error
-feed are retried like an HTTP error; the most papers any attempt brought
-are returned. A 429 and the limiter's refusal of the retry read "rate
+0 results of a total above 0 = `PagingIncomplete`, retried like an HTTP
+error. An unreadable answer (any page) is asked again ONCE, and over all
+searches of the process only once until arXiv is readable again
+(`_unread`), so the preprint fallback does not double its requests; one
+that says "Rate exceeded" starts the cooldown of a 429. The most papers
+any attempt brought are returned. A 429 and the limiter's refusal of the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
-`last_retries` counts repeats that were sent. Not recorded: a true empty
-feed of arXiv (that it states 0 rests on the manual). The lookups of
+`last_retries` counts repeats that were sent. The lookups of
 arXiv, IEEE and Scopus treat an unreadable answer as failed; arXiv's and
-IEEE's used to cache it as "not held".
+IEEE's used to cache it as "not held". IEEE is not asked for the same DOI
+again in the process (`_unread_lookups`). arXiv's error feed for an id
+stays "not held", cached. The code needs `arxiv>=4.1.0,<5`.
 
 DOI lookups (#259, providers.nw `sec:lookup-outcome`): every
 `get_paper_by_doi` (S2, OpenAlex + subclasses, IEEE, WoS, arXiv,

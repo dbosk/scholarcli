@@ -531,17 +531,23 @@ refusal at 15:05);
 zeros only those `unproven_zero(record)` names, and runs and counts them
 as `--zeros` does: hits 0, no error, no total, no `not_cached`, with
 `searched_at` (dates were stored just after totals, so a record without
-it has no total by right), not from an undated cache entry, a bundled
-provider that is not ranked. They may be searches that failed before
-#921; it cannot be told. arXiv with a year filter, which never stored a
+it has no total by right), not from an undated cache entry, of arXiv, S2
+or Scopus (`UNPROVEN_ZERO_PROVIDERS`). They may be searches that failed
+before #921; it cannot be told. arXiv with a year filter, which never stored a
 total, is among them in words of its own. `search_outcome_label` puts it
 in the label, "0? (no total was recorded: Scopus may not have
 answered)", so `sessions show`, the report's table, `retry` and
 `explain-miss` say it; show adds one line naming the option, its JSON
 `doubtful_zero`; the audit caption counts "0 hits without proof of an
 answer for n of m queries" (`search_unproven`, tally index 7 of
-`audit_search_shortfalls`). Not findable: old false zeros of arXiv, DBLP
-and HAL whose record says total 0 (an unreadable answer).
+`audit_search_shortfalls`). Not findable: old false zeros of DBLP and HAL
+(and arXiv's unreadable answers), whose record says total 0, and those of
+IEEE and WoS, whose TRUE zeros had no total either until 54d00c5
+(2026-12-05: the loop left on an empty page before reading it). For them
+`--zeros`; in the cache, `scholar cache clear --provider dblp` (or hal).
+OpenAlex had no way to such a zero. With `--zeros` or
+`--doubtful-zeros` the last line begins "K of N searches were answered"
+instead of "now have a result".
 
 Together these let scripted/agent-driven systematic reviews produce the same
 session record and `sessions export` audit trail as TUI reviews.
