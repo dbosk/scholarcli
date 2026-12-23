@@ -973,7 +973,11 @@ the earlier versions are in `.scholar-replaced-*` under their own names
 files in `.scholar-staging-*`; the check is a forecast (`os.access`
 caveats), the undo is the guard.
 `sessions list` warns on stderr about sessions with records but no
-decisions and no context (`needs_check` in the JSON). The paper registry
+decisions and no context (`needs_check` in the JSON), unless the session
+is younger than `UNSCREENED_AGE` (a day, by its `timestamp`) and no
+pending decision holds a trace of a verdict (`decision_left_a_verdict`:
+`resets`, `screenings`, `llm_refusal`, `tags`): a fresh search is no lost
+review (#940; the first tutorial's `sessions list` warned). The paper registry
 is process-global, so tests that load sessions should use unique DOIs or
 `isolated_registry()`.
 
