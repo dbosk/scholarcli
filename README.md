@@ -405,6 +405,18 @@ papers that carry it: you are told which, and how to take it off them. A blind
 agent sees only what it
 proposed itself, and with `--themes` the others' too, without whose.
 
+How many themes agents propose depends on what you ask them. For an
+exploratory review, where the themes are the result, a sentence like this in
+the prompt that starts them asks for one per paper:
+
+> For every paper you keep, name what it is about in the sense of the research
+> question. If no theme and no proposed label names it, propose one before you
+> record the decision.
+
+In one small trial on invented settings (30 papers, 3 agents, one model) such a
+sentence gave 9 themes, on 21 and 19 of 24 papers in two runs; without it, runs
+gave 3 to 7 themes on 9 to 19 of them.
+
 With `--decide`, agents also record decisions on the papers served:
 
 ```bash

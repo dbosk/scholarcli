@@ -116,6 +116,15 @@ told; journal first).
   `NOTES_WAITING` 200, said once on the terminal. Judgement.
 - *Kinds*: themes; all with `--propose-criteria`. Else refused, pointing at
   `add_note`.
+- *Shown before it is taken* (`show_first`): the first call answers with labels
+  of nearly that name and with proposals of others that this agent has not seen
+  (`unseen`, by agent), and records nothing; the same call again records. An
+  answer, no error (`NextStep`; also for a label that is there).
+- *The one proposed first stays* is told with every list (times, `proposed_line`).
+- *Agents' words are set apart* in one function, `proposed_line` (`set_apart`:
+  a JSON string; `PLAIN_NAME` for proposed labels). Anything new that shows an
+  agent's words to another uses it. `label_name_problem` (review.nw) refuses
+  what is not printable, for every way of defining and for verdict lines.
 - *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
   any order, a plural's s and what divides words aside, or the same written
   together): the proposer is
@@ -126,8 +135,7 @@ told; journal first).
   start; a trial made three pairs of one theme in 70 s): each open proposal of
   another once, after the next answer, whole (`proposals_for` in `news`; not
   what the answer itself holds; the newest `PROPOSALS_TOLD` 8 and how many
-  more). `define_label` answers with the open ones of others
-  (`beside_the_proposal`, newest `PROPOSALS_LISTED` 30). No tool takes a
+  more). No tool takes a
   proposal back. Blind agents get neither, with `--themes` either.
 - *Rejected and still carried*: `list_labels` says so (`rejected_proposals`);
   `sessions labels S reject` tells the author who carries it and prints the
@@ -143,9 +151,16 @@ told; journal first).
   the words as a note (`note_instead`) and the terminal says so. Any new
   answer that depends on such a name belongs in `answers_about`
   (test_mcpserver.py), which compares four such names answer by answer.
-- *Losing words*: a proposal that another beats in the merge (earlier one
-  stands, `merge_label_book`), or whose label is taken when a journal is put
-  in, becomes such a note too.
+  Its own entry for such a name is `noted`: the author's answer to the other's
+  proposal is not told to it. A label rejected unknown to it is left out of the
+  stored verdict (`note_left_out`: terminal and note), its answer unchanged. It
+  is never refused for the review's bound (`over_bound` tells the user).
+- *Examples* leave out what the asking agent decided in this run (`gave`).
+  Scholar's own models are shown decisions of the same run, as before (#583).
+- *Losing words*: `merge_label_book` itself writes the note of a proposal that
+  another beats (the earlier stands), so no kill can fall between; `llm
+  classify`'s too. The agent is told once (`lose`, `beaten_for`). The same note
+  when the label is taken as a journal is put in.
 
 **The author's answers reach the running server (`sec:mcp-author`).** The saver
 thread looks at the file's state twice a second (`look_at_the_file`,
