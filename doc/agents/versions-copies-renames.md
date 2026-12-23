@@ -5,7 +5,7 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Preprint Fallback (adopt a preprint when no PDF is found)
 
 When enrichment ends with no `pdf_url` (providers + Unpaywall found
-nothing), `preprint.find_preprint(paper, search=False)` tries to locate a
+nothing), `preprint.find_preprint(paper, search=False, failed=None)` (`failed` gets the services that did not answer, #925) tries to locate a
 preprint version and **replace the entry with it** (preprint DOI, venue,
 pdf_url) so citations point at the version actually read. The published
 DOI is kept in `Paper.published_versions`
@@ -613,6 +613,14 @@ the stored paper unmerged and notes the newcomer in
 `ReviewDecision.same_id_copies` (`{"year", "venue", "provider"}`,
 saved only when non-empty, unioned by the concurrent merge), which
 `sessions show` lists as a conflicting copy naming both years.
+
+**One DOI for many papers** (#933, utils.nw `sec:cut-arxiv-doi`): old
+sessions may hold one record under `CUT_ARXIV_DOI`,
+`10.48550/arXiv.sol`, which scholar gave to all papers of arXiv's archive
+solv-int without a journal DOI. Which paper was decided on cannot be told,
+so nothing is mended: `sessions show` says it (`one_doi_for_many_line`,
+JSON `one_doi_for_many`), and the arXiv search, run again, adds each paper
+under its own DOI beside the old record.
 
 **Copies on reload** (#482, review.nw `sec:copies-on-reload`):
 `read_session_file` reads all of a file's papers first and

@@ -119,8 +119,8 @@ application) does it, and `tools.searcher` is who asks.
 - *One path*: `run_search` and `save_search` (searching.nw) are what `scholar
   search -n` (so `sessions retry` too) and `add_search` go through; a test
   compares the two files. `rq` and `search --review` still save by themselves
-  (a query per provider; the review comes between). `search_by_meaning` is
-  shared with `sessions check`.
+  (a query per provider; the review comes between). `check_search` and
+  `sessions check` both ask by `search_provider`.
 - *A try* is the search without a limit, ended by the guard once the provider
   has announced its total (`first_total_known`), so with one page (`FirstPage`);
   with a limit S2 would ask another endpoint. An answer of one page is cached
@@ -132,6 +132,10 @@ application) does it, and `tools.searcher` is who asks.
   refused when it surely brings more than `NEW_RECORDS_MOST` 2,000 new records
   (before fetching), or does (before saving), or needs more requests than are
   left. The numbers are judgement.
+- *No waiting*: everything a desk asks is within `giving_up_at_once()`
+  (`asking_services`), an added search too; a refusal says when the service
+  can be asked again (`when_again`), and an added search that broke off is
+  recorded as incomplete (`AddedSearch.failures`).
 - *Memory*: an add takes about 5.9 times the session file's size beyond what
   the process holds (`doc/eval/session-memory/measure.py add`), so it is
   refused when less than `ADDING_MEMORY` 7 times is available

@@ -513,20 +513,28 @@ go to `not_cached` and so into every label (`hits_shortfall`; under a year
 filter with the numbers from before it); such an answer is not cached. It
 is an error, for `sessions retry`, only if arXiv's total changed meanwhile
 or more than max(2, min(10, 1 %)) papers were lost. A page of known papers
-is asked for in another size; `ArxivReading.spent` bounds the pages. A
-search refused before it sent anything says `skipped: ...`
-(`ratelimit.skipped_reason`). Cache keys end in
+is asked for in another size; `ArxivReading.spent` bounds the pages.
+Cache keys end in
 `ARXIV_OVERLAP_KEY`; older answers are served only if they were one page. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
-that says "Rate exceeded" starts the cooldown of a 429. A search waits out a short cooldown
+that says "Rate exceeded" starts the cooldown of a 429. A search waits out
+a short cooldown, as every provider's does
 (network-cache-ratelimits.md); else a 429 and the limiter's refusal of
 the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
 `last_retries` counts repeats that were sent. The lookups of
-arXiv, IEEE and Scopus treat an unreadable answer as failed; arXiv's and
-IEEE's used to cache it as "not held". IEEE is not asked for the same DOI
-again in the process (`_unread_lookups`). arXiv's error feed for an id
+arXiv, IEEE, Scopus and S2 (single and batch: `_looked_up_paper`, an
+object with neither `paperId` nor `title`, #925) treat an unreadable
+answer as failed; arXiv's and
+IEEE's used to cache it as "not held". An entry's DOI without a journal's
+is `utils.arxiv_doi_from_url` of its URL, never a cut of our own: a split
+at the first "v" gave all of the old archive solv-int one DOI (#933); a
+cached answer with that DOI (`has_cut_arxiv_doi`) is asked for anew. IEEE is not asked for the same DOI
+again in the process (`_unread_lookups`, with the reason). `--year` is
+applied to arXiv's results after reading them: its `submittedDate` filter
+is documented, but not which version's date it means, so it waits for a
+live check (`sec:arxiv-years`, #925). arXiv's error feed for an id
 stays "not held", cached. The code needs `arxiv>=4.1.0,<5`.
 
 DOI lookups (#259, providers.nw `sec:lookup-outcome`): every
@@ -840,8 +848,9 @@ per-provider optional `check()` method in `providers.py`.
 `classify_check_response(..., expect_json=True)` turns a 2xx body that is
 not JSON into `http error` "non-JSON response (HTTP 200, text/html)"
 (`non_json_reason()`); every JSON probe uses it (DBLP, Scopus, S2,
-OpenAlex and its preprint servers, HAL, IEEE, WoS), only arXiv's
-Atom probe does not. DBLP's probe asks the SPARQL service's text index
+OpenAlex and its preprint servers, HAL, IEEE, WoS); arXiv's Atom probe
+needs a feed with a total instead (`arxiv_total`, #925), and reads "Rate
+exceeded" as rate limited. DBLP's probe asks the SPARQL service's text index
 for one title; without it `ok` with a message (searches are slower).
 S2's probe (#441): with a key and a search answer of ok it also looks up
 `S2_CHECK_DOI` (10.18653/v1/N18-3011, S2's own paper, `fields=title`)
