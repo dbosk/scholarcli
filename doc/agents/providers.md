@@ -470,7 +470,8 @@ it. Four pieces, all shared:
   `short_answer_reason` says the same for zero works without a total.
   Seen: true zeros with a total from S2, WoS, IEEE, Scopus, OpenAlex
   (records with total 0, set only from the field) and arXiv (asked
-  2026-12-23). NOT seen: DBLP, HAL, the S2 snippet search; if one leaves
+  2026-12-23) and DBLP's SPARQL service (same day). NOT seen: HAL, the
+  S2 snippet search; if one leaves
   the field out, its true zeros read as failed and are asked every run.
 - A page that fails after others keeps them: `N, incomplete (reason)`,
   in DBLP and HAL through `PagesCutShort` since #921 (they dropped them),
@@ -497,12 +498,30 @@ per request) and reads the total from it (`arxiv_total`): an empty first
 page without a stated total = `UnreadableAnswer("arXiv")`; papers
 without a total are kept, incomplete (`ARXIV_NO_TOTAL`), not cached; the
 manual's error feed (`/api/errors#`) = `ArxivSaysError`, not retried;
-0 results of a total above 0 = `PagingIncomplete`, retried like an HTTP
-error. An unreadable answer (any page) is asked again ONCE, and over all
+0 results of a total above 0 = `PagingIncomplete`, retried.
+Scholar pages itself (`PacedArxivClient.page`, `ArxivReading`): after
+any failure the same place is asked for again, `MAX_RETRIES` = 5 times
+at most, counted anew for each page; after a 5xx (`sec:arxiv-pages`,
+#928) by half the page, 100, 50, 25, for the rest of the search.
+arXiv's relevance order moves between requests (`sec:arxiv-overlap`,
+#931): a page begins `ARXIV_OVERLAP` = 10 places before the end of the
+last, doubles go by arXiv's id, and after each page the entries (undated
+ones included, from the body) are counted against the places read; a gap
+is looked for once, by a page around that border, and what it finds goes
+to its place in the order. What stays missing, and entries without a date,
+go to `not_cached` and so into every label (`hits_shortfall`; under a year
+filter with the numbers from before it); such an answer is not cached. It
+is an error, for `sessions retry`, only if arXiv's total changed meanwhile
+or more than max(2, min(10, 1 %)) papers were lost. A page of known papers
+is asked for in another size; `ArxivReading.spent` bounds the pages. A
+search refused before it sent anything says `skipped: ...`
+(`ratelimit.skipped_reason`). Cache keys end in
+`ARXIV_OVERLAP_KEY`; older answers are served only if they were one page. An unreadable answer (any page) is asked again ONCE, and over all
 searches of the process only once until arXiv is readable again
 (`_unread`), so the preprint fallback does not double its requests; one
-that says "Rate exceeded" starts the cooldown of a 429. The most papers
-any attempt brought are returned. A 429 and the limiter's refusal of the retry read "rate
+that says "Rate exceeded" starts the cooldown of a 429. A search waits out a short cooldown
+(network-cache-ratelimits.md); else a 429 and the limiter's refusal of
+the retry read "rate
 limited (HTTP 429); not asked again: in a cooldown, resets ...";
 `last_retries` counts repeats that were sent. The lookups of
 arXiv, IEEE and Scopus treat an unreadable answer as failed; arXiv's and
@@ -822,10 +841,8 @@ per-provider optional `check()` method in `providers.py`.
 not JSON into `http error` "non-JSON response (HTTP 200, text/html)"
 (`non_json_reason()`); every JSON probe uses it (DBLP, Scopus, S2,
 OpenAlex and its preprint servers, HAL, IEEE, WoS), only arXiv's
-Atom probe does not. Since Sep 2026
-dblp.org and both mirrors (uni-trier, dagstuhl) serve an Anubis anti-bot
-HTML page with HTTP 200 to API clients; no header or mirror helps (#94),
-so `providers check` fails for dblp and DBLP searches record `failed`.
+Atom probe does not. DBLP's probe asks the SPARQL service's text index
+for one title; without it `ok` with a message (searches are slower).
 S2's probe (#441): with a key and a search answer of ok it also looks up
 `S2_CHECK_DOI` (10.18653/v1/N18-3011, S2's own paper, `fields=title`)
 with the key (`_check_lookup`); a 429 there is `rate limited` "search
@@ -835,25 +852,79 @@ NOT passed to `record_response` (it would pause all of S2, persistently,
 for a minute); other refusals read "paper lookup: <classifier message>".
 Without a key, one request as before (`TestS2CheckProbesALookup`).
 
-## DBLP Query Sanitization
+## DBLP: titles through its SPARQL service (#94)
 
-DBLP has no boolean syntax (space = implicit AND; uppercase `AND`/`OR`/`NOT`
-become literal search terms). `DBLPProvider` strips operators, parentheses,
-and quotes before sending (warning shows the sent query) and warns when a
-query of ≥4 terms yields zero hits. Queries are never auto-relaxed — results
-stay traceable to the recorded query. Because DBLP throttling can answer
-with a valid zero, a query of ≥2 terms that returns nothing is repeated
-(identical query) after 2 s and 5 s (`DBLP_ZERO_HIT_RETRY_DELAYS`, via
-the `ratelimit._sleep` test seam); hits on a retry are logged at INFO,
-the count goes to `last_retries` → `SearchResult.retries`, and a zero
-that survives is recorded (and cached) as 0, not as failed (#82).
+`DBLPProvider` (providers.nw `sec:dblp`) asks
+https://sparql.dblp.org/sparql (QLever, public beta, no key, data synced
+daily) by POST (`network.post`); nothing of scholar's goes to dblp.org,
+whose search API answers programs with a robot check since Sep 2026
+(never try to pass it). Titles only: DBLP has no abstracts.
 
-DBLP author names carry homonym numbers (`Wei Wang 0001`); `_convert_hit`
+**Query.** `dblp_condition(query)` walks the tree of `read_query` into
+`("and"|"or", parts)`, `("not", part)`, `("term", [TitleWord])`. A word
+is a run of Unicode letters and decimal digits, whole, any case, not
+stemmed (`attack` does not match "attacks"; the old API matched
+prefixes; `lint` says so once per query, `last_via` = `DBLP_VIA` in the
+record, and the report and audit caption name it, `dblp_note`);
+`word*` is a prefix; a phrase or hyphenated word is its words
+in a row; accents count; a `+`/`#` after a word and a `.` before one are
+matched as written (C++, C#, .NET). Refused (`DBLPQueryRefused`, "not
+sent: ...", recorded as failed, no request; `scholar lint` shows it
+through `dblp_refusal`): unreadable queries, field codes of any database
+(`author:` too), proximity, other wildcards, a term without a word.
+
+**SPARQL.** `dblp_sparql(condition, restrictions, count, offset,
+by_index)`. The text index (`ql:contains-word`, `title_candidates`)
+narrows, `FILTER(REGEX(LCASE(?title), ...))` (`title_filter`) decides:
+the index alone finds too much (phrases, C++, prefixes ignore accents).
+**Never REGEX's `"i"`**: the index lowers with the function that is
+SPARQL's LCASE (QLever's source), RE2 folds more (µ = μ, ϵ = ε), and the
+index missed 777 of 3,709 titles for four Greek letters. Words are
+lowered with `str.lower` (equals ICU's on every letter,
+`doc/eval/dblp-index/lower.py`); the dot that a lowered İ leaves
+(U+0307) is part of the word only after an i, else a separator
+(`WORD_START`, `AFTER_I`);
+`LOOK_ALIKES`/`spellings` ask for both spellings of a word with one such
+letter, in index and filter alike. Counts agree in 21 of 22 queries
+(table `tab:dblp-index`, 2026-12-23; one filter ran out of time). One request
+gives the total (no total row = no answer), a page and a row that proves the index answers
+(`?indexed`, `DBLP_INDEX_WORD`). Total 0 without that row, or a query
+error of the service: asked once more by the filter alone (all 8.9
+million titles, about 10 s per AND-ed group; the service stops a query at
+30 s), with a warning. Without an index QLever gives no rows and no
+error, so never drop the `?indexed` check.
+
+**Injection.** Only letters, digits, `+`, `#` and our own constants
+enter the SPARQL, for query and venue alike (`TitleWord`); there is no
+escaping of a person's text to get wrong. SPARQL decodes `\uXXXX`
+before it parses, so an escape is no protection. Keep it so.
+
+**Filters** (`dblp_restrictions`) stand beside the whole condition: year
+(numbers), venue (part of `publishedIn` or of the stream's title), types
+(`DBLP_CLASSES`; preprint = Informal). The venue's OPTIONALs must come
+after `?work` is bound, else the service joins everything (timed out).
+
+**Pages.** 1000 works a request, `ORDER BY DESC(year) work`
+(`ORDER_DATE`), `DBLP_CAP` = 20,000 works, told as incomplete;
+`sessions retry --incomplete` does not run such a search again.
+
+**Errors.** `_answer` sends every query, `check`'s too. QLever sends 429 for its own time-out, with a JSON
+`exception`: `DBLPQueryFailed`, not retried, no cooldown. A 429 without
+one is throttling: waited out up to `DBLP_MAX_RETRIES` times, then a
+cooldown of its `Retry-After`. The cache key ends in `DBLP_SEARCH_KEY`,
+so the old API's answers (false zeros) are never served.
+
+**Records.** Fields and ids as the old API's: the title keeps its final
+full stop (it is part of DOI-less ids), DOI = the primary page's.
+Venue of proceedings in a series: the series only (was name; series).
+Recordings: `tests/data/dblp/`.
+
+DBLP author names carry homonym numbers (`Wei Wang 0001`); `_convert_work`
 drops a trailing space + exactly four digits
 (`utils.strip_dblp_homonym_number`), else the number becomes the
 surname in cite keys, `audit_work_key` and the legacy hash id (#120).
 At session append `review.py` strips it from incoming papers too
-(cached DBLP results still carry it) and reconciles entries stored with
+(old records and imports may carry it) and reconciles entries stored with
 it like Scopus's surname-first ones (`homonym_free_id()` +
 `record_rename`, keeping decisions; notes stay under the old id and are
 found through the rename, #495 phase 1).
@@ -1039,11 +1110,11 @@ broke `without_group`, e.g. `a AND (b AND (c AND d))` without a): groups
 with `within` (spans of the operands split, outermost first),
 `part_of` (property: the innermost) and `inside` (`TITLE-ABS-KEY( ... )`).
 A comparison, or a YEAR field code (`YEAR_FIELD_CODES`: `PY` WoS,
-`year` DBLP, `PUBYEAR` Scopus, each with its source; the code nearest
+`year` DBLP's web search, `PUBYEAR` Scopus, each with its source; the code nearest
 the number decides) on a number or range (`PY=2020`,
 `PY=(2018-2020)`, through one-item parentheses), is a group of `kind`
 `restriction` (else `terms`; `TI=(1984)` is terms). Decisions: adjacent words/phrases are ONE
-alternative (implicit AND is documented for S2 bulk, DBLP and OpenAlex:
+alternative (implicit AND holds for S2 bulk, DBLP (our SPARQL) and OpenAlex:
 help.openalex.org/api/searching, read 2026-12-01, "Words not separated
 by boolean operators are treated as AND");
 lower-case operators are words; unreadable (reason, never guessed):
@@ -1084,7 +1155,7 @@ where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
 (`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
 providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
-S2's `s2_hyphen_wildcard` refuses), `not-in-syntax`). `scholar lint
+S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =

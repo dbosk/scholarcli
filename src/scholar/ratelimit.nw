@@ -155,6 +155,9 @@ Note the units: [[per_second]] is a \emph{rate} (requests per second),
 not the seconds-between-requests convention of the older per-provider
 [[RATE_LIMIT]] attributes in \cref{providers-module}.
 
+[[cooldown_waits]] is no limit but goes with them: how often one search
+may wait for the end of a cooldown (\cref{sec:ratelimit-waiting}).
+
 <<data classes>>=
 @dataclass(frozen=True)
 class Limits:
@@ -162,11 +165,13 @@ class Limits:
 
     `per_second` is a request rate (requests per second); `daily` is the
     maximum number of requests per UTC calendar day.  `None` means
-    unlimited (or unknown).
+    unlimited (or unknown).  `cooldown_waits` is how many short cooldowns
+    one search may wait out.
     """
 
     per_second: float | None = None
     daily: int | None = None
+    cooldown_waits: int = 0
 @
 
 The answer to \enquote{may I make a request?} needs more than a boolean:
@@ -397,7 +402,20 @@ def format_retry(retry_at: float | None) -> str:
     else:
         relative = f"{delta}s"
     return f"{when} (in {relative})"
+
+
+def skipped_reason(blocked: "Availability | RateLimited") -> str:
+    """The error of a search that was refused before it sent anything.
+
+    "skipped: <reason>; resets <time>": views tell by the first word that
+    the service was not asked.
+    """
+    return f"skipped: {blocked.reason}; resets {format_retry(blocked.retry_at)}"
 @
+
+[[skipped_reason]] is worded here for the two places where a search can be
+refused at its start: [[search_provider]], and a provider that waited out
+a cooldown (\cref{sec:ratelimit-waiting}) only to be refused again.
 
 <<test functions>>=
 class TestFormatRetry:
@@ -1368,6 +1386,155 @@ class TestRecordLimitHit:
         limiter.record_limit_hit()
         state = load_state("wos")
         assert state["cooldown_until"] == clock["now"] + DEFAULT_COOLDOWN
+@
+
+\subsection{Waiting out a short cooldown}
+\label{sec:ratelimit-waiting}
+
+A refusal is right for most requests during a cooldown: a lookup is one
+of hundreds, and the next provider may know the paper.
+A search is another matter.
+On 2026-12-23 a search of arXiv for 1\,303 papers was refused after
+1\,199 of them, 47~seconds before the end of the cooldown, and the two
+searches after it were skipped with 24~seconds and 1~second left
+(\url{https://github.com/dbosk/scholarcli/issues/928}).
+Whoever asked would have waited.
+
+So a search may wait, under three conditions.
+\begin{description}
+\item[It is a search] [[search_provider]] says so with
+  [[waiting_out_cooldowns]].
+  Lookups never do, and neither does the preprint fallback, which calls
+  a provider's [[search]] for one paper after the other.
+  The permission is a [[ContextVar]] rather than an argument, since it
+  has to reach a provider's paging loop through a [[search]] method whose
+  signature every provider shares.
+\item[The cooldown is short] It is at most [[LONGEST_COOLDOWN_WAIT]]
+  long, our own default cooldown.
+  A spent quota is never waited for, however near midnight is.
+\item[The provider allows it] [[Limits.cooldown_waits]] says how many
+  waits one search has, the one before its first request included.
+  A service that throttles us again after that is one to leave alone.
+\end{description}
+
+[[may_wait_out]] judges the last two.
+It is a question of its own because others ask it before a search begins:
+[[search_provider]], which then lets the provider start, and
+[[scholar sessions retry]], which then runs the search
+(\cref{sec:sessions-retry} in the command-line chapter).
+
+[[wait_out_cooldown]] tells whether it waited, so that the caller goes on
+or gives up as it did before.
+It holds no lock while it sleeps, so other threads and processes are not
+held up, and Ctrl-C ends it as it ends any sleep.
+The wait is rounded up to a whole second, so that the request after it
+does not come a moment too early; the line that announces it shows the
+same number.
+
+<<rate limiter methods>>=
+def may_wait_out(self, blocked: Availability | None = None) -> bool:
+    """Whether a search may wait for the end of the cooldown now on.
+
+    False without a cooldown.  `blocked` is what `check_available()` said,
+    if the caller has asked it.
+    """
+    blocked = blocked or self.check_available()
+    return (
+        self.limits.cooldown_waits > 0
+        and not (blocked.ok or blocked.quota or blocked.retry_at is None)
+        and blocked.retry_at - _now() <= LONGEST_COOLDOWN_WAIT
+    )
+
+
+def wait_out_cooldown(self) -> bool:
+    """Sleep to the end of a short cooldown; return whether it was done.
+
+    Only within `waiting_out_cooldowns()`, and there as many times as the
+    provider's `cooldown_waits` allows.
+    """
+    waits = _COOLDOWN_WAITS.get()
+    if waits is None or len(waits) >= self.limits.cooldown_waits:
+        return False
+    blocked = self.check_available()
+    if not self.may_wait_out(blocked):
+        return False
+    seconds = max(0, int(blocked.retry_at - _now())) + 1
+    logger.warning(
+        "%s: %s; waiting %d s for the end of the cooldown",
+        self.name, blocked.reason, seconds,
+    )
+    waits.append(seconds)
+    _sleep(seconds)
+    return True
+<<constants>>=
+LONGEST_COOLDOWN_WAIT = DEFAULT_COOLDOWN  # seconds a search waits at most
+# The waits of the current search in seconds, or None outside a search.
+_COOLDOWN_WAITS: ContextVar[list | None] = ContextVar(
+    "scholar_cooldown_waits", default=None
+)
+<<registry functions>>=
+@contextmanager
+def waiting_out_cooldowns():
+    """Within the block, one search, `wait_out_cooldown` may wait."""
+    token = _COOLDOWN_WAITS.set([])
+    try:
+        yield
+    finally:
+        _COOLDOWN_WAITS.reset(token)
+<<imports>>=
+from contextvars import ContextVar
+@
+
+<<test functions>>=
+class TestWaitOutCooldown:
+    """A search waits for the end of a short cooldown (#928)."""
+
+    def test_a_search_waits_as_often_as_allowed(self, clock, caplog):
+        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
+        limiter.record_limit_hit(reason="rate limited", retry_after=23.5)
+        with waiting_out_cooldowns():
+            assert [limiter.wait_out_cooldown() for _ in range(3)] == [
+                True, True, False]
+        assert clock["sleeps"] == [24, 24]
+        assert [r.getMessage() for r in caplog.records] == 2 * [
+            "arxiv: rate limited; waiting 24 s for the end of the cooldown"]
+        with waiting_out_cooldowns():  # the next search
+            assert limiter.wait_out_cooldown()
+
+    def test_the_wait_ends_the_cooldown(self, clock, monkeypatch):
+        def sleep(seconds):
+            clock["now"] += seconds
+
+        monkeypatch.setattr(rl, "_sleep", sleep)
+        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
+        limiter.record_limit_hit()
+        with waiting_out_cooldowns():
+            assert limiter.wait_out_cooldown()
+            limiter.acquire()
+            assert not limiter.wait_out_cooldown()  # nothing to wait for
+
+    @pytest.mark.parametrize("hit, waits", [
+        ({"retry_after": 60}, True), ({"retry_after": 61}, False),
+        ({"retry_after": 5, "exhausted_daily": True}, False),
+    ], ids=["short", "long", "quota"])
+    def test_only_a_short_cooldown(self, hit, waits, clock):
+        limiter = RateLimiter("arxiv", Limits(cooldown_waits=2))
+        limiter.record_limit_hit(**hit)
+        assert limiter.may_wait_out() is waits
+        with waiting_out_cooldowns():
+            assert limiter.wait_out_cooldown() is waits
+        assert bool(clock["sleeps"]) is waits
+
+    def test_no_wait_without_leave(self, clock):
+        """Outside a search, or for a provider that allows none."""
+        allowed = RateLimiter("arxiv", Limits(cooldown_waits=2))
+        allowed.record_limit_hit()
+        assert not allowed.wait_out_cooldown()
+        assert not RateLimiter("arxiv").may_wait_out()
+        with waiting_out_cooldowns():
+            assert not RateLimiter("arxiv").wait_out_cooldown()
+        assert not allowed.wait_out_cooldown()
+        assert clock["sleeps"] == []
 @
 
 \subsection{Remembering refusals}

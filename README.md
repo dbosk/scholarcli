@@ -67,6 +67,9 @@ abstracts only, where the provider can (OpenAlex and its preprint
 servers, Scopus, Web of Science); Semantic Scholar, DBLP, IEEE, arXiv
 and HAL ignore it with a warning, and the OpenAlex semantic search
 refuses it, as it refuses every filter.
+DBLP has no abstracts: scholar searches its titles, for whole words
+(`attack*` also finds "attacks"), with AND, OR, NOT, parentheses and
+phrases, newest first; add `--enrich` for the abstracts.
 `--exact` asks OpenAlex (and its preprint servers) for its unstemmed
 search, where words match only as written (`exploitable`: 134,179
 works on 2026-12-07, against 6,975,523 stemmed); the other
@@ -82,7 +85,7 @@ exits 1 when one of them fails, so it can stand before a long search.
 | Semantic Scholar | `s2` | `S2_API_KEY` optional |
 | OpenAlex | `openalex` | `OPENALEX_API_KEY` optional (a key raises the daily budget OpenAlex grants), `SCHOLAR_EMAIL` optional |
 | OpenAlex semantic search | `openalex-semantic` | as OpenAlex; opt-in, at most 50 ranked results |
-| DBLP | `dblp` | nothing |
+| DBLP | `dblp` | nothing; searches titles only |
 | arXiv | `arxiv` | nothing |
 | HAL | `hal` | nothing |
 | Web of Science | `wos` | `WOS_EXPANDED_API_KEY` or `WOS_STARTER_API_KEY` |
