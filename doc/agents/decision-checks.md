@@ -7,6 +7,13 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 These paragraphs continue `sessions decide` (review-sessions.md) and
 apply to `sessions screen` too.
 
+**One function (#893, cli.nw `sec:check-verdicts`)**: `check_verdicts`
+makes every check of a run's verdicts and returns `VerdictChecks`; it
+changes and prints nothing. `sessions decide`, `sessions screen` and an
+agent's verdict over MCP (`agent_verdict_problems`, mcp-server.md) read its
+fields. A new check goes in there, as a field that all three say
+(`test_an_agent_is_told_of_every_check`).
+
 **Batch ids (#292, cli.nw `sec:batch-ids-in-files`,
 `sec:batch-against-sheet`, `sec:sheet-batches`; review.nw
 `sec:stored-batches`).** Since #349 every source stores it:
@@ -160,6 +167,12 @@ more counted "; N more quote(s) found joined"), JSON `joined_quotes`
 (`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
 empty); the report's quote sentence adds ", N a quote found only with a
 word joined to its neighbour in the record" per kind when N > 0.
+**An agent's full text (#893)**: an agent that decided over MCP has
+`agent_evidence` (`{"kind": "tools", "via": "mcp", "sha256" | "unknown"}`),
+and its reason's quotes are looked for in that text by the same rule as a
+classifier's below. Not in `AGENT_AUDIT_FIELDS` (so not in the comparison
+of verdicts, the kept baselines or the CSV), but in `MACHINE_AUDIT_FIELDS`;
+in `sessions show -f json` when set.
 **The text a tools reason is checked against (#670, review.nw "The
 checks of a decision and their counts", textsearch.nw "The text a
 verdict was made on")**: `reason_extra_texts(decision, kind,

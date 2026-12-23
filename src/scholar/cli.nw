@@ -89,6 +89,7 @@ across bibliographic databases.
 <<tutorial command>>
 <<llm command helpers>>
 <<llm command>>
+<<mcp command>>
 <<main entry point>>
 @
 
@@ -14130,6 +14131,19 @@ def warn_about_unsaved_sessions() -> None:
             "into its session with `scholar sessions recover FILE`, or "
             "delete it with `scholar sessions recover FILE --discard`."
         )
+    from scholar.agentjournal import waiting_verdicts
+    from scholar.review import _get_sessions_dir
+
+    left = [path.name for path, _, held in waiting_verdicts(
+        _get_sessions_dir() / "x.json", every_session=True) if not held]
+    if left:
+        Console(stderr=True).print(
+            f"[yellow]Warning:[/yellow] {len(left)} file(s) hold verdicts "
+            "of agents that a scholar mcp took and did not save: "
+            f"{escape(', '.join(left))}. Put each into its session with "
+            "`scholar sessions recover FILE`; if the session is gone, "
+            "`--discard` deletes the file."
+        )
 @
 
 A session file copied or renamed by hand still holds its old name
@@ -14280,20 +14294,26 @@ def read_ids_source(source: str, console) -> str:
 
 def open_session_argument(
     argument: str, *, strict: bool = False, reading: bool = False,
+    tell_waiting: bool = True,
 ):
     """Load the session a user-typed argument names, or None if none.
 
     An argument that fits two session files, or a path outside the
     sessions directory, is reported on stderr and ends the command with
     exit status 2. A file of a newer format ends it with exit status 1,
-    unless `reading`: the command will not save it.
+    unless `reading`: the command will not save it. Verdicts of agents
+    that wait beside the session are named on stderr, unless the command
+    sees to them itself (`tell_waiting` false).
     """
     from scholar import review
 
     try:
-        return review.load_session_argument(
+        session = review.load_session_argument(
             argument, strict=strict, refuse_newer=not reading
         )
+        if session is not None and tell_waiting:
+            tell_of_agents_verdicts(session)
+        return session
     except review.SessionArgumentError as error:
         Console(stderr=True).print(f"[red]{escape(str(error))}[/red]")
         raise typer.Exit(2)
@@ -16977,6 +16997,10 @@ def sessions_show(
                     **(
                         {"llm_evidence": d.llm_evidence}
                         if d.llm_evidence else {}
+                    ),
+                    **(
+                        {"agent_evidence": d.agent_evidence}
+                        if d.agent_evidence else {}
                     ),
                     **(
                         {"unmatched_quotes": unmatched[id(d)]}
@@ -24848,12 +24872,19 @@ def sessions_decide(
 
     <<select decisions by doi and paper id>>
     <<the verdict of each decision>>
+    command_status = "kept" if keep else "discarded" if discard else None
+    checks = check_verdicts(
+        session, selected.values(), verdict_of, by_id, by_doi,
+        machine=source in MACHINE_DECISION_SOURCES, untag=untag or (),
+        trace_of=trace_of, reason=reason, status=command_status,
+        tags=tag or (),
+    )
     <<refuse a decision whose category would not fit>>
     <<refuse to decide copies decided apart>>
     <<refuse to let a machine replace a human decision>>
     <<refuse a named human's decision over an unnamed one unasked>>
     refuse_verdicts_without_completed_lookup(
-        console, selected.values(), session, source, without_abstract
+        console, checks.not_looked_up, session, source, without_abstract
     )
     saving = not dry_run
     whole_sheet = verdicts_file is not None
@@ -25142,7 +25173,7 @@ def record_verdicts(
     decisions, verdict_of, *, source: str, untag: list[str], by, at: str,
     channel: str = "decide", reason=None, batch=None, trace_of=None,
     keep_trace: bool = False, confidence=None, same_person: bool = False,
-    session=None, evidence: dict | None = None,
+    session=None, evidence: dict | None = None, before=None,
 ) -> set[str]:
     """Give each of `decisions` its verdict, `verdict_of(decision)` (a
     status and the tags given), as `sessions decide` records it; return
@@ -25151,7 +25182,11 @@ def record_verdicts(
     (`asks_who_decides`): true when `by` made those decisions. A human's
     review of a machine's call is recorded as the human's screening in
     `session` too (`record_review_screening`), with `evidence`, the
-    record of a conversation with a model about the paper, if given."""
+    record of a conversation with a model about the paper, if given; an
+    agent's `evidence` is stored with its decision. `before` maps
+    `id(decision)` to the status and the tags that it had before an
+    earlier verdict of `by`, of which this one takes the place: the new
+    tags are then given to those."""
     from scholar.llm_review import mark_as_reviewed
     from scholar.review import (
         AGENT_AUDIT_FIELDS, ReviewSource, changes_the_verdict,
@@ -25172,13 +25207,15 @@ def record_verdicts(
 @
 
 <<record one decision with its source>>=
+held_status, held_tags = (before or {}).get(
+    id(decision), (decision.status, decision.tags))
 tags_after = decision_tags(
-    decision.tags,
-    status_changed=decision.status != status,
+    held_tags,
+    status_changed=held_status != status,
     new_tags=given_tags,
     removed_tags=untag or [],
     unfit=unfit_on_keep(session.label_kinds if session else {}, status,
-                        decision.tags),
+                        held_tags),
 )
 <<take the reason a human's decision records>>
 <<take the verdict the decision replaces>>
@@ -26433,13 +26470,7 @@ has no decision to protect, though its default source is [[human]].
 
 <<refuse to let a machine replace a human decision>>=
 if source in MACHINE_DECISION_SOURCES and not force:
-    conflicts = [
-        decision for decision in selected.values()
-        if decision.is_decided and decision.source in (
-            ReviewSource.HUMAN, ReviewSource.LLM_REVIEWED,
-            ReviewSource.AGENT_REVIEWED,
-        )
-    ]
+    conflicts = checks.by_hand
     for decision in conflicts:
         console.print(
             f"[red]{escape(decision.paper.id)} is already "
@@ -27616,7 +27647,7 @@ line's own confidence then replaces the one [[-c]] gave.
 
 <<record the agent's reason>>=
 if keep_trace:
-    for audit_field in AGENT_AUDIT_FIELDS:
+    for audit_field in (*AGENT_AUDIT_FIELDS, "agent_evidence"):
         setattr(decision, audit_field, None)
 entry = trace_of.get(id(decision))
 if entry is not None and entry.confidence is not None:
@@ -27627,6 +27658,7 @@ if given is not None and source == "llm":
 elif given is not None:
     decision.agent_reason = given
     decision.agent_by = by
+    decision.agent_evidence = evidence
     decision.agent_decided_at = decided_at
     decision.agent_batch = entry.batch if entry is not None else batch
 @
@@ -29478,7 +29510,7 @@ def shown_quote(quote: str) -> str:
 
 
 def reason_quote_problems(
-    decisions, trace_of: dict, reason
+    decisions, trace_of: dict, reason, extra_texts=()
 ) -> tuple[list[str], list[str]]:
     """The quotes of the agent's reasons not found, and those found joined.
 
@@ -29489,6 +29521,9 @@ def reason_quote_problems(
     `QUOTE_PROBLEMS_SHOWN`, its class and what to do; the same,
     followed by the note, per quote found with a word of the record
     joined to its first or last word.
+
+    A quote may also be of one of `extra_texts`, the full text of the
+    paper that the decider read.
     """
     from scholar.review import (
         affix_cut_texts, joined_quote_note, quote_outcomes,
@@ -29509,7 +29544,7 @@ def reason_quote_problems(
         if (where, decision.paper.id) in seen:
             continue
         seen.add((where, decision.paper.id))
-        unmatched, joined = quote_outcomes(given, decision.paper)
+        unmatched, joined = quote_outcomes(given, decision.paper, extra_texts)
         stored = affix_cut_texts(given, decision.paper) if unmatched else {}
         for quote in unmatched:
             if quote in stored:
@@ -29536,9 +29571,7 @@ def print_quote_problems(errors, heading: str, problems: list[str]) -> None:
     if len(problems) > QUOTE_PROBLEMS_SHOWN:
         errors.print(f"  ... and {len(problems) - QUOTE_PROBLEMS_SHOWN} more")
 <<check the quotes of the agent's reasons>>=
-quote_misses, quote_joined = reason_quote_problems(
-    selected.values(), trace_of, reason
-)
+quote_misses, quote_joined = checks.quote_misses, checks.quote_joined
 if quote_misses:
     print_quote_problems(
         Console(stderr=True),
@@ -30127,25 +30160,10 @@ work held twice under one id is mapped from both copies.
 from scholar.review import batch_findings
 
 parts: list[tuple[str, int, list]] = []
-command_status = "kept" if keep else "discarded" if discard else None
+rows, findings = checks.rows, checks.findings
 if trace_of:
-    lines_given = {id(entry): entry for entry in trace_of.values()}
-    rows = batch_rows_of(
-        lines_given.values(), by_id, by_doi, status=command_status,
-        tags=tuple(tag or ()), confidence_judged=machine_screen,
-    )
-    findings = batch_findings(rows, runs=True, labels=True,
-                              kinds=session.label_kinds)
     <<check each batch the file names>>
     findings, parts = without_repeated_reasons(findings, parts)
-elif reason is not None:
-    findings = batch_findings(
-        one_reason_rows(selected.values(), reason, command_status,
-                        tag or ()),
-        one_reason=True, labels=True, kinds=session.label_kinds,
-    )
-else:
-    findings = []
 every_finding = findings + [f for _, _, part in parts for f in part]
 refusable = [f for f in every_finding if not f.information]
 if every_finding:
@@ -31431,11 +31449,7 @@ which each command sets from who decides, [[trace_of]], [[tag]],
 [[session]] and [[strict]].
 
 <<check the labels against the glossary>>=
-outside_glossary: list[tuple[str, list[str]]] = []
-if machine_screen:
-    outside_glossary = glossary_problems(
-        session, labelled_rows(trace_of, tag or ())
-    )
+outside_glossary = checks.outside_glossary
 if outside_glossary:
     print_glossary_problems(Console(stderr=True), session,
                             outside_glossary, strict)
@@ -31901,10 +31915,8 @@ naming, so the line after the refusals names a stored exclusion label
 that a keep would keep, as it names a stored category.
 
 <<refuse a decision whose category would not fit>>=
-refused = category_refusal(selected.values(), verdict_of, untag or [],
-                           session=session)
-if refused is not None:
-    print_decision_refused(console, refused)
+if checks.refused is not None:
+    print_decision_refused(console, checks.refused)
     raise typer.Exit(2)
 <<sessions command>>=
 @dataclasses.dataclass
@@ -31927,7 +31939,7 @@ def print_decision_refused(console, refused: DecisionRefused) -> None:
                   soft_wrap=True)
 
 
-def category_refusal(decisions, verdict_of, untag, *, session,
+def category_refusal(decisions, verdict_of, untag, *, session, before=None,
                      kinds=None) -> "DecisionRefused | None":
     """The refusal of verdicts that would leave a record with two
     categories, labels that break the rules of their kinds in `session`
@@ -31942,9 +31954,11 @@ def category_refusal(decisions, verdict_of, untag, *, session,
     misfits = []
     for decision in decisions:
         status, given_tags = verdict_of(decision)
+        held_status, held_tags = (before or {}).get(
+            id(decision), (decision.status, decision.tags))
         refused_record_tags = decision_tags(
-            decision.tags, decision.status != status, given_tags, untag,
-            unfit=unfit_on_keep(kinds, status, decision.tags),
+            held_tags, held_status != status, given_tags, untag,
+            unfit=unfit_on_keep(kinds, status, held_tags),
         )
         refusal = decision_refusal(status, refused_record_tags,
                                    session=session, kinds=kinds)
@@ -35034,16 +35048,15 @@ def enrich_lookup_command(argument: str, paper_ids) -> str:
 
 
 def refuse_verdicts_without_completed_lookup(
-    console, decisions, session, kind: str, without_abstract: bool
+    console, not_looked_up, session, kind: str, without_abstract: bool
 ) -> None:
     """Refuse a machine's verdicts on records not looked up (exit 1).
 
-    `kind` is who decided (`--source` or `--as`). A human's verdicts
+    `not_looked_up` is the count and the list of
+    `records_without_completed_lookup`; `kind` is who decided (`--source` or `--as`). A human's verdicts
     are never refused; `without_abstract` accepts a machine's.
     """
-    from scholar.review import (
-        records_without_completed_lookup, session_argument,
-    )
+    from scholar.review import session_argument
 
     if kind not in MACHINE_DECISION_SOURCES:
         if without_abstract:
@@ -35055,7 +35068,7 @@ def refuse_verdicts_without_completed_lookup(
         return
     if without_abstract:
         return
-    papers, lacking = records_without_completed_lookup(decisions)
+    papers, lacking = not_looked_up
     if not lacking:
         return
     records = "record" if papers == 1 else "records"
@@ -36420,7 +36433,7 @@ def kind_listing(session) -> dict[str, list[dict]]:
     each a `label_entry` with its kind's details."""
     from scholar.review import (
         DEFAULT_LABELS, FORMER_DEFAULT_LABELS, label_key, label_uses,
-        outside_label_kinds, suggested_label_kind,
+        suggested_label_kind,
     )
 
     uses: dict[str, dict[str, int]] = {}
@@ -36441,21 +36454,28 @@ def kind_listing(session) -> dict[str, list[dict]]:
         suggested, both = suggested_label_kind(entry["uses"])
         entry.update(former_default=label in FORMER_DEFAULT_LABELS,
                      suggested_kind=None, both_ways=False)
-        if entry["conflict"] is not None:
-            group = "conflict"
-        elif outside_label_kinds(label):
-            group = "outside"
-        elif entry["kind"] is not None:
-            group = entry["kind"]
-        elif entry["dropped"]:
-            group = "dropped"
-        elif label in FORMER_DEFAULT_LABELS:
-            group = "former"
-        else:
-            group = "undeclared"
+        group = label_group(entry)
+        if group == "undeclared":
             entry.update(suggested_kind=suggested, both_ways=both)
         groups[group].append(entry)
     return groups
+
+
+def label_group(entry: dict) -> str:
+    """The group of `KIND_LISTING_HEADINGS` that a `label_entry` is in."""
+    from scholar.review import FORMER_DEFAULT_LABELS, outside_label_kinds
+
+    if entry["conflict"] is not None:
+        return "conflict"
+    if outside_label_kinds(entry["label"]):
+        return "outside"
+    if entry["kind"] is not None:
+        return entry["kind"]
+    if entry["dropped"]:
+        return "dropped"
+    if entry["label"] in FORMER_DEFAULT_LABELS:
+        return "former"
+    return "undeclared"
 @
 
 The lines build on [[label_line]], so that a label reads as in the
@@ -54039,11 +54059,22 @@ def sessions_screen(
         raise typer.Exit(1)
     <<refuse a sample the session does not hold>>
     <<select the papers screened>>
+    screened_verdicts = [
+        (f"verdicts-file line {e.line}", e.status, e.tags)
+        for e in verdict_lines
+    ] or [("the verdict", "kept" if keep else "discarded", tags)]
+    checks = check_verdicts(
+        session, selected.values(), None, by_id, by_doi,
+        machine=as_kind in MACHINE_DECISION_SOURCES, screener=by,
+        given=screened_verdicts, trace_of=trace_of, reason=reason,
+        status="kept" if keep else "discarded" if discard else None,
+        tags=tag or (),
+    )
     <<refuse a screener screening its own decision>>
     <<refuse verdicts without a fitting category in a screen>>
     <<refuse to screen copies decided apart>>
     refuse_verdicts_without_completed_lookup(
-        console, selected.values(), session, as_kind, without_abstract
+        console, checks.not_looked_up, session, as_kind, without_abstract
     )
     saving = not dry_run
     whole_sheet = False
@@ -54378,8 +54409,7 @@ was refused, and a screening of a screener's own cleared decision went
 through.
 
 <<refuse a screener screening its own decision>>=
-own = [decision.paper.id for decision in selected.values()
-       if verdict_by(decision, by, screenings=False)]
+own = checks.own
 for paper in dict.fromkeys(own):
     console.print(
         f"[red]{escape(paper)}: {escape(by)} already gave a verdict on "
@@ -54423,14 +54453,9 @@ label.  Each refused line is named with what
 is wrong with it, and one line after them states the rules.
 
 <<refuse verdicts without a fitting category in a screen>>=
-screened_verdicts = (
-    [(f"verdicts-file line {e.line}", e.status, e.tags)
-     for e in verdict_lines]
-    or [("the verdict", "kept" if keep else "discarded", tags)]
-)
 unfit = (verdicts_without_a_fitting_category(screened_verdicts)
          if as_kind == "llm" else [])
-unfit += verdicts_refused(screened_verdicts, session)
+unfit += checks.breaches
 for problem in unfit:
     console.print(f"[red]{escape(problem)}[/red]", soft_wrap=True)
 if unfit:
@@ -54684,14 +54709,11 @@ for decision in selected.values():
     status, verdict_tags, verdict_reason, verdict_confidence = (
         verdict_of(decision)
     )
-    seen = sighted[id(decision)]
-    _, snapshot = record_new_screening(
+    _, snapshot = record_declared_screening(
         session, decision, sample_id=sample,
         kind=as_kind, name=by, status=status, tags=verdict_tags,
         recorded_at=recorded_at, confidence=verdict_confidence,
-        reason=verdict_reason, blind=False if seen else blind,
-        blind_basis="declared" if blind is not None and not seen else None,
-        via="screen", batch=batch_of(decision), evidence=seen,
+        reason=verdict_reason, blind=blind, batch=batch_of(decision),
     )
     if snapshot is not None:
         snapshots += 1
@@ -54703,6 +54725,31 @@ console.print(
 )
 if copy is not None:
     console.print(f"[dim]Copy of the session before: {copy}[/dim]")
+@
+
+A screener who says that they were blind may have seen the verdict all the
+same: scholar knows when they asked a model about the paper or saw the
+machine's verdict in the review screens ([[seen_evidence]]).  Such a
+screening is stored as not blind, with what they saw.  The rule is in one
+function, which a second screen over MCP uses too (\cref{sec:mcp-decide}).
+
+<<sessions command>>=
+
+
+def record_declared_screening(session, decision, *, name: str,
+                              blind: bool | None,
+                              evidence: dict | None = None, **verdict):
+    """Record the `verdict` that the screener `name` gave on `decision`
+    outside scholar's screens, with the `evidence` of what they read, and
+    `blind` as declared unless `name` is known to have seen the machine's:
+    then what they saw is the evidence (`record_new_screening`)."""
+    from scholar.review import record_new_screening, seen_evidence
+
+    seen = seen_evidence(decision, name)
+    return record_new_screening(
+        session, decision, name=name, blind=False if seen else blind,
+        blind_basis="declared" if blind is not None and not seen else None,
+        via="screen", evidence=seen or evidence, **verdict)
 @
 
 Let's check the command on a session of invented records: a discard by
@@ -56629,6 +56676,274 @@ def test_reconcile_then_a_stale_save_keeps_a_namesake(tmp_path, monkeypatch):
     (2008, None), (2021, "10.5555/ns-537")]
 @
 
+\subsection{The checks of the verdicts of a run}
+\label{sec:check-verdicts}
+
+[[sessions decide]], [[sessions screen]] and an agent of
+[[scholar mcp --decide]] give verdicts, and each of them is checked the same
+way: the rules of the labels' kinds, a human's decision or the screener's
+own that a verdict may not stand on, a record nobody looked up, the quotes
+of the reason, the labels' definitions, and what the verdicts show as a
+batch.  [[check_verdicts]] makes all of them, once, and changes and prints
+nothing.  Each caller says what it found in its own way: a command prints
+the findings one after the other and stops at the first that refuses, or
+goes on without [[--strict]], and an agent is told everything that
+[[--strict]] would refuse.  Until
+\url{https://github.com/dbosk/scholarcli/issues/893} the two commands
+shared the checks as pieces of their text, and the agent's checks listed
+the same functions a second time, so that a check added to the commands
+would have been missing there.  Now a new check goes in here, and what it
+finds is a new field that every caller is to say.
+
+<<sessions command>>=
+@dataclasses.dataclass
+class VerdictChecks:
+    """What `check_verdicts` found of the verdicts of a run.
+
+    `breaches` are the verdicts whose labels break a rule, in words, and
+    `refused` the same for decisions, with advice; `by_hand` the
+    decisions of a human that a machine's verdict would replace; `own`
+    the papers a second screener decided; `not_looked_up` the count and
+    the list of `records_without_completed_lookup`; `quote_misses` and
+    `quote_joined` those of `reason_quote_problems`; `outside_glossary`
+    those of `glossary_problems`; `rows` the rows of the batch check and
+    `findings` what it found of all of them.
+    """
+
+    refused: "DecisionRefused | None" = None
+    breaches: list = dataclasses.field(default_factory=list)
+    by_hand: list = dataclasses.field(default_factory=list)
+    own: list = dataclasses.field(default_factory=list)
+    not_looked_up: tuple = (0, [])
+    quote_misses: list = dataclasses.field(default_factory=list)
+    quote_joined: list = dataclasses.field(default_factory=list)
+    outside_glossary: list = dataclasses.field(default_factory=list)
+    rows: list = dataclasses.field(default_factory=list)
+    findings: list = dataclasses.field(default_factory=list)
+
+
+def check_verdicts(
+    session, decisions, verdict_of, by_id: dict, by_doi: dict, *,
+    machine: bool, screener: str | None = None, given=(), untag=(),
+    trace_of=None, reason: str | None = None, status: str | None = None,
+    tags=(), extra_texts=(), before=None,
+) -> VerdictChecks:
+    """Check the verdicts of a run on `decisions`, changing nothing.
+
+    They are decisions, `verdict_of(decision)` each, or with `screener`
+    that second screener's, `given` as `(where, status, tags)`. `machine`
+    says that an agent or a classifier gave them. `trace_of` maps
+    `id(decision)` to its line of a file, else `reason`, `status` and
+    `tags` are the command's for all; `extra_texts` are texts that a
+    quote may be of beside the record's, and `before` is that of
+    `record_verdicts`.
+    """
+    from scholar.review import (
+        batch_findings, decided_by_hand, records_without_completed_lookup,
+        verdict_by,
+    )
+
+    decisions, trace_of = list(decisions), trace_of or {}
+    checks = VerdictChecks()
+    if screener is not None:
+        checks.own = [d.paper.id for d in decisions
+                      if verdict_by(d, screener, screenings=False)]
+        checks.breaches = verdicts_refused(given, session)
+    else:
+        checks.refused = category_refusal(decisions, verdict_of, list(untag),
+                                          session=session, before=before)
+        if checks.refused is not None:
+            checks.breaches = list(checks.refused.lines)
+        if machine:
+            checks.by_hand = [d for d in decisions if decided_by_hand(d)]
+    if machine:
+        checks.not_looked_up = records_without_completed_lookup(decisions)
+        checks.outside_glossary = glossary_problems(
+            session, labelled_rows(trace_of, tags))
+    checks.quote_misses, checks.quote_joined = reason_quote_problems(
+        decisions, trace_of, reason, extra_texts)
+    if trace_of:
+        checks.rows = batch_rows_of(
+            {id(entry): entry for entry in trace_of.values()}.values(),
+            by_id, by_doi, status=status, tags=tuple(tags),
+            confidence_judged=machine)
+    elif reason is not None:
+        checks.rows = one_reason_rows(decisions, reason, status, tags)
+    if checks.rows:
+        checks.findings = batch_findings(
+            checks.rows, one_reason=not trace_of, runs=bool(trace_of),
+            labels=True, kinds=session.label_kinds)
+    return checks
+@
+
+\subsection{One verdict of an agent}
+\label{sec:one-agent-verdict}
+
+An agent that decides through [[scholar mcp --decide]]
+(\cref{sec:mcp-decide}) gives one verdict at a time, and is owed what a
+verdicts file under [[--strict]] gets: a verdict that would make
+[[sessions decide --source agent --verdicts-file]] refuse the file is
+refused, for the same reason, and any other is stored as that command
+stores it.  So the verdict is read as a line of such a file.
+[[agent_verdict_line]] writes the line and has [[parse_verdicts_file]]
+read it, which checks the verdict, folds the labels, and refuses a
+placeholder for a reason, a reason that is only a number and a confidence
+that is none.  A label with a comma or a tab would be read as two, so it is
+refused before; it could not be a label of a file either.  White space in
+the reason is written as single spaces, for the same reason, and invisible
+characters are left out: a quote copied from a PDF's text may hold soft
+hyphens, and an escape sequence would reach the terminal of whoever reads
+the reason later.
+
+<<sessions command>>=
+def agent_verdict_line(paper_id: str, verdict, labels, reason, confidence):
+    """An agent's verdict on `paper_id` as the `VerdictLine` that a
+    verdicts file would give, and the problems with it."""
+    problems = []
+    if not isinstance(verdict, str):
+        problems.append("the verdict is kept or discarded")
+    if not isinstance(labels, list) or not all(
+            isinstance(label, str) for label in labels):
+        problems.append("labels is a list of names")
+    elif any(not label.isprintable() or "," in label for label in labels):
+        problems.append("a label has no comma and no line break")
+    if not isinstance(reason, str):
+        problems.append("the reason is a text")
+    if isinstance(confidence, bool) or not isinstance(confidence,
+                                                      (int, float)):
+        problems.append("the confidence is a number from 0 to 1")
+    if problems:
+        return None, problems
+    reason = "".join(c for c in " ".join(reason.split()) if c.isprintable())
+    lines, problems = parse_verdicts_file("\t".join((
+        paper_id, " ".join(verdict.split()), ",".join(labels), reason,
+        repr(confidence))))
+    return (lines[0] if lines else None,
+            [problem.removeprefix("line 1: ") for problem in problems])
+@
+
+The checks after that are the command's ([[check_verdicts]],
+\cref{sec:check-verdicts}), on a run of one line.  Two things differ.  A
+quote may be of the paper's full text, which this agent reads through
+scholar and a file's screener may not have had.  And all problems are told
+at once, since each call costs the agent a turn.
+
+A blind agent is told less.  That a paper was decided before is a thing it
+must not learn more of, so on a paper that anybody else decided the refusal
+says only that the paper is not open to it, and no other check is made:
+the check of the labels reads the stored ones and names them.
+
+<<sessions command>>=
+def agent_verdict_problems(
+    session, decision, line, *, by: str, second_screen: bool = False,
+    blind: bool = False, extra_texts=(), before=None, hidden=(),
+) -> list[str]:
+    """Why the verdict `line` of the agent `by` on `decision` is not
+    recorded: what makes `sessions decide --source agent --strict`, or
+    with `second_screen` `sessions screen --as agent --strict`, refuse a
+    file with that line. `extra_texts` are texts of the paper that a
+    quote may be of, and `before` is that of `record_verdicts`; a `blind`
+    agent is told of no earlier verdict, and the labels `hidden` from it
+    are answered as labels that do not exist."""
+    from scholar.review import (
+        DecisionStatus, decided_by_hand, session_argument, verdict_by,
+    )
+
+    own = verdict_by(decision, by) and not decided_by_hand(decision)
+    if blind and not second_screen and decision.is_decided and not own:
+        return ["this paper is not open for a decision of yours; go on "
+                "with another"]
+    if hidden:
+        return [undefined_labels_problem(hidden)]
+    checks = check_verdicts(
+        session, [decision],
+        lambda _: (DecisionStatus(line.status), list(line.tags)),
+        {line.paper: [decision]}, {}, machine=True,
+        screener=by if second_screen else None,
+        given=[("the verdict", line.status, line.tags)],
+        trace_of={id(decision): line}, extra_texts=extra_texts,
+        before=before)
+    if checks.own:
+        return ["you gave a verdict on this paper before, as its "
+                "decision, so you are no second screener of it"]
+    if checks.by_hand:
+        return ["a human decided this paper, and an agent's decision "
+                "does not replace a human's"]
+    problems = list(checks.breaches)
+    if blind and problems and not second_screen:
+        problems = verdicts_refused(
+            [("the verdict", line.status, line.tags)], session) or [
+            "a label already on the paper does not fit this verdict; go on "
+            "with another paper, and tell the user"]
+    if checks.not_looked_up[1]:
+        problems.append(
+            "the record has no abstract and none was looked up, so it "
+            "cannot be decided yet; ask the user to run: "
+            + enrich_lookup_command(session_argument(session),
+                                    [decision.paper.id]))
+    problems += [
+        f"a quote is not in the paper: {miss.removeprefix(where)}"
+        for where in [f"line {line.line}, {line.paper}: "]
+        for miss in checks.quote_misses]
+    unknown = unknown_labels(checks.outside_glossary)
+    if unknown:
+        problems.append(undefined_labels_problem(unknown))
+    problems += [finding.detail for finding in checks.findings
+                 if finding.kind == "exclusion-label-on-keep"]
+    if any("scholar sessions" in problem for problem in problems):
+        problems.append("the commands named are for the user: ask them, and "
+                        "do not run them")
+    return problems
+
+
+def undefined_labels_problem(labels) -> str:
+    """What an agent is told of `labels` that it may not use."""
+    return (f"the review does not define the label(s) {', '.join(labels)}; "
+            "use those of list_labels")
+@
+
+A blind agent is shown no label that the review declares as a theme
+(\cref{sec:llmtools-reader}).  If a verdict with such a label were taken, or
+refused in other words than one with a label that nobody defined, an agent
+that guesses would learn which themes the review has.  So every label that
+is not listed is answered alike, and first, before the rules of the kinds
+speak of any.  Those rules are asked of the record after the decision, so
+they name labels that the paper has already.  A blind agent is told what is
+wrong with its own labels, and of a stored one only that there is one.
+
+A field added to [[VerdictChecks]] must reach the agent.  Each field that
+names a fault is given one, alone, and the agent is told of it; the rows of
+the batch check and a quote with a joined word are no faults.
+
+<<test functions>>=
+def test_an_agent_is_told_of_every_check(monkeypatch):
+  from types import SimpleNamespace
+  from scholar import cli
+  from scholar.review import BatchFinding, ReviewDecision, ReviewSession
+  from scholar.scholar import Paper
+  decision = ReviewDecision(paper=Paper(
+    title="A", authors=["B"], doi="10.5555/a", abstract="C."), provider="p")
+  session = ReviewSession(query="q", providers=["p"], name="told",
+                          timestamp=datetime(2026, 12, 23),
+                          decisions=[decision])
+  line = cli.VerdictLine(1, "doi:10.5555/a", "kept", ("supports-claim",),
+                         "Why.", 0.5)
+  faults = {
+    "breaches": ["a breach"], "by_hand": [decision], "own": ["a"],
+    "not_looked_up": (1, ["a"]), "quote_misses": ['a: "b"'],
+    "outside_glossary": [("", ["wombat"])],
+    "findings": [BatchFinding("exclusion-label-on-keep", 1, 1, ("a",),
+                              "a label")]}
+  no_faults = {"refused", "rows", "quote_joined"}  # refused is in breaches
+  assert {f.name for f in dataclasses.fields(cli.VerdictChecks)} == (
+    set(faults) | no_faults)
+  for name, value in [*faults.items(), (None, None)]:
+    checks = cli.VerdictChecks(**({name: value} if name else {}))
+    monkeypatch.setattr(cli, "check_verdicts", lambda *_, **__: checks)
+    problems = cli.agent_verdict_problems(session, decision, line, by="one")
+    assert bool(problems) == (name is not None), name
+@
+
 \subsection{Recovering a refused save}
 \label{sec:sessions-recover}
 
@@ -56647,6 +56962,13 @@ file stays.  [[--discard]] deletes the kept file instead of merging it
 file that is a kept file, and anything else is a usage error (exit~2),
 since the argument then names something the option is not for.
 
+A server that was killed leaves the verdicts it had taken and not yet saved
+in a journal beside the session (\cref{sec:mcp-journal}).  It is recovered
+with the same command, since to the user it is the same thing: a file that
+holds what the session lacks.  When its session is gone, deleted or moved,
+nothing can be recovered, and the verdicts may be the only trace of the
+work, so [[--discard]] asks before it deletes them.
+
 <<sessions command>>=
 @sessions_app.command("recover")
 def sessions_recover(
@@ -56655,7 +56977,8 @@ def sessions_recover(
         typer.Argument(
             help="The file a refused save kept beside the session "
             "(<name>.json.unsaved-...), as the error or `sessions list` "
-            "names it.",
+            "names it, or the agents' verdicts that a scholar mcp left "
+            "there (<name>.json.agents-....jsonl).",
         ),
     ],
     discard: Annotated[
@@ -56673,11 +56996,19 @@ def sessions_recover(
     process held it) writes nothing to the file and keeps the session
     beside it; this merges it in, as that save would have, and deletes
     the kept file. With --discard it only deletes the kept file.
+
+    A `scholar mcp --decide` that was killed leaves the verdicts that
+    agents recorded since its last save in a file of its own; this
+    records them in the session, where no human has decided since.
     """
+    from scholar.agentjournal import is_agent_journal
     from scholar.review import (
         SessionFileError, discard_unsaved_session, recover_unsaved_session,
     )
 
+    if is_agent_journal(kept_file):
+        recover_agents_verdicts(kept_file, discard)
+        return
     if discard:
         try:
             deleted = discard_unsaved_session(kept_file)
@@ -56699,6 +57030,55 @@ def sessions_recover(
         f"Merged {escape(kept_file)} into {escape(str(target))}, and "
         "deleted it.", soft_wrap=True,
     )
+
+
+def recover_agents_verdicts(kept_file: str, discard: bool = False,
+                            console=None) -> None:
+    """Record the verdicts of the agents' journal `kept_file` in its
+    session, or with `discard` delete it, and say so on `console`."""
+    from scholar.agentjournal import (
+        discard_agent_journal, journal_without_session,
+        recover_agent_journal,
+    )
+    from scholar.review import SessionFileError
+
+    console = console or Console()
+    try:
+        if discard:
+            orphaned = journal_without_session(kept_file)
+            if orphaned and not typer.confirm(
+                    f"The session of {orphaned.path.name} is gone. Delete "
+                    f"the {orphaned.count} verdict(s) of agents in it?",
+                    default=False, err=True):
+                raise typer.Exit(1)
+            deleted = discard_agent_journal(kept_file)
+            console.print(f"Deleted {escape(str(deleted))}.",
+                          soft_wrap=True)
+            return
+        recovered = recover_agent_journal(kept_file)
+    except SessionFileError as error:
+        Console(stderr=True).print(f"[red]{escape(str(error))}[/red]",
+                                   soft_wrap=True)
+        raise typer.Exit(2 if discard else 1)
+    for line in recovered.lines():
+        console.print(escape(line), soft_wrap=True, highlight=False)
+
+
+def tell_of_agents_verdicts(session) -> None:
+    """Say on stderr which verdicts of agents the file of `session` lacks:
+    those a killed `scholar mcp` left, and those of a running one."""
+    from scholar.agentjournal import waiting_verdicts
+    from scholar.review import session_file_path
+
+    for path, count, held in waiting_verdicts(session_file_path(session)):
+        Console(stderr=True).print(
+            f"[yellow]A running scholar mcp holds {count} verdict(s) of "
+            "agents that it has not saved in this session yet.[/yellow]"
+            if held else
+            f"[yellow]{count} verdict(s) that agents recorded are not in "
+            "this session: the scholar mcp that took them ended without "
+            f"saving. Put them in with: scholar sessions recover "
+            f"{escape(path.name)}[/yellow]", soft_wrap=True)
 @
 
 Let's verify the commands around a refused save with a real process
@@ -72236,6 +72616,582 @@ class TestLLMCommands:
         assert result.exit_code == 1
         assert "--format latex" in result.stdout
 @
+
+
+\section{Serving the tools to agents}
+\label{sec:mcp-command}
+
+[[scholar llm]] asks models itself.  An agent that works on the review
+with its user has a model of its own, and needs scholar's tools for
+reading rather than scholar's prompts.  [[scholar mcp SESSION]] serves
+them, on the session loaded once, to as many agents as ask
+(\url{https://github.com/dbosk/scholarcli/issues/893}).  The server, what
+it remembers of each agent and who may ask it are in
+\cref{mcpserver-module}; here are the choices that are the user's.
+
+\paragraph{When it is worth it.}  Not for titles and abstracts alone.  In a
+trial of the server for the issue, agents that screened by title and abstract
+cost 0.020 dollars a paper over MCP and 0.009 with screen sheets
+(\cref{sec:screen-sheet}).  The server is for what a sheet
+cannot hold, the full texts, and for several agents or people who work on one
+session.  In the same trial the agents of Claude Code did not connect again
+after the server had stopped: two calls were refused, and then the tool was
+\enquote{not connected}.  So a restart means new agents.
+
+\paragraph{Which papers.}  The kept papers by default, as for a synthesis.
+Any others are chosen with two options that exist already elsewhere:
+[[--limit PATTERN]], the review TUI's patterns as [[sessions export]] and
+[[sessions grep]] take them, and [[--ids FILE]], a list of ids in the first
+column, which a screen sheet is ([[parse_screen_sheet]]).  With both, the
+pattern selects among the listed.  An option for the pending papers would
+only repeat [[--limit '~s pending']].  The scope is settled at the start: a
+paper that is kept later is not in it until the server is started again.
+
+\paragraph{Blind.}  [[--blind]] hides what the review has decided from the
+agents, for a second opinion.  It is refused without [[--limit]] or
+[[--ids]], since every paper of the default scope is a kept one, which is
+the verdict.  What a pattern gives away, [[~s kept]] say, is the user's to
+judge.  The review's themes are left out of the labels, since a theme
+coined for a paper tells that the review holds such a paper, and
+[[--themes]] lists them for agents that are to tag.  The meanings are shown
+as the author wrote them.  Scholar cannot tell a definition from a remark
+on how a paper was decided, so the user is told at the start what the
+agents see (\cref{sec:llmtools-reader}).
+
+Two more things are told at the start, since only the user can see to them.
+A reader is told which papers have a full text at hand, and texts are
+fetched for the papers that passed the screen of titles and abstracts: when
+the kept papers in scope have a text more often than the discarded ones,
+that is a hint, and the numbers are given.  And the server hides only what
+it serves.  An agent with a shell or a file tool of its own can read the
+session's file, the notes and an earlier [[--log]].
+
+Without [[--blind]] the scope hides nothing: [[label_examples]] and
+[[list_labels]] speak of the whole review.  The help of the two options
+says so.
+
+\paragraph{Nothing is written or fetched} unless it is asked for.  A PDF is
+downloaded only with [[--fetch]], and then as [[llm classify]] does it: one
+paper's, when an agent first reads that paper's text, by the function of
+all readers ([[reader_fetch]]).  Agents that search are not told of texts
+that were never fetched but by \enquote{no cached PDF}, so the command says
+at the start how many papers in scope have no text at hand.
+
+\paragraph{What the user sees.}  The address and the line that adds the
+server to Claude Code go to standard output; then every call is a line on
+standard error: when, who, what, how much came back and in what time.
+[[--log FILE]] adds a line of JSON per call to the file, with the whole
+answer, so that a quote can be checked against what the agent was given.
+The file holds the texts of papers, so only its owner may read it.
+
+\paragraph{Deciding.}  [[--decide]] is the one option with which the
+command writes, and without it the agents are not told of the tool that
+records (\cref{sec:mcp-decide}).  It needs a scope too: the kept papers are
+decided.  Each agent decides under its own name, or all of them under the
+name of [[--by]], when they are the hands of one screener whose verdicts
+are later compared with another's.  With [[--second-screen]] the verdicts
+are a second screener's, stored beside the decisions.  The batch is the
+sheet's when [[--ids]] names a sheet that has one, as a verdicts file that
+answers it would say, and else the server run's own.
+
+When another process saves the session, the server says so once and goes
+on with what it read: its agents would otherwise read one paper before the
+change and the next one after it.  To read the new state the server is
+started again, which with a fixed [[--port]] and token needs nothing of the
+agents' configuration.
+
+<<mcp command>>=
+@app.command()
+def mcp(
+    name: Annotated[
+        str,
+        typer.Argument(
+            help="Session name or query to serve.",
+            autocompletion=complete_session_name,
+        ),
+    ],
+    limit_text: Annotated[
+        Optional[str],
+        typer.Option(
+            "--limit",
+            help="Serve the papers this pattern of the review TUI's limit "
+            "(l) selects, not the kept ones, e.g. '~s pending' or "
+            + LIMIT_THEME_HELP + ". It chooses what is read; without "
+            "--blind the labels' examples and counts still are those of "
+            "the whole review.",
+        ),
+    ] = None,
+    ids_file: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--ids",
+            help="Serve the papers listed in this file, one paper id or DOI "
+            "a line, in the first column of a tab-separated file: a screen "
+            "sheet will do. Blank and # lines are skipped. With --limit, "
+            "the pattern selects among them. Like --limit, it hides nothing "
+            "of the rest of the review.",
+            exists=True, dir_okay=False, readable=True,
+        ),
+    ] = None,
+    blind: Annotated[
+        bool,
+        typer.Option(
+            "--blind",
+            help="Hide what the review has decided: no tool shows a "
+            "decision, a reason, an example, a label's use, a theme's "
+            "papers or your notes. It holds for agents without file or "
+            "shell tools of their own. Needs --limit or --ids.",
+        ),
+    ] = False,
+    themes: Annotated[
+        bool,
+        typer.Option(
+            "--themes",
+            help="With --blind: list the review's themes too, for agents "
+            "that tag. A theme coined for a paper tells that the review "
+            "holds such a paper.",
+        ),
+    ] = False,
+    fetch: Annotated[
+        bool,
+        typer.Option(
+            "--fetch",
+            help="Download a paper's PDF when an agent first reads its "
+            "text and none is cached, from a link the record knows or "
+            "Semantic Scholar names. Without it, no request is made.",
+        ),
+    ] = False,
+    port: Annotated[
+        int,
+        typer.Option(
+            "--port", min=0, max=65535,
+            help="The port on 127.0.0.1; 0 takes a free one.",
+        ),
+    ] = 0,
+    decide: Annotated[
+        bool,
+        typer.Option(
+            "--decide",
+            help="Let the agents record decisions, with one tool more. "
+            "They are unreviewed decisions of agents (as sessions decide "
+            "--source agent makes), checked as --strict does, and never "
+            "replace a human's. Needs --limit or --ids.",
+        ),
+    ] = False,
+    second_screen: Annotated[
+        bool,
+        typer.Option(
+            "--second-screen",
+            help="With --decide: store the agents' verdicts as a second "
+            "screener's (as sessions screen does), beside the decisions, "
+            "which stay as they are.",
+        ),
+    ] = False,
+    by: Annotated[
+        Optional[str],
+        typer.Option(
+            "--by",
+            help="With --decide: the one screener all the agents work for, "
+            "stored with every verdict. Without it each agent's own name "
+            "is, so that two agents are two screeners.",
+        ),
+    ] = None,
+    log_file: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--log",
+            help="Add a line of JSON for every call to this file: the "
+            "agent, the tool, its arguments and the whole answer. A new "
+            "file is readable by you alone.",
+            dir_okay=False,
+        ),
+    ] = None,
+) -> None:
+    """
+    Serve scholar's reading tools on a session to agents, over MCP.
+
+    Loads the session once and lets any number of agents, such as Claude
+    Code and the agents it starts, read it at the same time: the research
+    context, the labels, the papers in scope and their full texts, by
+    passage, section or text search. It speaks the Model Context Protocol
+    on 127.0.0.1 until Ctrl-C, and prints the line that adds it to Claude
+    Code. Without --decide the server only reads: no decision, label or
+    note is stored.
+
+    Each agent should give its own name as the argument `agent` of every
+    call; the tools' descriptions say so.
+
+    A request needs the token that is printed at the start. It is new each
+    time; to keep an agent's configuration, set SCHOLAR_MCP_TOKEN (16
+    characters or more) and --port. Other users of the machine and web
+    pages cannot use the server without it, so keep it off command lines,
+    which every user of the machine can read while the command runs: the
+    printed line names the variable, and Claude Code reads its value from
+    its own environment. A command that sets the variable stays in your
+    shell's history; in bash, `read -rs SCHOLAR_MCP_TOKEN; export
+    SCHOLAR_MCP_TOKEN` lets you paste the value instead. The connection is plain HTTP on this computer, and
+    a program that runs as you is not kept out: it can read the token.
+
+    The server serves the session as it was when it started. It says when
+    another process has saved the session; start it again to read that.
+
+    With --blind the agents see nothing of what was decided: no decision,
+    reason, example, note or count, and none of the review's themes unless
+    --themes is given. They see the research context and the inclusion and
+    exclusion labels, and those you declared no kind for, with their
+    meanings, as you wrote them: a meaning that tells how a paper was
+    decided tells them too. The papers you choose may say something as
+    well, such as --limit '~s kept', and so may which of them have a full
+    text, when texts were fetched for the kept ones. An agent that has file
+    or shell tools of its own can read the session's file, your notes and
+    an earlier --log, so take those tools from it.
+
+    With --decide agents record their decisions on the papers served. Each
+    is checked as `sessions decide --strict` checks a file: labels the
+    review defines and their rules, a reason, its quotes word for word, a
+    confidence. An agent's decision never replaces a human's. A verdict is
+    on disk before the agent is told that it is recorded, and in the
+    session file after the next save: after 100 verdicts, 10 minutes after
+    the first unsaved one, at SIGUSR1, and when the server stops. If the
+    server is killed, the next `scholar mcp SESSION --decide` or `scholar
+    sessions recover FILE` puts the verdicts in; every command that opens
+    the session says that they wait. Each server run is one batch, which
+    `sessions check-batches` checks as a whole and `sessions reset --batch`
+    takes back.
+
+    All agents share the one token and each gives its own name, so the name
+    stored with a decision is what the agent calls itself, not a proof of
+    who decided. To be sure of that, start one server per screener, each
+    with a token of its own and with --by.
+
+    Examples:
+        scholar mcp my-review
+        scholar mcp my-review --limit '~s pending' --log reading.jsonl
+        scholar mcp my-review --ids sheet-001.tsv --blind
+        scholar mcp my-review --ids sheet-001.tsv --decide
+        scholar mcp my-review --ids sheet-001.tsv --blind --decide \\
+            --second-screen --by second-screener
+    """
+    from scholar.mcpserver import SharedSession, bound_socket, serve
+
+    <<check the options of the server>>
+    <<open the session to serve>>
+    <<choose the papers to serve>>
+    <<serve the session>>
+@
+
+The options are checked before the session is read, which takes its time:
+a wrong pattern, a file without ids, a token that is no token, a port that
+is taken and a missing library all end the command at once with status 2.
+The port is held from here on.
+
+<<check the options of the server>>=
+from scholar.limit import LimitError, command_limit, select_decisions
+from scholar.llmtools import ToolInputError
+from scholar.mcpserver import agent_name, missing_library, server_token
+
+errors = Console(stderr=True)
+problems = []
+limit = None
+if limit_text is not None:
+    try:
+        limit = command_limit(limit_text)
+    except LimitError as error:
+        problems.append(f"--limit: {error}")
+wanted: list[str] = []
+batch = None
+if ids_file is not None:
+    try:
+        batch, wanted, in_file = parse_screen_sheet(
+            ids_file.read_bytes().decode("utf-8-sig"))
+        problems += [f"--ids {ids_file}: {problem}" for problem in in_file]
+    except (OSError, UnicodeDecodeError) as error:
+        problems.append(f"--ids {ids_file}: cannot be read ({error})")
+if blind and limit_text is None and ids_file is None:
+    problems.append("--blind needs --limit or --ids: the papers served "
+                    "without them are the kept ones, which tells the verdict.")
+if decide and limit_text is None and ids_file is None:
+    problems.append("--decide needs --limit or --ids: the papers served "
+                    "without them are the kept ones, which are decided. "
+                    "--limit '~s pending' serves the undecided.")
+if themes and not blind:
+    problems.append("--themes goes with --blind; the themes are listed "
+                    "without it.")
+if not decide and (second_screen or by is not None):
+    problems.append("--second-screen and --by go with --decide.")
+if by is not None:
+    try:
+        by = agent_name(by)
+    except ToolInputError:
+        by = None
+    if by is None:
+        problems.append("--by: a name of one line, at most 100 characters")
+lacking = missing_library()
+if lacking is not None:
+    problems.append(lacking)
+try:
+    token, own_token = server_token()
+except ValueError as error:
+    problems.append(f"{error}.")
+if not problems:
+    try:
+        bound = bound_socket(port)
+    except OSError as error:
+        problems.append(f"--port {port}: {error.strerror or error}")
+for problem in problems:
+    errors.print(f"[red]{escape(problem)}[/red]", soft_wrap=True)
+if problems:
+    raise typer.Exit(2)
+<<open the session to serve>>=
+from scholar.agentjournal import waiting_verdicts
+from scholar.review import SessionFileError, session_file_path
+
+print("Reading the session.", file=sys.stderr, flush=True)
+try:
+    session = open_session_argument(name, strict=True, reading=not decide,
+                                    tell_waiting=not decide)
+    if session is None:
+        errors.print(f"[red]Session not found: {escape(name)}[/red]")
+        raise typer.Exit(1)
+    left = [(path, count) for path, count, held in
+            waiting_verdicts(session_file_path(session)) if not held]
+    if decide and left:
+        for path, count in left:
+            errors.print(
+                f"Putting {count} verdict(s) in the session, from a scholar "
+                "mcp that ended without saving.", highlight=False)
+            recover_agents_verdicts(str(path), console=errors)
+        session = open_session_argument(name, strict=True)
+except SessionFileError as error:
+    exit_on_unreadable_session(error)
+@
+
+A large session takes its time to read, a minute for the largest under
+load, and longer when verdicts are put in, which saves it and reads it
+again.  So each step is said before it begins.
+
+A server that was killed left its agents' verdicts in a journal
+(\cref{sec:mcp-journal}).  The next server that may write records them
+before anything else, so that its agents read the session that the last
+ones left; one that only reads names them, as every command does
+([[tell_of_agents_verdicts]]).
+
+An id that is not in the session ends the command, as it does for
+[[sessions decide]]: a scope that silently lacks a paper is one that the
+agents never read.
+
+<<choose the papers to serve>>=
+chosen = None
+if ids_file is not None:
+    by_doi, by_id = decisions_by_doi_and_id(session)
+    found = {paper: decisions_named_by(paper, by_id, by_doi)
+             for paper in wanted}
+    refuse_unselected(errors, [paper for paper, named in found.items()
+                               if not named], [])
+    chosen = list({id(decision): decision for named in found.values()
+                   for decision in named}.values())
+if limit is not None:
+    selection = select_decisions(
+        limit, session.decisions if chosen is None else chosen)
+    chosen = selection.decisions
+    for line in limit_selection_lines(selection):
+        errors.print(escape(line), soft_wrap=True, highlight=False)
+if chosen is not None and not chosen:
+    errors.print("[red]No paper is selected, so there is nothing to "
+                 "serve.[/red]")
+    raise typer.Exit(1)
+@
+
+The lines are printed one at a time, whichever thread's call they are
+about.  A terminal that was closed, or a log on a full disk, fails no call:
+the agent's verdict is recorded by then, and an error would tell it
+otherwise.  The token is in what is printed at the start and nowhere else, and
+when it is the user's own, not there either.
+
+The line that adds the server to Claude Code names the variable
+[[SCHOLAR_MCP_TOKEN]] and not the token.  The arguments of a command can be
+read by every user of the machine while it runs, on Linux in
+[[/proc/PID/cmdline]] (proc\_pid\_cmdline(5)), and the shell keeps them in
+its history; a variable that the shell expands ends up in the arguments
+too.  Setting the variable with its value at the prompt keeps it in the
+history, though nobody else reads that, so the user is told of bash's
+[[read -rs]].  In single
+quotes it reaches Claude Code as written.  Claude Code expands
+[[${VAR}]] in a server's [[headers]] when it connects
+(\url{https://code.claude.com/docs/en/mcp}, \enquote{Environment variable
+expansion}), from its own environment, which on Linux only its user can
+read.  The documentation shows that for [[.mcp.json]].  For a server added with
+[[claude mcp add]] it was tried with Claude Code 2.1.356: its configuration
+held the variable's name, and the server was sent its value.
+
+<<serve the session>>=
+import contextlib
+import threading
+
+from scholar.mcpserver import (
+    TOKEN_VAR, FileWatch, ToolCall, VerdictRecorder,
+)
+from scholar.pdf import PDFCacheUnreachable, reader_fetch
+from scholar.textsearch import has_cached_text
+from scholar.utils import LockNotTaken
+
+telling = threading.Lock()
+watch = FileWatch(session_file_path(session))
+if log_file is not None and log_file.exists() and (
+        log_file.stat().st_mode & 0o077) and os.name == "posix":
+    errors.print(f"[yellow]Others can read {escape(str(log_file))}, and the "
+                 "log holds what the agents read, texts of papers and your "
+                 "notes. chmod 600 keeps it yours.[/yellow]", soft_wrap=True)
+log = open(log_file, "a", encoding="utf-8", opener=owner_only) \
+    if log_file is not None else None
+
+
+def tell(call: ToolCall) -> None:
+    """Show a call on the terminal and add it to the log."""
+    with telling, contextlib.suppress(OSError):
+        print(call.line(), file=sys.stderr, flush=True)
+        if log is not None:
+            log.write(call.as_json() + "\n")
+            log.flush()
+        if recorder is None and watch.changed():
+            print("The session was saved by another process; the agents "
+                  "still read it as it was when this server started. Start "
+                  "it again to serve the new state.",
+                  file=sys.stderr, flush=True)
+
+
+def say(line: str) -> None:
+    """Show a line about the saving on the terminal."""
+    with telling, contextlib.suppress(OSError):
+        print(line, file=sys.stderr, flush=True)
+
+
+recorder = None
+if decide:
+    try:
+        recorder = VerdictRecorder(
+            session, by=by, second_screen=second_screen, blind=blind,
+            batch=batch, say=say)
+    except (LockNotTaken, OSError) as error:
+        bound.close()
+        errors.print(
+            "[red]The agents' verdicts are kept in a file beside the "
+            "session until they are saved, and it cannot be made: "
+            f"{escape(str(error))}[/red]", soft_wrap=True)
+        raise typer.Exit(1)
+reader = reader_fetch() if fetch else None
+shared = SharedSession(session, chosen, blind=blind, blind_themes=themes,
+                       fetch=reader, tell=tell, recorder=recorder)
+papers = [decision.paper for decision in shared.decisions]
+if reader is not None:
+    reader.may_read(papers)
+try:
+    at_hand = [has_cached_text(paper) for paper in papers]
+except PDFCacheUnreachable as error:
+    errors.print(f"[yellow]{escape(str(error))} The agents are told so "
+                 "until it is back.[/yellow]", soft_wrap=True)
+    at_hand = []
+without = at_hand.count(False)
+if without:
+    errors.print(
+        f"[yellow]{without:,} of the {len(papers):,} papers have no full "
+        "text at hand"
+        + ("; it is downloaded when an agent reads one.[/yellow]"
+           if reader is not None else
+           " (scholar pdf fetch gets them, or --fetch).[/yellow]"),
+        soft_wrap=True)
+url = f"http://127.0.0.1:{bound.getsockname()[1]}/mcp"
+
+
+def ready() -> None:
+    """Tell the user how to use the server."""
+    print(f"Serving {len(papers):,} paper(s) of {name} to agents at {url}\n"
+          "Add it to Claude Code with\n"
+          f"  claude mcp add --transport http scholar {url} "
+          f"--header 'Authorization: Bearer ${{{TOKEN_VAR}}}'\n"
+          + (f"and start claude with the same {TOKEN_VAR} in its "
+             "environment.\n" if own_token else
+             "and start claude with this in its environment (in bash, "
+             "paste the value after\n"
+             f"`read -rs {TOKEN_VAR}; export {TOKEN_VAR}`, which "
+             "keeps it out of the history):\n"
+             f"  {TOKEN_VAR}={token}\n")
+          + f"The token itself in place of ${{{TOKEN_VAR}}} works too, but "
+          "other users of this\ncomputer can read it while the command runs, "
+          "and the shell's history keeps it.\n"
+          "Ctrl-C stops it.", flush=True)
+    if blind:
+        errors.print(
+            "The agents read blind: no decision, reason, example, note or "
+            "count is shown"
+            + (". " if themes else
+               ", nor the review's themes (--themes lists them). ")
+            + "The meanings of the labels"
+            + (" and themes" if themes else "")
+            + " are shown as you wrote them: one that tells of a paper that "
+            "was decided tells the agents too. An agent with file or shell "
+            "tools of its own can read the session's file, your notes and "
+            "an earlier --log.", soft_wrap=True)
+        for line in blind_hints(session, shared.decisions, at_hand, themes):
+            errors.print(f"[yellow]{escape(line)}[/yellow]", soft_wrap=True)
+    if recorder is not None:
+        errors.print(escape(recorder.opening(shared.decisions)),
+                     soft_wrap=True, highlight=False)
+
+
+if not serve(shared, bound, token, ready, say):
+    sys.stderr.flush()
+    os._exit(1)  # the threads of the calls would be waited for otherwise
+if log is not None:
+    log.close()
+print("Stopped.", file=sys.stderr)
+if recorder is not None and recorder.unsaved:
+    raise typer.Exit(1)
+<<mcp command>>=
+
+
+def blind_hints(session, decisions, at_hand: list[bool],
+                themes: bool) -> list[str]:
+    """What the user of a blind server should know that its agents can
+    see: labels without a declared kind, unless `themes` are shown, and
+    full texts that more of the kept `decisions` have than of the
+    discarded; `at_hand` says which have one."""
+    import shlex
+    from scholar.review import DecisionStatus, session_argument
+
+    hints = []
+    unsorted = [entry["label"] for entry in kind_listing(session)["undeclared"]
+                if entry["meaning_from"] == "session"]
+    if unsorted and not themes:
+        hints.append(
+            f"No kind is declared for: {', '.join(unsorted)}. The agents are "
+            "shown them, since they may be criteria; `scholar sessions "
+            f"labels {shlex.quote(session_argument(session))} kind LABEL "
+            "theme` hides one that is a theme.")
+    having = {
+        status: [has for decision, has in zip(decisions, at_hand)
+                 if decision.status == status]
+        for status in (DecisionStatus.KEPT, DecisionStatus.DISCARDED)}
+    kept, discarded = having.values()
+    if kept and discarded and (sum(kept) * len(discarded)
+                               > sum(discarded) * len(kept)):
+        hints.append(
+            f"The agents see which papers have a full text at hand: "
+            f"{sum(kept):,} of the {len(kept):,} kept ones in scope and "
+            f"{sum(discarded):,} of the {len(discarded):,} discarded. That "
+            "is a hint of the decision.")
+    return hints
+
+
+def owner_only(path: str, flags: int) -> int:
+    """An `opener` for `open` that makes a new file readable and
+    writable by its owner alone."""
+    return os.open(path, flags, 0o600)
+@
+
+The tests of the command are with those of the server, whose file starts
+it as a process of its own and stops it with a signal
+(\cref{sec:mcp-running}).
 
 
 \section{Output Formatting}

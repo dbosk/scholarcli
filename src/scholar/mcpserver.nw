@@ -1,0 +1,4346 @@
+\chapter{A server of scholar's tools for agents}
+\label{mcpserver-module}
+
+The tools of \cref{sec:llmtools-session} read a review session: its
+papers, their full texts, its labels and decisions.  They were made for
+conversations that scholar holds itself.  Much of the reading for a
+review is done elsewhere: a coding agent such as Claude Code works on the
+review with its user, and starts several agents of its own that each read
+some papers.  Such agents had to run [[scholar sessions grep]] and other
+commands, each of which loads the whole session, or read the PDFs' texts
+as files.  The maintainer asked for scholar's own tools instead, on a
+session that is loaded once and read by several agents at a time
+(\url{https://github.com/dbosk/scholarcli/issues/893}).
+
+The answer is a server, [[scholar mcp SESSION]].  It speaks the Model
+Context Protocol (MCP), by which a program offers tools to agents: a
+client asks for the list of tools, each with a description and a schema
+of its arguments, and calls them.  The server adds no tool of its own.
+It has four parts, and this chapter takes them in this order.
+\begin{description}
+\item[The readers] (\cref{sec:mcp-readers}): one session, and the tools
+  of each agent that reads it, which must not get in one another's way.
+\item[The protocol] (\cref{sec:mcp-protocol}): the tools offered over
+  HTTP, by the protocol's own library.
+\item[The door] (\cref{sec:mcp-security}): who may ask.  Any program on
+  the machine can connect to a local server, and so can a web page.
+\item[Agents that decide] (\cref{sec:mcp-decide}): when the user allows
+  it, a tool that records decisions, how each is checked, and how none is
+  lost.
+\end{description}
+What the user sees, the options of the command and its lines in the
+terminal, is in \cref{sec:mcp-command} of the command-line chapter.
+
+<<[[mcpserver.py]]>>=
+"""
+A server that gives agents scholar's tools on one review session.
+
+`SharedSession` holds the session and the tools of each agent that reads
+it (`llmtools.ReaderTools`); `mcp_application` offers them over the Model
+Context Protocol, and `serve` runs that on 127.0.0.1 until it is stopped.
+The `mcp` package is imported when a server is made, not with this
+module.
+"""
+<<mcpserver imports>>
+<<mcpserver constants>>
+<<mcpserver definitions>>
+@
+
+<<mcpserver imports>>=
+import contextlib
+import functools
+import hmac
+import json
+import logging
+import os
+import secrets
+import signal
+import socket
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from scholar.llmtools import (
+    ReaderTools,
+    ToolInputError,
+    ToolLimits,
+    argument_text,
+    call_text,
+)
+from scholar.textsearch import PatternProcess, PatternStopped
+from scholar.utils import printable
+<<mcpserver constants>>=
+logger = logging.getLogger(__name__)
+@
+
+The tests read the sessions that the tools' own tests read, so that an
+answer of the server can be compared with the answer of the tool.
+
+<<test [[mcpserver.py]]>>=
+"""Tests for the server of scholar's tools."""
+import asyncio
+import json
+import re
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+import requests
+
+from scholar import mcpserver
+from scholar.agentjournal import (
+  read_journal, recover_agent_journal, waiting_verdicts,
+)
+from scholar.llmtools import (
+  BLIND_TOOL_NAMES, READER_TOOL_NAMES, ReaderTools, ToolInputError,
+)
+from scholar.mcpserver import *
+from scholar.review import DecisionStatus
+from test_pdf import recorded_hosts  # a fixture
+from test_llmtools import (
+  CONTROL, HIDDEN_WORDS, QUOTED, TITLE, cache_text, everything_asked,
+  kept_session, paper_text, session_with_secrets,
+)
+
+<<test helpers>>
+<<test functions>>
+@
+
+
+\section{The readers of one session}
+\label{sec:mcp-readers}
+
+A [[SharedSession]] is the session, the papers in scope and what the
+readers share: the papers' keys and themes, computed once, and the full
+texts read so far.  The largest session of the maintainer is a file of almost
+900 megabytes, which is why it is loaded once; the texts of a thousand
+papers are some 85 megabytes, by the median of
+\cref{sec:llmtools-limits}, which is why they are read once.
+
+Each agent has its own [[ReaderTools]] on it.  The tools remember things
+for the one they answer: that a paper's text is another version's has been
+said, and what the last search found, so that the same search can go on
+([[records_of]], \cref{sec:llmtools-session}).  Were the tools shared, the
+second agent would never be told of the version, and each agent's search
+would throw away the other's.
+
+\paragraph{Who asks.}  The issue planned one set of tools per session of
+the protocol, by the session's id.  That tells agents apart in neither of
+the cases that matter.  The current revision of the protocol, 2026-07-28,
+has no sessions: its list of changes says \enquote{Remove protocol-level
+sessions and the [[Mcp-Session-Id]] header}, and that a server which
+needs state between calls uses \enquote{explicit, server-minted handles
+passed as ordinary tool arguments}
+(\url{https://modelcontextprotocol.io/specification/2026-07-28/changelog}).
+And the agents that one Claude Code session starts use that session's
+connection to a server configured there
+(\url{https://code.claude.com/docs/en/sub-agents}, \enquote{Scope MCP
+servers to a subagent}), so they had one id between them under the older
+revisions too.  So the agent says who it is: every tool takes one argument
+more, [[agent]], a name that is the agent's own ([[AGENT_ARGUMENT]]).  The
+server adds it to the tools' schemas and takes it off before the tool is
+called, since it says nothing to the tool.  It is one rule for every
+revision and every client.
+
+An agent that gives no name still gets right answers: it is a new reader
+at every call, told of a text's version each time and searching from the
+start each time.  Only the name makes it faster, so the name is asked for
+and not required.  A name proves nothing.  Two agents that give one name
+share a reader, and take turns at it.
+
+\paragraph{How long a reader is kept.}  A reader costs little but for the
+records of its last search, which are about as long as the texts.  At most
+[[READERS_KEPT]] are kept; the one that has been idle longest goes first,
+and one that is being used stays.  An agent that comes back after that is
+a new reader, as above.  The records themselves are kept for the
+[[SEARCHES_KEPT]] readers that asked last ([[forget_search]]); on the
+session measured below they were some 70 megabytes a reader.  An agent
+whose records are gone gets the same answers to the next page of its
+search, only later.
+
+\paragraph{At the same time.}  The tools of one reader are not made for
+two calls at a time, so each reader has a lock, and its calls take turns;
+the calls of different readers run side by side, in threads.  What they
+share is read and not changed: reading changes nothing in the session, the
+keys and themes are made before the first call, and the shared texts are a
+dictionary whose single reads and writes Python does whole.  Two readers
+that read one text for the first time at once read it twice, and one of
+the two is kept.  Python runs one thread at a time, so side by side means
+that a short call does not wait for a long one to end, not that two are
+done in the time of one (\cref{sec:mcp-measured}).
+
+Regular expressions are the exception.  Python does not let another
+thread run while it searches with one, so scholar runs a slow expression
+in a process that can be stopped (\cref{sec:textsearch-pattern-time} in
+the text search chapter).  There was one such process for all of scholar,
+behind a lock: an agent whose expression runs to its five seconds on text
+after text would have kept every other agent's from starting.  So each
+reader has a process of its own ([[PatternProcess]], given to its tools),
+started at its first such expression and ended with the reader.
+
+There are at most [[PATTERNS_AT_ONCE]] of them, whatever the agents do: a
+[[PatternPool]] counts them.  A reader that needs one more takes the place
+of one that runs nothing at the moment, the longest unused first, and waits
+when all of them run; no expression runs longer than its seconds, so it
+waits for seconds.  A reader whose process was taken gets another when it
+needs one.  The pool also stops them all when the server stops.
+
+<<mcpserver constants>>=
+READERS_KEPT = 64
+SEARCHES_KEPT = 8
+AGENT_NAME_MAX = 100
+AGENT_ARGUMENT = {
+    "type": "string",
+    "description": (
+        "Your own name, the same in every call and no other agent's, such "
+        "as reader-2. It keeps your searches apart from the other agents'."
+    ),
+}
+<<mcpserver definitions>>=
+def agent_name(value) -> str | None:
+    """The name an agent gives itself, None when it gives none;
+    `ToolInputError` for what is no name."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str) or not value.isprintable() \
+            or len(value.strip()) > AGENT_NAME_MAX:
+        raise ToolInputError(
+            f"agent is your own name, one line of at most {AGENT_NAME_MAX} "
+            "characters", argument_text(value))
+    return value.strip()
+
+
+class PatternPool:
+    """The processes of the readers' expressions, at most `most`."""
+
+    def __init__(self, most: int):
+        self.most = most
+        self.lock = threading.RLock()
+        self.running: list[PooledPatterns] = []
+        self.stopped = False
+
+    def admit(self, patterns: "PooledPatterns") -> None:
+        """Give `patterns` a place for its process, when one is free or an
+        idle process can end for it; `PatternStopped` after `stop`."""
+        while True:
+            with self.lock:
+                if self.stopped:
+                    raise PatternStopped("pattern-not-run")
+                if len(self.running) >= self.most:
+                    self.end_an_idle_one()
+                if len(self.running) < self.most:
+                    self.running.append(patterns)
+                    return
+            time.sleep(PATTERNS_LOOK_EVERY)
+
+    def end_an_idle_one(self) -> None:
+        """End the process that ran last the longest ago, of those that
+        run nothing now."""
+        for patterns in list(self.running):
+            if patterns.lock.acquire(blocking=False):
+                try:
+                    patterns.close()
+                finally:
+                    patterns.lock.release()
+                return
+
+    def used(self, patterns: "PooledPatterns") -> None:
+        """Note that `patterns` runs an expression now."""
+        with self.lock:
+            if patterns in self.running:
+                self.running.remove(patterns)
+                self.running.append(patterns)
+
+    def leave(self, patterns: "PooledPatterns") -> None:
+        """Take back the place of `patterns`."""
+        with self.lock:
+            if patterns in self.running:
+                self.running.remove(patterns)
+
+    def stop(self) -> None:
+        """End every process and run no expression any more, so that the
+        searches that wait for one end soon."""
+        with self.lock:
+            self.stopped = True
+            for patterns in self.running:
+                process = patterns.process
+                if process is not None:
+                    process.kill()
+
+
+class PooledPatterns(PatternProcess):
+    """A reader's `PatternProcess`, one of those of `pool`."""
+
+    def __init__(self, pool: PatternPool):
+        super().__init__()
+        self.pool = pool
+
+    def answer(self, request: tuple):
+        """The process's answer to `request`, once there is a place."""
+        if self.process is None:
+            self.pool.admit(self)
+        else:
+            self.pool.used(self)
+        return super().answer(request)
+
+    def close(self) -> int | None:
+        """End the process and give back its place."""
+        try:
+            return super().close()
+        finally:
+            self.pool.leave(self)
+
+
+@dataclass
+class Reader:
+    """An agent's tools, the lock its calls take turns at, and how many
+    calls use or await them."""
+
+    tools: ReaderTools
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    calls: int = 0
+    dropped: bool = False
+
+    def drop(self) -> None:
+        """End the process of the reader's regular expressions, now or
+        when the last of its calls ends."""
+        self.dropped = True
+        if not self.calls:
+            self.tools.patterns.close()
+
+
+class SharedSession:
+    """One review session and the agents that read it.
+
+    `decisions` are the papers in scope, the kept ones by default;
+    `blind` readers see no decision (`ReaderTools`), and the themes only
+    with `blind_themes`. With `fetch` a
+    paper's PDF is downloaded when a tool first reads its text. `tell` is
+    given each `ToolCall` once it is answered. With a `recorder` the
+    agents have a tool that records decisions.
+    """
+
+    def __init__(
+        self, session, decisions=None, *, blind: bool = False,
+        blind_themes: bool = False, fetch=None,
+        tell: "Callable[[ToolCall], None] | None" = None,
+        recorder: "VerdictRecorder | None" = None,
+    ):
+        self.session = session
+        self.recorder = recorder
+        self.blind = blind
+        self.blind_themes = blind_themes
+        self.fetch = fetch
+        self.tell = tell or (lambda call: None)
+        self.texts: dict[str, object] = {}
+        self.readers: OrderedDict[str, Reader] = OrderedDict()
+        self.lock = threading.Lock()
+        self.refusals = 0
+        self.running = 0
+        self.patterns = PatternPool(PATTERNS_AT_ONCE)
+        first = (
+            ReaderTools(session, decisions, blind=blind, fetch=fetch)
+            if recorder is None else
+            DecidingTools(session, decisions, blind=blind, fetch=fetch,
+                          recorder=None))
+        self.guideline = first.guideline()
+        self.decisions = list(first.by_id.values())
+        self.keys = first.keys
+        self.key_of = {id(decision): self.keys[paper_id]
+                       for paper_id, decision in first.by_id.items()}
+        self.themes = {
+            label: [first.by_id[paper_id] for paper_id in ids]
+            for label, ids in (*first.themes.items(),
+                               *first.inclusion_sections.items())
+        }
+        self.offered = [offered_tool(tool) for tool in first.tools()]
+        self.names = frozenset(tool["name"] for tool in self.offered)
+        if recorder is not None:
+            recorder.merged = self.refresh
+
+    def new_reader(self, name: str | None = None) -> Reader:
+        """The tools of one more agent, called `name`."""
+        make = ReaderTools if self.recorder is None else functools.partial(
+            DecidingTools,
+            recorder=functools.partial(self.recorder.record, name))
+        return Reader(make(
+            self.session, self.decisions,
+            ToolLimits(max_read=None, max_calls=None),
+            themes=self.themes, keys=self.keys, fetch=self.fetch,
+            patterns=PooledPatterns(self.patterns), texts=self.texts,
+            blind=self.blind,
+            blind_themes=self.blind_themes,
+        ))
+
+    <<shared session methods>>
+
+
+def offered_tool(tool) -> dict:
+    """An `llm` tool as the server offers it: name, description and
+    schema, with the argument `agent`, required for a decision."""
+    schema = dict(tool.input_schema)
+    schema["properties"] = {**schema.get("properties", {}),
+                            "agent": AGENT_ARGUMENT}
+    if tool.name == DECISION_TOOL:
+        schema["required"] = [*schema["required"], "agent"]
+    return {"name": tool.name, "description": tool.description,
+            "input_schema": schema}
+@
+
+[[reader_of]] lends an agent its reader for one call.  The count of calls
+is taken under the lock of the readers, so that a reader is never dropped
+between being found and being used.  A call with no name has a reader of
+its own, dropped with it.  Every call is a turn ([[start_turn]],
+\cref{sec:llmtools-reader}).
+
+<<shared session methods>>=
+@contextlib.contextmanager
+def reader_of(self, name: str | None):
+    """The tools of the agent `name` for one call; a new agent's without
+    a name."""
+    if name is None:
+        reader = self.new_reader()
+        try:
+            yield reader.tools
+        finally:
+            reader.drop()
+        return
+    with self.lock:
+        if name not in self.readers:
+            self.readers[name] = self.new_reader(name)
+        reader = self.readers[name]
+        self.readers.move_to_end(name)
+        reader.calls += 1
+        idle = [held for held, kept in self.readers.items() if not kept.calls]
+        for held in idle[:max(len(self.readers) - READERS_KEPT, 0)]:
+            self.readers.pop(held).drop()
+        for held in idle[:max(len(self.readers) - SEARCHES_KEPT, 0)]:
+            if held in self.readers:
+                self.readers[held].tools.forget_search()
+    try:
+        with reader.lock:
+            reader.tools.start_turn()
+            yield reader.tools
+    finally:
+        with self.lock:
+            reader.calls -= 1
+            if reader.dropped:
+                reader.drop()
+
+
+def close(self) -> None:
+    """Drop every reader, with its process."""
+    with self.lock:
+        while self.readers:
+            self.readers.popitem()[1].drop()
+@
+
+\subsection{A call}
+
+A call is answered with the tool's text, or with an error the agent can
+act on, in the form in which the [[llm]] package gives a model a tool's
+error.  The tool frames what it quotes and names no local path
+([[guarded]], \cref{sec:llmtools-tools}); what fails around the tool is
+told as its class alone, for the same reason.  A tool that is not offered
+is [[KeyError]] here, and the protocol's own error to the client; it is told
+like any call, since the user of a blind server wants to know that an agent
+asked for what is hidden.
+
+A call that its client cancels runs on in its thread, since nothing can end
+a thread from outside.  The protocol's side counts only the calls that are
+waited for, so clients that give up and ask again could fill the machine
+with threads.  So every call is counted here while its thread runs
+([[running]]), and when there are [[CALLS_RUNNING]] the next is answered at
+once that the server is busy.  That number is above [[CALLS_AT_ONCE]], so
+agents that wait for their answers never meet it: their calls wait for a
+place instead.
+
+What is told of a call ([[ToolCall]]) has the answer in it.  A review
+quotes its papers, and the quote is checked against what the agent was
+given; the user who wants that check keeps a log ([[as_json]],
+\cref{sec:mcp-command}), and a log that held only the arguments would need
+the session, the texts and the version of scholar of that day to say what
+was read.
+
+Everything in a call was written by an agent, and an agent may be steered
+by a paper it reads.  So the line is [[printable]] as a whole
+(\cref{sec:llmtools-budget}): no part of it can move the terminal's cursor
+or start a line that looks like another agent's.  The log is JSON, which
+escapes the control characters of ASCII by itself but not those from
+[[0x7f]] to [[0x9f]], nor the line separators U+2028 and U+2029, at which
+some programs split a file; they are written as JSON's escapes too, so the
+answer reads back unchanged.
+
+<<mcpserver definitions>>=
+@dataclass(frozen=True)
+class ToolCall:
+    """One call and its answer: who asked for what, when, the answer
+    `text`, whether it is an error, and the seconds it took."""
+
+    agent: str | None
+    tool: str
+    arguments: dict
+    text: str
+    failed: bool
+    seconds: float
+    at: datetime
+
+    def line(self) -> str:
+        """The call as a line of the terminal, all of it printable."""
+        ended = (self.text.split("\n")[0] if self.failed
+                 else f"{len(self.text):,} characters")
+        return printable(
+            f"{self.at:%H:%M:%S} {self.agent or '-'}: "
+            f"{call_text(self.tool, self.arguments)} -> {ended}, "
+            f"{self.seconds:.2f} s")
+
+    def as_json(self) -> str:
+        """The call as a line of the log, with the whole answer; what is
+        not printable is in JSON's escapes."""
+        text = json.dumps({
+            "at": self.at.astimezone().isoformat(timespec="milliseconds"),
+            "agent": self.agent, "tool": self.tool,
+            "arguments": self.arguments, "error": self.failed,
+            "seconds": round(self.seconds, 3), "answer": self.text,
+        }, ensure_ascii=False)
+        return "".join(c if c.isprintable() else json.dumps(c)[1:-1]
+                       for c in text)
+<<shared session methods>>=
+def call(self, tool: str, arguments: dict) -> tuple[str, bool]:
+    """Call `tool` as an agent asked: the answer, and whether it is an
+    error. `KeyError` for a tool that is not offered."""
+    at, started = datetime.now(), time.monotonic()
+    arguments = dict(arguments)
+    agent = arguments.pop("agent", None)
+    if tool not in self.names:
+        self.tell(ToolCall(agent if isinstance(agent, str) else None,
+                           tool[:AGENT_NAME_MAX], arguments,
+                           "Error: this server has no such tool",
+                           True, 0.0, at))
+        raise KeyError(tool)
+    with self.lock:
+        busy = self.running >= CALLS_RUNNING
+        self.running += 1
+    try:
+        text, failed = self.answered(agent, tool, arguments, busy)
+        agent = agent.strip() if isinstance(agent, str) else None
+        self.tell(ToolCall(agent or None, tool, arguments, text, failed,
+                           time.monotonic() - started, at))
+        return text, failed
+    finally:
+        with self.lock:
+            self.running -= 1
+
+
+def answered(self, agent, tool: str, arguments: dict,
+             busy: bool) -> tuple[str, bool]:
+    """The answer to a call, and whether it is an error."""
+    if busy:
+        return ("Error: the server is busy with other calls, some of them "
+                "given up by who asked; try again in a minute"), True
+    try:
+        agent = agent_name(agent)
+        return self.answer(agent, tool, arguments), False
+    except ToolInputError as error:
+        return f"Error: {error}", True
+    except Exception as error:
+        logger.debug("The tool %s failed", tool, exc_info=True)
+        return f"Error: the tool failed ({type(error).__name__})", True
+
+
+def answer(self, agent: str | None, tool: str, arguments: dict) -> str:
+    """What the reader's `tool` returns for `arguments`."""
+    with self.reader_of(agent) as tools:
+        return tools.guarded(getattr(tools, tool))(**arguments)
+@
+
+Every tool answers through the server what it answers when it is called
+directly: for each tool offered, and calls that succeed and that fail, the
+two texts are the same but for the frame's random id.  The argument
+[[agent]] is in every schema and required in none.
+
+<<test helpers>>=
+def unframed(text):
+  """`text` with every frame's id replaced, which is random."""
+  return re.sub(r"(</?paper-data )[0-9a-f]+>", r"\1ID>", text)
+
+
+CALLS = [
+  ("read_context", {}), ("list_papers", {}), ("list_papers", {"offset": 1}),
+  ("list_themes", {}), ("papers_by_theme", {"theme": "tracing"}),
+  ("list_labels", {}), ("list_labels", {"kind": "exclusion"}),
+  ("label_examples", {"label": "tracing", "n": 1}),
+  ("paper_info", {"paper": "tolvansson2026"}),
+  ("read_abstract", {"paper": "10.5555/loops"}),
+  ("read_note", {"paper": "tolvansson2026"}),
+  ("search_text", {"query": "tracing AND recursion"}),
+  ("search_text", {"patterns": [r"first\s+task"]}),
+  ("search_text", {"query": '"first task"', "paper": "tolvansson2026"}),
+  ("outline", {"paper": "tolvansson2026"}),
+  ("read_passage", {"paper": "tolvansson2026", "start": 50, "length": 90}),
+  ("read_section", {"paper": "tolvansson2026", "index": 1}),
+  # and what a tool refuses
+  ("search_text", {}), ("outline", {}), ("outline", {"paper": "nobody"}),
+  ("read_passage", {"paper": "tolvansson2026", "start": "here"}),
+  ("outline", {"paper": "tolvansson2026", "depth": 2}),
+  ("outline", {"paper": "exempel2024"}),
+]
+<<test functions>>=
+def test_a_tool_answers_as_it_does_when_called_directly(
+  tmp_path, monkeypatch
+):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  direct = {tool.name: tool.implementation
+            for tool in ReaderTools(session).tools()}
+  assert {name for name, _ in CALLS} == set(direct) == set(shared.names)
+  for name, arguments in CALLS:
+    try:
+      expected = direct[name](**arguments), False
+    except ToolInputError as error:
+      expected = f"Error: {error}", True
+    text, failed = shared.call(name, {**arguments, "agent": "reader-1"})
+    assert (unframed(text), failed) == (unframed(expected[0]), expected[1])
+  with pytest.raises(KeyError):
+    shared.call("submit_section", {})
+  for tool in shared.offered:
+    assert "agent" in tool["input_schema"]["properties"]
+    assert "agent" not in tool["input_schema"].get("required", [])
+  shared.close()
+@
+
+Two agents have separate readers: each is told once that a text is a
+preprint's, and each one's search goes on from its own.  Without a name an
+agent is told every time.
+
+<<test helpers>>=
+def preprint_session(tmp_path, monkeypatch):
+  """`kept_session` whose first paper's text is its preprint's."""
+  session = kept_session(tmp_path, monkeypatch)
+  from scholar.scholar import Paper
+  paper = session.decisions[2].paper
+  paper.title = TITLE
+  paper.preprint_versions = [{
+    "doi": "10.48550/arxiv.2601.00001", "pdf_url": None, "source": "arxiv"}]
+  cache_text(Paper(title=TITLE, authors=["T. Tolvansson"],
+                   doi="10.48550/arxiv.2601.00001"), paper_text())
+  return session
+<<test functions>>=
+def test_each_agent_has_its_own_reader(tmp_path, monkeypatch):
+  shared = SharedSession(preprint_session(tmp_path, monkeypatch))
+  def told(agent):
+    text, failed = shared.call("read_passage", {
+      "paper": "exempel2024", "start": 0, "length": 80, "agent": agent})
+    assert not failed
+    return text.startswith("Note: this full text is of the preprint")
+  assert [told("one"), told("one"), told("two"), told("two")] == [
+    True, False, True, False]
+  assert [told(None), told(""), told(None)] == [True, True, True]
+  assert list(shared.readers) == ["one", "two"]
+  shared.call("search_text", {"query": "recursion", "agent": "one"})
+  shared.call("search_text", {"query": "winding", "agent": "two"})
+  searches = [reader.tools.last_search.query.text
+              for reader in shared.readers.values()]
+  assert searches == ["recursion", "winding"]
+  shared.close()
+  assert not shared.readers
+
+
+@pytest.mark.parametrize("name", [5, "a\nb", "a\x1b[31m", "x" * 101])
+def test_what_is_no_name_is_refused(name, tmp_path, monkeypatch):
+  told = []
+  shared = SharedSession(kept_session(tmp_path, monkeypatch),
+                         tell=told.append)
+  text, failed = shared.call("list_papers", {"agent": name})
+  assert failed and text.startswith("Error: agent is your own name")
+  assert not shared.readers
+  assert told[0].line().isprintable()
+@
+
+A control character in any part of a call, the names of the tool and of
+the agent too, is shown and not obeyed, and the log's line is one line and
+gives the same call back.
+
+<<test functions>>=
+@pytest.mark.parametrize("part", ["tool", "agent", "name", "value", "text"])
+def test_a_call_cannot_write_to_the_terminal(part):
+  from datetime import datetime
+  written = {"tool": "outline", "agent": "one", "name": "paper",
+             "value": "a", "text": "Error: b", part: CONTROL}
+  call = ToolCall(written["agent"], written["tool"],
+                  {written["name"]: written["value"]}, written["text"],
+                  True, 0.1, datetime(2026, 12, 23))
+  assert call.line().isprintable()
+  assert "\\x1b]0;x\\x07" in call.line()
+  logged = call.as_json()
+  assert logged.isprintable()
+  read = json.loads(logged)
+  assert (read["agent"], read["tool"], read["arguments"], read["answer"]) == (
+    call.agent, call.tool, call.arguments, call.text)
+
+
+def test_the_log_escapes_what_splits_a_line():
+  from datetime import datetime
+  every = "".join(map(chr, [*range(0x20), *range(0x7f, 0xa0), 0x2028,
+                            0x2029, 0x202e, 0xfeff])) + "é \u5b66 \U0001f600"
+  call = ToolCall(None, "outline", {}, every, False, 0.1,
+                  datetime(2026, 12, 23))
+  assert len(call.as_json().splitlines()) == 1
+  assert call.as_json().isprintable() and "é \u5b66" in call.as_json()
+  assert json.loads(call.as_json())["answer"] == every
+@
+
+Of more agents than are kept, the longest idle goes, and never one that is
+being used.
+
+<<test functions>>=
+def test_the_longest_idle_reader_goes(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "READERS_KEPT", 2)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  ask = lambda agent: shared.call("list_papers", {"agent": agent})
+  with shared.reader_of("busy"):
+    for agent in ("one", "two", "three"):
+      ask(agent)
+    assert list(shared.readers) == ["busy", "three"]
+  ask("four")
+  ask("three")
+  ask("five")
+  assert list(shared.readers) == ["three", "five"]
+  shared.close()
+
+
+def test_the_last_searches_are_kept(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "SEARCHES_KEPT", 2)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  def ask(agent, **arguments):
+    return unframed(shared.call("search_text", {
+      "query": "recursion", "agent": agent, **arguments})[0])
+  first = ask("one", offset=1)
+  for agent in ("two", "three"):
+    ask(agent)
+  assert [bool(reader.tools.found_before)
+          for reader in shared.readers.values()] == [False, True, True]
+  assert ask("one", offset=1) == first
+  shared.close()
+@
+
+\subsection{What it takes}
+\label{sec:mcp-measured}
+
+\Cref{tab:mcp-measured} is measured with [[doc/eval/mcp-server/measure.py]]
+on a synthetic session of 400 papers with some 28 megabytes of text, on
+the maintainer's laptop (an Intel i7-8565U).  An agent asks for the list
+of papers, for two searches of every paper, and for the outline, a search
+and two passages of each of ten papers; once alone and once with three
+others.  The words searched for are among the 30 of which the texts are
+made, so these searches find far more than a real one.
+
+\begin{table}
+\centering
+\begin{tabular}{lrr}
+\toprule
+& one agent & four at once \\
+\midrule
+list of the papers & 0.0 & 0.0 \\
+search of 400 papers, words & 15.9 & 69.9 (70.6) \\
+search of 400 papers, a slow expression & 21.0 & 65.6 (65.9) \\
+outline & 0.0 & 0.0 (0.3) \\
+search of one paper & 0.1 & 0.1 (0.4) \\
+passage & 0.0 & 0.0 (0.3) \\
+\midrule
+the whole reading & 37.5 & 138.8 \\
+\bottomrule
+\end{tabular}
+\caption{Seconds a call takes, the median and in parentheses the longest,
+for one agent and for each of four at once.  The measurement of 2026-12-22,
+one run.}
+\label{tab:mcp-measured}
+\end{table}
+
+Four agents do not read faster than one after the other: a search of every
+paper is Python's work, done by one thread at a time, so four at once take
+four times as long.  The expressions, which run in the readers' own
+processes, gain a little.  What the agents gain is that a short call stays
+short: a passage read while the four others searched every paper took
+0.2 seconds in the median and 0.7 at the longest (341 reads).  And the
+session is in memory once: the server grew from 144 to 614 megabytes with
+the texts and the records of six readers' searches.
+
+A slow expression of one agent holds up no other: while the first agent's
+runs to its limit, the second searches with an expression and reads, and
+is answered before the first.  The second agent's own calls take turns.
+
+<<test functions>>=
+def test_a_slow_pattern_holds_up_no_other_agent(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[0].paper.abstract = "a" * 60 + "!"
+  told = []
+  shared = SharedSession(session, tell=told.append)
+  slow = threading.Thread(target=shared.call, args=("search_text", {
+    "patterns": ["(a+)+$"], "fields": ["abstract"], "agent": "slow"}))
+  slow.start()
+  while not (shared.readers.get("slow")
+             and shared.readers["slow"].tools.patterns.process):
+    time.sleep(0.01)
+  for name, arguments in (
+      ("search_text", {"patterns": ["(?:re)?cursion"],
+                       "fields": ["abstract"]}),
+      ("outline", {"paper": "tolvansson2026"})):
+    text, failed = shared.call(name, {**arguments, "agent": "quick"})
+    assert not failed
+  assert slow.is_alive()
+  slow.join()
+  assert [call.agent for call in told] == ["quick", "quick", "slow"]
+  assert "the pattern took too long" in told[2].text
+  assert shared.readers["quick"].tools.patterns.process is not None
+  processes = [reader.tools.patterns for reader in shared.readers.values()]
+  shared.close()
+  assert all(process.process is None for process in processes)
+@
+
+The calls of one agent take turns.  The test stands in front of a tool that
+notes when it is entered and left: two calls of one name never overlap, and
+two of two names do.  A reader that is dropped while a call uses it, as a
+save's merge may do, keeps its process until that call ends.
+
+<<test functions>>=
+@pytest.mark.parametrize("names, together", [
+  (("one", "one"), 1), (("one", "two"), 2)])
+def test_the_calls_of_one_agent_take_turns(names, together, tmp_path,
+                                           monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  inside, most, count = set(), [], threading.Lock()
+  outline = ReaderTools.outline
+  def slow(self, paper=None):
+    """The outline, noting who else is in one."""
+    with count:
+      inside.add(threading.get_ident())
+      most.append(len(inside))
+    time.sleep(0.3)
+    with count:
+      inside.remove(threading.get_ident())
+    return outline(self, paper)
+  monkeypatch.setattr(ReaderTools, "outline", slow)
+  calls = [threading.Thread(target=shared.call, args=("outline", {
+    "paper": "tolvansson2026", "agent": name})) for name in names]
+  for call in calls:
+    call.start()
+  for call in calls:
+    call.join()
+  assert max(most) == together and len(most) == 2
+  shared.close()
+
+
+def test_a_reader_dropped_in_a_call_leaves_no_process(tmp_path,
+                                                      monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  ask = {"patterns": ["(?:re)?cursion"], "fields": ["abstract"]}
+  with shared.reader_of("one") as tools:
+    tools.search_text(**ask)
+    shared.session.decisions.pop()  # a kept one of the scope or not
+    shared.session.decisions.pop()
+    shared.refresh()
+    assert not shared.readers and tools.patterns.process is not None
+    assert "cursion" in tools.search_text(**ask)
+  assert tools.patterns.process is None
+  shared.close()
+
+
+@pytest.mark.parametrize("tool", ["label_examples", "no\x1b[2Jtool" * 30])
+def test_a_call_of_what_is_not_offered_is_told(tool, tmp_path, monkeypatch):
+  told = []
+  shared = SharedSession(kept_session(tmp_path, monkeypatch), blind=True,
+                         tell=told.append)
+  with pytest.raises(KeyError):
+    shared.call(tool, {"label": "tracing", "agent": "one"})
+  [call] = told
+  assert call.failed and call.agent == "one"
+  assert "this server has no such tool" in call.line()
+  assert len(call.tool) <= 100 and "\x1b" not in call.line()
+@
+
+A blind session's tools show no verdict through the server either, and the
+tools that would are not there to be called.
+
+<<test functions>>=
+def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch):
+  session = session_with_secrets(tmp_path, monkeypatch)
+  def told(blind):
+    shared = SharedSession(session, session.decisions, blind=blind)
+    names = [tool["name"] for tool in shared.offered]
+    answers = []
+
+    class Asked:
+      by_id = dict.fromkeys(d.paper.id for d in session.decisions)
+      start_turn = staticmethod(lambda: None)
+
+      def __getattr__(self, name):
+        def ask(**arguments):
+          if name not in names:
+            with pytest.raises(KeyError):
+              shared.call(name, arguments)
+            return ""
+          return shared.call(name, {**arguments, "agent": "a"})[0]
+        return ask
+
+    answers = everything_asked(Asked())
+    shared.close()
+    return names, {
+      word for word in HIDDEN_WORDS for arguments, answer in answers
+      if word in answer and word not in arguments}, "\n".join(
+        answer for _, answer in answers)
+  assert told(False)[:2] == (list(READER_TOOL_NAMES), set(HIDDEN_WORDS))
+  names, words, answers = told(True)
+  assert names == list(BLIND_TOOL_NAMES) and words == set()
+  assert QUOTED in answers and "tracing (theme)" not in answers
+  shared = SharedSession(session, session.decisions, blind=True,
+                         blind_themes=True)
+  assert "tracing (theme)" in shared.call("list_labels", {})[0]
+@
+
+
+\section{The protocol}
+\label{sec:mcp-protocol}
+
+The protocol's messages are JSON, so a small server could be written with
+[[http.server]], as the script was that agents used until this command. It
+answered the older revisions.  The revision of 2026-07-28 dropped the
+handshake and the sessions, requires other headers, another first request
+([[server/discover]]) and other error codes, and Claude Code speaks it to a
+server that knows it and the older one to a server that does not
+(\url{https://code.claude.com/docs/en/mcp}, \enquote{MCP client runtimes}).
+A server of scholar's own would have to do both and follow the next
+revision.  The protocol's official Python library, [[mcp]], does: its
+version 2 serves the revisions from 2025-03-26 to 2026-07-28 from one
+server, checks the headers that the specification says must be checked, and
+keeps a long call's connection alive.  It has had a release every month or
+two since version 2 came with that revision, is under the MIT license, and
+needs Python 3.11 or later.  It brings nine packages that scholar did not
+have ([[mcp-types]], [[starlette]], [[uvicorn]], [[sse-starlette]],
+[[python-multipart]], [[jsonschema]] and its three), five megabytes, all
+under permissive licenses, and takes some two seconds to import, so it is
+imported by the functions that serve and by nothing else. The library also
+has a client, with which the tests ask the server as an agent does.
+
+The library's own server object takes two functions, the list of tools
+and the call of one.  The call runs in a thread, since scholar's tools
+wait for files and processes.  When the server is stopped or the client
+goes away, the thread is let go and ends by itself: a tool that reads
+changes nothing, and one that records does it whole or not at all
+(\cref{sec:mcp-recorder}).
+A tool that is not offered is the protocol's error for that, since no
+model asked for it: it was not on the list.  Each tool but
+[[record_decision]] is marked as one
+that only reads ([[readOnlyHint]]); Claude Code runs the calls of such
+tools side by side (\url{https://code.claude.com/docs/en/mcp}).
+
+The server is stateless in the library's sense: a client of an older
+revision gets no session id, since the agent's name does what the id would
+have done.
+
+<<mcpserver constants>>=
+SERVER_NAME = "scholar"
+MCP_PATH = "/mcp"
+CALLS_AT_ONCE = 16
+CALLS_RUNNING = 24
+PATTERNS_AT_ONCE = 8
+PATTERNS_LOOK_EVERY = 0.02
+<<mcpserver definitions>>=
+def mcp_application(shared: SharedSession, port: int, token: str):
+    """The web application that serves `shared` over MCP to those who
+    have `token`, on `port` of 127.0.0.1."""
+    import anyio
+    import mcp_types as types
+    from mcp.server.lowlevel import Server
+    from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.shared.exceptions import MCPError
+
+    from scholar.network import scholar_version
+
+    limiter = anyio.CapacityLimiter(CALLS_AT_ONCE)
+
+    async def list_tools(context, params):
+        return types.ListToolsResult(tools=[
+            types.Tool(
+                **tool,
+                annotations=types.ToolAnnotations(
+                    read_only_hint=tool["name"] != DECISION_TOOL),
+            )
+            for tool in shared.offered
+        ])
+
+    async def call_tool(context, params):
+        try:
+            text, failed = await anyio.to_thread.run_sync(
+                shared.call, params.name, params.arguments or {},
+                abandon_on_cancel=True, limiter=limiter)
+        except KeyError:
+            raise MCPError(
+                types.INVALID_PARAMS,
+                f"Unknown tool: {params.name[:AGENT_NAME_MAX]}") from None
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=text)],
+            is_error=failed)
+
+    server = Server(
+        SERVER_NAME, version=scholar_version(),
+        instructions=shared.guideline,
+        on_list_tools=list_tools, on_call_tool=call_tool,
+    )
+    <<guard the application>>
+@
+
+The server is run by [[uvicorn]], the server that the library's own examples
+use.  It is given a socket that is bound already, so that the port is known,
+and can be told to the user, before the first request; port 0 asks the
+system for a free one.  It listens at once, so an agent that is quicker than
+the server's start waits instead of being refused.  The address is 127.0.0.1
+and no option changes it.
+
+[[uvicorn]] stops at a SIGINT or SIGTERM, and then raises the signal again
+for the handler that stood before its own.  For SIGTERM that is the
+system's, which ends the process there and then, and what the command does
+after the server, closing the readers' processes and its log, would be
+left undone.  So the signals have a handler of ours around the server's
+run ([[Stopping]]), which only asks the server to stop; it is
+also the one that a closed terminal's SIGHUP meets.  The user is told of
+the server ([[ready]]) only when the handler is in place, since a program
+that starts the server may stop it as soon as it reads the address.  The
+calls under way get [[STOP_SECONDS]] to be answered.  A call can go on after
+that in its thread, also one that its client cancelled, and the process ends
+only when its threads do.  What takes long is regular expressions, so their
+processes are ended ([[PatternPool]]), and a search that needs one gives up.
+For the rest the user is told how many calls are waited for, and
+\enquote{Stopped} is said when no call runs any more.  A Ctrl-C ends that
+wait too: the verdicts are saved by then, so the process can end under its
+threads.
+
+A server whose agents decide saves after it has stopped, which takes a
+while for a large session.  The handler stays for that
+(\cref{sec:mcp-saving}): a second Ctrl-C means that the user will not wait,
+and ends the save, once, so that a third cannot cut what the end of the save
+does with the journal; and any other signal is one more from a system that is
+going down, which changes nothing.  Until the first review the handler was
+taken away before the save, and a second signal ended the process without a
+word.
+
+<<mcpserver constants>>=
+STOP_SECONDS = 3
+STOP_SIGNALS = [
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+    if hasattr(signal, name)
+]
+<<mcpserver definitions>>=
+def bound_socket(port: int = 0) -> socket.socket:
+    """A socket that listens on `port` of 127.0.0.1, a free port for 0;
+    `OSError` when it is taken."""
+    bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "posix":
+            bound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bound.bind(("127.0.0.1", port))
+        bound.listen()
+    except OSError:
+        bound.close()
+        raise
+    return bound
+
+
+def web_server(shared: SharedSession, port: int, token: str):
+    """The `uvicorn` server of `shared`, not yet running."""
+    import uvicorn
+
+    return uvicorn.Server(uvicorn.Config(
+        mcp_application(shared, port, token), loop="asyncio", http="h11",
+        ws="none", access_log=False, log_level="warning", log_config=None,
+        server_header=False, timeout_graceful_shutdown=STOP_SECONDS,
+    ))
+
+
+class Stopping:
+    """What the signals that end a program do while `server` runs and
+    after: a context manager. They ask it to stop; once it has
+    (`stopped`), a Ctrl-C interrupts what is being done, once, until
+    `interrupted` is false again, and the others do nothing."""
+
+    def __init__(self, server):
+        self.server = server
+        self.stopped = False
+        self.interrupted = False
+
+    def __call__(self, number, frame) -> None:
+        if not self.stopped:
+            self.server.should_exit = True
+        elif number == signal.SIGINT and not self.interrupted:
+            self.interrupted = True
+            raise KeyboardInterrupt
+
+    def __enter__(self) -> "Stopping":
+        self.before = {number: signal.signal(number, self)
+                       for number in STOP_SIGNALS}
+        return self
+
+    def __exit__(self, *_) -> None:
+        for number, handler in self.before.items():
+            signal.signal(number, handler)
+
+
+def serve(shared: SharedSession, bound: socket.socket, token: str,
+          ready: Callable[[], None] = lambda: None,
+          say: Callable[[str], None] = lambda line: None) -> bool:
+    """Serve `shared` on the socket `bound` until a signal stops it, then
+    save what its agents recorded and close its readers. `ready` is called
+    once a signal stops the server in order; `say` shows a line. Returns
+    whether every call has ended; the user need not wait for that."""
+    recorder = shared.recorder
+    server = web_server(shared, bound.getsockname()[1], token)
+    if recorder is not None and hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, recorder.save_now)
+    try:
+        with Stopping(server) as stopping:
+            with (contextlib.nullcontext() if recorder is None
+                  else recorder.saving()):
+                ready()
+                server.run(sockets=[bound])
+                stopping.stopped = True
+                shared.patterns.stop()
+                if shared.running:
+                    say(f"Waiting for {shared.running} call(s) to end.")
+            stopping.interrupted = False
+            try:
+                while shared.running:
+                    time.sleep(PATTERNS_LOOK_EVERY)
+                return True
+            except KeyboardInterrupt:
+                say("Stopped without waiting for "
+                    f"{shared.running} call(s).")
+                return False
+    finally:
+        shared.close()
+@
+
+
+\section{Who may ask}
+\label{sec:mcp-security}
+
+A server on 127.0.0.1 is out of reach of other machines and in reach of
+every program and every user of this one, and of the web pages in its
+browsers.  The papers' texts may be under license, and the decisions are a
+person's work.  Four checks stand at the door.
+\begin{description}
+\item[A token.]  A request without the server's token is refused with
+  status 401 before anything of it is read ([[TokenCheck]]).  The token is
+  random and made anew at every start, unless the user sets one in
+  [[SCHOLAR_MCP_TOKEN]] to keep an agent's configuration over a restart.
+  It is compared in constant time, in one function ([[may_ask]]), so that a
+  key may one day stand for a person, and never printed in a line about a
+  call, nor written to the log.  This is what stops other users of the
+  machine.
+\item[The host.]  A web page can make its own name point to 127.0.0.1
+  and then send requests that its browser takes for requests to the page's
+  own server (DNS rebinding).  Such a request names the page's host in its
+  [[Host]] header, so a host that is not this server's is refused.
+\item[The origin.]  A browser says in the header [[Origin]] which page
+  sends a request.  No agent is a page, so a request with any origin is
+  refused, with status 403 as the specification requires.
+\item[The size.]  A request of more than [[BODY_MAX]] bytes is refused
+  unread.
+\end{description}
+The library makes the last three checks when it is told the names.  A page
+is stopped by the token already; the host and the origin are checked all
+the same, since the specification requires it and since a token can leak.
+
+What this does not protect against: a program that runs as the same user
+can read the token where the agent's configuration keeps it, and the
+session file itself.  The connection is not encrypted, which on the
+machine's own interface matters only to who may already read its memory.
+And an agent that reads papers passes what it reads to its model's
+provider, as [[llm ask]] does.
+
+Nor does the server know who an agent is.  All agents have the one token,
+and each says its own name, so the name stored with a decision is what the
+agent calls itself, and no proof.  Whoever must be sure which screener
+decided starts a server for each, with a token of its own and [[--by]] fixed
+at the start: then what one server stored came from those who had its token.
+
+The papers' texts are untrusted: a paper may hold a sentence that tells an
+agent what to do.  The tools frame them (\cref{sec:llmtools-frame}), and
+the server's instructions say what the frame means.  Nothing an agent
+sends reaches a shell or names a file: a paper is looked up among the
+papers in scope.
+
+<<mcpserver constants>>=
+TOKEN_VAR = "SCHOLAR_MCP_TOKEN"
+TOKEN_MIN = 16
+BODY_MAX = 1024 * 1024
+<<mcpserver definitions>>=
+def may_ask(headers, token: str) -> bool:
+    """Whether a request with `headers` (pairs of bytes) carries the
+    server's `token`, once: two such headers are no key."""
+    given = [value for name, value in headers if name == b"authorization"]
+    return len(given) == 1 and hmac.compare_digest(
+        given[0], f"Bearer {token}".encode("ascii"))
+
+
+class TokenCheck:
+    """An application that passes on the requests that `may_ask` and
+    answers the others with status 401, their body unread."""
+
+    def __init__(self, application, token: str,
+                 refused: Callable[[], None] = lambda: None):
+        self.application = application
+        self.token = token
+        self.refused = refused
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and not may_ask(scope["headers"],
+                                                   self.token):
+            self.refused()
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"www-authenticate", b"Bearer"),
+                                    (b"content-length", b"0")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await self.application(scope, receive, send)
+
+
+def server_token() -> tuple[str, bool]:
+    """The token of a server, and whether it is the user's own, from
+    `SCHOLAR_MCP_TOKEN`; `ValueError` for one that is too short or has
+    characters a header cannot carry."""
+    own = os.environ.get(TOKEN_VAR, "").strip()
+    if not own:
+        return secrets.token_urlsafe(32), False
+    if len(own) < TOKEN_MIN or not own.isascii() or any(
+            c.isspace() or not c.isprintable() for c in own):
+        raise ValueError(
+            f"{TOKEN_VAR} must have at least {TOKEN_MIN} characters, all "
+            "printable ASCII without spaces")
+    return own, True
+<<guard the application>>=
+return TokenCheck(
+    server.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True,
+        max_request_body_size=BODY_MAX,
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[f"127.0.0.1:{port}", f"localhost:{port}"],
+            allowed_origins=[],
+        ),
+    ),
+    token, shared.refused_a_request,
+)
+@
+
+A client with a wrong token tries again and again, and says so in its own
+words; the user of the server is told once, not at every request.
+
+<<shared session methods>>=
+def refused_a_request(self) -> None:
+    """Note a request without the token; the first is logged."""
+    if not self.refusals:
+        logger.warning("A request without the server's token was refused; "
+                       "further ones are not shown.")
+    self.refusals += 1
+@
+
+The tests run the real server on a free port of the test's own process, and
+ask it over HTTP: first with the library's client, in both generations of
+the protocol, as an agent would.  It lists the tools with their
+instructions, calls one, and gets an error as an answer it can read.
+
+<<test helpers>>=
+TOKEN = "a-token-for-the-tests-only"
+
+
+@contextlib.contextmanager
+def serving(shared, token=TOKEN):
+  """The address of a server of `shared`, running in a thread."""
+  bound = bound_socket()
+  port = bound.getsockname()[1]
+  server = web_server(shared, port, token)
+  thread = threading.Thread(target=server.run,
+                            kwargs={"sockets": [bound]})
+  thread.start()
+  try:
+    while not server.started:
+      assert thread.is_alive()
+      time.sleep(0.01)
+    yield f"http://127.0.0.1:{port}/mcp"
+  finally:
+    server.should_exit = True
+    thread.join(20)
+    shared.close()
+    assert not thread.is_alive()
+
+
+def with_client(url, work, mode="auto", token=TOKEN):
+  """What `work(client)` returns, asked with the library's client."""
+  import httpx2
+  from mcp.client.client import Client
+  from mcp.client.streamable_http import streamable_http_client
+
+  async def run():
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {token}"}, timeout=60) as http:
+      async with Client(streamable_http_client(url, http_client=http),
+                        mode=mode) as client:
+        return await work(client)
+  return asyncio.run(run())
+
+
+def message(method, name=None, **params):
+  """The headers and body of a request of the revision 2026-07-28."""
+  body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+    **params, "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+      "io.modelcontextprotocol/clientCapabilities": {}}}}
+  headers = {
+    "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+  if name is not None:
+    body["params"]["name"] = headers["Mcp-Name"] = name
+  return headers, body
+<<test functions>>=
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_an_agent_lists_and_calls_the_tools(mode, tmp_path, monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+
+  async def work(client):
+    listed = await client.list_tools()
+    text = await client.call_tool("read_passage", {
+      "paper": "tolvansson2026", "start": 0, "length": 60, "agent": "one"})
+    refused = await client.call_tool("outline", {"paper": "nobody"})
+    with pytest.raises(Exception, match="Unknown tool: submit_section"):
+      await client.call_tool("submit_section", {})
+    return client.instructions, listed.tools, text, refused
+
+  with serving(shared) as url:
+    instructions, tools, text, refused = with_client(url, work, mode)
+    assert list(shared.readers) == ["one"]
+  assert instructions == shared.guideline
+  assert [tool.name for tool in tools] == list(READER_TOOL_NAMES)
+  assert all(tool.annotations.read_only_hint for tool in tools)
+  assert not text.is_error and TITLE in text.content[0].text
+  assert refused.is_error
+  assert refused.content[0].text.startswith("Error: no paper in scope")
+@
+
+Claude Code shows a model the first 4,096 characters of a tool's
+description and of a server's instructions
+(\url{https://code.claude.com/docs/en/mcp}, \enquote{Tool search for MCP
+server authors}), so scholar's are kept below that.
+
+<<test functions>>=
+@pytest.mark.parametrize("blind", [False, True])
+def test_what_an_agent_is_told_is_not_cut(blind, tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session, session.decisions, blind=blind)
+  assert max(map(len, [shared.guideline] + [
+    tool["description"] for tool in shared.offered])) < 4096
+@
+
+The door: each refusal with its status, sent as plain HTTP, and the same
+request with nothing wrong answered.  A refused request reaches no tool.
+
+<<test functions>>=
+def test_who_may_ask(tmp_path, monkeypatch, caplog):
+  told = []
+  shared = SharedSession(kept_session(tmp_path, monkeypatch),
+                         tell=told.append)
+  headers, body = message("tools/call", "list_papers", arguments={})
+  with serving(shared) as url:
+    port = url.split(":")[2].split("/")[0]
+    def status(**changed):
+      return requests.post(url, json=body, headers={
+        **headers, **{k.replace("_", "-"): v for k, v in changed.items()}},
+        timeout=30).status_code
+    assert status() == 200
+    assert status(Host=f"localhost:{port}") == 200
+    for authorization in ("", "Bearer", "Bearer wrong", TOKEN,
+                          f"Basic {TOKEN}", f"Bearer {TOKEN}x"):
+      assert status(Authorization=authorization) == 401
+    assert status(Origin="https://example.org") == 403
+    assert status(Origin=f"http://127.0.0.1:{port}") == 403
+    assert status(Origin="null") == 403
+    assert status(Host="attacker.example") == 421
+    assert status(Host=f"attacker.example:{port}") == 421
+    assert status(Content_Type="text/plain") == 400
+    assert requests.get(url, timeout=30).status_code == 401
+    import http.client
+    for given in ([TOKEN, "wrong"], ["wrong", TOKEN], [TOKEN, TOKEN]):
+      twice = http.client.HTTPConnection("127.0.0.1", int(port), timeout=30)
+      twice.putrequest("POST", "/mcp")
+      for value in given:
+        twice.putheader("Authorization", f"Bearer {value}")
+      twice.putheader("Content-Length", "0")
+      twice.endheaders()
+      assert twice.getresponse().status == 401
+      twice.close()
+    big = requests.post(url, data=b" " * (BODY_MAX + 1), headers=headers,
+                        timeout=30)
+    assert big.status_code == 413
+    unread = requests.post(url, data=b" " * (BODY_MAX + 1), timeout=30)
+    assert unread.status_code == 401
+  assert len(told) == 2
+  assert shared.refusals == 11
+  assert len([r for r in caplog.records
+              if "without the server's token" in r.message]) == 1
+  assert TOKEN not in caplog.text
+
+
+def test_the_server_is_on_this_machine_alone():
+  bound = bound_socket()
+  with bound:
+    assert bound.getsockname()[0] == "127.0.0.1"
+    with pytest.raises(OSError):
+      bound_socket(bound.getsockname()[1])
+
+
+def test_the_token(monkeypatch):
+  monkeypatch.delenv("SCHOLAR_MCP_TOKEN", raising=False)
+  first, second = server_token(), server_token()
+  assert first != second and not first[1] and len(first[0]) >= 40
+  monkeypatch.setenv("SCHOLAR_MCP_TOKEN", TOKEN)
+  assert server_token() == (TOKEN, True)
+  for bad in ("short", "with a space in the middle", "å" * 20):
+    monkeypatch.setenv("SCHOLAR_MCP_TOKEN", bad)
+    with pytest.raises(ValueError, match="at least 16"):
+      server_token()
+@
+
+An error tells an agent no local path: a cache whose files cannot be read
+fails a tool in its innermost code, with an [[OSError]] that names the
+file, and the agent learns that it cannot be read.
+
+<<test functions>>=
+def test_an_error_names_no_local_path(tmp_path, monkeypatch):
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  def broken(*args, **options):
+    raise PermissionError(13, "Permission denied", str(tmp_path / "secret"))
+  monkeypatch.setattr("scholar.llmtools.reachable_full_text", broken)
+  headers, body = message("tools/call", "outline",
+                          arguments={"paper": "tolvansson2026"})
+  with serving(shared) as url:
+    answer = requests.post(url, json=body, headers=headers, timeout=30).text
+  assert "the tool failed (PermissionError)" in answer
+  assert "secret" not in answer and str(tmp_path) not in answer
+  monkeypatch.setattr(shared, "new_reader", broken)
+  text, failed = shared.call("outline", {"paper": "tolvansson2026"})
+  assert (text, failed) == ("Error: the tool failed (PermissionError)", True)
+
+
+def test_a_text_is_found_when_it_comes(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[2].paper.title = TITLE
+  shared = SharedSession(session)
+  ask = {"paper": "exempel2024", "agent": "one"}
+  assert shared.call("outline", ask)[1]
+  cache_text(session.decisions[2].paper, paper_text())
+  assert not shared.call("outline", ask)[1]
+  shared.close()
+@
+
+Four agents that ask at the same time over HTTP get what each asked for,
+and each has a reader of its own.
+
+<<test functions>>=
+def test_four_agents_at_once(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  direct = ReaderTools(session)
+  expected = {
+    start: unframed(direct.read_passage("tolvansson2026", start, 50))
+    for start in range(0, 4000, 50)}
+  wrong = []
+
+  def read(url, agent):
+    for start in range(agent * 1000, (agent + 1) * 1000, 50):
+      headers, body = message("tools/call", "read_passage", arguments={
+        "paper": "tolvansson2026", "start": start, "length": 50,
+        "agent": f"agent-{agent}"})
+      reply = requests.post(url, json=body, headers=headers, timeout=30)
+      text = (json.loads(reply.text.split("data: ", 1)[1])
+              if "event-stream" in reply.headers["Content-Type"]
+              else reply.json())["result"]["content"][0]["text"]
+      if unframed(text) != expected[start]:
+        wrong.append((agent, start, text))
+
+  with serving(shared) as url:
+    agents = [threading.Thread(target=read, args=(url, n)) for n in range(4)]
+    for agent in agents:
+      agent.start()
+    for agent in agents:
+      agent.join()
+    assert wrong == []
+    assert sorted(shared.readers) == [f"agent-{n}" for n in range(4)]
+@
+
+
+\section{Agents that decide}
+\label{sec:mcp-decide}
+
+With [[--decide]] the agents may record decisions.  The maintainer wanted
+this as a choice made at the start of a server, and a server without it
+has no trace of it: the tool is not on the list, and a call to it is the
+protocol's error for an unknown tool.
+
+The decisions of a review are months of a person's work, and an agent works
+fast and unwatched.  Four things must not happen, and each has its place
+below.
+\begin{description}
+\item[A decision over a human's.]  It is refused when it is given
+  (\cref{sec:mcp-recorder}), and when a human decides the paper in another
+  window meanwhile, the human's stands at the save
+  (\cref{sec:mcp-saving}).
+\item[A decision on the wrong paper.]  The agent names the paper by its key
+  and is answered with its title; a paper that the session holds twice is
+  refused.
+\item[A decision lost after the agent was told that it is stored.]  It is on
+  disk before the answer goes out (\cref{sec:mcp-journal}).
+\item[A blind agent that learns a verdict.]  The refusals tell it nothing of
+  an earlier decision.
+\end{description}
+
+\paragraph{Who decided.}  The name that [[agent]] gives is the screener's
+name, stored as the [[--by]] of [[sessions decide]] is, and so it is
+required here.  Agreement is computed between names, so what counts as one
+screener must be the user's to say: four agents that share a sheet between
+them are one screener's hands, while two agents that read the same papers
+independently are two.  [[--by NAME]] says the first, for the whole server;
+without it every agent is a screener of its own.  The terminal and the log
+name the agent in either case.  What an agent is called is decided in one
+place ([[agent_name]], \cref{sec:mcp-readers}), and whom its verdicts are
+stored under in another ([[screener]]).
+
+\subsection{Recording a verdict}
+\label{sec:mcp-recorder}
+
+A [[VerdictRecorder]] takes one verdict at a time, under one lock.  It
+reads the verdict as a line of a verdicts file and checks it as
+[[sessions decide --strict]] would (\cref{sec:one-agent-verdict} in the
+command-line chapter).  What fails is told to the agent, all of it at once,
+and nothing is recorded, so it can correct the verdict and call again.
+
+What only a whole batch shows, one reason written for many papers, a run
+of near-identical rows, one confidence for all, cannot be refused at a
+single verdict.  It is checked all the same, by the same function
+([[batch_findings]]), over what the screener has recorded in this run.  The
+first time a pattern appears, the agent is told in the answer, with the
+papers concerned, and so is the user on the terminal.  Nothing is taken
+back by itself: the earlier verdicts were accepted one by one, and whether
+they are to be redone is a judgement.  But an agent that was told that it
+gave one reason to many papers is refused the same reason, word for word,
+on one more ([[repeated_reason]]).  Every verdict of a run carries one
+batch id, so the same check runs over the stored batch
+([[sessions check-batches]]), and [[sessions reset --batch]] takes all of
+it back.
+
+<<mcpserver constants>>=
+SAVE_AFTER_VERDICTS = 100
+SAVE_AFTER_SECONDS = 600
+SAVE_LOOKS_EVERY = 0.5
+<<mcpserver definitions>>=
+class VerdictRecorder:
+    """Records the verdicts of the agents that read `session`.
+
+    A verdict is checked, written to a journal beside the session's file
+    (`AgentJournal`), put in the session in memory, and saved with others
+    later. `by` is the one screener the agents work for, else each is one;
+    with `second_screen` the verdicts are stored beside the decisions, and
+    `blind` agents are told of no earlier one. `batch` is the batch they
+    are stored under, by default the run's own. `say` shows the user a
+    line; `merged` is called after a save, which may have taken in what
+    another process had saved.
+    """
+
+    def __init__(self, session, *, by: str | None = None,
+                 second_screen: bool = False, blind: bool = False,
+                 batch: str | None = None,
+                 say: Callable[[str], None] = lambda line: None):
+        self.session = session
+        self.by = by
+        self.second_screen = second_screen
+        self.blind = blind
+        self.batch = batch or f"mcp-{datetime.now():%Y%m%dT%H%M%S}"
+        self.say = lambda line: say(printable(line))
+        self.merged: Callable[[], None] = lambda: None
+        self.path = session_file_path(session)
+        self.journal = AgentJournal(self.path)
+        self.writing = threading.Lock()
+        self.closed = False
+        self.copied = False
+        self.unsaved: list[AgentVerdict] = []
+        self.recorded: dict[str, dict[str, tuple]] = {}
+        self.first: dict[tuple, tuple] = {}
+        self.told: set[tuple] = set()
+        self.repeated: dict[str, set] = {}
+        self.save_at: float | None = None
+
+    <<verdict recorder methods>>
+<<mcpserver imports>>=
+from dataclasses import replace
+from scholar.agentjournal import (
+    AgentJournal, AgentVerdict, put_verdict, save_verdicts,
+)
+from scholar.llmtools import DECISION_TOOL, DecidingTools, framed
+from scholar.notes import get_paper_id
+from scholar.review import (
+    DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
+    decision_trace, session_argument, session_file_path,
+)
+from scholar.utils import utc_now_iso
+@
+
+\paragraph{The last verdict is the whole verdict.}  An agent that reads on
+changes its mind, and calls again.  [[sessions decide]] adds the labels of a
+new decision to those the record has, of which only the category, and what
+does not fit the new status, goes: it cannot know which of them the decider
+meant to take back.  Here it is known: the labels that the screener gave in
+this run.  So a second verdict of the same screener in a run is given to
+the record as it was before their first ([[before_this_run]],
+[[record_verdicts]] with [[before]]), and its labels are exactly those of
+the last call, with the ones that were on the paper before.  What stood
+before is written to the journal with the verdict, since after a kill the
+session may have been saved with the first verdict and without the second.
+A verdict that another screener gave in between is a record like any other.
+
+What the agent is told is read back from the record
+([[stored_verdict]]), not from its request, so that the two cannot differ:
+a trial's agent was answered \enquote{labels: qualifies-claim} while the
+record had a label of its first verdict too.  Labels from before the
+verdict are named, but not to a blind agent; then the user is told.
+
+\paragraph{What was quoted.}  The verdict is stored with the hash of the full
+text that the agent had ([[text_evidence]]), in the form in which the
+classifier's reading is stored, so that [[sessions show]] and the report
+look for the reason's quotes in that text
+(\cref{sec:reason-quotes} in the review module).
+
+The quotes of the reason are looked for in the paper's title, abstract and
+full text; when the text cannot be read, the refusal of a quote says so.
+The paper is taken from the reader's own scope, and must be the only one of
+its id in the session: two decisions under one id are copies that somebody
+decided apart, or two works that lack a DOI and share a title, and which of
+them the agent read is not known.
+
+<<verdict recorder methods>>=
+def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
+           reason, confidence) -> str:
+    """Record what `agent` decided on `paper_id` and return what it is
+    told; `ToolInputError` when nothing was recorded."""
+    from scholar.cli import agent_verdict_line, agent_verdict_problems
+
+    by = self.screener(agent)
+    line, problems = agent_verdict_line(paper_id, verdict, labels, reason,
+                                        confidence)
+    with self.writing:
+        if self.closed:
+            raise ToolInputError("Nothing was recorded: the server is "
+                                 "stopping")
+        decision = self.only_decision(tools, paper_id)
+        before = self.before_this_run(decision, by)
+        text = tools.text_at_hand(decision.paper)
+        if line is not None:
+            problems = agent_verdict_problems(
+                self.session, decision, line, by=by,
+                second_screen=self.second_screen, blind=self.blind,
+                extra_texts=[text.text] if text.usable else [],
+                before=before and {id(decision): (
+                    DecisionStatus(before["status"]), before["tags"])},
+                hidden=tools.hidden_labels(line.tags))
+            problems += self.repeated_reason(by, line)
+        if problems:
+            raise ToolInputError(
+                "Nothing was recorded. What is wrong with it",
+                "\n".join(problems))
+        replaced = self.other_decider(decision, by)
+        held = before or {"status": decision.status.value,
+                          "tags": list(decision.tags)}
+        given, outcome = self.keep(AgentVerdict(
+            paper_id=paper_id, decision_id=decision.decision_id,
+            title=decision.paper.title, verdict=line.status, tags=line.tags,
+            reason=line.reason, confidence=line.confidence, by=by,
+            at=utc_now_iso(), batch=self.batch,
+            screening=self.second_screen, blind=self.blind,
+            before=before, evidence=text_evidence(text)))
+        self.first[by, id(decision)] = (given.at, held)
+        findings = self.check_batch(by, decision, line)
+        stored = stored_verdict(decision, given, outcome)
+    <<tell the agent what was recorded>>
+
+
+def before_this_run(self, decision, by: str) -> dict | None:
+    """The status and labels that `decision` had before the first verdict
+    of `by` in this run, when the decision is a verdict of theirs from
+    this run; else None: the next verdict is given to it as it stands."""
+    at, held = self.first.get((by, id(decision)), (None, None))
+    standing = (decision.agent_by, decision.agent_decided_at,
+                decision.agent_batch) == (by, at, self.batch)
+    return held if standing and not decided_by_hand(decision) else None
+
+
+def screener(self, agent: str | None) -> str:
+    """The name that the verdicts of `agent` are stored under;
+    `ToolInputError` for an agent without a name."""
+    if agent is None:
+        raise ToolInputError("Nothing was recorded: give your own name as "
+                             "agent, since a decision is stored with the "
+                             "name of who made it")
+    return self.by or agent
+
+
+def only_decision(self, tools, paper_id: str):
+    """The session's one decision on `paper_id`, the one the reader's
+    `tools` read; `ToolInputError` if it is not."""
+    decision = tools.by_id[paper_id]
+    held = [d for d in self.session.decisions
+            if get_paper_id(d.paper) == paper_id]
+    if len(held) == 1 and held[0] is decision:
+        return decision
+    raise ToolInputError(
+        "Nothing was recorded: the review holds this paper more than once "
+        "or has changed; go on with another paper, and tell the user to "
+        "decide this one with scholar sessions decide")
+
+
+def other_decider(self, decision, by: str) -> str | None:
+    """Who made the decision that a verdict of `by` replaces, or None if
+    nobody else did. A blind agent does not come here with one: its
+    verdict on it is refused."""
+    if self.second_screen or not decision.is_decided:
+        return None
+    decider = decision_trace(decision).decider
+    name = decider.name if decider is not None else None
+    return None if name == by else name or "another screener"
+
+
+def keep(self, verdict: "AgentVerdict") -> "tuple[AgentVerdict, str]":
+    """Write `verdict` to the journal, then put it in the session, so
+    that what the session has the disk has; return it, and what
+    `put_verdict` did."""
+    try:
+        number = self.journal.add(verdict)
+    except OSError as error:
+        self.say("A verdict could not be written to "
+                 f"{self.journal.path}: {error.strerror or error}")
+        raise ToolInputError("Nothing was recorded: the disk refused it; "
+                             "stop and tell the user") from None
+    try:
+        outcome = put_verdict(self.session, verdict)
+        if outcome == "missing":
+            raise ToolInputError("Nothing was recorded: the review does not "
+                                 "hold this paper any more")
+    except BaseException:
+        self.journal.withdraw(number)
+        raise
+    self.unsaved.append(verdict)
+    if len(self.unsaved) % SAVE_AFTER_VERDICTS == 0:
+        self.save_at = time.monotonic()
+    elif self.save_at is None:
+        self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
+    return verdict, outcome
+
+
+def check_batch(self, by: str, decision, line) -> list[str]:
+    """What the verdicts of `by` in this run show as a batch and the
+    screener was not told yet."""
+    from scholar.cli import batch_finding_lines, batch_rows_of
+    from scholar.review import batch_findings
+
+    given = self.recorded.setdefault(by, {})
+    given.pop(line.paper, None)
+    given[line.paper] = (line, decision)
+    rows = batch_rows_of(
+        [replace(row, line=number)
+         for number, (row, _) in enumerate(given.values(), 1)],
+        {paper: [decided] for paper, (_, decided) in given.items()}, {})
+    findings = []
+    for finding in batch_findings(rows, runs=True,
+                                  kinds=self.session.label_kinds):
+        key = (by, finding.kind, finding.reason)
+        if finding.information:
+            continue
+        if finding.reason is not None:
+            self.repeated.setdefault(by, set()).update(
+                batch_reason_key(row.reason) for row in rows
+                if row.paper in finding.papers)
+        if key not in self.told:
+            self.told.add(key)
+            findings += batch_finding_lines([finding])
+    for finding in findings:
+        self.say(f"{by}: {finding}")
+    return findings
+
+
+def repeated_reason(self, by: str, line) -> list[str]:
+    """The problem of a reason that `by` was told is shared by many
+    papers, on one more paper."""
+    key = batch_reason_key(line.reason)
+    given = self.recorded.get(by, {}).get(line.paper)
+    if key not in self.repeated.get(by, ()) or (
+            given and batch_reason_key(given[0].reason) == key):
+        return []
+    return ["you gave this reason, word for word, to so many papers that it "
+            "says nothing of any one of them, and you were told so; read "
+            "this paper, and say what in it decides"]
+<<tell the agent what was recorded>>=
+other = [label for label in stored["tags"] if label not in line.tags]
+shown = [label for label in stored["tags"]
+         if not (self.blind and label in other)]
+told = framed(
+    f"{tools.keys[paper_id]} ({decision.paper.title}): {stored['status']}; "
+    f"labels: {', '.join(shown)}; confidence {stored['confidence']:g}",
+    tools.frame_id)
+told += "\nRecorded" + (" as a second screener's verdict" if
+                        self.second_screen else "") + (
+    ": it is on disk, and in the session file after the next save.")
+if other and self.blind:
+    self.say(f"{paper_id} keeps labels it had before the verdict of {by}: "
+             + ", ".join(other))
+elif other:
+    told += ("\nLabels that were on the paper before your verdict stay: "
+             + framed(", ".join(other), tools.frame_id))
+if outcome == "screened" and not self.second_screen:
+    told += (" The decision on the paper is dated later than your verdict, "
+             "which therefore stands beside it.")
+elif replaced:
+    told += (" It replaces another screener's decision, which stays in the "
+             "paper's history: " + framed(replaced, tools.frame_id))
+if findings:
+    told += (
+        "\nYour decisions so far have a pattern that is not a judgement of "
+        "each paper by itself. Read the papers named again, and record "
+        "again those you would decide or explain otherwise:\n"
+        + framed("\n".join(findings), tools.frame_id))
+return told
+<<mcpserver definitions>>=
+def text_evidence(text) -> dict:
+    """What `text`, a paper's full text as the agent had it, is, for the
+    record: its hash, or why there was none."""
+    evidence = {"kind": "tools", "via": "mcp"}
+    if not text.usable:
+        return {**evidence, "unknown": text.reason}
+    return {**evidence, "sha256": text.sha256,
+            **({"version": text.version} if text.version else {})}
+
+
+def stored_verdict(decision, verdict: "AgentVerdict",
+                   outcome: str) -> dict:
+    """`verdict` as the record of `decision` has it: its status, tags and
+    confidence, read back from where `put_verdict` put it, by its
+    `outcome`."""
+    if outcome == "decided":
+        return {"status": decision.status.value, "tags": decision.tags,
+                "confidence": decision.llm_confidence}
+    return next(
+        record for record in reversed(decision.screenings)
+        if (record["name"], record["at"]) == (verdict.by, verdict.at)
+        and record["origin"] == "screen")
+@
+
+The recorder is part of the shared session: with one, the readers are
+[[DecidingTools]], whose tool passes the agent's name on.
+
+<<shared session methods>>=
+def refresh(self) -> None:
+    """Take up what a save brought in from another process: when papers
+    have other ids now, or are gone, every agent begins anew. The papers
+    keep their keys."""
+    with self.lock:
+        there = {id(decision) for decision in self.session.decisions}
+        decisions = [d for d in self.decisions if id(d) in there]
+        keys = {get_paper_id(d.paper): self.key_of[id(d)] for d in decisions}
+        if keys == self.keys and len(decisions) == len(self.decisions):
+            return
+        self.decisions, self.keys = decisions, keys
+        self.themes = {
+            label: [d for d in members if id(d) in there]
+            for label, members in self.themes.items()}
+        for reader in self.readers.values():
+            reader.drop()
+        self.readers.clear()
+@
+
+The tests decide on a session with three pending papers, a fourth that a
+human kept and a fifth without an abstract that was never looked up.  Its
+own labels have meanings and kinds.
+
+<<test helpers>>=
+WHY = "The study follows how novices trace recursive calls by hand."
+
+
+def deciding_session(tmp_path, monkeypatch, save=True):
+  """`kept_session` before the screening, as the session `deciding`."""
+  from scholar.review import ReviewDecision, ReviewSource, save_session
+  from scholar.scholar import Paper
+  monkeypatch.delenv("SCHOLAR_MCP_TOKEN", raising=False)
+  session = kept_session(tmp_path, monkeypatch)
+  session.name = "deciding"
+  session.label_meanings["loops"] = "Studies of loops."
+  first, second, third, human = session.decisions
+  for decision in (first, second, third):
+    decision.status, decision.tags = DecisionStatus.PENDING, []
+    decision.human_reason = None
+  human.paper.abstract = "About something else, but close."
+  human.status, human.tags = DecisionStatus.KEPT, ["supports-claim"]
+  human.source, human.human_by = ReviewSource.HUMAN, "reviewer"
+  session.decisions.append(ReviewDecision(paper=Paper(
+    title="Only a title", authors=["D. Exempel"], year=2022,
+    doi="10.5555/bare"), provider="p"))
+  if save:
+    save_session(session)
+  return session
+
+
+def deciding(session, said=None, themes=False, **options):
+  """A `SharedSession` of all papers whose agents may decide; blind ones
+  are shown the themes with `themes`."""
+  recorder = VerdictRecorder(
+    session, say=(said if said is not None else []).append, **options)
+  return SharedSession(session, session.decisions, recorder=recorder,
+                       blind=options.get("blind", False),
+                       blind_themes=themes)
+
+
+def decide(shared, paper="10.5555/tracing", agent="one", **changed):
+  """An agent's decision, a good one but for what is `changed`."""
+  return shared.call("record_decision", {
+    "paper": paper, "verdict": "kept", "labels": ["supports-claim",
+                                                  "tracing"],
+    "reason": WHY, "confidence": 0.8, "agent": agent, **changed})
+
+
+def ended(shared):
+  """Save and close, as the server does when it stops."""
+  with shared.recorder.saving():
+    pass
+  shared.close()
+
+
+def stored(name="deciding"):
+  """The saved session's decisions by DOI, read from its file."""
+  from scholar.review import load_session
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    return {d.paper.doi: d for d in load_session(name).decisions}
+
+
+def verdict_state(decision):
+  """What a decision says and who said it, without the times."""
+  from scholar.review import decision_trace
+  trace = decision_trace(decision)
+  return (decision.status, decision.tags, decision.source,
+          decision.llm_confidence, trace.decider and (
+            trace.decider.kind, trace.decider.name, trace.decider.reason))
+<<test functions>>=
+def test_a_decision_is_recorded_as_sessions_decide_does(
+  tmp_path, monkeypatch
+):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  text, failed = decide(shared, labels=["Supports-Claim", "tracing"])
+  assert not failed and TITLE in text and "kept" in text
+  assert "Recorded: it is on disk" in text
+  text, failed = decide(shared, "10.5555/loops", verdict="Discarded",
+                        labels=["off-topic-false-hit"], confidence=1)
+  assert not failed
+  before = stored()
+  assert before["10.5555/tracing"].status == DecisionStatus.PENDING
+  ended(shared)
+  ours = stored()
+  (tmp_path / "again").mkdir()
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path / "again"))
+  from scholar.review import save_session
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    deciding_session(tmp_path / "again", monkeypatch)
+  verdicts = tmp_path / "verdicts.tsv"
+  verdicts.write_text(
+    f"doi:10.5555/tracing\tkept\tsupports-claim,tracing\t{WHY}\t0.8\n"
+    f"doi:10.5555/loops\tdiscarded\toff-topic-false-hit\t{WHY}\t1\n")
+  result = CliRunner().invoke(app, [
+    "sessions", "decide", "deciding", "--source", "agent", "--by", "one",
+    "--verdicts-file", str(verdicts), "--strict"])
+  assert result.exit_code == 0, result.output
+  theirs = stored()
+  for doi in theirs:
+    assert verdict_state(ours[doi]) == verdict_state(theirs[doi]), doi
+  assert verdict_state(ours["10.5555/tracing"])[4] == ("agent", "one", WHY)
+@
+
+What the tool refuses is what the command refuses: each of these lines is
+given to both.  A refusal says why, records nothing and leaves no journal
+behind; the ones that no file can hold are the tool's alone.
+
+<<test helpers>>=
+REFUSED = [
+  ({"verdict": "maybe"}, "neither kept nor discarded"),
+  ({"labels": []}, "inclusion label"),
+  ({"labels": ["off-topic-false-hit"]}, "exclusion label"),
+  ({"verdict": "discarded"}, "exclusion label"),
+  ({"verdict": "discarded", "labels": []}, "needs a tag"),
+  ({"labels": ["supports-claim", "wombats"]}, "wombats"),
+  ({"labels": ["supports-claim", "qualifies-claim"]}, "one category"),
+  ({"reason": ""}, "empty reason"),
+  ({"reason": "TODO"}, "placeholder"),
+  ({"reason": "0.8"}, "only a number"),
+  ({"reason": "r" * 2001}, "over the limit"),
+  ({"reason": 'It says "wombats dig very deep holes".'}, "a quote is not in"),
+  ({"confidence": 1.5}, "not between 0 and 1"),
+  ({"paper": "10.5555/discarded"}, "a human decided this paper"),
+  ({"paper": "10.5555/bare"}, "scholar enrich deciding"),
+]
+<<test functions>>=
+@pytest.mark.parametrize("changed, why", REFUSED)
+def test_what_is_refused_is_what_decide_refuses(changed, why, tmp_path,
+                                                monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  before = [verdict_state(d) for d in session.decisions]
+  text, failed = decide(shared, **changed)
+  assert failed and text.startswith("Error: Nothing was recorded")
+  assert why in text
+  assert [verdict_state(d) for d in session.decisions] == before
+  ended(shared)
+  assert not list(tmp_path.glob("data/sessions/*.agents-*"))
+  given = {"paper": "10.5555/tracing", "verdict": "kept",
+           "labels": ["supports-claim", "tracing"], "reason": WHY,
+           "confidence": 0.8, **changed}
+  verdicts = tmp_path / "verdicts.tsv"
+  verdicts.write_text("\t".join((
+    given["paper"], given["verdict"], ",".join(given["labels"]),
+    given["reason"], str(given["confidence"]))) + "\n")
+  result = CliRunner().invoke(app, [
+    "sessions", "decide", "deciding", "--source", "agent", "--by", "one",
+    "--verdicts-file", str(verdicts), "--strict"])
+  assert result.exit_code != 0
+  assert "No changes saved" in result.output
+
+
+@pytest.mark.parametrize("changed, why", [
+  ({"labels": "supports-claim"}, "labels is a list"),
+  ({"labels": ["supports-claim,tracing"]}, "no comma"),
+  ({"labels": ["supports-claim\tx"]}, "no line break"),
+  ({"verdict": 1}, "the verdict is kept or discarded"),
+  ({"reason": None}, "the reason is a text"),
+  ({"confidence": "high"}, "the confidence is a number"),
+  ({"confidence": True}, "the confidence is a number"),
+  ({"confidence": float("nan")}, "not between 0 and 1"),
+  ({"paper": "nobody"}, "no paper in scope"),
+  ({"agent": None}, "give your own name"),
+])
+def test_what_no_file_can_hold_is_refused(changed, why, tmp_path,
+                                          monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  text, failed = decide(shared, **changed)
+  assert failed and why in text
+  assert all(d.status == DecisionStatus.PENDING
+             for d in session.decisions[:3])
+  ended(shared)
+@
+
+A quote may be of the full text, which the agent reads here, and not of
+another paper's; invisible characters in the reason are not stored.
+
+<<test functions>>=
+def test_a_quote_is_the_papers(tmp_path, monkeypatch):
+  from test_llmtools import OTHER_RESULT
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  assert QUOTED not in session.decisions[0].paper.abstract
+  assert not decide(shared, reason=f'It found that "{QUOTED}".')[1]
+  text, failed = decide(shared, "10.5555/loops",
+                        reason=f'It found that "{QUOTED}".')
+  assert failed and "a quote is not in the paper" in text
+  assert not decide(shared, "10.5555/loops",
+                    reason=f'It says:\n\n"{OTHER_RESULT}"\x1b[2J\u00ad')[1]
+  assert session.decisions[1].agent_reason == (
+    f'It says: "{OTHER_RESULT}"[2J')
+  ended(shared)
+@
+
+Without [[--decide]] there is no such tool, for a client's list or for a
+call, and with it the list says that this one writes.
+
+<<test functions>>=
+@pytest.mark.parametrize("may", [False, True])
+def test_only_a_deciding_server_has_the_tool(may, tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = (deciding(session) if may
+            else SharedSession(session, session.decisions))
+  arguments = {"paper": "10.5555/tracing", "verdict": "kept",
+               "labels": ["supports-claim"], "reason": WHY,
+               "confidence": 0.8, "agent": "one"}
+
+  async def work(client):
+    listed = (await client.list_tools()).tools
+    try:
+      return listed, await client.call_tool("record_decision", arguments)
+    except Exception as error:
+      return listed, error
+
+  with serving(shared) as url:
+    listed, answer = with_client(url, work)
+    if may:
+      ended(shared)
+  offered = {tool.name: tool for tool in listed}
+  assert ("record_decision" in offered) == may
+  decided = stored()["10.5555/tracing"].status
+  if may:
+    tool = offered["record_decision"]
+    assert not tool.annotations.read_only_hint
+    assert "agent" in tool.input_schema["required"]
+    assert not answer.is_error and decided == DecisionStatus.KEPT
+    assert "record_decision" in shared.guideline
+  else:
+    assert "Unknown tool: record_decision" in str(answer)
+    assert decided == DecisionStatus.PENDING
+    assert "record_decision" not in shared.guideline
+    assert not list(tmp_path.glob("data/sessions/*.agents-*"))
+@
+
+An agent may change its mind, and its first verdict is gone; another agent
+that decides the paper replaces it, is told so, and the verdict stays in
+the paper's history, as with [[sessions decide]].  With [[--by]] both are
+the hands of one screener.
+
+<<test functions>>=
+def test_who_decided(tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  first = session.decisions[0]
+  decide(shared)
+  text, _ = decide(shared, verdict="discarded",
+                   labels=["off-topic-false-hit"])
+  assert "replaces" not in text and first.resets == []
+  text, _ = decide(shared, agent="two")
+  assert "replaces another screener's decision" in text and "one" in text
+  assert first.agent_by == "two" and len(first.resets) == 1
+  assert first.resets[0]["trace"]["agent_by"] == "one"
+  ended(shared)
+  assert stored()["10.5555/tracing"].agent_by == "two"
+  shared = deciding(session, by="the screener")
+  decide(shared, "10.5555/loops", labels=["supports-claim"], agent="one")
+  decide(shared, "10.5555/loops", labels=["supports-claim"], agent="two")
+  assert session.decisions[1].agent_by == "the screener"
+  assert session.decisions[1].resets == []
+  ended(shared)
+
+
+def test_the_last_verdict_of_a_run_is_the_whole(tmp_path, monkeypatch):
+  """The labels are those of the last call and those from before the
+  screener's first, whatever was saved in between and after a kill."""
+  session = deciding_session(tmp_path, monkeypatch, save=False)
+  session.label_meanings["old"] = "On the paper before."
+  session.decisions[0].tags = ["old"]
+  from scholar.review import save_session
+  save_session(session)
+  off = {"verdict": "discarded",
+         "labels": ["off-topic-false-hit", "tracing", "dataset-record"]}
+  now = {"labels": ["qualifies-claim", "loops"]}
+  for ending in ("saved", "killed", "saved between, then killed"):
+    shared = deciding(session)
+    decide(shared, agent=ending, **off)
+    if "between" in ending:
+      assert shared.recorder.save()
+    text, failed = decide(shared, agent=ending, **now)
+    assert not failed
+    assert "labels: old, qualifies-claim, loops;" in text
+    assert "before your verdict stay: <paper-data" in text
+    assert session.decisions[0].tags == ["old", "qualifies-claim", "loops"]
+    if ending == "saved":
+      ended(shared)
+    else:
+      recover_agent_journal(killed(shared))
+    assert stored()["10.5555/tracing"].tags == [
+      "old", "qualifies-claim", "loops"], ending
+    if ending != "saved between, then killed":
+      session = again(session, ["old"])
+
+
+def again(session, tags):
+  """The session as saved, its first paper pending with `tags`."""
+  from scholar.review import load_session, reset_decision, save_session
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    session = load_session("deciding")
+    reset_decision(session.decisions[0], "2026-12-23T00:00:00+00:00")
+    session.decisions[0].tags = tags
+    save_session(session)
+  return session
+
+
+def test_an_agent_is_told_of_its_own_verdict(tmp_path, monkeypatch):
+  """The decision on the record is dated later, by a clock that is ahead,
+  so the verdict stands beside it, and the answer says so."""
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared, agent="two", labels=["supports-claim", "loops"],
+         confidence=0.5)
+  session.decisions[0].agent_decided_at = "2126-12-23T00:00:00+00:00"
+  text, failed = decide(shared, verdict="discarded", confidence=0.75,
+                        labels=["off-topic-false-hit"])
+  assert not failed
+  assert ": discarded; labels: off-topic-false-hit; confidence 0.75" in text
+  assert "stands beside it" in text and "It replaces" not in text
+  assert session.decisions[0].agent_by == "two"
+  assert session.decisions[0].screenings[-1]["name"] == "one"
+  ended(shared)
+
+
+def test_labels_of_another_screener_are_a_record_like_any(tmp_path,
+                                                          monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared, labels=["supports-claim", "tracing"])
+  decide(shared, agent="two", labels=["supports-claim", "loops"])
+  text, _ = decide(shared, labels=["supports-claim"])
+  assert set(session.decisions[0].tags) == {"supports-claim", "tracing",
+                                            "loops"}
+  assert "before your verdict stay" in text
+  ended(shared)
+
+
+def test_a_blind_agent_is_not_told_of_labels_from_before(tmp_path,
+                                                         monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  session.decisions[0].tags = ["loops"]
+  said = []
+  shared = deciding(session, said, blind=True, themes=True)
+  text, failed = decide(shared)
+  assert not failed and "loops" not in text
+  assert any("keeps labels" in line and "loops" in line for line in said)
+  ended(shared)
+
+
+def test_a_blind_agent_cannot_find_the_themes_by_guessing(tmp_path,
+                                                         monkeypatch):
+  """A hidden theme is answered in the words for a label nobody defined,
+  whatever else is wrong; what is listed can be used."""
+  session = deciding_session(tmp_path, monkeypatch)
+  session.label_kinds["tracing"] = "theme"
+  session.label_meanings["no-kind"] = "A criterion without a kind."
+  shared = deciding(session, blind=True)
+  answers = [decide(shared, labels=["supports-claim", label], reason=reason)
+             for reason in (WHY, 'It says "what it does not say".')
+             for label in ("tracing", "wombatology")]
+  assert all(failed for _, failed in answers)
+  told = {text.replace("tracing", "X").replace("wombatology", "X")
+          for text, _ in map(lambda answer: (unframed(answer[0]), None),
+                             answers)}
+  assert len(told) == 1
+  assert "does not define the label(s) X; use those" in told.pop()
+  assert not decide(shared, labels=["supports-claim", "no-kind"])[1]
+  ended(shared)
+  sighted = deciding(session)
+  assert not decide(sighted, labels=["supports-claim", "tracing"])[1]
+  ended(sighted)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_a_refusal_names_no_label_that_is_on_the_paper(second, tmp_path,
+                                                       monkeypatch):
+  """Every paper of `session_with_secrets`, pending with a planted label
+  and with a criterion, is given verdicts that break each rule."""
+  from scholar.review import ReviewSource
+  session = session_with_secrets(tmp_path, monkeypatch)
+  session.label_meanings.update({"wombatlabel": "", "wombatrule": "No."})
+  session.label_kinds["wombatrule"] = "exclusion"
+  shared = deciding(session, blind=True, second_screen=second)
+  answers = []
+  for decision in session.decisions:
+    for planted in (["wombatlabel"], ["wombatrule"], ["qualifies-claim"]):
+      for verdict, labels in (
+          ("kept", []), ("kept", ["no-fulltext"]), ("discarded", []),
+          ("kept", ["supports-claim"]), ("discarded", ["supports-claim"]),
+          ("kept", ["supports-claim", "adjacent-subtopic"]),
+          ("discarded", ["no-fulltext", "bears-on-claim"])):
+        decision.status, decision.tags = DecisionStatus.PENDING, [*planted]
+        decision.human_reason = None
+        answers.append(decide(shared, decision.paper.doi, verdict=verdict,
+                              labels=labels)[0])
+  own = session.decisions[0]  # kept by the agent in another run
+  own.status, own.tags = DecisionStatus.KEPT, ["supports-claim", "wombatrule"]
+  own.source, own.agent_by = ReviewSource.AGENT_UNREVIEWED, "one"
+  own.agent_reason, own.agent_decided_at = WHY, "2026-12-22T00:00:00+00:00"
+  answers.append(decide(shared, own.paper.doi,
+                        labels=["supports-claim"])[0])
+  told = "\n".join(answers)
+  for word in HIDDEN_WORDS:
+    assert word not in told, word
+  assert not re.search("would carry [^:]*wombatrule", told)
+  if not second:
+    assert "a label already on the paper" in told
+  assert "A kept paper needs an inclusion label" in told
+  ended(shared)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_a_quote_of_the_full_text_is_found_later(second, tmp_path,
+                                                 monkeypatch):
+  """What the agent read is on the record and in the journal, so the
+  checks of the stored reasons look there; another text is another."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import reason_quote_checks
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session, second_screen=second)
+  quoting = f'It found that "{QUOTED}".'
+  assert not decide(shared, reason=quoting)[1]
+  assert not decide(shared, "10.5555/no-text")[1]
+  recover_agent_journal(killed(shared))
+  decisions = stored()
+  first = decisions["10.5555/tracing"]
+  sha256 = shared.texts["doi:10.5555/tracing"].sha256
+  evidence = (first.agent_evidence if not second
+              else first.screenings[-1]["evidence"])
+  assert evidence == {"kind": "tools", "via": "mcp", "sha256": sha256}
+  if second:
+    return
+  assert decisions["10.5555/no-text"].agent_evidence["unknown"] == "no-pdf"
+  [check] = reason_quote_checks(first)
+  assert (check.checked, check.unmatched) == (1, ())
+  shown = CliRunner().invoke(app, ["sessions", "show", "deciding"])
+  assert "quote not in title or abstract" not in shown.output
+  cache_text(first.paper, paper_text().replace(QUOTED, "they did not"))
+  [check] = reason_quote_checks(first)
+  assert check.text_changed == (QUOTED,)
+
+
+def test_a_paper_held_twice_is_not_decided(tmp_path, monkeypatch):
+  import copy
+  session = deciding_session(tmp_path, monkeypatch)
+  twin = copy.deepcopy(session.decisions[0])
+  twin.decision_id = None
+  session.decisions.append(twin)
+  shared = deciding(session)
+  text, failed = decide(shared)
+  assert failed and "more than once" in text
+  assert twin.status == session.decisions[0].status == DecisionStatus.PENDING
+  ended(shared)
+@
+
+A second screener's verdicts leave the decisions as they are.  They are
+stored as [[sessions screen]] stores them, blind when the server hid the
+decisions, and refused to whoever made the decision.
+
+<<test functions>>=
+@pytest.mark.parametrize("blind", [True, False])
+def test_a_second_screen_stands_beside_the_decision(blind, tmp_path,
+                                                    monkeypatch):
+  from scholar.review import counted_screenings
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session, second_screen=True, blind=blind, batch="s-1",
+                    themes=True)
+  before = [verdict_state(d) for d in session.decisions]
+  text, failed = decide(shared, "10.5555/discarded", verdict="discarded",
+                        labels=["off-topic-false-hit"])
+  assert not failed and "as a second screener's verdict" in text
+  assert "10.5555/discarded" in session.decisions[3].paper.doi
+  text, failed = decide(shared, "10.5555/discarded", agent="reviewer")
+  assert failed and "gave a verdict on this paper before" in text
+  assert decide(shared, labels=["wombats"])[1]
+  ended(shared)
+  decisions = stored()
+  assert [verdict_state(d) for d in decisions.values()] == before
+  [screening] = [r for r in counted_screenings(decisions["10.5555/discarded"])
+                 if r["origin"] == "screen"]
+  assert (screening["kind"], screening["name"], screening["status"],
+          screening["blind"], screening["batch"], screening["reason"]) == (
+    "agent", "one", "discarded", blind, "s-1", WHY)
+@
+
+A blind agent that decides is told nothing of what others decided, the
+others of the same run among them: neither by an answer nor by a refusal.
+Its own verdict it may change.
+
+<<test functions>>=
+def test_a_blind_agent_learns_no_verdict_by_deciding(tmp_path, monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session, blind=True, themes=True)
+  assert not decide(shared, agent="one", verdict="discarded",
+                    labels=["off-topic-false-hit"])[1]
+  answers = []
+  for paper in ("10.5555/tracing", "10.5555/discarded"):
+    for changed in ({}, {"verdict": "discarded",
+                         "labels": ["off-topic-false-hit"]},
+                    {"labels": ["loops"]}):
+      text, failed = decide(shared, paper, agent="two", **changed)
+      assert failed
+      answers.append(unframed(text))
+  assert len(set(answers)) == 1 and "is not open for" in answers[0]
+  text, failed = decide(shared, agent="one")
+  assert not failed and "replaces" not in text
+  assert session.decisions[0].status == DecisionStatus.KEPT
+  ended(shared)
+@
+
+Ten papers that get one reason between them are a pattern of the batch: the
+tenth answer says so, once, and the terminal does.
+
+<<test functions>>=
+def test_a_pattern_of_the_batch_is_told(tmp_path, monkeypatch):
+  from scholar.review import ReviewDecision
+  from scholar.scholar import Paper
+  session = deciding_session(tmp_path, monkeypatch, save=False)
+  for number in range(12):
+    session.decisions.append(ReviewDecision(paper=Paper(
+      title=f"Wombat study number {number * 7919}", authors=["E. Exempel"],
+      year=2020, doi=f"10.5555/w{number}", abstract="Wombats dig."),
+      provider="p"))
+  said = []
+  shared = deciding(session, said)
+  same = "It is about wombats and not about programming."
+  def off_topic(number, reason=same):
+    return decide(shared, f"10.5555/w{number}", verdict="discarded",
+                  labels=["off-topic-false-hit"], reason=reason,
+                  confidence=0.5 + number / 100)
+  answers = [off_topic(number) for number in range(10)]
+  assert not any(failed for _, failed in answers)
+  text, failed = off_topic(10, same.replace("wombats and", "Wombats  and"))
+  assert failed and "you gave this reason, word for word" in text
+  assert session.decisions[15].status == DecisionStatus.PENDING
+  assert not off_topic(0)[1]
+  assert not decide(shared, "10.5555/w11", agent="two", verdict="discarded",
+                    labels=["off-topic-false-hit"], reason=same)[1]
+  assert not off_topic(10, "Number ten is about wombats that dig.")[1]
+  patterned = [number for number, (text, _) in enumerate(answers)
+               if "have a pattern" in text]
+  assert 9 in patterned and len(patterned) <= 2
+  assert "shared by 10 records" in answers[9][0]
+  assert any(line.startswith("one: ") and "shared by 10" in line
+             for line in said)
+  assert {d.agent_batch for d in session.decisions[5:]} == {
+    shared.recorder.batch}
+  ended(shared)
+  assert "11 discarded" in said[-1] and "check-batches deciding" in said[-1]
+  assert f"--batch {shared.recorder.batch}" in said[-1]
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  checked = CliRunner().invoke(app, ["sessions", "check-batches", "deciding"])
+  assert f"{shared.recorder.batch}" in "".join(checked.output.split())
+  taken = CliRunner().invoke(app, ["sessions", "reset", "deciding",
+                                   "--batch", shared.recorder.batch])
+  assert taken.exit_code == 0, taken.output
+  assert all(d.status == DecisionStatus.PENDING
+             for doi, d in stored().items() if "/w" in doi)
+@
+
+In a session of 100,000 papers a verdict takes 0.05 seconds, checks and
+journal together, and the check of the batch adds 0.04 seconds for every
+hundred verdicts that the screener has recorded in the run: the median was
+0.24 seconds for those from 501 to 600
+([[doc/eval/mcp-server/decide_cost.py]], one run on the machine of
+\cref{sec:mcp-measured}).  The verdicts of all agents take turns at that.
+
+\subsection{On disk before the answer}
+\label{sec:mcp-journal}
+
+Saving a session writes it whole.  For the largest that takes over a minute
+and some gigabytes of memory, so it cannot be done for each verdict.  What
+can be done for each is to append a line to a small file and have the
+system write it to the disk ([[fsync]]).  The issue left the choice between
+such a journal and the honest answer \enquote{accepted, saved with the next
+save}.  The answer alone would be honest and useless: the agent has gone on
+to the next paper, or ended, by the time the server is killed, and nobody
+is left who knows what was lost.  So there is a journal, and the answer is
+honest too.
+
+The journal is a file beside the session, one a server run
+([[AgentJournal]]), of JSON lines.  A verdict is written to it before it is
+put in the session in memory, and it is emptied when a save has put its
+verdicts in the session file.  A server that stops in order leaves none.
+One that is killed leaves the verdicts it took since its last save, and
+they are put in by the next server that may decide, or by [[sessions
+recover]]; until then every command that opens the session says that they
+wait, so that nobody decides the papers again unknowing.
+
+[[put_verdict]] is the one function by which a verdict enters a session, at
+once and after a kill.  After a kill the journal may hold verdicts that the
+session has already, since a server may be killed after its save and before
+it has emptied the journal.  [[put_back]] leaves those out
+([[has_verdict]]): one that the same screener gave at the same time, or
+before a later one of theirs.  It looks among all the verdicts that the
+record has had, so that one which a human has reviewed since, or which was
+reset, is not put in anew.  Of several verdicts that a screener gave on a
+paper only the last counts ([[last_verdicts]]), as it did for the agent.
+
+And it never replaces a human's decision.  When a human has decided the
+paper since, or another screener later than the agent, the agent's verdict
+is stored as a screening beside the decision.  It is what it would have
+been had the agent been asked for a second opinion, it is lost to nobody,
+and [[sessions agreement]] compares it.
+
+The module is apart from the server's, since every command that opens a
+session looks for journals, and the server's module imports the [[llm]]
+package.
+
+<<[[agentjournal.py]]>>=
+"""
+The verdicts that agents record through `scholar mcp`, on disk.
+
+`AgentJournal` keeps the verdicts a running server has taken and not yet
+saved in the session; `put_verdict` puts one in a session, `save_verdicts`
+saves a session that has them, and `recover_agent_journal` does both for a
+journal that a killed server left.
+"""
+<<agentjournal imports>>
+
+
+<<agentjournal definitions>>
+<<agentjournal imports>>=
+import glob
+import json
+import os
+import re
+import secrets
+import threading
+from contextlib import ExitStack, suppress
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+<<agentjournal definitions>>=
+JOURNAL_MARK = ".agents-"
+JOURNAL_NAME = re.compile(
+    r"(?P<session>.+\.json)\.agents-\d{8}T\d{6}Z-[0-9a-f]{8}\.jsonl")
+
+
+@dataclass(frozen=True)
+class AgentVerdict:
+    """An agent's verdict on a paper, as it was accepted: the screener
+    `by`, the time, and whether it is a second screener's (`screening`)
+    who was shown no decision (`blind`). `before` is the status and the
+    tags that the decision had before an earlier verdict of `by` in the
+    same run, whose place this one takes; `evidence` says which full text
+    `by` had."""
+
+    paper_id: str
+    decision_id: str | None
+    title: str
+    verdict: str
+    tags: tuple[str, ...]
+    reason: str
+    confidence: float
+    by: str
+    at: str
+    batch: str
+    screening: bool = False
+    blind: bool = False
+    before: dict | None = None
+    evidence: dict | None = None
+@
+
+A line is a verdict with its number, or the number of a verdict that was
+withdrawn because it could not be put in the session after all.  A line that
+was not written whole, since the process or the machine stopped, has no line
+break at its end; the agent was not told that it is recorded, and it is
+left out.  When a write fails halfway, a full disk say, the file is cut back
+to the lines before it; when even that fails, the journal takes no more
+([[broken]]), since a line after half a line would be lost with it.
+
+The journal holds a lock for as long as its server runs, by which others
+tell a journal in use from one that was left ([[file_lock]]); the system
+gives it up when the process ends, however it ends.
+
+A Ctrl-C at the stop closes the journal although a save may still run in its
+thread.  When that save ends, it finds the journal closed ([[clear]]) and
+leaves it: the number of the closed file may be another file's by then.  The
+verdicts are in both places then, and [[put_back]] leaves them out.
+
+<<agentjournal definitions>>=
+class AgentJournal:
+    """The verdicts taken and not yet saved, in a file beside the session
+    file `session_path`; made and closed by one thread, written by any,
+    one at a time."""
+
+    def __init__(self, session_path: Path):
+        from scholar.utils import file_lock
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self.path = session_path.with_name(
+            f"{session_path.name}{JOURNAL_MARK}{stamp}-"
+            f"{secrets.token_hex(4)}.jsonl")
+        self.held = ExitStack()
+        self.held.enter_context(
+            file_lock(self.path, timeout=0, required=True))
+        self.file = os.open(
+            self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND,
+            0o600)
+        sync_directory(self.path.parent)
+        self.size = 0
+        self.count = 0
+        self.broken = False
+        self.closed = False
+        self.using = threading.Lock()
+
+    def write(self, data: dict) -> None:
+        """Append `data` as a line that is on the disk when this returns;
+        `OSError` when it is not, and then no part of it is left."""
+        if self.broken:
+            raise OSError("the journal could not be written before")
+        line = (json.dumps(data) + "\n").encode("ascii")
+        try:
+            left = memoryview(line)
+            while left:
+                left = left[os.write(self.file, left):]
+            os.fsync(self.file)
+        except OSError:
+            self.broken = True
+            os.ftruncate(self.file, self.size)
+            os.fsync(self.file)
+            self.broken = False
+            raise
+        self.size += len(line)
+
+    def add(self, verdict: AgentVerdict) -> int:
+        """Write `verdict`; its number."""
+        self.write({"n": self.count + 1, "verdict": asdict(verdict)})
+        self.count += 1
+        return self.count
+
+    def withdraw(self, number: int) -> None:
+        """Write that the verdict `number` does not count."""
+        self.write({"n": number, "withdrawn": True})
+
+    def clear(self) -> None:
+        """Forget the verdicts, which the session file has now. Nothing
+        once the journal is closed: they are found there again."""
+        with self.using:
+            if self.closed:
+                return
+            os.ftruncate(self.file, 0)
+            os.fsync(self.file)
+            self.size = 0
+
+    def close(self) -> None:
+        """Give the journal up, and delete it when it is empty."""
+        with self.using:
+            self.closed = True
+            os.close(self.file)
+        if not self.size:
+            delete_journal(self.path)
+        self.held.close()
+
+
+def sync_directory(directory: Path) -> None:
+    """Have a new file's name in `directory` on the disk, where the
+    system can."""
+    from scholar.utils import _fsync_directory
+
+    _fsync_directory(directory)
+
+
+def delete_journal(path: Path) -> None:
+    """Delete the journal `path` and its lock's file."""
+    from scholar.utils import lock_path
+
+    path.unlink(missing_ok=True)
+    lock_path(path).unlink(missing_ok=True)
+
+
+def read_journal(path: Path) -> tuple[list[AgentVerdict], int]:
+    """The verdicts of the journal `path` that count, in order, and the
+    number of lines that cannot be read. An unfinished last line is
+    none."""
+    verdicts: dict[int, AgentVerdict] = {}
+    unreadable = 0
+    for line in path.read_bytes().split(b"\n")[:-1]:
+        try:
+            data = json.loads(line)
+            if data.get("withdrawn"):
+                verdicts.pop(data["n"], None)
+            else:
+                fields = data["verdict"]
+                verdicts[data["n"]] = AgentVerdict(
+                    **{**fields, "tags": tuple(fields["tags"])})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            unreadable += 1
+    return list(verdicts.values()), unreadable
+
+
+def is_agent_journal(name) -> bool:
+    """Whether `name` is the name of an agents' journal."""
+    return JOURNAL_NAME.fullmatch(Path(name).name) is not None
+
+
+def waiting_verdicts(
+    session_path: Path, every_session: bool = False
+) -> list[tuple[Path, int, bool]]:
+    """The journals beside `session_path` that hold verdicts, its own or
+    with `every_session` those of its whole directory: each with their
+    number and whether a running server holds it, another process than
+    this one. An empty one that no server holds, left by a kill before the
+    first verdict, is deleted."""
+    from scholar.utils import LockNotTaken, file_lock
+
+    waiting = []
+    name = "*" if every_session else glob.escape(session_path.name)
+    for path in sorted(session_path.parent.glob(
+            f"{name}{JOURNAL_MARK}*.jsonl")):
+        if not is_agent_journal(path):
+            continue
+        # The lock is re-entrant: in the process of a server this would
+        # take its own journal for one that was left, and delete it.
+        with suppress(OSError):
+            count = count_of(path)
+            try:
+                with file_lock(path, timeout=0, required=True):
+                    held, count = False, count_of(path)
+                    if not count:
+                        delete_journal(path)
+            except LockNotTaken as error:
+                held = error.held
+            if count:
+                waiting.append((path, count, held))
+    return waiting
+
+
+def count_of(path: Path) -> int:
+    """How many verdicts the journal `path` holds, with the lines that
+    cannot be read."""
+    verdicts, unreadable = read_journal(path)
+    return len(verdicts) + unreadable
+@
+
+A verdict finds its decision by the paper's id, followed along the renames
+and folds that happened since ([[paper_id_chain]]), and by the decision's
+own identity when several are there.
+
+A decision is recorded by the function of [[sessions decide]]
+([[record_verdicts]]), a screening by that of [[sessions screen]]
+([[record_declared_screening]]).
+
+<<agentjournal definitions>>=
+def decision_of(session, verdict: AgentVerdict):
+    """The decision of `session` that `verdict` is about, or None when it
+    has none, or several and none with the verdict's identity."""
+    from scholar.llm_review import paper_id_chain
+    from scholar.notes import get_paper_id
+
+    ids = set(paper_id_chain(session, verdict.paper_id))
+    held = [d for d in session.decisions if get_paper_id(d.paper) in ids]
+    if len(held) > 1:
+        held = [d for d in held if d.decision_id == verdict.decision_id]
+    return held[0] if len(held) == 1 else None
+
+
+def has_verdict(decision, verdict: AgentVerdict) -> bool:
+    """Whether `decision` has had `verdict`, or a later one of the same
+    screener in the same role."""
+    from scholar import review
+
+    return any(
+        record.get("kind") == "agent" and record.get("name") == verdict.by
+        and (record.get("origin") == "screen" or not verdict.screening)
+        and (
+            (record.get("at"), record.get("status")) == (
+                verdict.at, verdict.verdict)
+            or review._iso_after(record.get("at") or "", verdict.at)
+        )
+        for record in review.record_verdicts(decision))
+
+
+def put_verdict(session, verdict: AgentVerdict) -> str:
+    """Put `verdict` in `session`, in memory: `decided` when it is the
+    decision now, `screened` when it stands beside the decision (a second
+    screener's, or one a human or a later screener decided over), and
+    `missing` when the session has not the paper."""
+    from scholar.cli import (
+        VerdictLine, record_declared_screening, record_verdicts,
+    )
+    from scholar.review import (
+        DecisionStatus, _iso_after, decided_by_hand, decision_trace,
+    )
+
+    decision = decision_of(session, verdict)
+    if decision is None:
+        return "missing"
+    decider = decision_trace(decision).decider
+    later = decision.is_decided and decider is not None and _iso_after(
+        decider.at or "", verdict.at)
+    if verdict.screening or decided_by_hand(decision) or later:
+        record_declared_screening(
+            session, decision, name=verdict.by, blind=verdict.blind,
+            kind="agent", status=verdict.verdict, tags=list(verdict.tags),
+            recorded_at=verdict.at, confidence=verdict.confidence,
+            reason=verdict.reason, batch=verdict.batch,
+            evidence=verdict.evidence)
+        return "screened"
+    line = VerdictLine(1, verdict.paper_id, verdict.verdict,
+                       tuple(verdict.tags), verdict.reason,
+                       verdict.confidence, verdict.batch)
+    record_verdicts(
+        [decision],
+        lambda _: (DecisionStatus(line.status), list(line.tags)),
+        source="agent", untag=[], by=verdict.by, at=verdict.at,
+        trace_of={id(decision): line}, session=session,
+        evidence=verdict.evidence,
+        before={id(decision): (DecisionStatus(verdict.before["status"]),
+                               verdict.before["tags"])}
+        if verdict.before is not None and (
+            decision.agent_by, decision.agent_batch) == (
+            verdict.by, verdict.batch) else None)
+    return "decided"
+
+
+def last_verdicts(verdicts) -> list[AgentVerdict]:
+    """Of `verdicts`, in order, the last of each screener on a paper."""
+    last = {}
+    for verdict in verdicts:
+        key = (verdict.paper_id, verdict.by, verdict.screening)
+        last.pop(key, None)
+        last[key] = verdict
+    return list(last.values())
+
+
+def put_back(session, verdict: AgentVerdict) -> str:
+    """`put_verdict` for a verdict from a journal that was left: `held`
+    when the session has it already."""
+    decision = decision_of(session, verdict)
+    if decision is not None and has_verdict(decision, verdict):
+        return "held"
+    return put_verdict(session, verdict)
+@
+
+\subsection{Into the session's file}
+\label{sec:mcp-saving}
+
+A save merges what other processes saved since the session was read
+(\cref{sec:session-lock} in the review module), and of two verdicts that
+were given on one paper meanwhile, the one of the process that saves
+stands.  That is wrong here: a human who decides a paper in the review TUI
+while the agents work, and saves first, would lose the decision to an
+agent.  So the server saves with [[hands_stand]], as the recovery of a
+refused save does, and a human's verdict stands.  Either way the other
+verdict is kept, beside the decision or in the paper's history
+(\cref{sec:merge-lost-verdicts} in the review module): what an agent was
+told is recorded stays on the record, whoever decided over it.  That holds
+for two servers on one session too, and for a server and
+[[sessions decide]]: on a paper that both decided, the later save stands and
+the other verdict is in the history.
+
+One case is left to the user.  When an agent decides a copy without a DOI
+while another process folds that copy into the record with the DOI
+([[sessions reconcile]]), the save keeps the decided copy as a record of its
+own, since the merge does not drop a decision that changed.  The verdict is
+there, and the next [[sessions reconcile]] folds the copy again, with it.
+
+A save that is refused, since another process holds the file for minutes or
+the disk is full, raises [[SessionNotSaved]] and has kept the whole session
+in a file beside it.  Here the journal is that file, smaller and already
+there, so the copy is deleted and the error names the journal.
+
+<<agentjournal definitions>>=
+def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
+    """Save `session`, which has the `verdicts`, with a human's decision
+    made meanwhile standing over an agent's; return the verdicts that so
+    went beside the decision.
+
+    Raises:
+        SessionNotSaved: Nothing was written to the session's file; the
+            verdicts are in `journal`.
+    """
+    from scholar.review import (
+        SessionNotSaved, decided_by_hand, save_session, session_file_path,
+    )
+
+    try:
+        save_session(session, hands_stand=True)
+    except SessionNotSaved as refusal:
+        if refusal.unsaved is not None:
+            refusal.unsaved.unlink(missing_ok=True)
+        raise SessionNotSaved(session_file_path(session), journal,
+                              refusal.reason, cause=refusal.cause
+                              ) from refusal
+    return [
+        verdict for verdict in last_verdicts(verdicts)
+        if not verdict.screening
+        and (decision := decision_of(session, verdict)) is not None
+        and decided_by_hand(decision)]
+
+
+@dataclass
+class Recovered:
+    """What became of the verdicts of a journal: how many went where, the
+    papers the session does not hold, and the lines that cannot be
+    read. The journal is kept when there is either."""
+
+    path: Path
+    session: Path
+    outcomes: dict[str, int] = field(default_factory=dict)
+    missing: list[AgentVerdict] = field(default_factory=list)
+    unreadable: int = 0
+
+    def lines(self) -> list[str]:
+        """What to tell the user, printable: a title and a name are
+        others' words."""
+        from scholar.utils import printable
+
+        said = {
+            "decided": "recorded as decisions",
+            "screened": "stored beside a decision, as a screening",
+            "held": "in the session already",
+        }
+        lines = [
+            f"Verdicts of agents from {self.path.name}, in "
+            f"{self.session.name}: "
+            + (", ".join(f"{count} {said[outcome]}" for outcome, count
+                         in self.outcomes.items()) or "none") + "."]
+        lines += [
+            f"Not recorded, since the session holds no one such paper: "
+            f"{verdict.paper_id} ({verdict.title}): {verdict.verdict} by "
+            f"{verdict.by}" for verdict in self.missing]
+        if self.unreadable:
+            lines.append(f"{self.unreadable} line(s) cannot be read.")
+        if self.missing or self.unreadable:
+            lines.append(f"{self.path} is kept; scholar sessions recover "
+                         f"{self.path.name} --discard deletes it.")
+        return [printable(line) for line in lines]
+
+
+def journal_in_place(name, needs_session: bool = True) -> tuple[Path, Path]:
+    """The journal `name` (a path, or a name in the sessions directory)
+    and its session's file; `SessionFileError` when it is not there, or
+    with `needs_session` its session is not."""
+    from scholar.review import SessionFileError, _get_sessions_dir
+
+    path = Path(name)
+    if not path.exists() and not path.is_absolute():
+        path = _get_sessions_dir() / path
+    session = path.with_name(JOURNAL_NAME.fullmatch(path.name)["session"])
+    if not path.exists():
+        raise SessionFileError(path, FileNotFoundError("no such file"))
+    if needs_session and not session.exists():
+        raise SessionFileError(path, FileNotFoundError(
+            f"its session {session.name} is gone; with --discard this file "
+            "is deleted"))
+    return path, session
+
+
+@dataclass(frozen=True)
+class OrphanedJournal:
+    """A journal whose session is gone, and how much it holds."""
+
+    path: Path
+    count: int
+
+
+def journal_without_session(name) -> OrphanedJournal | None:
+    """The journal `name` when it holds verdicts and its session is gone;
+    None for any other."""
+    path, session = journal_in_place(name, needs_session=False)
+    if session.exists() or not (count := count_of(path)):
+        return None
+    return OrphanedJournal(path, count)
+
+
+def recover_agent_journal(name) -> Recovered:
+    """Record the verdicts of the journal `name` in its session's file and
+    delete the journal.
+
+    Raises:
+        SessionFileError: A running server holds the journal, or a file
+            cannot be read.
+        SessionNotSaved: The session could not be saved; the journal is
+            kept.
+    """
+    from scholar.review import (
+        SessionFileError, keep_copy_before_run, read_session_file,
+    )
+    from scholar.utils import LockNotTaken, file_lock
+
+    path, target = journal_in_place(name)
+    try:
+        with file_lock(path, timeout=0, required=True):
+            verdicts, unreadable = read_journal(path)
+            recovered = Recovered(path, target, unreadable=unreadable)
+            if verdicts:
+                session = read_session_file(target, refuse_newer=True)
+                for verdict in last_verdicts(verdicts):
+                    outcome = put_back(session, verdict)
+                    if outcome == "missing":
+                        recovered.missing.append(verdict)
+                        continue
+                    recovered.outcomes[outcome] = (
+                        recovered.outcomes.get(outcome, 0) + 1)
+                if set(recovered.outcomes) - {"held"}:
+                    keep_copy_before_run(session, "pre-mcp")
+                    save_verdicts(session, verdicts, path)
+            if not recovered.missing and not unreadable:
+                delete_journal(path)
+            return recovered
+    except LockNotTaken as error:
+        raise SessionFileError(path, ValueError(
+            "a running scholar mcp holds it, and saves it when it stops"
+        )) from error
+
+
+def discard_agent_journal(name) -> Path:
+    """Delete the journal `name`, which no running server holds, also
+    when its session is gone."""
+    from scholar.review import SessionFileError
+    from scholar.utils import LockNotTaken, file_lock
+
+    path, _ = journal_in_place(name, needs_session=False)
+    try:
+        with file_lock(path, timeout=0, required=True):
+            delete_journal(path)
+    except LockNotTaken as error:
+        raise SessionFileError(path, ValueError(
+            "a running scholar mcp holds it")) from error
+    return path
+@
+
+The journal of a server that was killed is made here without one: verdicts
+are taken, and the recorder is dropped with its lock, unsaved.  They go in
+once, whichever command meets them, and a second time does nothing.  A
+line cut off by the end of the process is not a verdict.
+
+<<test helpers>>=
+def killed(shared):
+  """Drop a recorder as a kill does: nothing saved, the lock free; its
+  journal."""
+  journal = shared.recorder.journal
+  os.close(journal.file)
+  journal.held.close()
+  shared.close()
+  return journal.path
+<<test functions>>=
+def test_a_left_journal_is_put_in_once(tmp_path, monkeypatch):
+  import shutil
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared, reason="My first thought of it.", labels=["supports-claim"])
+  decide(shared, verdict="discarded", labels=["off-topic-false-hit"])
+  decide(shared, "10.5555/loops", agent="two")
+  path = killed(shared)
+  with path.open("ab") as journal:
+    journal.write(b'{"n": 4, "verdict": {"paper_id": "doi:10.5555/no-te')
+  shutil.copy(path, tmp_path / "kept")
+  assert stored()["10.5555/tracing"].status == DecisionStatus.PENDING
+  [(found, count, held)] = waiting_verdicts(shared.recorder.path)
+  assert (found, count, held) == (path, 3, False)
+  recovered = recover_agent_journal(path.name)
+  assert recovered.outcomes == {"decided": 2} and not recovered.unreadable
+  decisions = stored()
+  for doi, live in zip(("10.5555/tracing", "10.5555/loops"),
+                       session.decisions):
+    assert verdict_state(decisions[doi]) == verdict_state(live)
+    assert decisions[doi].agent_batch == shared.recorder.batch
+  assert decisions["10.5555/no-text"].status == DecisionStatus.PENDING
+  assert not list(path.parent.glob("*agents*"))
+  assert list(path.parent.glob("deciding.json.pre-mcp-*.bak.gz"))
+  written = shared.recorder.path.read_bytes()
+  shutil.copy(tmp_path / "kept", path)
+  assert recover_agent_journal(path).outcomes == {"held": 2}
+  assert shared.recorder.path.read_bytes() == written and not path.exists()
+
+
+def test_a_later_decision_is_not_replaced_by_a_left_verdict(
+  tmp_path, monkeypatch
+):
+  """What a human decided since stands, reviewed or anew, and the agent's
+  verdict is kept beside it; a verdict that was saved and then reviewed or
+  reset is not put in again."""
+  import shutil
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import counted_screenings
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  for paper in ("10.5555/tracing", "10.5555/loops", "10.5555/no-text"):
+    decide(shared, paper)
+  path = killed(shared)
+  shutil.copy(path, tmp_path / "kept")
+
+  def run(*arguments):
+    result = CliRunner().invoke(app, ["sessions", *arguments])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+  human = ["decide", "deciding", "--source", "human", "--by", "Kim"]
+  told = run(*human, "--discard", "--tag", "off-topic-false-hit", "--doi",
+             "10.5555/tracing")
+  assert ("3 verdict(s) that agents recorded are not in this session" in
+          " ".join(told.split()))
+  assert f"scholar sessions recover {path.name}" in " ".join(told.split())
+  assert "1 stored beside a decision" in run("recover", path.name)
+  decisions = stored()
+  hand = decisions["10.5555/tracing"]
+  assert hand.human_by == "Kim" and hand.status == DecisionStatus.DISCARDED
+  [beside] = [r for r in counted_screenings(hand) if r["origin"] == "screen"]
+  assert (beside["name"], beside["status"], beside["reason"]) == (
+    "one", "kept", WHY)
+  assert decisions["10.5555/loops"].agent_by == "one"
+  run(*human, "--discard", "--tag", "off-topic-false-hit", "--doi",
+      "10.5555/loops")
+  run("reset", "deciding", "--paper-id", "doi:10.5555/no-text")
+  written = shared.recorder.path.read_bytes()
+  shutil.copy(tmp_path / "kept", path)
+  assert "3 in the session already" in run("recover", path.name)
+  assert shared.recorder.path.read_bytes() == written
+
+
+def test_a_verdict_without_its_paper_is_kept(tmp_path, monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import load_session, save_session
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared)
+  path = killed(shared)
+  text = path.read_text().replace("10.5555/tracing", "10.5555/gone")
+  path.write_text(text + "no verdict\n")
+  result = CliRunner().invoke(app, ["sessions", "recover", path.name])
+  told = " ".join(result.output.split())
+  assert "holds no one such paper: doi:10.5555/gone" in told
+  assert "1 line(s) cannot be read" in told and path.exists()
+  assert stored()["10.5555/tracing"].status == DecisionStatus.PENDING
+  listed = CliRunner().invoke(app, ["sessions", "list"])
+  assert path.name in "".join(listed.output.split())
+  result = CliRunner().invoke(app, ["sessions", "recover", path.name,
+                                    "--discard"])
+  assert result.exit_code == 0 and not path.exists()
+
+
+def test_a_journal_of_a_session_that_is_gone(tmp_path, monkeypatch):
+  """It cannot be put in, and is deleted once the user says so."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import session_file_path
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  decide(shared)
+  path = killed(shared)
+  session_file_path(session).rename(tmp_path / "elsewhere.json")
+  def run(*options, answer=None):
+    result = CliRunner().invoke(app, ["sessions", "recover", path.name,
+                                      *options], input=answer)
+    return result.exit_code, " ".join(result.output.split())
+  status, told = run()
+  assert status == 1 and "deciding.json is gone; with --discard" in told
+  assert run("--discard", answer="\n")[0] == 1 and path.exists()
+  assert run("--discard")[0] == 1 and path.exists()
+  status, told = run("--discard", answer="y\n")
+  assert status == 0 and "the 1 verdict(s) of agents" in told
+  assert not list(path.parent.glob("*agents*"))
+
+
+def test_an_empty_journal_is_taken_away(tmp_path, monkeypatch):
+  """One that a kill left before the first verdict; not one in use."""
+  from scholar.agentjournal import waiting_verdicts
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  journal, file = shared.recorder.journal.path, shared.recorder.path
+  looking = subprocess.run([sys.executable, "-c", (
+    "import sys; from pathlib import Path; from scholar.agentjournal import "
+    "waiting_verdicts; print(waiting_verdicts(Path(sys.argv[1])))"),
+    str(file)], capture_output=True, text=True, timeout=60)
+  assert looking.stdout == "[]\n" and journal.exists(), looking.stderr
+  killed(shared)
+  assert waiting_verdicts(file) == []
+  assert not list(file.parent.glob("*agents*"))
+
+
+def test_what_is_told_of_a_journal_cannot_write_to_the_terminal(tmp_path):
+  from scholar.agentjournal import Recovered
+  lines = Recovered(tmp_path / "j", tmp_path / "s", missing=[AgentVerdict(
+    paper_id="doi:x\x1b[2J", decision_id="d", title="A\x1b]0;t\x07\nB",
+    verdict="kept", tags=(), reason="r", confidence=0.5, by="o\x9bne",
+    at="2026-12-23T00:00:00+00:00", batch="b")]).lines()
+  assert all(line.isprintable() for line in lines)
+  assert "A\\x1b]0;t\\x07\\nB" in lines[1]
+
+
+def seconds_apart(monkeypatch):
+  """Let every verdict be given a second after the one before."""
+  times = (f"2026-12-23T10:00:{second:02}+00:00" for second in range(60))
+  monkeypatch.setattr(mcpserver, "utc_now_iso", lambda: next(times))
+
+
+def test_a_left_verdict_gives_way_to_a_later_one_of_its_screener(
+  tmp_path, monkeypatch
+):
+  """Two servers that were killed, their journals put in in the wrong
+  order: the earlier verdict is history, not the decision again."""
+  from scholar.review import load_session
+  from scholar.scholar import isolated_registry
+  seconds_apart(monkeypatch)
+  deciding_session(tmp_path, monkeypatch)
+  paths = []
+  for labels in (["supports-claim"], ["qualifies-claim"]):
+    with isolated_registry():
+      shared = deciding(load_session("deciding"))
+    assert not decide(shared, labels=labels)[1]
+    paths.append(killed(shared))
+  recover_agent_journal(paths[1])
+  assert recover_agent_journal(paths[0]).outcomes == {"held": 1}
+  assert stored()["10.5555/tracing"].tags == ["qualifies-claim"]
+
+
+def test_a_left_verdict_gives_way_to_a_later_one_of_another(tmp_path,
+                                                            monkeypatch):
+  from scholar.review import load_session
+  from scholar.scholar import isolated_registry
+  seconds_apart(monkeypatch)
+  deciding_session(tmp_path, monkeypatch)
+  paths = []
+  for agent in ("one", "two"):
+    with isolated_registry():
+      shared = deciding(load_session("deciding"))
+    assert not decide(shared, agent=agent)[1]
+    paths.append(killed(shared))
+  recover_agent_journal(paths[1])
+  assert recover_agent_journal(paths[0]).outcomes == {"screened": 1}
+  decision = stored()["10.5555/tracing"]
+  assert decision.agent_by == "two"
+  assert decision.screenings[-1]["name"] == "one"
+
+
+def test_a_journal_that_cannot_be_written_records_nothing(
+  tmp_path, monkeypatch
+):
+  session = deciding_session(tmp_path, monkeypatch)
+  said = []
+  shared = deciding(session, said)
+  decide(shared, "10.5555/loops")
+  write, room = os.write, [40]
+  def full(descriptor, data):
+    if descriptor != shared.recorder.journal.file:
+      return write(descriptor, data)
+    if not room:
+      raise OSError(28, "No space left on device")
+    return write(descriptor, bytes(data)[:room.pop()])
+  with monkeypatch.context() as disk:
+    disk.setattr(os, "write", full)
+    text, failed = decide(shared)
+  assert failed and "the disk refused it" in text
+  assert "No space left on device" in said[0]
+  assert session.decisions[0].status == DecisionStatus.PENDING
+  assert not decide(shared, "10.5555/no-text")[1]
+  verdicts, unreadable = read_journal(shared.recorder.journal.path)
+  assert unreadable == 0
+  assert [v.paper_id for v in verdicts] == ["doi:10.5555/loops",
+                                            "doi:10.5555/no-text"]
+  ended(shared)
+
+
+def test_a_verdict_is_on_disk_before_it_counts(tmp_path, monkeypatch):
+  """The journal's line is written and synced to the disk while the paper
+  is still pending in memory, and before the agent is answered."""
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  journal, sync, synced = shared.recorder.journal, os.fsync, []
+  def watched(descriptor):
+    sync(descriptor)
+    if descriptor == journal.file:
+      synced.append((journal.path.read_text().count("\n"),
+                     session.decisions[0].status))
+  with monkeypatch.context() as disk:
+    disk.setattr(os, "fsync", watched)
+    assert not decide(shared)[1]
+  assert synced == [(1, DecisionStatus.PENDING)]
+  ended(shared)
+
+
+def test_no_verdict_is_taken_while_the_session_is_written(tmp_path,
+                                                          monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  answers = []
+  with shared.recorder.writing:
+    agent = threading.Thread(target=lambda: answers.append(decide(shared)))
+    agent.start()
+    agent.join(0.5)
+    assert agent.is_alive() and not answers
+    assert not shared.call("outline", {"paper": "10.5555/tracing",
+                                       "agent": "two"})[1]
+  agent.join(10)
+  assert not answers[0][1]
+  ended(shared)
+
+
+def test_a_verdict_that_cannot_be_put_in_is_withdrawn(tmp_path,
+                                                      monkeypatch):
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = deciding(session)
+  def broken(*_):
+    raise RuntimeError("a fault")
+  with monkeypatch.context() as fault:
+    fault.setattr(mcpserver, "put_verdict", broken)
+    text, failed = decide(shared)
+  assert failed and "RuntimeError" in text and "a fault" not in text
+  assert read_journal(shared.recorder.journal.path) == ([], 0)
+  assert shared.recorder.unsaved == []
+  ended(shared)
+@
+
+While the agents work, a human decides one of their papers in another
+process and saves, another paper is added and a label defined.  At the save
+the human's decision stands, though the agent decided after it, the
+agent's verdict stands beside it, and the rest is there too.
+
+<<test functions>>=
+def test_a_human_who_decides_meanwhile_is_not_overruled(
+  tmp_path, monkeypatch
+):
+  from scholar.review import (
+    ReviewSource, counted_screenings, load_session, save_session,
+  )
+  from scholar.scholar import isolated_registry
+  session = deciding_session(tmp_path, monkeypatch)
+  said = []
+  shared = deciding(session, said)
+  assert not decide(shared, "10.5555/loops")[1]
+  assert shared.recorder.save()
+  with isolated_registry():
+    other = load_session("deciding")
+    hand = other.decisions[0]
+    hand.status, hand.tags = DecisionStatus.DISCARDED, ["off-topic-false-hit"]
+    hand.source, hand.human_by = ReviewSource.HUMAN, "Kim"
+    other.label_meanings["maths"] = "Of mathematics."
+    save_session(other)
+  assert not decide(shared)[1]
+  assert not decide(shared, "10.5555/no-text")[1]
+  keys = dict(shared.keys)
+  assert shared.recorder.save()
+  assert any("decided by a human meanwhile" in line for line in said)
+  text, failed = decide(shared)
+  assert failed and "a human decided this paper" in text
+  assert shared.keys == keys
+  assert "maths" in shared.call("list_labels", {})[0]
+  ended(shared)
+  decisions = stored()
+  hand = decisions["10.5555/tracing"]
+  assert (hand.human_by, hand.status) == ("Kim", DecisionStatus.DISCARDED)
+  [beside] = counted_screenings(hand)
+  assert (beside["name"], beside["status"], beside["reason"]) == (
+    "one", "kept", WHY)
+  for doi in ("10.5555/loops", "10.5555/no-text"):
+    assert decisions[doi].agent_by == "one"
+@
+
+Another process may also give a paper another id, by finding its DOI.  The
+agents go on naming the paper by its key, and by the new id; a verdict taken
+under the old id finds the paper.
+
+<<test functions>>=
+def test_a_paper_renamed_meanwhile_keeps_its_key(tmp_path, monkeypatch):
+  from scholar.review import load_session, record_rename, save_session
+  from scholar.scholar import isolated_registry
+  session = deciding_session(tmp_path, monkeypatch, save=False)
+  session.decisions[2].paper.doi = None
+  old = get_paper_id(session.decisions[2].paper)
+  save_session(session)
+  shared = deciding(session)
+  key = shared.keys[old]
+  assert not decide(shared, key)[1]
+  with isolated_registry():
+    other = load_session("deciding")
+    other.decisions[2].paper.doi = "10.5555/found"
+    record_rename(other, old, "doi:10.5555/found")
+    save_session(other)
+  assert shared.recorder.save()
+  assert stored()["10.5555/found"].agent_by == "one"
+  assert shared.keys["doi:10.5555/found"] == key and old not in shared.keys
+  for name in (key, "10.5555/found"):
+    assert "10.5555/found" in shared.call("paper_info", {
+      "paper": name, "agent": "one"})[0]
+  assert not decide(shared, key, agent="two")[1]
+  ended(shared)
+  assert stored()["10.5555/found"].agent_by == "two"
+@
+
+Two servers decide one paper, and one of them another: the first to save
+is overruled on the paper that both decided, and its verdict is in the
+history.
+
+<<test functions>>=
+def test_a_save_reads_the_file_once(tmp_path, monkeypatch):
+  from scholar import review
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  reads, read = [], review.read_session_file
+  def counted(*arguments, **options):
+    reads.append(arguments)
+    return read(*arguments, **options)
+  decide(shared)
+  with monkeypatch.context() as reading:
+    reading.setattr(review, "read_session_file", counted)
+    assert shared.recorder.save()
+  assert len(reads) == 1
+  ended(shared)
+
+
+def test_two_servers_lose_no_verdict(tmp_path, monkeypatch):
+  from scholar.review import load_session, record_verdicts
+  from scholar.scholar import isolated_registry
+  deciding_session(tmp_path, monkeypatch)
+  servers = []
+  for agent in ("one", "two"):
+    with isolated_registry():
+      servers.append(deciding(load_session("deciding")))
+    assert not decide(servers[-1], agent=agent, reason=f"{WHY} Says {agent}.",
+                      confidence=0.8)[1]
+  assert not decide(servers[0], "10.5555/loops", agent="one")[1]
+  for server in servers:
+    with isolated_registry():
+      ended(server)
+  decisions = stored()
+  both = decisions["10.5555/tracing"]
+  assert both.agent_by == "two"
+  assert {(r["name"], r["reason"]) for r in record_verdicts(both)} == {
+    ("one", f"{WHY} Says one."), ("two", f"{WHY} Says two.")}
+  assert decisions["10.5555/loops"].agent_by == "one"
+@
+
+A save that is refused loses nothing and leaves no copy of the session: the
+journal has the verdicts, the user is told, and the next save puts them in.
+Another process holds the lock here.
+
+<<test functions>>=
+def test_a_save_under_way_harms_no_file_after_the_stop(tmp_path,
+                                                       monkeypatch):
+  """A Ctrl-C while the last save waits for one that runs: the journal is
+  closed, and the save that runs on touches no file by its number."""
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  recorder, journal = shared.recorder, shared.recorder.journal
+  assert not decide(shared)[1]
+  began, go_on = threading.Event(), threading.Event()
+  real = mcpserver.save_verdicts
+  def slow(*arguments):
+    began.set()
+    assert go_on.wait(30)
+    return real(*arguments)
+  monkeypatch.setattr(mcpserver, "save_verdicts", slow)
+  number, failed = journal.file, []
+  def save():
+    try:
+      recorder.save()
+    except BaseException as error:
+      failed.append(error)
+  saver = threading.Thread(target=save)
+  before = signal.signal(signal.SIGINT, signal.default_int_handler)
+  try:
+    with recorder.saving():
+      saver.start()
+      assert began.wait(30)
+      threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+  finally:
+    signal.signal(signal.SIGINT, before)
+  other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
+  if other != number:
+    os.dup2(other, number)
+  os.write(other, b"of another")
+  go_on.set()
+  saver.join(30)
+  assert (tmp_path / "other").read_bytes() == b"of another"
+  assert failed == [] and journal.path.exists()
+  for descriptor in {other, number}:
+    os.close(descriptor)
+  assert recover_agent_journal(journal.path).outcomes == {"held": 1}
+
+
+def test_the_session_is_copied_before_the_first_save(tmp_path, monkeypatch):
+  import gzip
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  before = shared.recorder.path.read_bytes()
+  for paper in ("10.5555/tracing", "10.5555/loops"):
+    assert not decide(shared, paper)[1]
+    assert shared.recorder.save()
+  ended(shared)
+  [copy] = shared.recorder.path.parent.glob("*.pre-mcp-*.bak.gz")
+  assert gzip.decompress(copy.read_bytes()) == before
+
+
+def test_a_refused_save_is_tried_again(tmp_path, monkeypatch):
+  from scholar import review
+  from scholar.utils import lock_path
+  session = deciding_session(tmp_path, monkeypatch)
+  said = []
+  shared = deciding(session, said)
+  recorder = shared.recorder
+  decide(shared)
+  recorder.copied = True
+  monkeypatch.setattr(review, "SESSION_LOCK_TIMEOUT", 0.3)
+  holder = subprocess.Popen(
+    [sys.executable, "-c",
+     "import sys; from filelock import FileLock\n"
+     "with FileLock(sys.argv[1]):\n"
+     "  print('held', flush=True); sys.stdin.read()",
+     str(lock_path(recorder.path))],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+  try:
+    assert holder.stdout.readline() == "held\n"
+    assert not recorder.save()
+    assert len(recorder.unsaved) == 1 and not recorder.due()
+    assert said[-1].startswith("Not saved yet: ")
+    assert f"scholar sessions recover {recorder.journal.path}" in said[-1]
+    assert not list(recorder.path.parent.glob("*.unsaved-*"))
+    assert not decide(shared, "10.5555/loops")[1]
+  finally:
+    holder.communicate("")
+  assert recorder.save()
+  assert stored()["10.5555/loops"].agent_by == "one"
+  assert read_journal(recorder.journal.path) == ([], 0)
+  ended(shared)
+@
+
+\paragraph{When the server saves.}  After [[SAVE_AFTER_VERDICTS]] verdicts,
+or [[SAVE_AFTER_SECONDS]] after the first one that is not saved, whichever
+comes first; when the user asks for it with the signal SIGUSR1, to see the
+verdicts in the review TUI, say; and when the server stops.  Since nothing
+depends on a save for its safety, the two numbers weigh only how soon the
+others see the verdicts against how often a large session is written; they
+were chosen and not measured.  The first save is preceded by a copy of the
+session as it was ([[keep_copy_before_run]]), as before any run that
+changes many decisions.
+
+A save takes the lock under which verdicts are recorded, since the session
+must not change while it is written.  An agent that decides meanwhile waits
+for it, and those that read do not: a merge puts new values in the
+decisions one after the other, and a reader sees a decision before the
+merge or after it.
+
+The last save is announced before it begins, with what a Ctrl-C would do:
+end it, and leave the verdicts in the journal.
+
+After a refused save the server says so and goes on, and tries again after
+the same time.  The last try is at the stop, and when that is refused too,
+the journal stays, the user is told how to put it in, and the command ends
+with status~1.
+
+<<verdict recorder methods>>=
+def due(self) -> bool:
+    """Whether it is time to save."""
+    return self.save_at is not None and time.monotonic() >= self.save_at
+
+
+def save(self) -> bool:
+    """Save the session with the verdicts taken; whether all of them are
+    in its file now. A refusal is told, not raised."""
+    from scholar.review import keep_copy_before_run
+
+    if not self.unsaved:
+        return True
+    try:
+        if not self.copied:
+            keep_copy_before_run(self.session, "pre-mcp")
+            self.copied = True
+        with self.writing:
+            beside = save_verdicts(self.session, self.unsaved,
+                                   self.journal.path)
+            count, self.unsaved, self.save_at = len(self.unsaved), [], None
+            self.journal.clear()
+            self.merged()
+    except (SessionNotSaved, OSError) as error:
+        self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
+        self.say(f"Not saved yet: {error}")
+        return False
+    self.say(f"Saved {count} verdict(s) in {self.path.name}.")
+    for verdict in beside:
+        self.say(f"{verdict.paper_id} was decided by a human meanwhile; the "
+                 f"verdict of {verdict.by} stands beside that decision.")
+    return True
+
+
+@contextlib.contextmanager
+def saving(self):
+    """Save when it is due, in a thread, while the body runs; then for
+    the last time, after which no verdict is taken."""
+    stop = threading.Event()
+
+    def watch():
+        while not stop.wait(SAVE_LOOKS_EVERY):
+            if self.due():
+                try:
+                    self.save()
+                except Exception as error:
+                    self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
+                    logger.error("The verdicts could not be saved, and are "
+                                 "in %s: %r", self.journal.path, error)
+
+    saver = threading.Thread(target=watch, daemon=True)
+    saver.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        try:
+            if self.unsaved:
+                self.say(f"Saving {len(self.unsaved)} verdict(s); wait. "
+                         "Ctrl-C ends it without saving, and they stay in "
+                         f"{self.journal.path.name}.")
+            with self.writing:
+                self.closed = True
+            saver.join()
+            self.save()
+        except KeyboardInterrupt:
+            self.say("Interrupted while saving.")
+        finally:
+            self.journal.close()
+            self.say(self.closing())
+
+
+def save_now(self, *signal_and_frame) -> None:
+    """Have the session saved at once; a handler of a signal."""
+    if self.unsaved:
+        self.save_at = 0.0
+
+
+def opening(self, decisions) -> str:
+    """What the user is told of the deciding when the server starts, with
+    `decisions` in scope."""
+    who = (f"as the screener {self.by}" if self.by
+           else "each under its own name")
+    what = ("verdicts of a second screen, stored beside the decisions,"
+            if self.second_screen else "decisions")
+    line = f"The agents may record {what} {who}, in the batch {self.batch}."
+    if not self.second_screen:
+        by_hand = sum(map(decided_by_hand, decisions))
+        if by_hand:
+            line += (f" {by_hand:,} of the papers were decided by a human "
+                     "and take none.")
+    return line
+
+
+def closing(self) -> str:
+    """What the user is told of the deciding when the server stops."""
+    if self.unsaved:
+        return (
+            f"{len(self.unsaved)} verdict(s) are not in the session's file. "
+            f"They are in {self.journal.path}; put them in with: scholar "
+            f"sessions recover {self.journal.path.name}")
+    if not self.recorded:
+        return "No verdict was recorded."
+    counts = []
+    for by, given in self.recorded.items():
+        kept = sum(line.status == "kept" for line, _ in given.values())
+        counts.append(f"{by}: {kept} kept, {len(given) - kept} discarded")
+    name = shlex.quote(session_argument(self.session))
+    return (
+        f"Recorded in the batch {self.batch}: {'; '.join(counts)}. Check "
+        f"the batch as a whole: scholar sessions check-batches {name}"
+        + ("" if self.second_screen else
+           f". Take it back: scholar sessions reset {name} --batch "
+           f"{shlex.quote(self.batch)}"))
+<<mcpserver imports>>=
+import shlex
+@
+
+
+Four agents decide forty papers at once while the session is saved every
+few verdicts: all forty are in the file, each by the agent that was told
+so, and the journal is gone.  After the last save nobody is told that a
+verdict is recorded.
+
+<<test functions>>=
+def test_four_agents_decide_at_once(tmp_path, monkeypatch):
+  from scholar.review import ReviewDecision, save_session
+  from scholar.scholar import Paper
+  monkeypatch.setattr(mcpserver, "SAVE_AFTER_VERDICTS", 7)
+  monkeypatch.setattr(mcpserver, "SAVE_LOOKS_EVERY", 0.01)
+  session = deciding_session(tmp_path, monkeypatch, save=False)
+  for number in range(40):
+    session.decisions.append(ReviewDecision(paper=Paper(
+      title=f"Wombat study number {number * 7919}", authors=["E. Exempel"],
+      year=2020, doi=f"10.5555/w{number}", abstract="Wombats dig."),
+      provider="p"))
+  save_session(session)
+  said, answers = [], {}
+  shared = deciding(session, said)
+
+  def work(agent):
+    for number in range(agent, 40, 4):
+      answers[f"10.5555/w{number}"] = (f"agent-{agent}", *decide(
+        shared, f"10.5555/w{number}", agent=f"agent-{agent}",
+        reason=f"Reason {number}, about digging in course {number}."))
+      time.sleep(0.05)
+  with shared.recorder.saving():
+    agents = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+    for agent in agents:
+      agent.start()
+    for agent in agents:
+      agent.join()
+  text, failed = decide(shared, "10.5555/tracing")
+  assert failed and "the server is stopping" in text
+  shared.close()
+  assert sum(line.startswith("Saved ") for line in said) >= 2
+  decisions = stored()
+  assert len(answers) == 40
+  for doi, (agent, text, failed) in answers.items():
+    assert not failed, text
+    assert decisions[doi].agent_by == agent
+  assert decisions["10.5555/tracing"].status == DecisionStatus.PENDING
+  assert not list(shared.recorder.path.parent.glob("*agents*"))
+
+
+def test_when_it_is_time_to_save(tmp_path, monkeypatch):
+  clock = [1000.0]
+  monkeypatch.setattr(mcpserver.time, "monotonic", lambda: clock[0])
+  monkeypatch.setattr(mcpserver, "SAVE_AFTER_VERDICTS", 2)
+  shared = deciding(deciding_session(tmp_path, monkeypatch))
+  recorder = shared.recorder
+  recorder.save_now()
+  assert not recorder.due()
+  decide(shared)
+  assert not recorder.due()
+  clock[0] += SAVE_AFTER_SECONDS
+  assert recorder.due()
+  clock[0] -= SAVE_AFTER_SECONDS
+  recorder.save_now()
+  assert recorder.due()
+  assert recorder.save() and not recorder.due()
+  decide(shared, "10.5555/loops")
+  assert not recorder.due()
+  decide(shared, "10.5555/no-text")
+  assert recorder.due()
+  ended(shared)
+@
+
+
+\section{A running server}
+\label{sec:mcp-running}
+
+The command (\cref{sec:mcp-command}) needs two small things more of this
+module.  It asks whether the library is there before it loads a large
+session ([[missing_library]]); a scholar installed with its dependencies
+has it.  And it notices when the session's file is another one than the
+server read ([[FileWatch]]): a save replaces the file, so its number, size
+and time change.  To look at them is one system call, made after each tool
+call, and a change is told once.
+
+<<mcpserver definitions>>=
+def missing_library() -> str | None:
+    """What to say when the `mcp` package is not installed, else None."""
+    from importlib.util import find_spec
+
+    if all(find_spec(name) for name in ("mcp", "mcp_types", "uvicorn")):
+        return None
+    return ("scholar mcp needs the Python package mcp, version 2.4 or later, "
+            "which is not installed: pip install 'mcp>=2.4,<3' where scholar "
+            "is installed (pipx inject scholarcli 'mcp>=2.4,<3').")
+
+
+class FileWatch:
+    """Tells when the file `path` was replaced or changed."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.seen = self.now()
+
+    def now(self) -> tuple | None:
+        """What tells one state of the file from another."""
+        try:
+            status = self.path.stat()
+        except OSError:
+            return None
+        return status.st_ino, status.st_size, status.st_mtime_ns
+
+    def changed(self) -> bool:
+        """Whether the file is another than at the last look."""
+        before, self.seen = self.seen, self.now()
+        return self.seen != before
+@
+
+The tests start the command as a process of its own, as a user does, since
+what they are about is the process: the address it prints, the lines it
+writes, and how it ends.  It reads the session from the test's data
+directory and is asked over HTTP.
+
+<<test helpers>>=
+class Command:
+  """`scholar mcp ARGUMENTS`, running, and what it printed."""
+
+  def __init__(self, *arguments):
+    self.process = subprocess.Popen(
+      [sys.executable, "-X", "faulthandler", "-m", "scholar", "mcp",
+       *map(str, arguments)],
+      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    self.printed = []
+    while not self.printed or self.printed[-1] not in ("Ctrl-C stops it.\n",
+                                                       ""):
+      self.printed.append(self.process.stdout.readline())
+    if not self.printed[-1]:
+      self.process.kill()
+      raise AssertionError(f"{self.printed}\n{self.process.communicate()}")
+    self.url = self.printed[0].split()[-1]
+    token = re.search(r"SCHOLAR_MCP_TOKEN=(\S+)", "".join(self.printed))
+    self.token = token and token.group(1)
+
+  def ask(self, tool, token=None, **arguments):
+    headers, body = message("tools/call", tool, arguments=arguments)
+    headers["Authorization"] = f"Bearer {token or self.token}"
+    reply = requests.post(self.url, json=body, headers=headers, timeout=60)
+    reply.raise_for_status()
+    [answer] = re.findall(r'\{"jsonrpc.*\}', reply.text)
+    return json.loads(answer)["result"]["content"][0]["text"]
+
+  def stop(self, number=signal.SIGINT):
+    """Send a signal; the exit status and what was told on stderr. A
+    server that does not stop is made to say where it hangs."""
+    self.process.send_signal(number)
+    try:
+      _, errors = self.process.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+      self.process.send_signal(signal.SIGABRT)
+      raise AssertionError(self.process.communicate()[1]) from None
+    return self.process.returncode, errors
+
+
+@contextlib.contextmanager
+def running(*arguments):
+  """The command running, killed if the test left it so."""
+  command = Command(*arguments)
+  try:
+    yield command
+  finally:
+    if command.process.poll() is None:
+      command.process.kill()
+      command.process.communicate()
+
+
+def saved_kept_session(tmp_path, monkeypatch):
+  """`kept_session`, saved as `reading`."""
+  from scholar.review import save_session
+  monkeypatch.delenv("SCHOLAR_MCP_TOKEN", raising=False)
+  session = kept_session(tmp_path, monkeypatch)
+  session.name = "reading"
+  save_session(session)
+  return session
+<<test functions>>=
+@pytest.mark.parametrize("number", STOP_SIGNALS)
+def test_the_command_serves_until_it_is_stopped(
+  number, tmp_path, monkeypatch
+):
+  from scholar.review import save_session
+  session = saved_kept_session(tmp_path, monkeypatch)
+  log = tmp_path / "reading.jsonl"
+  with running("reading", "--log", log) as command:
+    assert "Serving 3 paper(s) of reading" in command.printed[0]
+    assert command.printed[2] == (
+      f"  claude mcp add --transport http scholar {command.url} --header "
+      "'Authorization: Bearer ${SCHOLAR_MCP_TOKEN}'\n")
+    assert command.printed[5] == f"  SCHOLAR_MCP_TOKEN={command.token}\n"
+    papers = command.ask("list_papers", agent="one")
+    assert "3 paper(s) in scope" in papers
+    save_session(session)
+    passage = command.ask("read_passage", paper="tolvansson2026", start=0,
+                          length=60, agent="two")
+    command.ask("outline", paper="nobody")
+    with pytest.raises(requests.HTTPError, match="401"):
+      command.ask("list_papers", token="wrong")
+    status, errors = command.stop(number)
+  assert status == 0
+  first, *lines = errors.splitlines()
+  assert first == "Reading the session."
+  assert lines[0].startswith("1 of the 3 papers have no full text at hand")
+  assert re.fullmatch(
+    r"\d\d:\d\d:\d\d one: list_papers\(\) -> [\d,]+ characters, "
+    r"\d+\.\d\d s", lines[1])
+  assert " two: read_passage(paper='tolvansson2026', start=0, " in lines[2]
+  assert lines[3].startswith("The session was saved by another process")
+  assert " -: outline(paper='nobody') -> Error: no paper in scope" in lines[4]
+  assert lines[-1] == "Stopped."
+  assert command.token not in errors
+  logged = [json.loads(line) for line in log.read_text().splitlines()]
+  assert [(entry["agent"], entry["tool"], entry["error"])
+          for entry in logged] == [
+    ("one", "list_papers", False), ("two", "read_passage", False),
+    (None, "outline", True)]
+  assert logged[1]["answer"] == passage and TITLE in passage
+  assert command.token not in log.read_text()
+  assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_papers_and_the_token_are_the_users(tmp_path, monkeypatch):
+  saved_kept_session(tmp_path, monkeypatch)
+  monkeypatch.setenv("SCHOLAR_MCP_TOKEN", TOKEN)
+  sheet = tmp_path / "sheet.tsv"
+  sheet.write_text("# batch: b1\nid\ttitle\ndoi:10.5555/discarded\tD\n"
+                   "10.5555/LOOPS\tL\n")
+  with running("reading", "--ids", sheet, "--blind") as command:
+    assert command.token is None and TOKEN not in "".join(command.printed)
+    papers = command.ask("list_papers", token=TOKEN)
+    assert "2 paper(s) in scope" in papers
+    assert "10.5555/discarded" in papers and "10.5555/loops" in papers
+    info = command.ask("paper_info", token=TOKEN, paper="10.5555/discarded")
+    assert "Decision" not in info
+    assert "tracing" not in command.ask("list_labels", token=TOKEN)
+    status, errors = command.stop()
+    assert status == 0 and "The agents read blind" in errors
+    assert "--themes" in errors
+  with running("reading", "--ids", sheet, "--blind", "--themes") as command:
+    assert "tracing" in command.ask("list_labels", token=TOKEN)
+    assert "and themes" in command.stop()[1]
+  with running("reading", "--limit", "~s discarded") as command:
+    papers = command.ask("list_papers", token=TOKEN)
+    assert "1 paper(s) in scope" in papers
+    info = command.ask("paper_info", token=TOKEN, paper="10.5555/discarded")
+    assert "Decision: discarded" in info
+
+
+@pytest.mark.parametrize("arguments, status, told", [
+  (["reading", "--blind"], 2, "--blind needs --limit or --ids"),
+  (["reading", "--themes"], 2, "--themes goes with --blind"),
+  (["reading", "--limit", "~T"], 2, "~T reads what the reviewer picked"),
+  (["reading", "--limit", "~y 1800"], 1, "No paper is selected"),
+  (["reading", "--ids", "EMPTY"], 2, "lists no id"),
+  (["reading", "--ids", "OTHER"], 1, "Not in session: 10.5555/other"),
+  (["nothing"], 1, "Session not found: nothing"),
+  (["reading", "--port", "TAKEN"], 2, "Address already in use"),
+])
+def test_what_cannot_be_served(arguments, status, told, tmp_path,
+                               monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  saved_kept_session(tmp_path, monkeypatch)
+  (tmp_path / "EMPTY").write_text("# nothing\n")
+  (tmp_path / "OTHER").write_text("10.5555/loops\n10.5555/other\n")
+  with bound_socket() as taken:
+    arguments = [
+      str(tmp_path / a) if a in ("EMPTY", "OTHER")
+      else str(taken.getsockname()[1]) if a == "TAKEN" else a
+      for a in arguments]
+    result = CliRunner().invoke(app, ["mcp", *arguments])
+  assert result.exit_code == status
+  assert told in " ".join(result.output.split())
+  assert "claude mcp add" not in result.output
+
+
+def test_a_missing_library_is_named(tmp_path, monkeypatch):
+  import importlib.util
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  find = importlib.util.find_spec
+  monkeypatch.setattr(importlib.util, "find_spec", lambda name, *rest: (
+    None if name == "mcp" else find(name, *rest)))
+  result = CliRunner().invoke(app, ["mcp", "reading"])
+  assert result.exit_code == 2
+  assert "needs the Python package mcp" in " ".join(result.output.split())
+@
+
+With [[--fetch]] a paper's PDF is downloaded when an agent first reads its
+text, that paper's alone, and the next agent reads the same text; without
+it no request is made.  The link is one that a loopback serves.
+
+<<test functions>>=
+def test_a_pdf_is_fetched_only_when_asked_for(recorded_hosts, tmp_path,
+                                              monkeypatch):
+  from scholar.pdf import KnownLinkFetch
+  from test_llmtools import FETCHED_PAPER, served_paper
+  session = kept_session(tmp_path, monkeypatch)
+  session.decisions[2].paper.pdf_url = FETCHED_PAPER
+  session.decisions[2].paper.title = TITLE
+  recorded_hosts.serve_pdf(FETCHED_PAPER, served_paper(tmp_path))
+  ask = {"paper": "exempel2024", "agent": "one"}
+  shared = SharedSession(session)
+  assert shared.call("outline", ask)[1]
+  assert recorded_hosts.seen == []
+  shared = SharedSession(session, fetch=KnownLinkFetch())
+  assert not shared.call("search_text", {"query": '"first task"'})[1]
+  assert recorded_hosts.seen == []
+  assert not shared.call("outline", ask)[1]
+  assert not shared.call("outline", {**ask, "agent": "two"})[1]
+  assert len(recorded_hosts.seen) == 1
+  assert "Matched: 3" in shared.call("search_text", {
+    "query": '"first task"', "agent": "two"})[0]
+  shared.close()
+
+
+def test_a_drive_that_is_away_is_said(pdf_drive, tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  shared = SharedSession(session)
+  ask = {"paper": "tolvansson2026", "agent": "one"}
+  pdf_drive.unmount()
+  text, failed = shared.call("outline", ask)
+  assert failed and "the PDF cache cannot be reached now" in text
+  assert str(tmp_path) not in text
+  pdf_drive.mount()
+  assert not shared.call("outline", ask)[1]
+  shared.close()
+@
+
+The deciding server as a process.  It is killed after an agent was told
+that two decisions are recorded: the session's file has neither, every
+command says that they wait, a reading server leaves them, and the next
+deciding server puts them in before it starts.  Then it is stopped in
+order, with SIGTERM, and has saved.
+
+<<test functions>>=
+def test_no_recorded_decision_is_lost(tmp_path, monkeypatch):
+  from scholar.review import session_file_path
+  session = deciding_session(tmp_path, monkeypatch)
+  file = session_file_path(session)
+  before = file.read_bytes()
+  scope = ("deciding", "--limit", "~s pending")
+  good = {"verdict": "kept", "labels": ["supports-claim"], "reason": WHY,
+          "confidence": 0.8, "agent": "one"}
+  with running(*scope, "--decide") as command:
+    for paper in ("10.5555/tracing", "10.5555/loops"):
+      assert "it is on disk" in command.ask("record_decision", paper=paper,
+                                            **good)
+    waiting = subprocess.run(
+      [sys.executable, "-m", "scholar", "sessions", "labels", "deciding"],
+      capture_output=True, text=True, timeout=60)
+    assert "A running scholar mcp holds 2 verdict(s)" in waiting.stderr
+    command.stop(signal.SIGKILL)
+  assert file.read_bytes() == before
+  with running(*scope) as command:
+    _, errors = command.stop()
+    assert "2 verdict(s) that agents recorded are not in this session" in (
+      errors)
+  assert file.read_bytes() == before
+  with running(*scope, "--decide") as command:
+    papers = command.ask("list_papers")
+    assert "2 paper(s) in scope" in papers  # the third and the bare one
+    assert "it is on disk" in command.ask(
+      "record_decision", paper="10.5555/no-text", **good)
+    assert stored()["10.5555/no-text"].status == DecisionStatus.PENDING
+    status, errors = command.stop(signal.SIGTERM)
+  assert status == 0
+  assert "in the batch mcp-" in errors and "Saved 1 verdict(s)" in errors
+  assert "Putting 2 verdict(s) in the session" in errors
+  assert "Put them in with" not in errors
+  decisions = stored()
+  for doi in ("10.5555/tracing", "10.5555/loops", "10.5555/no-text"):
+    assert (decisions[doi].agent_by, decisions[doi].agent_reason) == (
+      "one", WHY)
+  assert not list(file.parent.glob("*agents*"))
+
+
+def test_a_save_can_be_asked_for(tmp_path, monkeypatch):
+  deciding_session(tmp_path, monkeypatch)
+  with running("deciding", "--limit", "~s pending", "--decide") as command:
+    command.ask("record_decision", paper="10.5555/tracing", verdict="kept",
+                labels=["supports-claim"], reason=WHY, confidence=0.8,
+                agent="one")
+    command.process.send_signal(signal.SIGUSR1)
+    waited = time.monotonic()
+    while stored()["10.5555/tracing"].status != DecisionStatus.KEPT:
+      assert time.monotonic() - waited < 20
+      time.sleep(0.2)
+    assert command.stop()[0] == 0
+
+
+@pytest.mark.parametrize("arguments, told", [
+  (["--decide"], "--decide needs --limit or --ids"),
+  (["--by", "x"], "--second-screen and --by go with --decide"),
+  (["--second-screen"], "--second-screen and --by go with --decide"),
+  (["--decide", "--limit", "~s pending", "--by", " "], "--by: a name"),
+])
+def test_what_goes_with_decide(arguments, told, tmp_path, monkeypatch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  deciding_session(tmp_path, monkeypatch)
+  result = CliRunner().invoke(app, ["mcp", "deciding", *arguments])
+  assert result.exit_code == 2 and told in " ".join(result.output.split())
+@
+
+Another process holds the session's lock, so the last save waits.  What
+ends a program is sent again meanwhile: only the second Ctrl-C ends the
+wait, with status~1, and the verdict is in the journal, where the command
+that is named finds it.  Without that Ctrl-C the save goes through once the
+lock is free.
+
+<<test helpers>>=
+def told_until(process, words):
+  """The lines of stderr up to the one with `words`."""
+  lines = []
+  while not lines or words not in lines[-1]:
+    lines.append(process.stderr.readline())
+    assert lines[-1], "".join(lines)
+  return lines
+<<test functions>>=
+@pytest.mark.parametrize("given_up", [True, False])
+def test_a_signal_does_not_cut_the_last_save(given_up, tmp_path,
+                                             monkeypatch):
+  from scholar.review import session_file_path
+  from scholar.utils import file_lock
+  file = session_file_path(deciding_session(tmp_path, monkeypatch))
+  before = file.read_bytes()
+  with running("deciding", "--limit", "~s pending", "--decide") as command:
+    command.ask("record_decision", paper="10.5555/tracing", verdict="kept",
+                labels=["supports-claim"], reason=WHY, confidence=0.8,
+                agent="one")
+    with file_lock(file):
+      command.process.send_signal(signal.SIGTERM)
+      told = told_until(command.process, "Saving 1 verdict(s); wait.")
+      [journal] = file.parent.glob("*.agents-*.jsonl")
+      assert journal.name in told[-1]
+      for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGTERM):
+        command.process.send_signal(number)
+        with pytest.raises(subprocess.TimeoutExpired):
+          command.process.wait(0.5)
+      if given_up:
+        status, errors = command.stop(signal.SIGINT)
+    if not given_up:
+      _, errors = command.process.communicate(timeout=60)
+      status = command.process.returncode
+  if given_up:
+    assert status == 1 and "Interrupted while saving." in errors
+    assert "1 verdict(s) are not in the session's file" in errors
+    assert "Traceback" not in errors
+    assert file.read_bytes() == before and journal.exists()
+    assert recover_agent_journal(journal).outcomes == {"decided": 1}
+  else:
+    assert status == 0 and "Saved 1 verdict(s)" in errors
+  assert stored()["10.5555/tracing"].status == DecisionStatus.KEPT
+  assert not journal.exists()
+
+
+def test_a_refused_last_save_leaves_the_journal(tmp_path, monkeypatch):
+  """What cannot be saved stays in the journal, and the status says so."""
+  from typer.testing import CliRunner
+  from scholar import mcpserver
+  from scholar.cli import app
+  session = deciding_session(tmp_path, monkeypatch)
+  def work(shared, *_):
+    assert not decide(shared)[1]
+    shared.recorder.path.unlink()
+    shared.recorder.path.mkdir()
+    with shared.recorder.saving():
+      pass
+    shared.close()
+    return True
+  monkeypatch.setattr(mcpserver, "serve", work)
+  result = CliRunner().invoke(app, ["mcp", "deciding", "--limit",
+                                    "~s pending", "--decide"])
+  told = " ".join(result.output.split())
+  assert result.exit_code == 1 and "Not saved yet" in told
+  [journal] = shared_files(session, "*.agents-*.jsonl")
+  assert len(read_journal(journal)[0]) == 1 and journal.name in told
+
+
+def shared_files(session, pattern):
+  """The files beside that of `session` that match `pattern`."""
+  from scholar.review import session_file_path
+  return list(session_file_path(session).parent.glob(pattern))
+
+
+def test_the_user_is_told_what_the_stop_waits_for(tmp_path, monkeypatch):
+  from scholar.review import save_session
+  session = saved_kept_session(tmp_path, monkeypatch)
+  for decision in session.decisions:
+    decision.paper.abstract = "a" * 60 + "!"
+  save_session(session)
+  with running("reading") as command:
+    def search():
+      with contextlib.suppress(requests.RequestException, ValueError):
+        command.ask("search_text", patterns=["(a+)+$"], fields=["abstract"],
+                    agent="slow")
+    slow = threading.Thread(target=search)
+    slow.start()
+    time.sleep(1.5)
+    status, errors = command.stop()
+    slow.join()
+  assert status == 0 and "Waiting for 1 call(s) to end." in errors
+  assert errors.index("Waiting for") < errors.index("slow: search_text")
+
+
+def test_a_blind_start_tells_what_gives_a_verdict_away(tmp_path,
+                                                       monkeypatch):
+  from scholar.cli import blind_hints
+  session = kept_session(tmp_path, monkeypatch)
+  session.label_meanings["no-kind"] = "A criterion?"
+  session.label_kinds.update(tracing="theme", loops="theme")
+  decisions = session.decisions
+  assert [d.status.value for d in decisions].count("discarded") == 1
+  has = [d.status == DecisionStatus.KEPT for d in decisions]
+  labels, texts = blind_hints(session, decisions, has, False)
+  assert "No kind is declared for: no-kind." in labels
+  assert "sessions labels q kind LABEL theme`" in labels
+  assert ("3 of the 3 kept ones in scope and 0 of the 1 discarded"
+          in texts)
+  assert blind_hints(session, decisions, has, True) == [texts]
+  assert blind_hints(session, decisions, [True] * 4, True) == []
+  assert blind_hints(session, decisions, [], True) == []
+  assert blind_hints(session, decisions[:1], [True], True) == []
+
+
+def test_a_directory_that_cannot_be_written(tmp_path, monkeypatch):
+  from typer.testing import CliRunner
+  from scholar import mcpserver
+  from scholar.cli import app
+  from scholar.review import session_file_path
+  directory = session_file_path(
+    deciding_session(tmp_path, monkeypatch)).parent
+  monkeypatch.setattr(mcpserver, "serve", None)
+  if os.name != "posix" or os.geteuid() == 0:
+    pytest.skip("the system does not refuse this user")
+  directory.chmod(0o500)
+  try:
+    result = CliRunner().invoke(app, ["mcp", "deciding", "--limit",
+                                      "~s pending", "--decide"])
+  finally:
+    directory.chmod(0o700)
+  assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+  assert "and it cannot be made" in " ".join(result.output.split())
+
+
+def test_a_log_that_others_can_read_is_warned_of(tmp_path, monkeypatch):
+  from typer.testing import CliRunner
+  from scholar import mcpserver
+  from scholar.cli import app
+  saved_kept_session(tmp_path, monkeypatch)
+  monkeypatch.setattr(mcpserver, "serve", lambda *_: True)
+  log = tmp_path / "log.jsonl"
+  for mode, warned in ((None, False), (0o600, False), (0o644, True)):
+    if mode is not None:
+      log.chmod(mode)
+    result = CliRunner().invoke(app, ["mcp", "reading", "--log", str(log)])
+    assert result.exit_code == 0
+    assert ("Others can read" in result.output) == warned, mode
+@
+
+A client that closes its connection cancels its call, whose thread goes on.
+Ten slow searches under ten names are closed so, with room for three calls
+and two processes: no more than that run, the next call is told that the
+server is busy, at once, and when the searches have ended it is answered.
+
+<<test functions>>=
+def slow_session(session):
+  """`session` with abstracts that `SLOW` takes five seconds on each."""
+  for decision in session.decisions:
+    decision.paper.abstract = "a" * 60 + "!"
+  return session
+
+
+SLOW = {"patterns": ["(a+)+$"], "fields": ["abstract"]}
+
+
+def test_calls_that_were_cancelled_are_counted(tmp_path, monkeypatch):
+  monkeypatch.setattr(mcpserver, "CALLS_RUNNING", 3, raising=False)
+  monkeypatch.setattr(mcpserver, "PATTERNS_AT_ONCE", 2, raising=False)
+  started = []
+  real = subprocess.Popen
+  class Counted(real):
+    def __init__(self, *arguments, **options):
+      super().__init__(*arguments, **options)
+      started.append(self)
+  monkeypatch.setattr("scholar.textsearch.subprocess.Popen", Counted)
+  told = []
+  shared = SharedSession(slow_session(kept_session(tmp_path, monkeypatch)),
+                         tell=told.append)
+  most_calls = most_processes = 0
+  with serving(shared) as url:
+    for number in range(10):
+      headers, body = message("tools/call", "search_text", arguments={
+        **SLOW, "agent": f"agent-{number}"})
+      with pytest.raises(requests.Timeout):
+        answer = requests.post(url, json=body, headers=headers, timeout=0.3)
+        assert "busy" in answer.text and number >= 3
+        raise requests.Timeout
+      most_calls = max(most_calls, shared.running)
+      most_processes = max(most_processes, sum(
+        process.poll() is None for process in started))
+    asked = time.monotonic()
+    text, failed = shared.call("list_papers", {"agent": "another"})
+    assert failed and "busy" in text and time.monotonic() - asked < 1
+    assert most_calls == 3 and most_processes == 2
+    assert any("busy" in call.text for call in told)
+    shared.patterns.stop()
+    while shared.running:
+      assert time.monotonic() - asked < 10
+      time.sleep(0.05)
+    assert not shared.call("list_papers", {"agent": "another"})[1]
+  shared.close()
+  assert all(process.poll() is not None for process in started)
+
+
+def test_more_agents_than_processes_are_all_answered(tmp_path, monkeypatch):
+  """An idle agent's process makes room, and it gets another later."""
+  monkeypatch.setattr(mcpserver, "PATTERNS_AT_ONCE", 2, raising=False)
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  ask = {"patterns": ["(?:re)?cursion"], "fields": ["abstract"]}
+  answers = []
+  for number in (0, 1, 2, 3, 0):
+    answers.append(shared.call("search_text",
+                               {**ask, "agent": f"agent-{number}"}))
+    assert sum(reader.tools.patterns.process is not None
+               for reader in shared.readers.values()) <= 2
+  assert not any(failed for _, failed in answers)
+  assert len({unframed(text) for text, _ in answers}) == 1
+  shared.close()
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_stopped_is_said_when_it_is_true(again, tmp_path, monkeypatch):
+  """After a search whose client has gone: the stop ends it soon, and its
+  line comes before the last. A second Ctrl-C prints no traceback."""
+  from scholar.review import save_session
+  save_session(slow_session(saved_kept_session(tmp_path, monkeypatch)))
+  with running("reading") as command:
+    with pytest.raises(requests.Timeout):
+      headers, body = message("tools/call", "search_text", arguments={
+        **SLOW, "agent": "slow"})
+      headers["Authorization"] = f"Bearer {command.token}"
+      requests.post(command.url, json=body, headers=headers, timeout=1)
+    asked = time.monotonic()
+    if again:
+      command.process.send_signal(signal.SIGINT)
+      told_until(command.process, "Waiting for 1 call(s) to end.")
+    _, errors = command.stop()
+    assert time.monotonic() - asked < 6
+  assert "Traceback" not in errors
+  last = errors.splitlines()[-1]
+  assert last == "Stopped." or again and "without waiting" in last
+  if not again:
+    assert " slow: search_text(" in errors.splitlines()[-2]
+
+
+@pytest.mark.parametrize("save_ended", [False, True])
+def test_the_wait_for_calls_can_be_ended(save_ended, tmp_path, monkeypatch):
+  """A call that does not end is waited for until a Ctrl-C, also when an
+  earlier one ended the last save."""
+  from types import SimpleNamespace
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  shared.running = 1
+  said, ended_saves = [], []
+
+  @contextlib.contextmanager
+  def saving():
+    """A last save that a Ctrl-C ends."""
+    yield
+    try:
+      os.kill(os.getpid(), signal.SIGINT)
+      time.sleep(5)
+    except KeyboardInterrupt:
+      ended_saves.append(1)
+
+  if save_ended:
+    shared.recorder = SimpleNamespace(saving=saving,
+                                      save_now=signal.SIG_IGN)
+  def interrupt():
+    for wait in (0.5, 1.5):
+      time.sleep(wait)
+      os.kill(os.getpid(), signal.SIGINT)
+  handled = (signal.SIGINT, signal.SIGUSR1)
+  before = [signal.getsignal(number) for number in handled]
+  try:
+    ended = mcpserver.serve(shared, bound_socket(), TOKEN,
+                            threading.Thread(target=interrupt).start,
+                            said.append)
+    assert signal.getsignal(signal.SIGINT) == before[0]
+  finally:
+    for number, handler in zip(handled, before):
+      signal.signal(number, handler)
+  assert ended is False and len(ended_saves) == save_ended
+  assert said == ["Waiting for 1 call(s) to end.",
+                  "Stopped without waiting for 1 call(s)."]
+@

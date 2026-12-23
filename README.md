@@ -340,6 +340,64 @@ llm models default MODEL    # MODEL: one of those
 Lesson `llm-synthesis`; `scholar llm synthesize` writes an overview of
 the kept papers.
 
+## Agents that read a review
+
+```bash
+scholar mcp my-review
+scholar mcp my-review --limit '~s pending' --log reading.jsonl
+scholar mcp my-review --ids sheet-001.tsv --blind
+```
+
+`scholar mcp` loads a session once and serves scholar's reading tools on
+it to agents such as Claude Code and the agents it starts, over the Model
+Context Protocol: the research context, the labels, the papers and their
+full texts, by passage, section or text search. It prints the line that
+adds it to Claude Code, and runs until Ctrl-C. It serves the kept papers,
+or those that `--limit` or `--ids` choose; `--blind` hides what the review
+has decided, its themes too unless `--themes` is given; the meanings of the
+labels are shown as you wrote them. Blind holds for agents that have no file
+or shell tools of their own: one with them can read the session's file, your
+notes and an earlier `--log`. Without `--blind` the choice of papers hides
+nothing: the labels' examples and counts are those of the whole review. It
+downloads a PDF only with `--fetch`.
+
+It listens on this machine alone (127.0.0.1), and a request needs a token,
+which is new at every start unless `SCHOLAR_MCP_TOKEN` sets it. Keep the
+token off command lines: every user of the machine can read those while the
+command runs. The printed line therefore names the variable, and Claude Code
+takes its value from the environment you start it in. `SCHOLAR_MCP_TOKEN=...
+claude` typed at a prompt stays in the shell's history; in bash, `read -rs
+SCHOLAR_MCP_TOKEN; export SCHOLAR_MCP_TOKEN` lets you paste the value
+instead. A program that runs as you can read the token; and what an agent
+reads goes to its model's provider. The connection is plain HTTP on this
+computer.
+
+For titles and abstracts alone, screen sheets are cheaper
+(`sessions export -f screen-sheet`): in a trial an agent screened a paper for
+0.009 dollars from sheets and for 0.020 over the server. The server is for
+full texts, and for several agents or people at once. Agents of Claude Code
+did not connect again in that trial when the server had been stopped and
+started, so start them anew after a restart.
+
+Without `--decide` it only reads. With it, agents record decisions on the
+papers served:
+
+```bash
+scholar mcp my-review --ids sheet-001.tsv --decide
+scholar mcp my-review --ids sheet-001.tsv --blind --decide --second-screen --by second-screener
+```
+
+Each decision is checked as `sessions decide --strict` checks a file, is
+stored as an agent's, for you to review, and never replaces a human's. It is
+on disk before the agent is told that it is recorded, and in the session
+file after the next save, at the latest when the server stops; if the server
+was killed, scholar says that verdicts wait and how to put them in.
+`sessions check-batches` checks a run's batch as a whole, and
+`sessions reset --batch` takes it back. All agents share the token and each
+gives its own name, so the name stored with a decision is what the agent
+calls itself, not proof; to be sure who decided, start one server per
+screener, each with a token of its own and `--by`.
+
 ## Provenance
 
 ```bash
