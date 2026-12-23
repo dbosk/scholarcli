@@ -362,7 +362,7 @@ nothing: the labels' examples and counts are those of the whole review. It
 downloads a PDF only with `--fetch`. An agent whose model takes images can
 look at pages of a PDF as they are printed (`page_image`, at most four a
 call), for a figure, a table, or a minus sign that the text has lost; each
-costs its model some 1,600 tokens for as long as it stays in the
+costs most models some 1,600 tokens for as long as it stays in the
 conversation.
 
 It listens on this machine alone (127.0.0.1), and a request needs a token,

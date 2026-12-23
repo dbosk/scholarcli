@@ -1267,6 +1267,11 @@ def _format_paper_to_classify(
         lines.append("Supporting passages (full text):")
         for quote in quotes:
             lines.append(f'- p.{quote.page}: "{quote.text}"')
+        lost = sorted({quote.page for quote in quotes
+                       if getattr(quote, "lost_signs", False)})
+        if lost:
+            lines.append(PASSAGES_LOST_SIGNS_LINE.format(
+                pages=", ".join(map(str, lost))))
 
     return "\n".join(lines)
 @
@@ -1584,7 +1589,16 @@ a model that reads the paper with tools (\cref{llmtools-module}), what
 it read; such a run shows no passages, and its paper may come without
 an abstract, since the model can read the text.
 
+Passages that hold a number from a page whose text has lost the signs before
+its numbers (\cref{sec:pdf-lost-signs} in the PDF module) are followed by a line
+that says so, as a text search's passages are, and what a tool gives.
+
 <<llm review constants>>=
+PASSAGES_LOST_SIGNS_LINE = (
+    "Note: signs before numbers, such as a minus, = or <, are missing or "
+    "wrong in the text of page(s) {pages}. Do not rely on the sign of a "
+    "number there, and say that it is not known."
+)
 PASSAGES_EVIDENCE_LINE = (
     '- When "Supporting passages" are shown, base your tags on that '
     "full-text\n  evidence, not only the abstract"
@@ -9222,6 +9236,32 @@ class TestFullTextClassification:
         assert "Supporting passages (full text):" in prompt
         assert 'p.3: "AE provides integrity."' in prompt
 
+    def test_a_passage_from_a_page_that_lost_signs(self):
+        from scholar.pdf import QuoteCandidate
+
+        def prompt(*lost):
+            return build_classification_prompt(
+                papers_to_classify=[ReviewDecision(
+                    paper=Paper(title="P", authors=["A"]), provider="p")],
+                kept_examples=[], discarded_examples=[],
+                paper_quotes=[[
+                    QuoteCandidate(page=page, text="It fell by 0.9.",
+                                   lost_signs=page in lost)
+                    for page in (3, 5, 5)]])
+
+        line = PASSAGES_LOST_SIGNS_LINE.format(pages="3, 5")
+        assert line in prompt(3, 5)
+        assert "Do not rely on the sign" not in prompt()
+        versions = [classification_prompt_version(
+            **TestGrepPromptVersion.BASE | {"use_fulltext": shown})
+            for shown in (False, True)]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("scholar.llm_review.PASSAGES_LOST_SIGNS_LINE", "x")
+            moved = [classification_prompt_version(
+                **TestGrepPromptVersion.BASE | {"use_fulltext": shown})
+                for shown in (False, True)]
+        assert moved[0] == versions[0] and moved[1] != versions[1]
+
     def test_prompt_without_quotes_is_abstract_only(self):
         paper = Paper(
             title="AE paper",
@@ -9880,6 +9920,7 @@ class GrepEvidence:
     fetch_error: str | None = None
     fetched_via: str | None = None
     fetched_with: str | None = None
+    lost_signs: "LostSigns | None" = None
 
     <<grep evidence methods>>
 
@@ -9913,6 +9954,12 @@ def grep_evidence(
     record = options.search(paper.title, paper.abstract, full_text,
                             cut_long=True)
     stopped = next((u for u in record.unknown if "group" in u), None)
+    selection = select_grep_passages(
+        record.passages, options.query.groups, options.per_group,
+        options.max_chars,
+        repeats=(paper.title or "",
+                 (paper.abstract or "")[:MAX_ABSTRACT_CHARS]),
+    )
     return GrepEvidence(
         options, stopped is None,
         reason=stopped and stopped["reason"],
@@ -9925,13 +9972,39 @@ def grep_evidence(
                      if full_text is not None else None),
         fetched_with=(full_text.fetched_with
                       if full_text is not None else None),
-        selection=select_grep_passages(
-            record.passages, options.query.groups, options.per_group,
-            options.max_chars,
-            repeats=(paper.title or "",
-                     (paper.abstract or "")[:MAX_ABSTRACT_CHARS]),
-        ),
+        selection=selection,
+        lost_signs=record.lost_signs(selection.passages),
     )
+@
+
+A text that has lost the signs before its numbers shows its passages as another
+does, so the prompt says it when a passage shown holds a number, and the
+record keeps it.
+
+<<test functions>>=
+def test_the_passages_of_a_text_that_lost_signs(monkeypatch):
+  from scholar.pdf import LostSigns
+  from scholar.textsearch import judge_full_text, read_grep_options
+  title = "Opus on tasks of the study"
+  def evidence(body):
+    text = judge_full_text(
+      f"{title}\n{body}\n" + "Other words. " * 200 + "\f"
+      + "More words. " * 200 + "\f",
+      title)
+    text.signs = LostSigns(2, (1,))
+    return grep_evidence(
+      ReviewDecision(paper=Paper(title=title, authors=[]), provider="p"),
+      GrepEvidenceOptions.of(read_grep_options("scores")), full_text=text)
+  lost = evidence("The scores fell by 0.9 points.")
+  assert lost.prompt_lines()[1] == (
+    "Note: signs before numbers, such as a minus, = or <, are missing or "
+    "wrong in 2 place(s) of the full text, on page(s) 1. A number there may "
+    "lack its minus. Do not rely on the sign of a number there, and say that "
+    "it is not known.")
+  assert lost.record()["lost_signs"] == {"places": 2, "pages": [1]}
+  fine = evidence("The scores fell a little.")
+  assert "lost_signs" not in fine.record()
+  assert "Note: " not in "\n".join(fine.prompt_lines())
 @
 
 A paper whose expression was stopped is left to its abstract, or
@@ -10016,6 +10089,10 @@ def prompt_lines(self) -> list[str]:
     lines = ["Text search:"]
     if self.version is not None:
         lines.append(grep_version_line(self.version))
+    if self.lost_signs is not None:
+        from scholar.llmtools import signs_line
+
+        lines.append(signs_line(self.lost_signs, False, "the full text"))
     for (number, listed), count in zip(
         self.selection.blocks, self.selection.counts
     ):
@@ -10112,6 +10189,8 @@ def record(self) -> dict:
         kept["sha256"] = self.sha256
     if self.version is not None:
         kept["version"] = self.version
+    if self.lost_signs is not None:
+        kept["lost_signs"] = self.lost_signs.as_dict()
     kept["passages"] = len(self.selection.passages)
     kept["counts"] = [dict(count) for count in self.selection.counts]
     return kept
@@ -10483,6 +10562,8 @@ the choice existed stay.  Without tools there is no such tool and the
 choice is ignored; the plain prompt's own examples are [[examples]].
 
 <<add the text search and the excluded tags to the procedure>>=
+if use_fulltext:
+    procedure["passages_lost_signs"] = PASSAGES_LOST_SIGNS_LINE
 if grep is not None:
     procedure["grep"] = grep.as_dict()
     procedure["grep_template"] = build_classification_prompt(
@@ -10499,6 +10580,7 @@ if tools is not None:
 <<llm review llm interaction>>=
 def grep_probe_evidence() -> list[GrepEvidence]:
     """The evidence of the prompt version's probe: every kind of line."""
+    from scholar.pdf import LostSigns
     from scholar.textsearch import GrepPassage, grep_query
 
     options = GrepEvidenceOptions(
@@ -10514,7 +10596,8 @@ def grep_probe_evidence() -> list[GrepEvidence]:
     return [
         GrepEvidence(options, True, sha256="SHA", selection=selection,
                      version={"kind": "preprint", "doi": "DOI",
-                              "pdf_url": None}),
+                              "pdf_url": None},
+                     lost_signs=LostSigns(2, (1,))),
         GrepEvidence(options, False, "no-pdf", "no cached PDF"),
     ]
 @
@@ -11005,7 +11088,8 @@ class TestGrepPromptVersion:
 
   def test_the_version_of_a_text_search_is_pinned(self):
     # 2c17b1818d490039 before #669 named a version's text in the block,
-    # 8b986474d2e3db73 before #793 offered the labels by their kinds
+    # 8b986474d2e3db73 before #793 offered the labels by their kinds,
+    # b3ce9bd3e911e2ae before #903 said that a text had lost signs
     from scholar.textsearch import grep_query
 
     assert classification_prompt_version(
@@ -11013,7 +11097,7 @@ class TestGrepPromptVersion:
       vocabulary={"supports-claim"}, allow_new_tags=False,
       examples="confirmed", use_fulltext=False, max_quotes=3, count=10,
       grep=GrepEvidenceOptions(grep_query("recursion AND novice")),
-    ) == "b3ce9bd3e911e2ae"
+    ) == "3c199b8f5f858e4d"
 
   def test_excluded_tags_are_folded(self):
     assert classification_prompt_version(
@@ -24813,6 +24897,14 @@ class SynthesisReading:
     prices: tuple[float, float] | None = None
     model_name: str | None = None
 
+    def for_model(self, model) -> "SynthesisReading":
+        """This reading with the pages as images that `model` may look at
+        now: none after its provider refused one."""
+        from scholar.llmtools import IMAGES_PER_CONVERSATION, limits_for
+
+        return dataclasses.replace(self, limits=limits_for(
+            model, self.limits, IMAGES_PER_CONVERSATION))
+
     def tell(self, line: str) -> None:
         """Report `line`, if anyone listens."""
         if self.report is not None:
@@ -25023,18 +25115,21 @@ def write_section_with_tools(number, total, theme, decisions, *, session,
     from scholar.llmtools import WritingConversation
     from scholar.notes import get_paper_id
 
-    tools = section_tools(theme, decisions, session, citation_keys,
-                          output_format, reading, watcher=reading.watcher,
-                          fetch=reading.fetch)
-    opening = section_opening(theme, decisions, session.research_context,
-                              citation_keys, output_format, session,
-                              tools.frame_id, beside=beside)
-    key = section_cache_key(theme, decisions, tools, session=session,
-                            model_id=model.model_id,
+    def tools_with(reading):
+        return section_tools(theme, decisions, session, citation_keys,
+                             output_format, reading, watcher=reading.watcher,
+                             fetch=reading.fetch)
+
+    key = section_cache_key(theme, decisions, tools_with(reading),
+                            session=session, model_id=model.model_id,
                             citation_keys=citation_keys,
                             output_format=output_format, beside=beside)
     title = _group_title(theme)
     <<reuse the section from the cache when its texts are unchanged>>
+    tools = tools_with(reading.for_model(model))
+    opening = section_opening(theme, decisions, session.research_context,
+                              citation_keys, output_format, session,
+                              tools.frame_id, beside=beside)
     reading.tell(f"Section {number}/{total}: {title} "
                  f"({len(decisions)} paper(s))")
     chat = WritingConversation(tools, model, opening,
@@ -25179,13 +25274,14 @@ def write_conclusion_with_tools(theme_results, section_keys, decisions, *,
     """The conclusion, from the cache or written now, and its key."""
     from scholar.llmtools import WritingConversation
 
-    tools = conclusion_tools(theme_results, decisions, session,
-                             citation_keys, output_format, reading,
-                             watcher=reading.watcher, fetch=reading.fetch)
-    opening = conclusion_opening(session.research_context, theme_results,
-                                 tools.frame_id)
-    key = conclusion_cache_key(theme_results, section_keys, tools,
-                               session=session, model_id=model.model_id,
+    def tools_with(reading):
+        return conclusion_tools(theme_results, decisions, session,
+                                citation_keys, output_format, reading,
+                                watcher=reading.watcher, fetch=reading.fetch)
+
+    key = conclusion_cache_key(theme_results, section_keys,
+                               tools_with(reading), session=session,
+                               model_id=model.model_id,
                                citation_keys=citation_keys,
                                output_format=output_format)
     entry = reusable_entry(SYNTHESIS_CONCLUSION_CACHE, key, decisions)
@@ -25195,6 +25291,9 @@ def write_conclusion_with_tools(theme_results, section_keys, decisions, *,
         evidence["conclusion"] = {**entry["evidence"], "reused": True}
         return entry["conclusion"], key
     reading.tell("Conclusion")
+    tools = tools_with(reading.for_model(model))
+    opening = conclusion_opening(session.research_context, theme_results,
+                                 tools.frame_id)
     chat = WritingConversation(tools, model, opening,
                                context_window=reading.context_window,
                                so_far="the conclusion")
@@ -25834,8 +25933,10 @@ which of its numbers are guesses, so that a figure read alone is not
 taken for a quote.
 
 <<llm review synthesis>>=
-def synthesis_estimate_line(estimate: SynthesisEstimate) -> str:
-    """The words of a `SynthesisEstimate`."""
+def synthesis_estimate_line(estimate: SynthesisEstimate,
+                            model_known: bool = True) -> str:
+    """The words of a `SynthesisEstimate`; not `model_known` in a dry run,
+    which does not know whether the model takes images."""
     from scholar.llmtools import (
         CHARACTERS_PER_TOKEN, IMAGE_TOKENS, READ_PER_CALL,
     )
@@ -25871,6 +25972,11 @@ def synthesis_estimate_line(estimate: SynthesisEstimate) -> str:
             f"; a page looked at as an image adds some {IMAGE_TOKENS:,} "
             "tokens to that request and to every later one of its "
             f"conversation, at most {estimate.max_images} pages each")
+    elif not model_known:
+        line += (
+            "; no page looked at as an image is counted, though a model that "
+            f"takes images may look at some, {IMAGE_TOKENS:,} tokens each in "
+            "that request and in every later one of its conversation")
     if estimate.dollars is None:
         line += "; no measured prices for this model (give --prices IN,OUT)"
     else:
@@ -26185,6 +26291,9 @@ def test_a_model_that_sees_images_looks_at_pages(self, tmp_path,
   assert "\n- page_image: Look at pages" in plan(["tracing"])
   assert "\n- page_image: " not in plan(["loops"])
   assert "(A model that takes images gets page_image too" in plan(["loops"])
+  assert "; no page looked at as an image is counted, though" in plan(
+    ["loops"])
+  assert "no page looked at" not in shown[0] + plan(["tracing"])
   assert conversation_bounds(
     1000, stop=160_000, limits=ToolLimits(**free, max_images=24)
   ) == conversation_bounds(1000, stop=160_000, limits=ToolLimits(**free))
@@ -26775,7 +26884,7 @@ def generate_literature_synthesis(
             f"Kept papers without a theme: {unthemed}\n"
             + "".join(f"{note}\n" for note in grouping_notes)) + (
             "\n--- COST ESTIMATE ---\n"
-            f"{synthesis_estimate_line(estimate)}\n")
+            f"{synthesis_estimate_line(estimate, model_known=False)}\n")
 
     if dry_run:
         parts: list[str] = [
@@ -26828,10 +26937,7 @@ def generate_literature_synthesis(
     model = resolve_llm_model(llm, selected_model_id)
     effective_model_id = model.model_id
     if reading is not None:
-        from scholar.llmtools import IMAGES_PER_CONVERSATION, limits_for
-
-        reading = dataclasses.replace(reading, limits=limits_for(
-            model, reading.limits, IMAGES_PER_CONVERSATION))
+        reading = reading.for_model(model)
     logger.info(
         f"Generating multi-round synthesis from {len(kept_decisions)} papers "
         f"with {effective_model_id}"
@@ -27148,6 +27254,47 @@ def _concluded(cls):
   from test_llmtools import call
   return [[call("submit_conclusion", conclusion=cls.CONCLUSION)],
           cls.ABSTRACT]
+@
+
+A provider that refuses the image that a tool returned costs the section one
+more request, without the image, and not the run: the section is written in the
+same conversation, and what follows it without the tool.  They are kept under
+the key of the run as it began, so that the next run, which does not know of
+the refusal, reuses them all.
+
+<<synthesis with tools test methods>>=
+def test_a_refused_image_does_not_end_the_synthesis(self, tmp_path,
+                                                    monkeypatch):
+  import scholar.llmtools as llmtools
+  from scholar.pdf import get_cached_doi_pdf_path
+  from test_llmtools import (
+    SeeingModel, call, kept_session, refusing, submission,
+  )
+  from test_pdf import drawn_paper
+  monkeypatch.setattr(llmtools, "IMAGE_PLUGINS", {SeeingModel.__module__})
+  session = kept_session(tmp_path, monkeypatch)
+  drawn = drawn_paper(tmp_path / "drawn.pdf")
+  path = get_cached_doi_pdf_path("10.5555/tracing")
+  path.write_bytes(drawn.read_bytes())
+  path.with_suffix(".txt").touch()
+  look = [call("page_image", paper="tolvansson2026", pages=[2])]
+  session.decisions[0].tags.append("loops")
+  written = [submission("As [Tolvansson, 2026] shows.")]
+  monkeypatch.setattr(llmtools, "IMAGES_REFUSED", set())
+  _, model, result, shown = self._run(
+    tmp_path, monkeypatch, [look, refusing(), written, written,
+                            *self._concluded()],
+    session=session, sees=True, selected_themes=["loops", "tracing"])
+  offered = ["page_image" in [tool.name for tool in prompt.tools]
+             for prompt in model.prompts[:5]]
+  assert offered == [True, True, True, False, False]
+  assert len(result.evidence["sections"]) == 2
+  assert "pages_seen" not in str(result.evidence["sections"])
+  monkeypatch.setattr(llmtools, "IMAGES_REFUSED", set())
+  _, model, _, shown = self._run(
+    tmp_path, monkeypatch, [], session=session, sees=True,
+    selected_themes=["loops", "tracing"])
+  assert model.prompts == [] and "no model call" in shown[0]
 @
 
 A section of one theme: its conversation sees the research question,
