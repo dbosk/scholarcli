@@ -862,7 +862,10 @@ the index alone finds too much (phrases, C++, prefixes ignore accents).
 **Never REGEX's `"i"`**: the index lowers with the function that is
 SPARQL's LCASE (QLever's source), RE2 folds more (µ = μ, ϵ = ε), and the
 index missed 777 of 3,709 titles for four Greek letters. Words are
-lowered with `str.lower` (equals ICU's on every letter, compared);
+lowered with `str.lower` (equals ICU's on every letter,
+`doc/eval/dblp-index/lower.py`); the dot that a lowered İ leaves
+(U+0307) is part of the word only after an i, else a separator
+(`WORD_START`, `AFTER_I`);
 `LOOK_ALIKES`/`spellings` ask for both spellings of a word with one such
 letter, in index and filter alike. Counts agree in 21 of 22 queries
 (table `tab:dblp-index`, 2026-12-23; one filter ran out of time). One request
