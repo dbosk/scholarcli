@@ -2139,9 +2139,10 @@ thread: the downloads of a run that go at once check their files
 (\cref{sec:pdf-downloads-at-once}), and the TUI fetches a text in the
 background while its screen goes on (\cref{sec:tui-decide-fetch} in the
 TUI module).  So every function of this module that opens a document
-holds one lock, [[PDFIUM_LOCK]], while PDFium works; the three that do
-are this check, the test for text below, and [[extract_pdf_pages]]
-(\cref{sec:quote-extraction}).  A reentrant lock, so that a function
+holds one lock, [[PDFIUM_LOCK]], while PDFium works; those that do
+are this check, the test for text below, [[extract_pdf_pages]]
+(\cref{sec:quote-extraction}), and [[page_image]], which draws a page
+(\cref{sec:pdf-page-image}).  A reentrant lock, so that a function
 holding it may call another that takes it.
 
 <<pdf check functions>>=
@@ -2225,7 +2226,7 @@ def pdf_has_text(path: Path) -> bool:
             document.close()
 @
 
-Each of the three holds the lock while PDFium works.  The test stands
+Each of them holds the lock while PDFium works.  The test stands
 in for [[PdfDocument]] with one that opens the real document after
 asking, from another thread, whether the lock is free: only a mock can
 see a lock at the moment PDFium is called, and a lock that does nothing
@@ -2259,6 +2260,8 @@ def test_pdfium_runs_under_its_lock(monkeypatch, tmp_path):
   pdf_has_text(path)
   extract_pdf_pages(path)
   assert free == [False, False, False]
+  page_image(path, 1)
+  assert len(free) > 3 and not any(free)
 @
 
 A cached file is used only when it is readable.
@@ -6763,6 +6766,531 @@ def test_an_xml_full_text_is_kept_beside_a_pdf_and_cleared(
   assert not xml.exists() and not xml_text.exists() and not older.exists()
   assert list(get_pdf_cache_dir().glob("*.txt")) == []
 @
+
+\section{A page as an image}
+\label{sec:pdf-page-image}
+
+A text holds less than its page.  A figure is not in it at all, a table
+loses its columns, and some PDFs lose signs on the way to the text: a
+minus before a number, an equals sign
+(\url{https://github.com/dbosk/scholarcli/issues/903}).  So scholar can
+show the page itself, to a model that reads a paper with tools
+(\cref{sec:llmtools-page-image} in the tools' chapter), to an agent over
+[[scholar mcp]], and to a person ([[scholar pdf page]]).  One function
+draws it for all of them, [[page_image]].  PDFium, which reads the text,
+draws the page too, so nothing new is needed, and what is drawn is the
+file whose text was read.
+
+\paragraph{How large.}  An image costs a model tokens by its size in
+pixels, and an image larger than the provider takes is made smaller there
+without a word, so that a page sent too large is read at a resolution that
+nobody chose.  Both speak for one size: the largest that is left as it is.
+The providers' own pages, read on 2026-12-23, say this:
+\begin{description}
+\item[Anthropic] A token for each patch of 28 by 28 pixels, begun ones
+  counted.  Models before Claude~4.7 take 1,568 tokens and 1,568 pixels on
+  the long side, later ones 4,784 and 2,576
+  (\url{https://platform.claude.com/docs/en/build-with-claude/vision}).
+\item[OpenAI] For most current models 1.2 tokens for each patch of 32 by
+  32 pixels.  For the older ones (GPT-4o, GPT-4.1) the shortest side is
+  first scaled down to 768 pixels, and then each tile of 512 pixels costs
+  170, and 85 besides
+  (\url{https://developers.openai.com/api/docs/guides/images-vision}).
+\item[Google] 1,120 tokens an image for Gemini~3, whatever its size
+  (\url{https://aistudio.google.com/docs/media-resolution}); for older
+  ones 258 for each tile, whose side is some two thirds of the image's
+  shorter one
+  (\url{https://aistudio.google.com/docs/image-understanding}).
+\item[Mistral] A token for each 28 by 28 pixels, up to 1,540 by 1,540
+  (\url{https://docs.mistral.ai/capabilities/vision/}).
+\end{description}
+The smallest of these limits is that of Anthropic's older models, so
+an image has at most [[PAGE_IMAGE_PATCHES]] patches of 28 pixels and
+[[PAGE_IMAGE_EDGE]] pixels on its long side.  Only the older OpenAI models
+make it smaller still, a whole page to 768 pixels across.  A page of A4 is
+then 924 by 1,308 pixels, 112 to the inch, and costs some 1,550 tokens at
+Anthropic, 1,430 at OpenAI (1,105 with an older model), 1,120 to 1,550 at
+Google and 1,540 at Mistral, computed from the rules above.  That is what
+4,000 characters of text cost, at the 2.6 characters a token of
+\cref{sec:llmtools-limits}.
+
+A part of a page gets the same number of pixels, so it is shown larger: the
+upper or lower half of A4 at 1.35 times the whole page's resolution, and a
+box of a quarter of the page at twice.  That is for small print; there is
+no option for a larger image, which some providers would silently make
+smaller again.  The halves overlap a little, so that a table's row that
+one of them cuts is whole in the other.  A box is given in percent of the
+page, since the reader of an image knows no other measure.  A small part is
+not enlarged beyond [[PAGE_IMAGE_SCALE]] times 72 pixels to the inch, where
+print has long been sharp and further pixels only cost.
+
+\paragraph{Colour.}  The curves of a figure may differ in nothing but
+their colour, and colour costs no tokens, so a page is drawn in colour.
+Most pages have none, and are written in gray, at a third of the bytes.
+
+\paragraph{The file.}  The image is a PNG, which every provider takes and
+which loses nothing, where JPEG blurs the edges that make small print
+legible.  pypdfium2 leaves writing images to Pillow, a package that
+scholar does not need for anything else.  A PNG of one gray or RGB picture
+is a signature and three chunks, and its compression is that of the
+standard library's [[zlib]], so [[png_bytes]] writes it.
+
+<<pdf constants>>=
+PAGE_IMAGE_PATCH = 28
+PAGE_IMAGE_PATCHES = 1568
+PAGE_IMAGE_EDGE = 1568
+PAGE_IMAGE_SCALE = 4.0
+PAGE_HALVES = {"upper": (0, 0, 100, 54), "lower": (0, 46, 100, 100)}
+PAGE_BOX_LEAST = 5
+<<pdf imports>>=
+import math
+import struct
+import zlib
+<<pdf text functions>>=
+class PDFPageError(ValueError):
+    """A page that cannot be shown; the message says why, and names no
+    local path."""
+
+
+@dataclass(frozen=True)
+class PageImage:
+    """A page of a PDF, or a part of one, as a PNG.
+
+    `page` of the PDF's `pages`, the first being 1; `part` is None for the
+    whole page, else what is shown of it, in words; `width` and `height`
+    are in pixels.
+    """
+
+    page: int
+    pages: int
+    part: str | None
+    width: int
+    height: int
+    colour: bool
+    png: bytes
+
+    @property
+    def tokens(self) -> int:
+        """What the image costs a model, roughly: its patches."""
+        return image_patches(self.width, self.height)
+
+
+def image_patches(width: int, height: int) -> int:
+    """The patches of an image of `width` by `height` pixels, those that
+    it only begins to fill counted."""
+    return (math.ceil(width / PAGE_IMAGE_PATCH)
+            * math.ceil(height / PAGE_IMAGE_PATCH))
+
+
+def page_part(part: str | None) -> tuple[tuple, str | None]:
+    """What `part` shows of a page: (left, top, right, bottom) in percent
+    of the page from its upper left corner, and its name, None for the
+    whole page.
+
+    Raises:
+        PDFPageError: If `part` is no half and no box.
+    """
+    name = " ".join((part or "").split()).lower()
+    if name in ("", "whole", "all"):
+        return (0, 0, 100, 100), None
+    if name in PAGE_HALVES:
+        return PAGE_HALVES[name], f"the {name} half"
+    try:
+        box = tuple(float(edge) for edge in name.strip("[]()").split(","))
+        left, top, right, bottom = box
+        fits = (0 <= left < right <= 100 and 0 <= top < bottom <= 100
+                and min(right - left, bottom - top) >= PAGE_BOX_LEAST)
+    except ValueError:
+        fits = False
+    if not fits:
+        raise PDFPageError(
+            'part must be "upper", "lower", or a box as four numbers '
+            '"left,top,right,bottom" in percent of the page from its upper '
+            f"left corner, at least {PAGE_BOX_LEAST} wide and high, such as "
+            '"0,50,100,75"')
+    return box, "the box " + ",".join(f"{edge:g}" for edge in box)
+
+
+def page_image(path: Path, number: int, part: str | None = None) -> PageImage:
+    """
+    Page `number` of the PDF at `path`, or the `part` of it, as an image.
+
+    `part` is as `page_part` reads it. The image is as large as every
+    provider's models take whole.
+
+    Raises:
+        PDFPageError: If the PDF cannot be read or has no such page.
+    """
+    import pypdfium2 as pdfium
+
+    box, named = page_part(part)
+    with PDFIUM_LOCK:
+        try:
+            problem = pdf_file_problem(path)
+        except OSError:
+            problem = "the file is not there"
+        if problem:
+            raise PDFPageError(f"the PDF cannot be shown: {problem}")
+        document = pdfium.PdfDocument(str(path))
+        try:
+            pages = len(document)
+            if not 1 <= number <= pages:
+                raise PDFPageError(
+                    f"the PDF has {pages} page(s), numbered from 1")
+            <<draw the box of the page>>
+        except pdfium.PdfiumError as error:
+            raise PDFPageError(
+                f"PDFium cannot draw the page ({error})") from error
+        finally:
+            document.close()
+    return PageImage(number, pages, named, width, height, colour,
+                     png_bytes(width, height, rows, colour))
+@
+
+PDFium counts in points, and cuts from a page what is outside the box
+([[crop]]).  Its sizes are those of the page as it is turned.  The scale
+that would fill the patches exactly is a little too large, since begun
+patches count, so it is taken down until the image fits; the sizes are
+computed as pypdfium2 computes them, before anything is drawn, so that a
+page of any size takes the memory of one image, some four megabytes.  The
+rows are taken out of PDFium's memory before the document is closed.
+
+<<draw the box of the page>>=
+page = document[number - 1]
+page_width, page_height = page.get_size()
+crop = (page_width * box[0] / 100, page_height * (100 - box[3]) / 100,
+        page_width * (100 - box[2]) / 100, page_height * box[1] / 100)
+across, down = (page_width - crop[0] - crop[2],
+                page_height - crop[1] - crop[3])
+if across <= 0 or down <= 0:
+    raise PDFPageError("the page has no size")
+
+
+def drawn_size(scale: float) -> tuple[int, int]:
+    """The pixels of the box at `scale`, as pypdfium2 rounds them."""
+    left, bottom, right, top = (math.ceil(edge * scale) for edge in crop)
+    return (math.ceil(page_width * scale) - left - right,
+            math.ceil(page_height * scale) - bottom - top)
+
+
+scale = min(PAGE_IMAGE_SCALE, PAGE_IMAGE_EDGE / max(across, down),
+            PAGE_IMAGE_PATCH * math.sqrt(PAGE_IMAGE_PATCHES / across / down))
+while (image_patches(*drawn_size(scale)) > PAGE_IMAGE_PATCHES
+       or max(drawn_size(scale)) > PAGE_IMAGE_EDGE):
+    scale *= 0.999
+if min(drawn_size(scale)) < 1:
+    raise PDFPageError("the page is too narrow to show")
+bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
+width, height = bitmap.width, bitmap.height
+data = bytes(bitmap.buffer)
+rows = [data[start:start + 3 * width]
+        for start in range(0, height * bitmap.stride, bitmap.stride)]
+bitmap.close()
+page.close()
+colour = any(row[0::3] != row[1::3] or row[1::3] != row[2::3]
+             for row in rows)
+if not colour:
+    rows = [row[0::3] for row in rows]
+<<pdf text functions>>=
+def png_bytes(width: int, height: int, rows: Iterable[bytes],
+              colour: bool) -> bytes:
+    """A PNG of `height` rows of `width` pixels, a byte each, or three
+    (red, green, blue) when it has `colour`."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2 if colour else 0,
+                         0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(
+                b"".join(b"\0" + row for row in rows)))
+            + chunk(b"IEND", b""))
+@
+
+\paragraph{Two numbers for one page.}  A page has its place in the file,
+which is what scholar's texts, passages and images count, and often another
+number printed on it, which is what a reference gives: page 8 of a file may
+be page 361 of a volume.  A reader who takes one for the other looks at the
+wrong page, so the printed number is said when the text shows it.  It
+stands first or last in one of the page's first or last lines, among other
+numbers, such as the year, the volume, a heading's number and what a table
+ends with.  What tells it from those is that it is ahead of the page's own
+number by the same on every page: a difference is taken only when at least
+half of the pages have it, and more pages than any other.  Half, since some
+pages print none, the first one often.
+
+<<pdf constants>>=
+PAGE_EDGE_LINES = 2
+<<pdf imports>>=
+from collections import Counter
+<<pdf text functions>>=
+def printed_page_number(text: str, number: int) -> int | None:
+    """The number printed on page `number` of a PDF whose text is `text`
+    (pages ended by form feeds), or None when the text does not show it."""
+    pages = text.removesuffix("\f").split("\f")
+
+    def ahead(index: int) -> set[int]:
+        """How far ahead of the page's own number the numbers at its
+        edges are."""
+        lines = [line.split() for line in pages[index].split("\n")
+                 if line.strip()]
+        return {int(word) - index - 1
+                for line in lines[:PAGE_EDGE_LINES] + lines[-PAGE_EDGE_LINES:]
+                for word in (line[0], line[-1])
+                if word.isascii() and word.isdigit() and len(word) < 6}
+
+    if not 1 <= number <= len(pages):
+        return None
+    counted = Counter(
+        by for index in range(len(pages)) for by in ahead(index))
+    (by, most), (_, second) = (counted.most_common(2) + [(0, 0)] * 2)[:2]
+    if most < max(2, len(pages) / 2) or most == second \
+            or by not in ahead(number - 1):
+        return None
+    return number + by
+@
+
+\paragraph{Testing the images.}  A right size proves little: a white page
+has it too, and so has the page before.  So the tests draw real PDFs, made
+as the tests of the texts make theirs, and look at the pixels.  Each page of
+the drawn paper has a black square at a place of its own, page 3 a red one
+too, and near the foot a line of small print.  The PNG is read back by a
+reader written for the tests, which knows the format from its other side:
+it checks every chunk's sum and undoes what [[png_bytes]] did.
+
+<<test functions>>=
+SMALL_PRINT = "Table 1: d = -0.42, p < .05 [small print]"
+
+
+def drawn_pdf(path, pages, size=(595, 842), rotate=0):
+  """Write a real PDF with a page per content stream in `pages`."""
+  count = len(pages)
+  kids = b" ".join(b"%d 0 R" % (3 + 2 * n) for n in range(count))
+  objects = [
+    b"@<< /Type /Catalog /Pages 2 0 R >>",
+    b"@<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, count),
+  ]
+  for n, stream in enumerate(pages):
+    objects.append(
+      b"@<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Rotate %d "
+      b"/Contents %d 0 R /Resources @<< /Font @<< /F1 %d 0 R >> >> >>"
+      % (*size, rotate, 4 + 2 * n, 3 + 2 * count))
+    objects.append(
+      b"@<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
+  objects.append(b"@<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+  data, offsets = b"%PDF-1.4\n", []
+  for number, body in enumerate(objects, 1):
+    offsets.append(len(data))
+    data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+  xref = len(data)
+  data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+  data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+  data += b"trailer\n@<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+    len(objects) + 1, xref)
+  path.write_bytes(data)
+  return path
+
+
+def page_with_squares(number, colour=False):
+  """A page's content: a black square 100 points wide, 100 further down
+  for each page, a red one when asked, a text and small print."""
+  red = b"1 0 0 rg 400 50 100 100 re f 0 g " if colour else b""
+  return (red + b"0 g 50 %d 100 100 re f BT /F1 10 Tf 250 700 Td (Page %d of "
+          b"the drawn paper) Tj ET BT /F1 6 Tf 250 100 Td (%s) Tj ET" % (
+            842 - 100 * number - 50, number, SMALL_PRINT.encode()))
+
+
+def drawn_paper(path, count=4, **options):
+  """`count` pages told apart by where their square is; the third in
+  colour."""
+  return drawn_pdf(path, [page_with_squares(n, n == 3)
+                          for n in range(1, count + 1)], **options)
+
+
+def png_pixels(png):
+  """Read a PNG back: width, height, bytes a pixel, and a function from a
+  point (x, y) to its pixel."""
+  import struct
+  import zlib
+  assert png[:8] == b"\x89PNG\r\n\x1a\n"
+  at, chunks = 8, []
+  while at < len(png):
+    [length] = struct.unpack(">I", png[at:at + 4])
+    kind, data = png[at + 4:at + 8], png[at + 8:at + 8 + length]
+    assert struct.unpack(">I", png[at + 8 + length:at + 12 + length]) == (
+      zlib.crc32(kind + data),)
+    chunks.append((kind, data))
+    at += 12 + length
+  assert [kind for kind, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+  width, height, depth, colour, *rest = struct.unpack(
+    ">IIBBBBB", chunks[0][1])
+  assert depth == 8 and colour in (0, 2) and rest == [0, 0, 0]
+  each = 3 if colour else 1
+  data = zlib.decompress(chunks[1][1])
+  step = 1 + each * width
+  assert len(data) == step * height
+  assert set(data[::step]) == {0}
+
+  def pixel(x, y):
+    """The bytes of the pixel at (`x`, `y`)."""
+    start = int(y) * step + 1 + each * int(x)
+    return data[start:start + each]
+
+  return width, height, each, pixel
+
+
+def squares_at(png, box=(0, 0, 100, 100)):
+  """The pages whose square is black in the image of `box`, by the pixel
+  at the square's middle, and whether the corner is white."""
+  width, height, each, pixel = png_pixels(png)
+  across, down = 5.95 * (box[2] - box[0]), 8.42 * (box[3] - box[1])
+  dark = []
+  for number in range(1, 8):
+    x = (100 - 5.95 * box[0]) / across
+    y = (100 * number - 8.42 * box[1]) / down
+    if 0 <= x < 1 and 0 <= y < 1 and not any(pixel(x * width, y * height)):
+      dark.append(number)
+  return dark, pixel(0, 0) == b"\xff" * each
+@
+
+The page is the one asked for, in the middle of the file and at both ends,
+the size is what the limits allow and little less, and only the page with
+a red square has colour, in which the square is red.
+
+<<test functions>>=
+def test_the_image_is_of_the_page_asked_for(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf")
+  for number in (1, 2, 3, 4):
+    image = page_image(path, number)
+    assert (image.page, image.pages, image.part) == (number, 4, None)
+    assert squares_at(image.png) == ([number], True)
+    assert png_pixels(image.png)[:2] == (image.width, image.height)
+    assert (image.width, image.height) == (924, 1308)
+    assert 0.95 * PAGE_IMAGE_PATCHES < image.tokens <= PAGE_IMAGE_PATCHES
+    assert image.colour == (number == 3)
+  width, height, each, pixel = png_pixels(page_image(path, 3).png)
+  assert each == 3
+  assert pixel(450 / 595 * width, (842 - 100) / 842 * height) == b"\xff\0\0"
+  for number in (0, 5, -1):
+    with pytest.raises(PDFPageError, match=r"has 4 page\(s\), numbered"):
+      page_image(path, number)
+
+
+@pytest.mark.parametrize("size, rotate, drawn", [
+  ((595, 842), 90, (1308, 924)), ((842, 595), 0, (1308, 924)),
+  ((2000, 2000), 0, (1092, 1092)), ((20, 20), 0, (80, 80)),
+  ((14400, 100), 0, None), ((100, 14400), 0, None),
+])
+def test_an_image_of_any_page_is_within_the_limits(tmp_path, size, rotate,
+                                                   drawn):
+  path = drawn_paper(tmp_path / "paper.pdf", 1, size=size, rotate=rotate)
+  image = page_image(path, 1)
+  assert image.tokens <= PAGE_IMAGE_PATCHES
+  assert max(image.width, image.height) <= PAGE_IMAGE_EDGE
+  if drawn:
+    assert (image.width, image.height) == drawn
+  else:
+    assert max(image.width, image.height) > PAGE_IMAGE_EDGE - 10
+@
+
+A half shows its half, larger: page 1's square is only in the upper half
+and page 7's in the lower; page 4's, in the overlap, is in both.  The small
+print is there to be read: in a box around it, its letters are drawn in
+enough pixels to be strokes apart from each other, which the test counts
+along one row of them.
+
+<<test functions>>=
+def test_a_part_of_a_page_is_shown_larger(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf", 7)
+  whole = page_image(path, 4)
+  for part, box, larger, shown in (
+      ("upper", PAGE_HALVES["upper"], 1.35, {1: [1], 4: [4], 7: []}),
+      ("lower", PAGE_HALVES["lower"], 1.35, {1: [], 4: [4], 7: [7]}),
+      (" 0, 0,50,50 ", (0, 0, 50, 50), 2.0, {1: [1], 4: [4], 7: []})):
+    for number, dark in shown.items():
+      image = page_image(path, number, part)
+      assert squares_at(image.png, box)[0] == dark, (part, number)
+      assert image.tokens <= PAGE_IMAGE_PATCHES
+    assert image.width / (box[2] - box[0]) * 100 / whole.width == \
+      pytest.approx(larger, abs=0.02)
+  assert page_image(path, 1, "upper").part == "the upper half"
+  assert page_image(path, 1, "0,0,50,50").part == "the box 0,0,50,50"
+  assert page_image(path, 1, "whole").part is None
+
+
+def strokes(png, box):
+  """How many dark strokes a row through the small print crosses."""
+  width, height, each, pixel = png_pixels(png)
+  scale = width / (5.95 * (box[2] - box[0]))
+  y = (842 - 102 - 8.42 * box[1]) * scale
+  start, end = ((x - 5.95 * box[0]) * scale for x in (250, 365))
+  row = [pixel(x, y)[0] < 128 for x in range(int(start), int(end))]
+  return sum(dark and not before for before, dark in zip([False] + row, row))
+
+
+def test_small_print_is_legible_in_a_part(tmp_path):
+  path = drawn_paper(tmp_path / "paper.pdf", 1)
+  part = strokes(page_image(path, 1, "40,80,70,95").png, (40, 80, 70, 95))
+  whole = strokes(page_image(path, 1).png, (0, 0, 100, 100))
+  assert part > 30 and part > whole
+
+
+@pytest.mark.parametrize("part", [
+  "left", "0,0,50", "0,0,50,x", "50,0,50,100", "0,60,100,50", "0,0,101,50",
+  "0,0,4,50", "-5,0,50,50", "nan,0,50,50", "0,0,50,50,60"])
+def test_what_is_no_part_of_a_page_is_refused(part, tmp_path):
+  with pytest.raises(PDFPageError, match='part must be "upper"'):
+    page_image(drawn_paper(tmp_path / "paper.pdf", 1), 1, part)
+@
+
+What is no readable PDF is an error in words, without the path of the file;
+a page whose object is missing is one too, and its neighbours are shown.
+
+<<test functions>>=
+def test_a_pdf_that_cannot_be_drawn_says_why(tmp_path):
+  broken = tmp_path / "broken.pdf"
+  broken.write_bytes(b"<html>Log in</html>")
+  for path, why in (
+      (make_pdf(tmp_path / "locked.pdf", encrypted=True), "is encrypted"),
+      (broken, "begins like an HTML page"),
+      (tmp_path / "gone.pdf", "is not there")):
+    with pytest.raises(PDFPageError, match=why) as refused:
+      page_image(path, 1)
+    assert str(tmp_path) not in str(refused.value)
+  path = drawn_paper(tmp_path / "paper.pdf", 3)
+  data = path.read_bytes()
+  path.write_bytes(data.replace(b"/Kids [3 0 R 5 0 R", b"/Kids [3 0 R 99 0 R"))
+  with pytest.raises(PDFPageError, match="cannot draw the page"):
+    page_image(path, 2)
+  assert squares_at(page_image(path, 3).png)[0] == [3]
+@
+
+The printed number is found among others, on the first page and the last
+too, and among the numbers of headings that happen to keep pace with some of
+the pages; numbers that do not go up with the page are none, and neither is
+one of two that do so equally often.
+
+<<test functions>>=
+def test_the_number_printed_on_a_page():
+  page = "{} TOLVANSSON\nA study of 2006\n\n0.5 12\nMore text\nVol 132\n"
+  text = "\f".join(page.format(n) for n in range(354, 360)) + "\f"
+  assert [printed_page_number(text, n) for n in (1, 2, 6, 7, 0)] == [
+    354, 355, 359, None, None]
+  below = "\f".join(f"Header\nText {n * 3}.\nmore\n{n}\n"
+                    for n in range(1, 4)) + "\f"
+  assert printed_page_number(below, 2) == 2
+  assert printed_page_number("Text\nHeader 2006\n\f" * 3, 2) is None
+  assert printed_page_number("5 x 9\n\f6 x 10\n\f", 1) is None
+  headings = ["Title\n\nText\n12"] + [
+    f"{n} Heading\nText\n\n{n + 11}" for n in (2, 3)] + ["Text\n\n15"]
+  assert [printed_page_number("\f".join(headings) + "\f", n)
+          for n in (1, 2, 3, 4)] == [12, 13, 14, 15]
+  few = "1 First\nText\f2 Second\nText\f" + "Text\nMore\f" * 4
+  assert printed_page_number(few, 2) is None
+@
+
 
 \section{Fetching a batch of sources}
 \label{sec:pdf-fetch}

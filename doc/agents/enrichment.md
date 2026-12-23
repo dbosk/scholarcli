@@ -430,6 +430,27 @@ account of it.
   cli.nw: optional text line, optional `/Encrypt`); in a code chunk
   every `<<` of PDF syntax must be written `@<<`.
 
+## A page as an image (#904)
+
+pdf.nw `sec:pdf-page-image`: `page_image(path, number, part)` ->
+`PageImage`, the one function that draws a page: for the model's tool and
+`scholar mcp` (llm-screening.md, "Looking at pages as images"), and for
+`scholar pdf page SOURCE N [--part P] [-o FILE]` (cli.nw `sec:pdf-page-cli`;
+source as for `pdf open`; without `-o` never over an existing file).
+- **Size**: as large as every provider takes without making it smaller:
+  at most `PAGE_IMAGE_PATCHES` 1,568 patches of 28 pixels and 1,568 pixels
+  on the long side (Anthropic's older models; the section cites each
+  provider's page). A4: 924 x 1308, 112 dpi. A `part` ("upper", "lower",
+  or "l,t,r,b" in percent) gets the same pixels, so it is larger.
+- PNG written with zlib (no Pillow): gray when no pixel has colour.
+- Errors: `PDFPageError`, words without a path. Drawn under `PDFIUM_LOCK`,
+  one page in memory at a time.
+- `printed_page_number(text, n)`: the number printed on page n when at
+  least half of the pages are ahead of their own number by the same.
+- Tests: `drawn_paper`/`squares_at`/`png_pixels` in test_pdf.py (used by
+  other modules' tests too): each page's square stands at a place of its
+  own, so a test sees which page an image shows.
+
 ## Readers fetch a missing PDF just in time (#672)
 
 pdf.nw `sec:pdf-reader-fetch`, textsearch.nw `sec:textsearch-jit`.
