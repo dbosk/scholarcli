@@ -394,12 +394,15 @@ started, so start them anew after a restart.
 
 Agents with `propose` suggest labels that the review lacks, themes unless you
 allow criteria too with `--propose-criteria`, and leave you notes where the
-research context leaves a case open. All of them see what is proposed, marked
+research context leaves a case open. Each is told of what the others propose,
+marked
 as not decided, and may give it to papers; it is never the reason of a
 decision. `scholar sessions labels my-review` lists what waits, about a minute
 after it was written, and there you `accept`, `define` in your own words,
 `reject` or `dismiss` it while the agents work: the server takes up your
-answer within seconds and tells them. A blind agent sees only what it
+answer within seconds and tells them. A label that you reject stays on the
+papers that carry it: you are told which, and how to take it off them. A blind
+agent sees only what it
 proposed itself, and with `--themes` the others' too, without whose.
 
 With `--decide`, agents also record decisions on the papers served:

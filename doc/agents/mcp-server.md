@@ -116,9 +116,22 @@ told; journal first).
   `NOTES_WAITING` 200, said once on the terminal. Judgement.
 - *Kinds*: themes; all with `--propose-criteria`. Else refused, pointing at
   `add_note`.
-- *Near names* (`near_labels`, review.nw `sec:near-labels`): the proposer is
+- *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
+  any order, a plural's s and what divides words aside, or the same written
+  together): the proposer is
   told once of shown labels with nearly that name; a second call records it.
+  Another form of a word (self-tests, self-testing) is not found.
   Not in a paper's conversation (`tells_near_names` False there).
+- *Agents hear of each other's proposals* (they read `list_labels` once, at the
+  start; a trial made three pairs of one theme in 70 s): each open proposal of
+  another once, after the next answer, whole (`proposals_for` in `news`; not
+  what the answer itself holds; the newest `PROPOSALS_TOLD` 8 and how many
+  more). `define_label` answers with the open ones of others
+  (`beside_the_proposal`, newest `PROPOSALS_LISTED` 30). No tool takes a
+  proposal back. Blind agents get neither, with `--themes` either.
+- *Rejected and still carried*: `list_labels` says so (`rejected_proposals`);
+  `sessions labels S reject` tells the author who carries it and prints the
+  commands that take it off (`label_removal_lines`).
 - *A verdict may carry* any proposal the agent is shown (`shown_proposals`),
   but the rules of the kinds are asked without it (`reasons` in
   `agent_verdict_problems`), so it is never a reason. A rejected one is refused
@@ -150,14 +163,17 @@ know. Decisions and papers are not taken up.
 tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
 `recorder` (`AgentWriter`: the agent's name and the `VerdictRecorder`);
 `VerdictRecorder.record` checks and stores.
-- *Checks*: `cli.agent_verdict_line` writes the verdict as a line of a
+- *Checks* (that a paper holds one category is in the tool's description, from
+  `AUDIT_CATEGORIES`, `categories_wording`): `cli.agent_verdict_line` writes the verdict as a line of a
   verdicts file and has `parse_verdicts_file` read it;
   `cli.agent_verdict_problems` says what `check_verdicts` found, the
   checks of `sessions decide` and `sessions screen` (decision-checks.md,
   "One function"): what `--strict` refuses is refused. The test
   `test_what_is_refused_is_what_decide_refuses` gives each bad line to
   both. Quotes may also be of the full text. All problems are told at once,
-  framed. A paper held twice is refused.
+  framed. A paper held twice is refused. A missing or unknown argument of any
+  tool, of scholar's models too, is told in the tool's words
+  (`argument_problem`, in `guarded`).
 - *Who*: `agent` is required and is the screener's name (`agent_by`), or
   `--by NAME` for all. It is a claim, not a proof: all agents share the
   token. A key per person is planned, so the check of a request's key stays
