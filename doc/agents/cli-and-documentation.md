@@ -128,7 +128,8 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `--top 3` tier, a second wording, `sessions show`, a predicted then
   exported tier of two answers (with and without `--top`),
   `--rest-sample 2 --seed 7`, `sessions tier-sample --report` before and
-  after the sample is decided), llm-synthesis, scholar-with-an-agent.
+  after the sample is decided), llm-synthesis, scholar-with-an-agent,
+  themes-while-screening (#941, last).
   Every decision a lesson makes carries a label of the kind its rule
   needs (#793, mended in #940): a keep `supports-claim`, a discard
   `off-topic-false-hit`. reviewing-in-the-tui ("Screening with
@@ -167,6 +168,19 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
   `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
   moved to enrich-verify-export (steps 8-9).
+  themes-while-screening ("Themes found while screening", #941) works
+  on the seed: accept `feedback`; a claim to test as the context, then
+  which themes it expects (a theme true of every paper divides nothing);
+  an open question, and the theme `sketch-detail` coined on paper 12 in
+  the TUI and defined `--kind theme`; `llm synthesize --dry-run | grep
+  -E "grouping|PROMPT:"` (offline, no model) shows the near copy
+  `guided-walk` as a section of its own and the grouping's
+  `guided-walks` left out; `reject guided-walk`, then the `sessions
+  decide --untag guided-walk --tag guided-walks` that the rejection
+  prints (the keep becomes the learner's; when #919's `labels ...
+  --untag` lands only that command and its sentence change); the dry
+  run again, and with `--ignore-grouping`. `llm themes` is optional
+  prose in the last step (it needs a model).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse

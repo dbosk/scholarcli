@@ -43,6 +43,7 @@ sessions never appear among your own.
 | `tiered-search` | a search screened in tiers, a sample of the rest |
 | `llm-synthesis` | setting up `llm`, LLM classification, an overview |
 | `scholar-with-an-agent` | serving a review to an agent, its proposals and notes, checking its keeps and its discards |
+| `themes-while-screening` | the themes a review needs, made while screening, near copies, the synthesis's sections |
 
 ```bash
 scholar tutorial list                       # the lessons and your progress
