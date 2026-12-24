@@ -45,7 +45,12 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   the learner's configuration file, made once per workspace
   (`copy_learner_config`, #940: the lessons keep the learner's email
   and proxy, and a lesson's `config -s` never writes the real file),
-  and prepends
+  the shell's histories to files of the workspace
+  (`TUTORIAL_HISTORY_FILES`: `HISTFILE`, `LESSHISTFILE`,
+  `PYTHON_HISTORY`, `SQLITE_HISTORY`; #940: pytorial's
+  `bash --noprofile --norc -i` with the real HOME cut `~/.bash_history`
+  to 500 lines; Vim's viminfo and wget's hsts are left, see cli.nw
+  `sec:tutorial-command`), and prepends
   the interpreter's bin dir to `PATH` (so `uv run scholar tutorial run`
   finds the same `scholar` and `llm`). The cache is shared on purpose.
   Rate-limit memory lives in the data dir, so lessons only use keyless
@@ -86,7 +91,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `llm-openai-via-codex` sends `~/.codex/auth.json`'s token to
   chatgpt.com when models are listed, `llm-gpt4all` fetches gpt4all.io
   (its cache file is pre-seeded with `[]`). Fails on a blocked step, a
-  passed near miss, a step without a walk, a shown command not typed
+  passed near miss, a step without a walk, a changed file in its own
+  `HOME` (600-line bash and Python histories, `.lesshst`, `.viminfo`,
+  compared byte for byte; the history and XDG variables are removed
+  for the walk), a shown command not typed
   (a ```` ```text ```` block is output, not read). About 2.5 minutes for
   the six lessons, no marker.
 - **Lessons** (in order): first-search, reviewing-in-the-tui,
