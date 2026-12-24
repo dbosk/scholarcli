@@ -247,8 +247,8 @@ unchanged.
   repeats skipped; a link without DOI by its pdf_url; junk ignored.
   An own text that exists but is unusable (not extracted, another
   work) is NOT replaced by a version's (its reason is actionable).
-  Judged against the RECORD's title (a renamed preprint ->
-  title-not-found). `FullText.version` = `{"kind": published|newer|
+  Judged against the RECORD's title and ids (a renamed preprint is told
+  by its arXiv id, #944). `FullText.version` = `{"kind": published|newer|
   preprint, "doi", "pdf_url"}`, or `{"kind": "other", "doi": None,
   "pdf_url": None, "via"}` for the record's own DOI download whose
   record says `other_version` (pdf description then has
@@ -301,7 +301,44 @@ unchanged.
   joined and split (`title-not-found`). Skipping title words was tried
   and rejected: an invented related paper passed. The first author's
   surname was rejected for short titles: a related paper by the same
-  author has it too. Reasons and messages: `UNKNOWN_REASONS`.
+  author has it too. Since #944 a title of > 4 words and >= `TITLE_LETTERS`
+  = 25 letters also passes when all its letters stand in a row, whatever
+  spaces are between them (small capitals `S MALL C APITALS`, a stored
+  title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
+  **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
+  `judge_full_text(text, title, paged, ids=WorkIds.of(paper))`; every
+  reader goes through `full_text_found`, which passes them.
+  `WorkIds`: DOIs and arXiv ids of the record AND of its version links
+  (`known_versions`; a link or record without a DOI by its arXiv URL), and
+  the authors as (first given name, surname words). An arXiv id that stands
+  only in the `pdf_url` of a record with another DOI is NOT its own: the PDF
+  came from that link, so its stamp agrees whatever paper it is.
+  `id_on_first_page(text, ids)` -> ("own", id) | ("another", id) |
+  (None, None), on page 1 only, never for an unpaged text:
+  an arXiv stamp (`ARXIV_STAMP`: id with version, [category], date) or, when
+  there is none, a DOI alone on its line (`dois_of_page`: only its label or
+  an ISSN beside it; columns split at 3+ blanks; not after a references
+  heading, nor when the two lines above speak of a version, correction,
+  data ... (`ABOUT_ANOTHER_WORK`), nor when the four above hold a year and an
+  author of the record = a reference). ALL ids of that kind on the page must
+  be own, and an author of the record must be named there
+  (`author_named`: surname with the given name or its initial at most
+  `NAME_GAP` = 3 words from it; the surname alone took a book chapter for
+  another one, whose author had it as a middle name). Own -> usable without the title,
+  `FullText.identified` = "arXiv:..." | "doi:..." (`as_dict` key only then).
+  Stamps none of which is own, when the record knows an arXiv id -> unknown
+  `another-id`, also with the right title. Another DOI is never a doubt
+  (Zenodo's concept and version DOIs). Told: note `other-title` (`id`) of
+  `grep_record` (sessions grep, JSON), the tools' first line
+  (`whose_text_lines`, once a paper, with the version's), the question's
+  line on the text, the decide screen's `text:`; `identified` in the
+  record of a reading by `llm` (not yet in the MCP evidence, #953's file).
+  Nothing judged is stored: texts are judged at each reading, so an
+  `unknown: title-not-found` in an old decision's evidence is history.
+  `pdf fetch` passes no ids, as it passes no title. Measured
+  (`doc/eval/title-or-id/`, 2026-12-24, 10,819 records with a text): 359
+  refused for the title -> 228; 75 by arXiv id, 18 by DOI, 38 by letters,
+  all 131 looked at and right; 0 newly refused.
   `cache-unreachable` (#883) is only given by `reachable_full_text`,
   for readers that go on when the PDF cache's drive is not mounted;
   `cached_full_text` raises (`sessions grep` exits 2). See
