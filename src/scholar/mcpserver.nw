@@ -572,8 +572,8 @@ def call_of(self, tool: str, arguments: dict) -> "ToolCall":
         if isinstance(answer, llm.ToolOutput):
             answer, images = answer.output, tuple(answer.attachments)
         agent = agent.strip() if isinstance(agent, str) else None
-        if self.recorder is not None and agent and not busy:
-            answer += self.recorder.news(agent, answer)
+        if agent and not busy:
+            answer += self.news(agent, answer)
         call = ToolCall(agent or None, tool, arguments, answer, failed,
                         time.monotonic() - started, at, images)
         self.tell(call)
@@ -603,6 +603,20 @@ def answer(self, agent: str | None, tool: str, arguments: dict):
     """What the reader's `tool` returns for `arguments`."""
     with self.reader_of(agent) as tools:
         return tools.guarded(getattr(tools, tool))(**arguments)
+
+
+def news(self, agent: str, answer: str) -> str:
+    """What to add to the `answer` to a call of `agent`: what the author did
+    with the labels, and what others proposed or searched, since its last
+    call; "" for nothing. Others' words are framed."""
+    return "".join(
+        f"\n\n{said}:\n" + framed("\n".join(lines),
+                                  secrets.token_hex(FRAME_ID_BYTES))
+        for said, lines in (
+            *(self.recorder.news(agent, answer) if self.recorder else ()),
+            *(searches_news(self.searches, agent, answer, self.blind)
+              if self.searches else ()))
+        if lines)
 @
 
 Every tool answers through the server what it answers when it is called
@@ -1709,7 +1723,7 @@ from scholar.agentjournal import (
     AgentJournal, AgentVerdict, AgentWriting, counted, put_verdict,
     save_verdicts,
 )
-from scholar.llmtools import TOOL_PLACES, framed, table_row
+from scholar.llmtools import TOOL_PLACES, framed, searches_news, table_row
 from scholar.notes import get_paper_id
 from scholar.review import (
     DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
@@ -4533,26 +4547,22 @@ def keep_note_of(self, note: "AgentWriting") -> None:
     self.to_save(note, self.soon())
 
 
-def news(self, agent: str, answer: str) -> str:
-    """What to add to the `answer` to a call of `agent`: what the author
-    did with the labels since its last call, as far as it may know, and
-    what others proposed; "" for nothing."""
-    return "".join(
-        f"\n\n{said}:\n" + framed("\n".join(lines),
-                                  secrets.token_hex(FRAME_ID_BYTES))
-        for said, lines in (
-            ("The review's author has changed labels since your last call "
-             "(list_labels has them as they are now)",
-             self.changes_for(agent)),
-            ("Others had proposed these labels before you did, so theirs "
-             "stand, with these meanings, and the author has your words as a "
-             "note", self.beaten_for(agent)),
-            ("Labels that others have proposed meanwhile, the earliest first, "
-             "which the review's author has not decided on; you may give them "
-             "to papers. If one of them and one of yours are the same theme, "
-             "the one proposed first stays",
-             self.proposals_for(agent, answer)))
-        if lines)
+def news(self, agent: str, answer: str) -> tuple:
+    """What `agent` is told of labels beside the `answer` to its call: what
+    the author did with them since its last call, as far as it may know, and
+    what others proposed; pairs of what to say and the lines, if any."""
+    return (
+        ("The review's author has changed labels since your last call "
+         "(list_labels has them as they are now)",
+         self.changes_for(agent)),
+        ("Others had proposed these labels before you did, so theirs "
+         "stand, with these meanings, and the author has your words as a "
+         "note", self.beaten_for(agent)),
+        ("Labels that others have proposed meanwhile, the earliest first, "
+         "which the review's author has not decided on; you may give them "
+         "to papers. If one of them and one of yours are the same theme, "
+         "the one proposed first stays",
+         self.proposals_for(agent, answer)))
 
 
 def beaten_for(self, agent: str) -> list[str]:
@@ -6037,7 +6047,9 @@ searches are added while agents read:
   not write never saves; its desk remembers what the run added.
 \item[A search of the user's], added from another terminal, is in
   [[list_searches]] at once, since the records are read from the file when it
-  has changed.  Its papers count as new to the review until a save.
+  has changed, and each agent is told of it after its next answer, as of a
+  search or a work that another agent added.  Its papers count as new to the
+  review until a save.
 \item[A kill] in the middle of a search leaves the file as it was, and after
   the answer the search is on disk, so the journal has nothing to keep.
 \item[The stop] ends a search at its next request, and it is not added.  A
@@ -6178,6 +6190,64 @@ def test_an_agent_adds_a_known_work(mode, tmp_path, monkeypatch, databases):
   assert added_search_line(added) == (
     "one added the work 10.5555/7, Paper number 7, pending, as found by "
     "hand. Its reason: The queries lack its word.")
+
+
+def test_an_agent_hears_once_what_others_added(tmp_path, monkeypatch,
+                                               databases):
+  """Through the client: a search and a work of another, and a search that
+  the user typed meanwhile, after the next answer and never again; not to
+  the one who added them, nor what the answer itself holds."""
+  from scholar.searching import run_search, save_search
+  databases.holds("loops", range(7), "openalex")
+  databases.holds("typed", range(20, 23), "openalex")
+  databases.knows(9)
+  shared = searching(deciding_session(tmp_path, monkeypatch))
+  said = "Added to the review by others since your last call"
+
+  async def work(client):
+    async def ask(tool, agent, **arguments):
+      answer = await client.call_tool(tool, {**arguments, "agent": agent})
+      return answer.content[0].text
+    answers = [await ask("read_context", "two"),
+               await ask("add_search", "one", query="loops",
+                         why="No query has loops.", providers=["openalex"])]
+    save_search(run_search("typed", ["openalex"]), "typed", "deciding")
+    answers += [
+      await ask("add_work", "one", doi="10.5555/9", why="It has no word."),
+      await ask("read_context", "two"), await ask("read_context", "two"),
+      await ask("read_context", "one"), await ask("list_searches", "three"),
+      await ask("read_context", "three")]
+    return answers
+
+  with serving(shared) as url:
+    answers = with_client(url, work, "auto")
+  first, added, _, news, again, own, listed, after = answers
+  assert said not in first + again + after
+  told = news[news.index(said):].split("\n")
+  assert len(told) == 6 and told[1].startswith("<paper-data ")
+  assert '"loops"; 7; ' in told[2]
+  assert 'asked for by "one" (scholar mcp): "No query has loops."' in told[2]
+  assert "full text and keywords: typed; 3; " in told[3]
+  assert told[4] == ('- the work Paper number 9 (2009), 10.5555/9, as found '
+                     'by hand, by "one": "It has no word."')
+  # the adder heard of the user's search with its own last add
+  assert "typed; 3" in answers[2] and said not in own
+  # a list that holds the searches leaves the work to be told
+  assert "the work Paper number 9" in listed and listed.count("typed; 3") == 1
+
+
+def test_the_newest_are_told_and_the_rest_counted(tmp_path, monkeypatch,
+                                                  databases):
+  shared = searching(deciding_session(tmp_path, monkeypatch))
+  shared.call("read_context", {"agent": "two"})
+  for number in range(7):
+    databases.holds(f"q{number}", [number], "openalex")
+    assert not add(shared, f"q{number}")[1]
+  news, _ = shared.call("read_context", {"agent": "two"})
+  assert [f'"q{n}"' in news for n in range(7)] == [False] * 2 + [True] * 5
+  assert "(2 more: list_searches has them)" in news
+  assert "Added to the review by" not in shared.call(
+    "read_context", {"agent": "two"})[0]
 
 
 def test_agents_that_add_at_once(tmp_path, monkeypatch, databases):

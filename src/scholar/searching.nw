@@ -457,10 +457,16 @@ class SearchDesk:
         self.most_new = most_new
         self.saved = saved
         self.guard = RequestGuard(requests)
-        self.asking = threading.Lock()
+        self.turns = threading.Condition()
+        self.queue: deque = deque()
+        self.current: tuple[int, float, int] | None = None
         self.tries: OrderedDict[tuple[str, str, str], Tried] = OrderedDict()
         self.added: list = []
         self.shown: set[str] = set()
+        self.works: list[AddedWork] = []
+        self.look_at = 0.0
+        self.at_start = {record.key for record in session.search_records}
+        self.told: dict[str, set] = {}
         self.path = session_file_path(session)
         self.file_state = file_state(self.path)
         self.known_records = list(session.search_records)
@@ -1360,27 +1366,34 @@ papers it was made of: a save can put one paper in the place of another, and
 a look-up can give one its DOI, without a change of the number.
 
 <<search desk methods>>=
-def held(self, papers) -> list[bool]:
-    """Whether the session has each of `papers`, as far as this process
-    knows."""
+def holders(self, papers) -> list:
+    """The session's decision on each of `papers`, as far as this process
+    knows; None for one that it does not have."""
     decisions = [*self.session.decisions, *self.added]
     known = [decision.paper for decision in decisions]
     if len(known) != len(self.matched) or not all(
         map(operator.is_, known, self.matched)
     ):
         self.matcher, self.matched = WorkMatcher(decisions), known
-    return [
-        self.matcher.match([paper])[0] is not None for paper in papers
-    ]
+    return [self.matcher.match([paper])[0] for paper in papers]
+
+def held(self, papers) -> list[bool]:
+    """Whether the session has each of `papers`, as far as this process
+    knows."""
+    return [decision is not None for decision in self.holders(papers)]
 
 def session_size(self) -> int:
     """How many papers the session has, as far as this process knows."""
     return len(self.session.decisions) + len(self.added)
 
-def records(self) -> list:
-    """The session's search records as its file has them now."""
+def records(self, now: bool = True) -> list:
+    """The session's search records as its file has them; with `now` False
+    those of the last look, when to look took long and was not long ago."""
+    if not now and time.monotonic() < self.look_at:
+        return self.known_records
     state = file_state(self.path)
     if state != self.file_state and state is not None:
+        began = time.monotonic()
         try:
             self.known_records = read_search_records(self.path)
             self.file_state = state
@@ -1388,7 +1401,11 @@ def records(self) -> list:
             logger.warning(
                 "The searches of %s were not read again: %s", self.path, error
             )
+        self.look_at = time.monotonic() + REST_AFTER_LOOK * (
+            time.monotonic() - began)
     return self.known_records
+<<searching constants>>=
+REST_AFTER_LOOK = 10  # times as long as reading the records took
 <<searching definitions>>=
 def file_state(path: Path) -> tuple | None:
     """What tells one state of the file `path` from another; None when
@@ -1429,10 +1446,29 @@ since the services page with cursors and tokens of their own; that repeats
 one request.  The desk remembers the tries of the run, those that got an
 answer, so that a query tried twice is asked once.
 
-One search runs at a time.  A provider object keeps what it last heard in
+\paragraph{Taking turns.}  One search runs at a time.  A provider object keeps
+what it last heard in
 itself ([[last_total]], [[last_error]]), so two threads that searched with it
-would read each other's answers.  Whoever does not get its turn in a few seconds is
+would read each other's answers.  Whoever does not get its turn in a few
+seconds is
 told to come back, since a call that waits holds a thread of the server.
+
+In the first trial eight tries of a hundred were turned away, some by a try
+that asked three databases one after the other.  Three things make that
+rarer, and cheaper when it happens:
+\begin{description}
+\item[A turn is one provider's page.]  Those who wait are served in the order
+  in which they came ([[queue]]), so a short try gets in between two databases
+  of a long one.  A lock would not do: the thread that gives it back takes it
+  again before the one that waits has woken.
+\item[What has answered needs no turn.]  A try that was made is answered from
+  memory while others search, and when a try is turned away half-way, the
+  databases that had answered are told and remembered.
+\item[When to come back] is said in seconds.  An added search knows how many
+  requests it takes, and how long those took that it has made.
+\end{description}
+An add is all or nothing, so one that cannot ask every provider now is turned
+away whole.
 
 <<searching definitions>>=
 @dataclass
@@ -1491,20 +1527,46 @@ class Tried:
         if self.whole or not self.papers:
             return 0
         return -(-self.reach // len(self.papers))
+<<searching definitions>>=
+class DeskBusy(SearchRefused):
+    """A search that did not get its turn; `why` says when to come back."""
+
+    def __init__(self, seconds: int):
+        self.why = ("another search is being made; ask the same again in "
+                    f"about {seconds} seconds")
+        super().__init__(f"nothing was asked: {self.why}")
 <<search desk methods>>=
 @contextlib.contextmanager
-def turn(self):
-    """Hold the desk for one search; `SearchRefused` when others hold it
-    for too long."""
-    if not self.asking.acquire(timeout=TURN_WAIT):
-        raise SearchRefused(
-            "another search is running; ask again in a minute"
-        )
+def turn(self, needs: int = 1):
+    """Hold the desk for a search of `needs` requests; `DeskBusy` when
+    others hold it for too long."""
+    ticket = object()
+    with self.turns:
+        self.queue.append(ticket)
+        if not self.turns.wait_for(
+                lambda: self.queue[0] is ticket, TURN_WAIT):
+            self.queue.remove(ticket)
+            raise DeskBusy(self.seconds_left())
+        self.current = needs, time.monotonic(), self.guard.counts.total()
     try:
         self.forget_taken_up()
         yield
     finally:
-        self.asking.release()
+        with self.turns:
+            self.current = None
+            self.queue.remove(ticket)
+            self.turns.notify_all()
+
+def seconds_left(self) -> int:
+    """In how many seconds, by tens, the search that holds the desk may be
+    done; a second a request until it has made one."""
+    left = 0.0
+    if self.current is not None:
+        needs, began, before = self.current
+        made = self.guard.counts.total() - before
+        took = time.monotonic() - began
+        left = max(needs - made, 0) * (took / made if made else 1)
+    return int(min(max(math.ceil(left / 10), 1) * 10, TURN_AGAIN_MOST))
 
 def ways_to_ask(self, query, names, search_in, year
                 ) -> tuple[str, dict[str, Asked]]:
@@ -1522,16 +1584,34 @@ def try_query(self, query, names=None, *, search_in=None, year=None
 
     `search_in` and `year` are as `how_asked` takes them."""
     query, ways = self.ways_to_ask(query, names, search_in, year)
-    with self.turn():
-        return query, [self.first_page(query, name, asked)
-                       for name, asked in ways.items()]
+    answers, busy = [], None
+    for name, asked in ways.items():
+        try:
+            tried = self.remembered(query, name, asked)
+            if tried is None and busy is None:
+                with self.turn():
+                    tried = self.first_page(query, name, asked)
+        except DeskBusy as error:
+            busy = error
+        if tried is None:
+            tried = Tried(name, refused=busy.why + ", and the rest is "
+                          "answered at once", asked=asked)
+        answers.append(tried)
+    if busy is not None and all(tried.refused for tried in answers):
+        raise busy
+    return query, answers
+
+def remembered(self, query: str, name: str, asked: Asked) -> Tried | None:
+    """What the provider `name` answered to `query` before in this run, put
+    to it as `asked`; None when it was not asked."""
+    tried = self.tries.get((query, name, asked.key))
+    return tried and replace(tried, asked=asked)
 
 def first_page(self, query: str, name: str, asked: Asked) -> Tried:
     """The first page of what the provider `name` finds for `query`, put to
-    it as `asked`."""
-    key = query, name, asked.key
-    if key in self.tries:
-        return replace(self.tries[key], asked=asked)
+    it as `asked`. The caller has the turn."""
+    if tried := self.remembered(query, name, asked):
+        return tried
     refused = self.guard.why_not(self.status_of(name))
     if refused:
         return Tried(name, refused=refused, asked=asked)
@@ -1557,15 +1637,19 @@ def first_page(self, query: str, name: str, asked: Asked) -> Tried:
         cap=page.cap,
         asked=asked,
     )
-    self.tries[key] = tried
+    self.tries[query, name, asked.key] = tried
     while len(self.tries) > TRIES_KEPT:
         self.tries.popitem(last=False)
     return tried
 <<searching constants>>=
 TRIES_KEPT = 50  # the answers of a run that are remembered
 TURN_WAIT = 5  # seconds that a search waits for another one
+TURN_AGAIN_MOST = 600  # seconds after which to come back, at most
 <<searching imports>>=
 import contextlib
+import math
+import time
+from collections import deque
 from dataclasses import field
 @
 
@@ -1729,15 +1813,15 @@ def plan(self, query, names, why, by: str, *, search_in=None, year=None
     why = self.checked_reason(why)
     self.refuse_without_memory(self.search_commands(
         query, {name: asked.filters for name, asked in ways.items()}))
-    with self.turn():
-        left_out = {
-            name: known for name, asked in ways.items()
-            if (known := self.known_already((query, name, asked.key)))
-        }
-        tried = [
-            self.first_page(query, name, asked)
-            for name, asked in ways.items() if name not in left_out
-        ]
+    left_out = {
+        name: known for name, asked in ways.items()
+        if (known := self.known_already((query, name, asked.key)))
+    }
+    tried = []
+    for name, asked in ways.items():
+        if name not in left_out:
+            with self.adding_turn():
+                tried.append(self.first_page(query, name, asked))
     for answer in tried:
         if answer.refused or answer.error:
             left_out[answer.name] = (
@@ -1756,6 +1840,16 @@ def plan(self, query, names, why, by: str, *, search_in=None, year=None
     self.refuse_too_much(plan)
     plan.held = {t.name: sum(self.held(t.papers)) for t in plan.tried}
     return plan
+
+@contextlib.contextmanager
+def adding_turn(self, needs: int = 1):
+    """`turn` for adding something, in whose words a desk that is busy is
+    told."""
+    try:
+        with self.turn(needs):
+            yield
+    except DeskBusy as busy:
+        raise SearchRefused(f"nothing was added: {busy.why}") from None
 
 def adding_problem(self) -> str | None:
     """Why no search can be added to this session, or None."""
@@ -1980,7 +2074,8 @@ def carry_out(self, plan, *, confirmed_by=None) -> "AddedSearch | AddedWork":
     via = self.via + (f", confirmed by {confirmed_by}" if confirmed_by else "")
     if isinstance(plan, WorkPlan):
         return self.carry_out_work(plan, via)
-    with self.turn(), self.memory_told(plan.keys):
+    with self.adding_turn(sum(tried.requests() for tried in plan.tried)), \
+            self.memory_told(plan.keys):
         for key in plan.keys:  # another may have added it meanwhile
             known = self.known_already(key)
             if known:
@@ -2258,7 +2353,7 @@ class TestAdding:
     assert len(session.decisions) == 1
     save_session(session)  # the next save takes the new records up
     assert len(session.decisions) == 3
-    _, _ = desk.try_query("q", ["openalex"])
+    desk.try_query("other", ["openalex"])  # the next turn notices
     assert (desk.added, desk.session_size()) == ([], 3)
 
   def test_a_killed_process_has_added_nothing(self, tmp_path):
@@ -2293,6 +2388,97 @@ desk.carry_out(desk.plan("q", ["openalex"], "a gap", "agent"))
 """], capture_output=True, text=True)
     assert run.returncode == 9, run.stderr
     assert desk.path.read_bytes() == before
+@
+
+\subsection{What others have searched}
+\label{sec:desk-others}
+
+Two agents of the first trial added \enquote{ten learning techniques} twice,
+the second time with 100 of its 115 records in the review already, since
+neither knew of the other's.  So two things are told.
+
+\paragraph{What overlaps with a search} before it is added
+([[overlaps]]).  Two signs tell, and either is enough.  One is what was read:
+each paper of the first page that the review has names the searches that found
+it (\cref{sec:review-found-by}), and a search that found a part of
+[[OVERLAP_SHARE]] of the page is told with the number.  The other is the
+words: of two queries at one provider that share half of all their terms, one
+is mostly the other, whatever their first pages have in common.  A review's
+own query without a group is such a one, and to be told so is right: the
+asker sees what its search adds to.
+
+\paragraph{What others added} since an agent's last call
+([[added_by_others]]).  Those are the searches that the session's file has now
+and had not when the desk was made, so also one that a person typed in another
+terminal, and the works that this run added.  The caller tells them
+(\cref{sec:llmtools-searches}).  This is asked at every call of every tool, so
+the file is not read each time that a large session was saved
+([[REST_AFTER_LOOK]]).  The time of a search has whole seconds, and of two in
+one second the later stands before the other in the file.
+
+Neither follows a verdict: which search found a paper, and how many, is the
+same whatever was decided on it.
+
+<<searching definitions>>=
+@dataclass(frozen=True)
+class Overlap:
+    """The search of `record` and a new one: how many of the records `read`
+    of the new one it `found`, and whether the two are `alike` in words."""
+
+    record: object
+    found: int
+    read: int
+    alike: bool
+
+
+def query_terms(query: str) -> set[str]:
+    """The words and phrases that `query` searches for, casefolded."""
+    structure = read_query(query)
+    if not structure.readable:
+        return set(plain_words(query)) - {"and", "or", "not"}
+    return {" ".join(term_words(token)).casefold()
+            for token in structure.tokens if token.kind in ("word", "phrase")}
+<<searching constants>>=
+OVERLAP_SHARE = 5  # a search that found one in five of the records read
+<<searching imports>>=
+from scholar.query import term_words
+<<search desk methods>>=
+def overlaps(self, plan: SearchPlan) -> list[Overlap]:
+    """The current searches of the review that find a good part of what
+    `plan` read, or have nearly its words; the largest part first."""
+    papers = [paper for tried in plan.tried for paper in tried.papers]
+    read = len(papers)
+    found: Counter = Counter()
+    for decision in self.holders(papers):
+        if decision is not None:
+            found.update({link[:3] for link in decision.found_by})
+    terms, overlaps = query_terms(plan.query), []
+    for record in current_records(self.records()):
+        if record.is_merged or record.key in plan.keys:
+            continue
+        others = query_terms(record.query)
+        alike = record.provider in plan.names and bool(terms & others) and (
+            2 * len(terms & others) >= len(terms | others))
+        shared = found[record.key]
+        if alike or shared and OVERLAP_SHARE * shared >= read:
+            overlaps.append(Overlap(record, shared, read, alike))
+    return sorted(overlaps, key=lambda overlap: -overlap.found)
+
+def added_by_others(self, agent: str) -> list:
+    """The search records and the `AddedWork`s that others than `agent`
+    added since this desk was made, the earliest first; each is told once."""
+    told = self.told.setdefault(agent, set())
+    news = [
+        (record.key, record, (record.added or {}).get("by"))
+        for record in sorted(
+            reversed(current_records(self.records(now=False))),
+            key=lambda record: record.searched_at or "")
+        if not record.is_merged and record.key not in self.at_start
+    ] + [(work.plan.paper.doi, work, work.plan.by) for work in self.works]
+    others = [thing for key, thing, by in news
+              if by != agent and key not in told]
+    told.update(key for key, _, _ in news)
+    return others
 @
 
 \subsection{Adding one known work}
@@ -2379,7 +2565,7 @@ def plan_work(self, doi, why, by: str) -> WorkPlan:
     self.refuse_without_memory(shlex.join([
         "scholar", "sessions", "add", self.session.name, "--doi", given,
         "--found-via", why]))
-    with self.turn(), self.asking_services():
+    with self.adding_turn(), self.asking_services():
         paper, failure, lookup = work_by_doi(given)
     if paper is None:
         raise SearchRefused(
@@ -2390,7 +2576,7 @@ def plan_work(self, doi, why, by: str) -> WorkPlan:
 
 def carry_out_work(self, plan: WorkPlan, via: str) -> AddedWork:
     """Add the work of `plan` to the session's file; see `carry_out`."""
-    with self.turn(), self.memory_told(), self.saving_told():
+    with self.adding_turn(), self.memory_told(), self.saving_told():
         session = load_own_session(self.session.name, self.session.query)
         if session is None:
             raise SearchRefused(
@@ -2406,6 +2592,7 @@ def carry_out_work(self, plan: WorkPlan, via: str) -> AddedWork:
         self.known_records = list(session.search_records)
         self.file_state = file_state(path)
         added = AddedWork(plan)
+        self.works.append(added)
         self.saved(added)
         return added
 <<searching imports>>=
@@ -2685,6 +2872,137 @@ def test_a_search_that_waits_is_told_soon(databases, monkeypatch):
     desk.try_query("q", ["openalex"])
   assert time.monotonic() - began < 5
   assert databases.requests == []
+
+
+class TestTakingTurns:
+  """One search at a time, and nobody's try is lost to another's."""
+
+  @staticmethod
+  def _held(desk, needs=1):
+    """A thread that holds the desk until its `release` is set."""
+    import threading
+    holds, release = threading.Event(), threading.Event()
+
+    def work():
+      with desk.turn(needs):
+        holds.set()
+        release.wait(20)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    assert holds.wait(5)
+    return thread, release
+
+  def test_what_was_tried_is_answered_at_once(self, databases, monkeypatch):
+    import scholar.searching as searching
+    monkeypatch.setattr(searching, "TURN_WAIT", 0.05)
+    databases.holds("q", range(3), "openalex", "hal")
+    desk = desk_of(review())
+    desk.try_query("q", ["openalex"])
+    thread, release = self._held(desk)
+    try:
+      _, [known] = desk.try_query("q", ["openalex"])
+      _, [first, second] = desk.try_query("q", ["openalex", "hal"])
+      with pytest.raises(SearchRefused, match="^nothing was asked: another"):
+        desk.try_query("other", ["openalex", "hal"])
+      with pytest.raises(SearchRefused, match="^nothing was added: another"):
+        desk.plan("q", ["openalex", "hal"], "a gap", "agent")
+    finally:
+      release.set()
+      thread.join()
+    assert (known.total, first.total) == (3, 3)
+    assert "another search is being made" in second.refused
+    assert "in about 10 seconds" in second.refused
+    _, answers = desk.try_query("q", ["openalex", "hal"])
+    assert [t.total for t in answers] == [3, 3]
+    assert (databases.asked("openalex"), databases.asked("hal")) == (1, 1)
+
+  def test_how_long_an_added_search_still_takes(self, databases, monkeypatch):
+    import scholar.searching as searching
+    desk = desk_of(review())
+    now = [100.0]
+    monkeypatch.setattr(searching.time, "monotonic", lambda: now[0])
+    with desk.turn(needs=30):
+      assert desk.seconds_left() == 30
+      desk.guard.counts["openalex"] += 10
+      now[0] += 25
+      assert desk.seconds_left() == 50
+      desk.guard.counts["openalex"] += 20
+      assert desk.seconds_left() == 10
+
+  def test_another_gets_in_between_two_providers(self, databases):
+    """Who waits is next, although the search before it has more to ask."""
+    import threading
+    databases.holds("wide", range(3), "openalex", "hal")
+    databases.holds("other", range(3), "openalex")
+    desk = desk_of(review())
+    others = []
+
+    def begin_another(name, query):
+      if not others:
+        others.append(threading.Thread(
+          target=lambda: desk.try_query("other", ["openalex"])))
+        others[0].start()
+        for _ in range(500):
+          if len(desk.queue) == 2:
+            return
+          threading.Event().wait(0.01)
+
+    databases.before = begin_another
+    desk.try_query("wide", ["openalex", "hal"])
+    others[0].join()
+    assert databases.requests == [
+      ("openalex", "wide"), ("openalex", "other"), ("hal", "wide")]
+
+
+class TestWhatOverlaps:
+  """The review's searches that find what a new one would."""
+
+  @staticmethod
+  def _review(*searches):
+    """A review whose searches, (query, filters, papers), found theirs."""
+    papers = sorted({n for _, _, found in searches for n in found})
+    records = [searched(query, filters=filters)
+               for query, filters, _ in searches]
+    session = review(papers=papers, records=records)
+    for decision, number in zip(session.decisions, papers):
+      decision.found_by = [
+        record.key for record, (_, _, found) in zip(records, searches)
+        if number in found]
+    save_session(session)
+    return load_session("s")
+
+  def _overlaps(self, desk, query="new", **chosen):
+    plan = desk.plan(query, ["openalex"], "a gap", "agent", **chosen)
+    return [(o.record.query, o.found, o.read, o.alike)
+            for o in desk.overlaps(plan)]
+
+  def test_what_the_page_shares_with_each_search(self, databases):
+    databases.holds("new", range(20), "openalex")
+    desk = desk_of(self._review(
+      ("some", None, range(4)), ("many", None, range(2, 15)),
+      ("few", None, range(17, 20))))
+    assert self._overlaps(desk) == [
+      ("many", 13, 20, False), ("some", 4, 20, False)]
+
+  def test_nearly_the_same_words(self, databases):
+    own = '("concept map" OR mapping) AND (learn OR learnt) AND review'
+    desk = desk_of(self._review(
+      (own, None, []), (own, {"year": "2020-"}, []),
+      ('"concept map" AND children', None, [])))
+    assert self._overlaps(
+      desk, 'review AND ("concept map" OR mapping)') == [
+        (own, 0, 0, True), (own, 0, 0, True)]
+    # the very words in other fields
+    assert (own, 0, 0, True) in self._overlaps(
+      desk, own, search_in="title-abstract")
+
+  def test_what_the_run_added_counts_too(self, databases):
+    databases.holds("first", range(9), "openalex")
+    databases.holds("new", range(8), "openalex")
+    desk = desk_of(review())
+    desk.carry_out(desk.plan("first", ["openalex"], "a gap", "agent-1"))
+    assert self._overlaps(desk) == [("first", 8, 8, False)]
 
 
 def test_the_check_by_meaning_is_bounded(databases):
