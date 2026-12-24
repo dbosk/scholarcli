@@ -332,7 +332,8 @@ class SharedSession:
     paper's PDF is downloaded when a tool first reads its text. `tell` is
     given each `ToolCall` once it is answered. The agents have the tools of
     `groups` (`llmtools.TOOL_GROUPS`), by default those that read, and with
-    a `recorder`, which takes what they write, those that decide.
+    a `recorder`, which takes what they write, those that decide. All of
+    them search through `searches`, the server's one `SearchDesk`.
     """
 
     def __init__(
@@ -341,6 +342,7 @@ class SharedSession:
         tell: "Callable[[ToolCall], None] | None" = None,
         recorder: "VerdictRecorder | None" = None,
         groups: tuple[str, ...] | None = None,
+        searches: "SearchDesk | None" = None,
     ):
         self.session = session
         self.recorder = recorder
@@ -357,6 +359,7 @@ class SharedSession:
         self.refusals = 0
         self.running = 0
         self.patterns = PatternPool(PATTERNS_AT_ONCE)
+        self.searches = searches
         first = ReaderTools(
             session, decisions, blind=blind, blind_themes=blind_themes,
             fetch=fetch, groups=self.groups,
@@ -378,7 +381,7 @@ class SharedSession:
 
     def new_reader(self, name: str | None = None) -> Reader:
         """The tools of one more agent, called `name`."""
-        return Reader(ReaderTools(
+        tools = ReaderTools(
             self.session, self.decisions,
             ToolLimits(max_read=None, max_calls=None),
             themes=self.themes, keys=self.keys, fetch=self.fetch,
@@ -388,7 +391,9 @@ class SharedSession:
             groups=self.groups,
             recorder=(None if self.recorder is None
                       else AgentWriter(self.recorder, name)),
-        ))
+        )
+        tools.searches, tools.searcher = self.searches, name
+        return Reader(tools)
 
     <<shared session methods>>
 
@@ -969,13 +974,17 @@ def test_a_call_shows_at_most_its_pages(tmp_path, monkeypatch):
 @
 
 A blind session's tools show no verdict through the server either, and the
-tools that would are not there to be called.
+tools that would are not there to be called.  The agents may search here
+(\cref{sec:mcp-searches}), so that the tools that tell of searches are asked
+too.
 
 <<test functions>>=
-def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch):
+def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch, databases):
+  from scholar.review import save_session
   session = session_with_secrets(tmp_path, monkeypatch)
+  save_session(session)
   def told(blind):
-    shared = SharedSession(session, session.decisions, blind=blind)
+    shared = searching(session, "review", blind=blind)
     names = [tool["name"] for tool in shared.offered]
     answers = everything_asked(AskedOver(shared, "a"))
     shared.close()
@@ -983,9 +992,12 @@ def test_a_blind_session_shows_no_verdict(tmp_path, monkeypatch):
       word for word in HIDDEN_WORDS for arguments, answer in answers
       if word in answer and word not in arguments}, "\n".join(
         answer for _, answer in answers)
-  assert told(False)[:2] == (list(READER_TOOL_NAMES), set(HIDDEN_WORDS))
+  search = ["try_query", "check_search", "list_searches", "add_search"]
+  assert told(False)[:2] == (
+    [*READER_TOOL_NAMES, *search], set(HIDDEN_WORDS))
   names, words, answers = told(True)
-  assert names == list(BLIND_TOOL_NAMES) and words == set()
+  assert names == [*BLIND_TOOL_NAMES, *search] and words == set()
+  assert '- hal: "late"; 2;' in answers
   assert QUOTED in answers and "tracing (theme)" not in answers
   shared = SharedSession(session, session.decisions, blind=True,
                          blind_themes=True)
@@ -1201,6 +1213,8 @@ def serve(shared: SharedSession, bound: socket.socket, token: str,
                 server.run(sockets=[bound])
                 stopping.stopped = True
                 shared.patterns.stop()
+                if shared.searches is not None:
+                    shared.searches.stop()
                 if shared.running:
                     say(f"Waiting for {shared.running} call(s) to end.")
             stopping.interrupted = False
@@ -5992,6 +6006,227 @@ def test_what_goes_with_propose(arguments, told, tmp_path, monkeypatch):
 @
 
 
+\section{Searches of the agents}
+\label{sec:mcp-searches}
+
+With the group [[search]] the agents may try queries in the databases, and
+with [[search-add]] they may add searches to the review
+(\url{https://github.com/dbosk/scholarcli/issues/914}).  The server adds
+nothing to the tools (\cref{sec:llmtools-searches}).  It has one [[SearchDesk]]
+for all its agents (\cref{sec:search-desk}), and it settles what is new when
+searches are added while agents read:
+\begin{description}
+\item[Who asked] is the agent's own name, as for a verdict, and it is a claim
+  as there: all agents share the token.
+\item[The bounds] hold for the server's run, over all agents, since the quotas
+  are one person's however many agents spend them.
+\item[Two that search at once] take turns at the desk, so the second to add a
+  search is told that the review has it.  An agent whose turn does not come in
+  a few seconds is told that another search is running: its wait would hold
+  one of the threads that the readers need too ([[CALLS_AT_ONCE]]).
+\item[The papers served] stay the same.  An agent that was sent through a list
+  ([[--ids]], [[--limit]]) must not find that the list grew, and a second
+  screener must not get papers that the first never had.  The answer says so,
+  and that the new records wait for a new run.
+\item[The session in memory] does not have the new records at once.  The
+  search is written to the file, as [[scholar search -n]] in another terminal
+  writes it, and the server's next save takes it up by the merge that takes up
+  every other process's (\cref{sec:session-integrity}).  Verdicts that wait in
+  memory and in the journal are not touched by it.  A server whose agents do
+  not write never saves; its desk remembers what the run added.
+\item[A search of the user's], added from another terminal, is in
+  [[list_searches]] at once, since the records are read from the file when it
+  has changed.  Its papers count as new to the review until a save.
+\item[A kill] in the middle of a search leaves the file as it was, and after
+  the answer the search is on disk, so the journal has nothing to keep.
+\item[The stop] ends a search at its next request, and it is not added.  A
+  call that its client gave up goes on, as every call does, so its search may
+  be added all the same; [[list_searches]] shows it to an agent that asks
+  again.
+\end{description}
+
+We go through the library's client, in both generations of the protocol: an
+agent sees the tools, must give its name to the one that writes, tries, adds,
+and finds its search in the list.
+
+<<test helpers>>=
+def searching(session, *groups, said=None, blind=False, recorder=None,
+              **options):
+  """A `SharedSession` whose agents may add searches."""
+  from scholar.searching import SearchDesk
+  desk = SearchDesk(session, via="scholar mcp", adds=True,
+                    saved=(said if said is not None else []).append, **options)
+  return SharedSession(
+    session, session.decisions, blind=blind, searches=desk,
+    recorder=recorder, groups=("read", *groups, "search", "search-add"))
+
+
+def add(shared, query="loops", agent="one", **changed):
+  """An agent's added search."""
+  return shared.call("add_search", {
+    "query": query, "why": "No query has it.", "providers": ["openalex"],
+    "agent": agent, **changed})
+<<test functions>>=
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_an_agent_tries_and_adds_a_search(mode, tmp_path, monkeypatch,
+                                          databases):
+  from scholar.review import load_session
+  databases.holds("loops", range(7), "openalex")
+  session = deciding_session(tmp_path, monkeypatch)
+  said = []
+  shared = searching(session, said=said)
+
+  async def work(client):
+    listed = await client.list_tools()
+    asked = {"query": "loops", "providers": ["openalex"]}
+    answers = [
+      await client.call_tool("try_query", {**asked, "agent": "one"}),
+      await client.call_tool("add_search", {**asked, "why": "A gap."}),
+      await client.call_tool("add_search",
+                             {**asked, "why": "A gap.", "agent": "one"}),
+      await client.call_tool("list_searches", {"agent": "two"})]
+    return client.instructions, listed.tools, answers
+
+  with serving(shared) as url:
+    told, tools, answers = with_client(url, work, mode)
+  tools = {tool.name: tool for tool in tools}
+  assert {"try_query", "check_search", "list_searches",
+          "add_search"} <= set(tools)
+  assert tools["add_search"].input_schema["required"] == [
+    "query", "why", "agent"]
+  assert tools["try_query"].annotations.read_only_hint
+  assert not tools["add_search"].annotations.read_only_hint
+  assert "a run may make 100 of each service" in told
+  tried, nameless, added, listed = [a.content[0].text for a in answers]
+  assert "openalex: 7 records; of these 7 the review has 0" in tried
+  assert nameless.startswith("Error: Nothing was added: give your own name")
+  assert added.startswith("Added to the review: 7 new record(s)")
+  assert '- openalex: "loops"; 7; searched' in listed
+  assert 'asked for by "one" (scholar mcp): "A gap."' in listed
+  [record] = load_session("deciding").search_records
+  assert (record.added["by"], record.added["decided"]) == ("one", 1)
+  assert [added.new for added in said] == [7]
+  assert len(shared.decisions) == len(session.decisions) == 5
+@
+
+An added search meets the rest of a server that is at work: a verdict that is
+not saved yet is lost by neither save, the reader of an agent goes on where it
+was, and the new records are the session's after the next save, while the
+papers served are those of the start.  The screening has begun by then,
+although the file does not know it.
+
+<<test functions>>=
+def test_a_search_is_added_beside_unsaved_verdicts(tmp_path, monkeypatch,
+                                                   databases):
+  from scholar.review import load_session
+  databases.holds("loops", range(7), "openalex")
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = searching(session, "decide",
+                     recorder=VerdictRecorder(session, say=lambda _: None))
+  text, failed = decide(shared)
+  assert not failed, text
+  reader = shared.readers["one"]
+  text, failed = add(shared)
+  assert not failed, text
+  assert "7 new record(s)" in text and "not among the papers" in text
+  now = load_session("deciding")
+  assert len(now.decisions) == 5 + 7
+  assert now.search_records[0].added["decided"] == 2
+  assert stored()["10.5555/tracing"].status == DecisionStatus.PENDING
+  assert shared.recorder.save()
+  assert stored()["10.5555/tracing"].agent_by == "one"
+  assert len(session.decisions) == len(stored()) == 5 + 7
+  assert len(shared.decisions) == 5 and shared.readers["one"] is reader
+  assert "of these 7 the review has 7" in shared.call("try_query", {
+    "query": "loops", "providers": ["openalex"], "agent": "one"})[0]
+  assert "no paper in scope" in shared.call("paper_info", {
+    "paper": "10.5555/3", "agent": "one"})[0]
+  ended(shared)
+  assert len(load_session("deciding").search_records) == 1
+
+
+def test_agents_that_add_at_once(tmp_path, monkeypatch, databases):
+  """Eight agents, four queries: each is added once, with all its records,
+  and the others are told that it is there."""
+  from concurrent.futures import ThreadPoolExecutor
+  from scholar.review import load_session
+  for number in range(4):
+    databases.holds(f"q{number}", range(number * 250, number * 250 + 250),
+                    "openalex")
+  shared = searching(deciding_session(tmp_path, monkeypatch))
+  with ThreadPoolExecutor(8) as pool:
+    answers = list(pool.map(
+      lambda n: add(shared, f"q{n % 4}", agent=f"agent-{n}"), range(8)))
+  assert sum(failed for _, failed in answers) == 4
+  assert all("has this search already" in text
+             for text, failed in answers if failed)
+  now = load_session("deciding")
+  assert sorted(r.query for r in now.search_records) == [
+    f"q{n}" for n in range(4)]
+  assert len(now.decisions) == 5 + 1000
+
+
+def test_a_stop_ends_a_search_unadded(tmp_path, monkeypatch, databases):
+  databases.holds("loops", range(900), "openalex")
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = searching(session)
+  before = shared.searches.path.read_bytes()
+
+  def stop_at_the_third(name, query):
+    if databases.asked(name) == 3:
+      shared.searches.stop()
+
+  databases.before = stop_at_the_third
+  text, failed = add(shared)
+  assert failed and "scholar is stopping" in text
+  assert databases.asked("openalex") == 3
+  assert shared.searches.path.read_bytes() == before
+
+
+def test_a_users_search_meanwhile_is_listed(tmp_path, monkeypatch, databases):
+  from scholar.searching import run_search, save_search
+  databases.holds("typed", range(3), "openalex")
+  shared = searching(deciding_session(tmp_path, monkeypatch))
+  assert "0 current" in shared.call("list_searches", {"agent": "one"})[0]
+  save_search(run_search("typed", ["openalex"]), "typed", "deciding")
+  listed, _ = shared.call("list_searches", {"agent": "one"})
+  assert "- openalex: typed; 3;" in listed
+  assert add(shared, "typed")[1]
+
+
+def test_a_refused_save_adds_nothing(tmp_path, monkeypatch, databases):
+  import scholar.review as review
+  from scholar.utils import LockNotTaken
+  databases.holds("loops", range(3), "openalex")
+  session = deciding_session(tmp_path, monkeypatch)
+  shared = searching(session)
+  path = shared.searches.path
+  before = path.read_bytes()
+
+  def full(*arguments, **options):
+    raise OSError(28, "No space left on device", "/home/somebody/s.json")
+
+  with monkeypatch.context() as patch:
+    patch.setattr(review, "atomic_write_pieces", full)
+    text, failed = add(shared)
+  assert failed and "could not be saved" in text and "/home" not in text
+  assert path.read_bytes() == before
+  assert not list(path.parent.glob("*unsaved*"))
+  assert not add(shared)[1]
+  assert databases.asked("openalex") == 1
+
+
+def test_without_the_group_nothing_is_asked(tmp_path, monkeypatch, databases):
+  session = deciding_session(tmp_path, monkeypatch)
+  for shared in (SharedSession(session), deciding(session)):
+    for tool in ("try_query", "check_search", "list_searches", "add_search"):
+      assert tool not in shared.names
+      with pytest.raises(KeyError):
+        shared.call(tool, {"query": "loops", "agent": "one"})
+    shared.close()
+  assert databases.requests == []
+@
+
 \section{A running server}
 \label{sec:mcp-running}
 
@@ -6210,6 +6445,7 @@ def test_what_cannot_be_served(arguments, status, told, tmp_path,
 
 
 WRITING = ("define_label", "add_note", "record_decision")
+SEARCHING = ("try_query", "check_search", "list_searches")
 
 
 @pytest.mark.parametrize("arguments, given, writing", [
@@ -6224,6 +6460,9 @@ WRITING = ("define_label", "add_note", "record_decision")
    (*READ_TOOL_NAMES, "define_label", "add_note"), True),
   (("--tool-groups", "review,decide", "--limit", "~s pending"),
    (*READER_TOOL_NAMES, *WRITING), True),
+  (("--tool-groups", "search"), (*READ_TOOL_NAMES, *SEARCHING), False),
+  (("--tool-groups", "search-add"),
+   (*READ_TOOL_NAMES, *SEARCHING, "add_search"), False),
 ])
 def test_the_groups_of_the_command(arguments, given, writing, tmp_path,
                                    monkeypatch):
@@ -6242,6 +6481,52 @@ def test_the_groups_of_the_command(arguments, given, writing, tmp_path,
   [shared] = served
   assert [tool["name"] for tool in shared.offered] == list(given)
   assert (shared.recorder is not None) == writing
+
+
+def test_the_command_lets_agents_add_searches(tmp_path, monkeypatch,
+                                              databases):
+  """The user is told the bounds at the start and of each search that is
+  added; the save is not taken for another process's."""
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import load_session, save_session
+  databases.holds("loops", range(7), "openalex")
+  deciding_session(tmp_path, monkeypatch)
+  answers = []
+  def serve(shared, bound, token, ready, say):
+    ready()
+    answers.append(add(shared))
+    answers.append(add(shared, "wide", providers=["hal"]))
+    bound.close()
+    return True
+  monkeypatch.setattr(mcpserver, "serve", serve)
+  databases.holds("wide", range(100, 112), "hal")
+  result = CliRunner().invoke(app, [
+    "mcp", "deciding", "--tool-groups", "search-add", "--max-new-records",
+    "11"])
+  output = " ".join(result.output.split())
+  assert result.exit_code == 0, output
+  assert "The agents may try queries in the databases: at most 100" in output
+  assert "each with at most 11 new records" in output
+  assert ("one added the search 'loops' at openalex: 7 new record(s), "
+          "pending. Its reason: No query has it.") in output
+  assert "saved by another process" not in output
+  assert [failed for _, failed in answers] == [False, True]
+  assert "12 new records, and one search may bring 11" in answers[1][0]
+  session = load_session("deciding")
+  assert [r.query for r in session.search_records] == ["loops"]
+  session.name = None
+  session.query = "unnamed"
+  session._loaded_from = None
+  save_session(session)
+  result = CliRunner().invoke(app, [
+    "mcp", "unnamed", "--tool-groups", "search-add"])
+  assert result.exit_code == 1
+  assert "The group search-add cannot be given: the session has no name" \
+    in " ".join(result.output.split())
+  result = CliRunner().invoke(app, ["mcp", "deciding", "--max-new-records",
+                                    "11"])
+  assert result.exit_code == 2
 
 
 def test_the_help_names_the_groups_that_can_be_given():
