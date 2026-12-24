@@ -309,22 +309,36 @@ unchanged.
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper))`; every
   reader goes through `full_text_found`, which passes them.
   `WorkIds`: DOIs and arXiv ids of the record AND of its version links
-  (`known_versions`; a link or record without a DOI by its arXiv URL), and
-  the authors as (first given name, surname words). An arXiv id that stands
-  only in the `pdf_url` of a record with another DOI is NOT its own: the PDF
-  came from that link, so its stamp agrees whatever paper it is.
-  `id_on_first_page(text, ids)` -> ("own", id) | ("another", id) |
+  (`known_versions`, by their DOIs; a record without a DOI by the arXiv id in
+  its `url`), and the authors as (first given name, surname words;
+  `compared_name` reads `Smith, A.`, `Smith A.`, `Smith A`). An arXiv id that
+  stands only in a `pdf_url`, the record's or a version's, is NOT its own: the
+  PDF came from that link, so its stamp agrees whatever paper it is (but a
+  session's append and an enrichment turn a DOI-less record's arXiv link into
+  its DOI, `derive_arxiv_doi`, also a `pdf_url`).
+  `id_on_first_page(text, ids, title)` -> ("own", id) | ("another", id) |
   (None, None), on page 1 only, never for an unpaged text:
   an arXiv stamp (`ARXIV_STAMP`: id with version, [category], date) or, when
   there is none, a DOI alone on its line (`dois_of_page`: only its label or
-  an ISSN beside it; columns split at 3+ blanks; not after a references
-  heading, nor when the two lines above speak of a version, correction,
-  data ... (`ABOUT_ANOTHER_WORK`), nor when the four above hold a year and an
-  author of the record = a reference). ALL ids of that kind on the page must
-  be own, and an author of the record must be named there
-  (`author_named`: surname with the given name or its initial at most
-  `NAME_GAP` = 3 words from it; the surname alone took a book chapter for
-  another one, whose author had it as a middle name). Own -> usable without the title,
+  an ISSN beside it; columns split at 3+ blanks; one broken over two lines is
+  put together; not after a references heading, nor when the two lines above
+  speak of a version, correction, data ... (`ABOUT_ANOTHER_WORK`), nor when
+  the four above hold a year and an author of the record = a reference; void
+  on the whole page when one of the first `NOTICE_LINES` = 10 lines has a word
+  such as erratum, reply, comment, retraction (`NOTICE`)). ALL ids of that
+  kind on the page must be own, and an author of the record must be named
+  there (`names_author`, case kept: the surname with a capital, and the given
+  name, or an initial of it, at most `NAME_GAP` = 3 words before it or
+  directly after; an INITIAL of the record only directly at the surname, past
+  other initials and particles; "The", "A" in prose, "and" are no names; not
+  what follows somebody else's given name + surname; mail addresses count,
+  `names_in_addresses`). The surname alone took a book chapter for another
+  one, whose author had it as a middle name; a prefix rule took "the" for
+  Theodore. A DOI (not a stamp) also needs a second sign (`second_sign`): two
+  words of the title in a row, not both stop words, or a second author of
+  another surname. It costs 2 right papers of 20 in the cache, on purpose
+  (orchestrator, 2026-12-24): a wrong text that is read is worse than a right
+  one to open by hand. Own -> usable without the title,
   `FullText.identified` = "arXiv:..." | "doi:..." (`as_dict` key only then).
   Stamps none of which is own, when the record knows an arXiv id -> unknown
   `another-id`, also with the right title. Another DOI is never a doubt
@@ -332,12 +346,13 @@ unchanged.
   `grep_record` (sessions grep, JSON), the tools' first line
   (`whose_text_lines`, once a paper, with the version's), the question's
   line on the text, the decide screen's `text:`; `identified` in the
-  record of a reading by `llm` (not yet in the MCP evidence, #953's file).
+  record of a reading by `llm` and in an MCP agent's evidence
+  (`text_evidence`), so verdicts made on such texts can be found.
   Nothing judged is stored: texts are judged at each reading, so an
   `unknown: title-not-found` in an old decision's evidence is history.
   `pdf fetch` passes no ids, as it passes no title. Measured
-  (`doc/eval/title-or-id/`, 2026-12-24, 10,819 records with a text): 359
-  refused for the title -> 228; 75 by arXiv id, 18 by DOI, 38 by letters,
+  (`doc/eval/title-or-id/`, 2026-12-24, 10,921 records with a text): 364
+  refused for the title -> 233; 75 by arXiv id, 18 by DOI, 38 by letters,
   all 131 looked at and right; 0 newly refused.
   `cache-unreachable` (#883) is only given by `reachable_full_text`,
   for readers that go on when the PDF cache's drive is not mounted;

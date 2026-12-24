@@ -17,4 +17,7 @@ hour for a million records, and keeps them, titles and all, in `found.jsonl`:
 do not publish that file, nor what `--sample` prints.
 
 The numbers in `src/scholar/textsearch.nw` ("What the rule does to a cache")
-are of 2026-12-24, from the maintainer's 10,819 records with a cached text.
+are of the run of 2026-12-24, 15:26, on the maintainer's 10,921 records with a
+cached text: 364 refused for the title before, 233 with the ids. They move as
+the sessions and the cache grow: a run some hours earlier had 10,819 records,
+and one between them 10,919.
