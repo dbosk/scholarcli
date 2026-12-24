@@ -108,14 +108,18 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
   `<<format option>>`, `<<output option>>`, `<<source option>>`,
   `<<limit option>>`, `<<quote>>`, `<<end of word>>`,
-  `<<rest of the command>>`), which the tutorials Makefile gives to
+  `<<rest of the command>>`, `<<options before the arguments>>`), which
+  the tutorials Makefile gives to
   notangle with every lesson (a prerequisite of each `.md`). An option is
   required as `(?=<<rest of the command>>\s<<name option>><<quote>>NAME<<quote>><<end of word>>)`;
-  positionals in order. A new spelling goes there, once.
+  the lookaheads stand right after the command's words, and positionals
+  follow in order after `<<options before the arguments>>`. A new
+  spelling goes there, once.
   `test_a_step_takes_every_spelling_of_its_commands` (walks.nw, no shell)
   respells every command a step shows or its walk types in each spelling
   the command's Typer options declare (`declared_options`: short glued
-  and spaced, long spaced and with `=`, quoted, moved) and lengthens every
+  and spaced, long spaced and with `=`, quoted, moved to the end, to the
+  first option and before the arguments) and lengthens every
   word the pattern names to `<word>-old`, which must be refused
   (`longer_words`). In the book the lessons' listings show these chunks
   as "never defined" (noweb weaves one file at a time).
