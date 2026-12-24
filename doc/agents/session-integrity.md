@@ -196,12 +196,12 @@ context (#107). `review.save_session` now:
   `assign_decision_ids` at load and at the start of every save, before
   the lock), stored, never recomputed, kept by renames. The merge
   (`pair_with_file`) first joins ours and the file's by `decision_id`,
-  whatever paper ids they hold now, but only when both sides' ids are
-  stored and of one issue (`joins_by_identity`: `stores_identities`,
-  `_file_format >= 2` for the file on disk and for ours, which is the
-  format it was read in, carried by `create_review_session` on an
-  append, set to 2 by every save; and equal `_ids_issued`). Ids
-  re-derived from a format-1 file are not joined: after a rename a
+  whatever paper ids they hold now, but only when the file stores its ids
+  and both sides hold one issue of them (`joins_by_identity`:
+  `stores_identities(on_disk)` and equal `_ids_issued`; since #942 our
+  session may have been read in format 1, when the file's ids go back to
+  the very text ours were derived from: two processes with one old file
+  open). Ids re-derived from a format-1 file are not joined: after a rename a
   namesake under the old hash id derives the renamed work's id (review
   of phase 2: crash or verdict on the wrong decision). The issue
   (`decision_ids_issued` in format 2, `IDS_ISSUED_KEY`): random for a

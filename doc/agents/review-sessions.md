@@ -15,10 +15,9 @@ continues an unnamed session of query `q` in its hash file (#213, see
 Session Integrity). A paper the
 re-run returns again keeps its stored paper, gaps filled from the new
 copy (`stored_paper_with` → `Paper.merge_with`, stored values win,
-sources united; a DOI-less stored paper met by a DOI copy, found under
-its legacy hash id, goes `merge_version_of(returned, stored)`: the DOI
-copy keeps identity and venue/year/url, the stored one fills abstract,
-keywords, sources), and the decision is kept whole
+sources united; a DOI-less stored paper met by its DOI copy is renamed,
+its paper `one_entry_of(stored, returned)`: versions-copies-renames.md,
+One decision per work), and the decision is kept whole
 (`dataclasses.replace`, lists copied) with `united_providers(old, new)`
 as provider; the duplicate, folded, renamed and adopted branches unite
 the provider too (#192; before, the decision was rebuilt around the
@@ -2164,7 +2163,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   tuple per work in session order): (1) copies under one id in one
   `copy_unions` union (any under a DOI id; hash id only when
   `plausibly_same_work`; an ambiguous copy alone); (2) a DOI-less copy
-  and its DOI copy (`doi_copy_of` over one paper per id, so two copies
+  and its DOI copy (`doi_copy_of` with `versions` over one paper per id,
+  a published DOI before a preprint's, so two copies
   under one DOI do not make the target ambiguous, and `foldable_copy`:
   a copy without year or first author is only a possible copy); (3)
   `version_link_dois` (preprint/published links) naming another

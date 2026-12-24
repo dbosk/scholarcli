@@ -130,6 +130,58 @@ PDF or XML of its own reads the cached text of a linked version
 and every reader is told whose text it is (text-search.md "Known
 versions").
 
+**One decision per work** (#942, review.nw
+`sec:one-decision-per-work`; commands tested on a file of November 2026
+in cli.nw `TestAnOldReviewGoesOn`). An append never makes a second
+decision for a work the session holds:
+- *Held without a DOI, returned with one*: the decision itself takes the
+  DOI (`<<give the DOI to the decision held without one>>`), its paper is
+  `one_entry_of(bare, with_doi)`, `record_rename(hash, doi)`;
+  `decision_id`, verdict, histories and links stay. Before, the append
+  COPIED the verdict to a new decision under the DOI and kept the old
+  one: 116 doubles in three real sessions, made in memory, not by the
+  merge.
+- Which decision: `DoiCopies.id_for` = `doi_copy_of(..., versions=True)`
+  behind `foldable_copy`, over all DOI papers held or returned in the
+  run, so the order of the results does not matter. DOIs of the copy's
+  own kind (published or preprint) are asked first; two of one kind =
+  no choice: the results are new, pending decisions and the old one
+  stays, a possible copy (before: both got its verdict). No year or no
+  author: likewise.
+- *Held with a DOI, returned without*: the result goes to the decision
+  its id leads to (`current_paper_id`: renames and folds) or that holds
+  its DOI copy, if `plausibly_same_work` (`<<join the paper to the
+  decision that holds its work now>>`, `add_found_copy`). Such results
+  are converted last (`returned.sort`).
+- `one_entry_of` (scholar.nw `sec:one-entry-of-two`) keeps what the
+  search-time guard keeps: a bare record that names a published venue
+  beside a preprint's DOI stays the entry, under its hash id, with a
+  `preprint_versions` link (no rename; a fold then maps the preprint's
+  DOI to the hash id); a bare preprint beside a published DOI becomes a
+  link on it; else the DOI copy, filled. Never a DOI on the other
+  record's venue. The search-time dedup is unchanged. The stored abstract
+  stays (`stored_paper_with`), and a fold keeps the abstract of a decided
+  DOI-less copy (unless the DOI copy's was given by hand): it is what the
+  verdict was given on and its reason quotes.
+- A paper of a session in the registry is never lent to a namesake: the
+  load takes the held object only if `may_be_copies`.
+- Not joined: a published DOI returned after a decision took the
+  preprint's DOI (or the reverse, unless the decision is DOI-less and
+  links it) is a new, pending decision, as for any two DOIs.
+- Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
+  `former_paper_ids`, so a sheet or verdicts file from before works in
+  `decide`, `screen`, `set-abstract` and the others that use it.
+
+**An id that changed since the file was written** (#895, #942,
+review.nw `sec:id-changed-since-written`): a paper's id is computed from
+its fields; where the `paper_id` a file stores for a decision differs (a
+title cleaned of an entity, a DOI the load derives from an arXiv
+address), `read_session_file` records `renamed[stored] = computed`,
+unless a decision holds the stored id or a map names it. Saved with the
+next save; a reading command writes nothing. In 220 real sessions
+(578,804 decisions, 2026-12-24) no stored id differed from the one the
+stored fields give, and 2 records had an arXiv address and no DOI.
+
 **DOI-less copies and namesakes** (#170, `scholar.nw`
 `sec:same-work-guard`/`sec:doi-less-copies`, `review.nw`
 `sec:session-copies`): `plausibly_same_work` (moved from the sessions
@@ -150,7 +202,8 @@ hiding a machine verdict, and `surely_same_work(_as_any)` (same id, a
 version-DOI link either way, or title + surname + first initial, with
 no DOI or year guard, so an unlinked arXiv preprint counts) for noting a sight (`seen_by`) and
 unblinding: a lasting `seen_by` on a namesake would end its blind
-screening for good. In sessions an append never folds (folding at
+screening for good. In sessions an append never folds two held
+decisions (folding at
 append time raced other processes: double folds, notes moved by
 `get_note` on read, undo losing enrichment, stale saves resurrecting
 copies). `scholar sessions reconcile S [--dry-run]`
@@ -160,7 +213,11 @@ inner `save_session` takes it again), loads fresh, folds every
 -- pending, untagged, human, no confidence or `LLM_AUDIT_FIELDS` -- into
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
-notes), saves (its save meets the file it loaded, so `file_as_loaded`
+notes; since #942 also a preprint's DOI copy, `_doi_copy_pairs` with
+`versions=True`, paper by `one_entry_of`, and copies of one work under
+one id, `_one_id_pairs`, which leave no tombstone but a retirement;
+repeated until no pair is left, so a second reconcile folds nothing),
+saves (its save meets the file it loaded, so `file_as_loaded`
 keeps the merge from taking anything from a file copy, and the
 survivor stays unpaired, kept out of the passes under the DOI by
 `held_under_loaded_id`; both loaded copies count as unchanged gone
@@ -387,8 +444,8 @@ but since the second review of #495 phase 2 `renamed_copy_pairs`
 requires `plausibly_same_work`: a 2008 namesake appended under the
 renamed-away hash id was folded into the 2021 work, a bug older than
 identities; cost: a copy whose year is >1 from the adopted preprint's
-stays a pending decision of its own; the append still does not route
-by `renamed`, design 4.4. The merge's twin (third review, s1/s3/s10):
+stays a pending decision of its own; the append routes
+by `renamed` since #942, under the same guard. The merge's twin (third review, s1/s3/s10):
 in `pair_with_file` a file copy accounts for a gone baseline entry only
 if `fits` (`plausibly_same_work` with the decision of ours that still
 answers for the entry), so a namesake under the old id is added, not
@@ -467,7 +524,9 @@ Tests `TestFoldThenRename` (in-process loads). A paper a
 later search brings back under an adoption's old hash id (the append
 does not follow `renamed`; homonym ids cannot come back, numbers are
 stripped on input) is kept by the save, pending, and folded by
-reconcile too (test `test_a_paper_brought_back_is_kept_then_folded`);
+reconcile too (test `test_a_paper_brought_back_before_is_folded`; since
+#942 an append sends it to the adopted decision itself,
+`test_a_paper_brought_back_goes_to_the_adopted_one`);
 a namesake of a distant year under that id is no longer folded into
 the adopted decision (`plausibly_same_work` in `renamed_copy_pairs`,
 test `test_a_namesake_appended_under_a_renamed_id_stays`). Why equal-or-unscreened
@@ -562,8 +621,8 @@ under old ids above). The pairs are DOI-less/DOI copy pairs plus two decided
 decisions under one id whose `decision_state` differs (`same_id_pairs`,
 any id, DOI too; #215: a store re-run can leave them, see review-sessions.md);
 conflicting if statuses differ, else alike; same state or a pending
-copy: not listed; `sessions reconcile` never folds them (no other id to
-fold to). Such a pair lasts (#228): `_build_previous_decision_lookup`
+copy: not listed there but foldable since #942 (`_one_id_pairs`);
+`sessions reconcile` never folds those decided apart. Such a pair lasts (#228): `_build_previous_decision_lookup`
 holds the *first* decision of an id (the returned paper attaches to
 it; in #208's pairs that is the copy a search reached), the other
 copies are carried through unchanged after the conversion (before it
