@@ -240,6 +240,29 @@ cannot be kept apart. A scholar from before this drops the field on its save
 (the pair is listed again by the next reconcile); the format is not raised,
 as for `label_kinds`.
 
+**Two verdicts on one title** (review.nw `sec:two-verdicts-on-one-title`,
+`TestTwoVerdictsOnOneTitle`): `verdicts_apart_on_one_title(session)` =
+`CopyConflict`s of records with one title (letters, `letters_of`; not one that
+`says_little`) and a shared author (`author_names`: the surname of one is the
+first or last name of the other; hyphens, accents, order and initials aside),
+one kept and one discarded, e.g. a publisher's DOI and an arXiv DOI without a
+version link. Shown by `sessions show` (list; JSON
+`two_verdicts_on_one_title`) and counted in the report; merges nothing. Left
+out: pairs of `_decided_pairs` (already conflicting) and pairs kept apart
+(so `--keep-apart` settles one). A real session of 25,190 records: 5 works,
+1.1 s; 100,760 decided records: 16 s on a machine under load, most of it
+`_decided_pairs` and cleaning titles. Which question to ask of two records:
+`one_work_for_sure` (a verdict may follow: append, reconcile, threads),
+`plausibly_same_work` (may be one, compare them), `audit_work_key` (one row,
+whatever DOIs and years), `same_work_as_any` (blind review hides), this one
+(a person should look).
+
+**Records and works** (review.nw `records_and_works`): `sessions show` counts
+records, the audit table and "Unique works" count rows (works). Where the two
+numbers differ, `sessions show` has a line "Records: N, which are M works ..."
+(JSON `records`, `works`, always) and the caption the sentence
+`hits_are_works` (en, sv) with the number of records. No number changed.
+
 **An id that changed since the file was written** (#895, #942,
 review.nw `sec:id-changed-since-written`): a paper's id is computed from
 its fields; where the `paper_id` a file stores for a decision differs (a
