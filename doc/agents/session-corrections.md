@@ -48,6 +48,25 @@ its `to`; JSON `relabelled` when set) and the CSV column
 `paper_id`).
 A Scholar from before this loads such files but drops the list on its
 next save (checked under 528d933).
+**A label taken off without a decision** (#919, review.nw
+`sec:label-taken-off`, cli.nw `sec:labels-proposals-answered`):
+`scholar sessions labels S reject LABEL --untag [--by NAME]`, `drop LABEL
+--untag`, also for a label rejected or dropped before. Two steps: the
+answer (as without `--untag`), then `take_label_off(session, label, at,
+because=, by=)` under `locked_session`, with a copy `pre-untag`. Only the
+tag goes; status, source, reason, confidence, times, `human_*` stay, so no
+count of reviews changes (`test_no_review_and_no_count_changes`). Trace per
+decision: `labels_removed` = `[{"label", "at", "because":
+"rejected"|"dropped", "by"?}]`: stored when any, united by merge and fold,
+NOT in `decision_state` (the tags are, so a process that had the session open
+takes the untagged file; one that decided the paper itself keeps its verdict
+and tags, the record stays). Shown by `sessions show` ("(X taken off DATE by
+NAME)", JSON `labels_removed`), not in the CSV. Left alone and listed
+(`label_is_needed`): a discard with no exclusion label left by the declared
+kinds (also when it had none before), a keep losing its only inclusion label,
+and a decision whose deciding category it is (`changes_the_verdict`).
+Pending papers lose it. A scholar from before drops the record on its save,
+not the untagging. `sessions decide --untag` stays a decision.
 **`scholar sessions reset S (--doi D|--paper-id ID|--source SRC|--all)
 [--dry-run] [--note TEXT] [--by NAME] [--all-copies] [--redo]`** (#248, cli.nw
 `sec:sessions-reset`, review.nw `sec:reset-decision`) sets decided

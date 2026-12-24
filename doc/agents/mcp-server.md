@@ -140,8 +140,9 @@ told; journal first).
   more). No tool takes a
   proposal back. Blind agents get neither, with `--themes` either.
 - *Rejected and still carried*: `list_labels` says so (`rejected_proposals`);
-  `sessions labels S reject` tells the author who carries it and prints the
-  commands that take it off (`label_removal_lines`).
+  `sessions labels S reject` tells the author how many papers carry it and
+  prints the command that takes it off, the same with `--untag`
+  (`tell_or_take_off`, #919); on the papers it is no theme (#922).
 - *A verdict may carry* any proposal the agent is shown (`shown_proposals`),
   but the rules of the kinds are asked without it (`reasons` in
   `agent_verdict_problems`), so it is never a reason. A rejected one is refused
