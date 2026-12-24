@@ -245,10 +245,26 @@ unchanged.
   `published_versions`, `newer_versions`, `preprint_versions`; within a
   field list order; DOIs compared casefolded, the record's own and
   repeats skipped; a link without DOI by its pdf_url; junk ignored.
+  **Kept apart** (`sec:textsearch-kept-apart`, `TestVersionKeptApart`):
+  `known_versions(paper, session)` leaves out a version that a person keeps
+  apart from the paper (`review.links_apart`; the reasons in review.nw
+  `sec:kept-apart`), so also the cached text, the hash lookup, `links_to_fetch`,
+  `WorkIds.of` and `recorded_preprint_urls`. The same function goes as `apart`
+  to the PDF module's own candidates (`cached_pdf_candidates`,
+  `doi_download_of`, `known_pdf_links`, `download_by_doi`, `download_doi_pdf`,
+  `fetch_missing`): Unpaywall's cached link, the DOI's stored download (by its
+  recorded url), Semantic Scholar's and the record's own links are left out too
+  when they name the other paper; the failure says `KEPT_APART_LINK`. An import
+  under the DOI always counts. A caller that HAS a session must pass it, and
+  `test_every_reader_gives_its_session` reads the sources of all modules for
+  calls without one (places by `inspect.signature`, `session=None` outright is
+  without; exceptions in its short list with a reason; add a new reader function
+  to its names). Not knowable: a copy at an address that no record has
+  (a repository's), a file under the DOI's key without a record.
   An own text that exists but is unusable (not extracted, another
   work) is NOT replaced by a version's (its reason is actionable).
-  Judged against the RECORD's title (a renamed preprint ->
-  title-not-found). `FullText.version` = `{"kind": published|newer|
+  Judged against the RECORD's title and ids (a renamed preprint is told
+  by its arXiv id, #944). `FullText.version` = `{"kind": published|newer|
   preprint, "doi", "pdf_url"}`, or `{"kind": "other", "doi": None,
   "pdf_url": None, "via"}` for the record's own DOI download whose
   record says `other_version` (pdf description then has
@@ -301,7 +317,72 @@ unchanged.
   joined and split (`title-not-found`). Skipping title words was tried
   and rejected: an invented related paper passed. The first author's
   surname was rejected for short titles: a related paper by the same
-  author has it too. Reasons and messages: `UNKNOWN_REASONS`.
+  author has it too. Since #944 a title of > 4 words and >= `TITLE_LETTERS`
+  = 25 letters also passes when all its letters stand in a row, whatever
+  spaces are between them (small capitals `S MALL C APITALS`, a stored
+  title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
+  **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
+  `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
+  reader goes through `full_text_found`, which passes them, also for a text
+  that the run has just fetched (`cached_text_of` has no default for `ids`).
+  `ids` is a function there (`partial(WorkIds.of, paper, session)`), called only
+  for a text whose title is not found or whose page 1 has an arXiv stamp: over
+  25,000 records without texts the ids took 2 of 9 s.
+  `WorkIds`: DOIs and arXiv ids of the record AND of its version links
+  (`known_versions`, by their DOIs; a record without a DOI by the arXiv id in
+  its `url`), and the authors as (first given name, surname words;
+  `compared_name` reads `Smith, A.`, `Smith A.`, `Smith A`). An arXiv id that
+  stands only in a `pdf_url`, the record's or a version's, is NOT its own: the
+  PDF came from that link, so its stamp agrees whatever paper it is (but a
+  session's append and an enrichment turn a DOI-less record's arXiv link into
+  its DOI, `derive_arxiv_doi`, also a `pdf_url`).
+  `id_on_first_page(text, ids, title)` -> ("own", id) | ("another", id) |
+  (None, None), on page 1 only, never for an unpaged text:
+  an arXiv stamp (`ARXIV_STAMP`: id with version, [category], date) or, when
+  there is none, a DOI alone on its line (`dois_of_page`: only its label or
+  an ISSN beside it; columns split at 3+ blanks; one broken over two lines is
+  put together, only after "/", ".", "-" or "_" and when the whole is own; not
+  after a references heading, nor when the two lines above
+  speak of a version, correction, data ... (`ABOUT_ANOTHER_WORK`), nor when
+  the four above hold a year and an author of the record = a reference; void
+  on the whole page when one of the first `NOTICE_LINES` = 10 lines has a word
+  such as erratum, reply, comment, retraction (`NOTICE`)). ALL ids of that
+  kind on the page must be own, and an author of the record must be named
+  there (`names_author`, case kept: the surname with a capital, and the given
+  name, or an initial of it, at most `NAME_GAP` = 3 words before it or
+  directly after; an INITIAL of the record only directly at the surname, past
+  other initials and particles, and after it only as an initial: "Smith,
+  Brown" is no B. Smith; "The", "A" in prose, "and" are no names; not
+  what follows somebody else's given name + surname; mail addresses count,
+  `names_in_addresses`). The surname alone took a book chapter for another
+  one, whose author had it as a middle name; a prefix rule took "the" for
+  Theodore. A DOI (not a stamp) also needs a second sign (`second_sign`):
+  `TITLE_RUN` = 3 words of the title in a row, two of them content words
+  (`word_runs`; of a title of two words both, and both content words; a title of
+  one word is no sign), or a second author of another surname.
+  It costs 3 right papers of 20 in the cache, on purpose (orchestrator,
+  2026-12-24), and is WEAK: on other papers' first pages that name an author of
+  the record it stands on 12 percent (160 of 1,355, `measure.py --chance
+  1000`), with two words in a row on 21; the reviewer's draw had 29 and 42.
+  What gets past is above all another paper of the same team; the DOI alone on
+  its line carries the rule. Stop rule agreed: with fewer than 15 let-ins by a
+  DOI the DOI part goes out. A wrong text that is read is worse than a right
+  one to open by hand. Own -> usable without the title,
+  `FullText.identified` = "arXiv:..." | "doi:..." (`as_dict` key only then).
+  Stamps none of which is own, when the record knows an arXiv id -> unknown
+  `another-id`, also with the right title. Another DOI is never a doubt
+  (Zenodo's concept and version DOIs). Told: note `other-title` (`id`) of
+  `grep_record` (sessions grep, JSON), the tools' first line
+  (`whose_text_lines`, once a paper, with the version's), the question's
+  line on the text, the decide screen's `text:`; `identified` in the
+  record of a reading by `llm` and in an MCP agent's evidence
+  (`text_evidence`), so verdicts made on such texts can be found.
+  Nothing judged is stored: texts are judged at each reading, so an
+  `unknown: title-not-found` in an old decision's evidence is history.
+  `pdf fetch` passes no ids, as it passes no title. Measured
+  (`doc/eval/title-or-id/`, 2026-12-24, 10,953 records with a text): 367
+  refused for the title -> 234; 78 by arXiv id, 17 by DOI, 38 by letters,
+  all 133 looked at and right; 0 newly refused.
   `cache-unreachable` (#883) is only given by `reachable_full_text`,
   for readers that go on when the PDF cache's drive is not mounted;
   `cached_full_text` raises (`sessions grep` exits 2). See
@@ -337,6 +418,22 @@ unchanged.
   known fields when it holds. Note `not-in-fulltext` when a group holds
   in title+abstract but not in a usable full text alone (the reverse is
   the normal case and is not noted).
+- **Each word counted, the rarer first** (#920): `GroupOutcome.words` =
+  `[(written, count)]` for a group of two or more different terms, also when
+  the group does not hold (its own count is 0 then), near matches with
+  `near`; `words_counted(outcome)` -> `"50%" 1, "feedback" 87` (words that
+  stand nowhere left out of a matched group, at most `WORDS_COUNTED` = 8).
+  Shown by `sessions grep` (`matches: group 1: 88 ("50%" 1, "feedback" 87)`;
+  JSON `groups[].words` = {word: count}, absent for one word) and the tools
+  (llm-screening.md). `-c` prints the groups' counts as before.
+  **Order**: of a group whose top expression is an AND (words side by side;
+  `x AND y` are two groups), `GrepPassage.rank` = {group: (-parts shown,
+  matches of the rarest part shown)} (`group_parts`, `rank_passages`); lower
+  is better. `first_passages(passages, most)` (`sessions grep -m`, text and
+  JSON) keeps the best when all passages are of ONE such group, still in
+  text order; with several groups the first `most` as before.
+  `select_grep_passages` sorts by it after references-last and more groups.
+  `passage_cuts` keeps the sentence of the first match of each PART too.
 - **Near** (`--near N`, `grep_record(..., near=N)`, #522; textsearch.nw
   `sec:textsearch-near`): matched only where ONE match of EVERY group
   stands in ONE field with no two more than N words apart (distance =

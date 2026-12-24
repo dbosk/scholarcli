@@ -121,6 +121,9 @@ application) does it, and `tools.searcher` is who asks.
   compares the two files. `rq` and `search --review` still save by themselves
   (a query per provider; the review comes between). `check_search` and
   `sessions check` both ask by `search_provider`.
+- *What the review has* (`SearchDesk.holders`): `WorkMatcher(decisions,
+  session)`, as the append asks, so a paper that a person keeps apart from the
+  record that links it is new to a try too (#952).
 - *Where a try searches* (#953, `sec:desk-fields`): as the review's own current
   queries at that provider (people's, not machines'; the most common filter
   set, of ties the latest; at a provider not asked before as at the others),
