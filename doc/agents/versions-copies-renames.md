@@ -236,15 +236,17 @@ of another year, a namesake; not an id both papers lead to). What a person
 SAID is the pair of `papers` or of the ids in the key (`about_pair`); `also`
 only follows from it and can hold a wrong DOI that one of them once had. So
 only a named pair refuses a version link that a held record has
-(`named_apart`: `HeldWorks.holder`, `WorkMatcher`, `find_session_work`); the
-paper so refused follows no rename (a fold it does), becomes a record of its
+(`link_refused`: `HeldWorks.holder`, `WorkMatcher`, `find_session_work`), or a
+fold that led the returned paper to a record kept apart from the one with the
+link (it goes where the fold leads); the
+paper refused by a named pair follows no rename, becomes a record of its
 own and is listed (`possible_copies` takes a record with a DOI whose id the
 renames lead to another held one). `let_papers_join` takes away the record of
 the named pair with all of its `also`, and returns it; a pair that is only in
 `also` cannot be undone alone (the next save would derive it again), so
 `--undo` refuses it with exit 2 and names the person's pair and its command
 (`records_apart`). An id that two records hold is refused (exit 1), both
-named. The
+named, except in an `--undo` that names a stored pair by its ids. The
 merge goes by key alone (gone on a side that had loaded it = let go) and
 unites both sides' pairs, before `apply_tombstones`; in the kept baseline's
 codec; carried by an append. Checked with random runs of three
