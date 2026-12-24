@@ -479,6 +479,13 @@ only"; `scholar syntax` has a "Default Search Fields" table):
   "`<name>: --in title-abstract not supported, ignoring`" and searches
   as usual.
 
+What each provider searches without `--in`, in words, is
+`DEFAULT_SEARCH_FIELDS` / `default_search_fields(name)` (providers.nw), read
+by `scholar syntax` and by the answers to a model's tries (#953,
+tool-groups.md "Where a try searches"). `stored_filters(dict)` (scholar.nw)
+makes a `SearchFilters` of a record's dict. `run_search(filters=)` also takes
+a dict by provider, for searches whose providers are asked differently.
+
 `--exact` (`SearchFilters.exact`, #524) is a filter on the same terms:
 `{"exact": True}` / `exact:1` only when set, `--exact` from
 `filter_flags`, kept in a record only where `HONOURS_EXACT is True`
@@ -586,7 +593,7 @@ provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
 (`--doi` must match `pdf.DOI_PATTERN` after `Paper._normalize_doi`;
 `--by` only as given, never a login, as in relabel/decide); with
 `--doi` the session is asked first (held: no lookup), else
-`_work_by_doi` = `look_up_papers` without `pdf_url` (no Unpaywall, no
+`work_by_doi` (searching.nw, #953) = `look_up_papers` without `pdf_url` (no Unpaywall, no
 preprint adoption; its record and the abstract's origin are kept on the
 new decision, #845), given values fill gaps; no title found = failed:
 exit 1, or with `--title` the given values are stored and a yellow line
@@ -602,6 +609,14 @@ candidate commands) still comes first when the provider names a search
 (writes stored note blocks) carry no not-reproducible lines at all, so
 nothing changed there. `sessions show`: "Added by hand: N" (papers)
 only when N > 0; JSON per decision `origins` when non-empty.
+
+The tool `add_work` (#953) goes through the same `work_by_doi` and
+`save_work` (searching.nw `sec:save-work`). Its entry has `via` (`scholar
+mcp` ...), which only a model's or an agent's has: `origin_description` says
+"by agent-1 through scholar mcp", and `machine_added(decision)` (every hand
+entry has a `via`) is counted apart in the report's sentence and the audit
+caption (`hand_machines`, en and sv). A held work gets no entry from it,
+unlike from the command.
 
 **Following citations (`sessions chain`, #377, cli.nw
 `sec:sessions-chain`, review.nw `sec:session-chain`, providers:

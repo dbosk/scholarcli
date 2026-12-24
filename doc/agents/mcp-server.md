@@ -218,7 +218,13 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
 
 **Searching (`search`, `search-add`, #914, `sec:mcp-searches`).** One
 `SearchDesk` for all agents (`SharedSession.searches`; tool-groups.md has the
-tools and the bounds), its turns taken one at a time (`TURN_WAIT`). `add_search`
+tools and the bounds), its turns taken one at a time (`TURN_WAIT`). What others
+added since an agent's last call, a user's search from another terminal too,
+comes once after its next answer (`searches_news`, `SearchDesk.added_by_others`;
+`SEARCHES_TOLD` 5, the newest), without the reasons for blind agents;
+`SharedSession.news` writes it and the news of the labels
+(`VerdictRecorder.news` gives pairs of what to say and the lines). It needs no
+recorder. `add_search`
 writes to the session's *file* (`save_search` loads it a second time; refused
 when the memory is short, tool-groups.md), beside whatever is in
 memory and in the journal; the next save of a server that writes merges the new
