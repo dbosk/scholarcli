@@ -42,9 +42,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `<workspace>/scholar-data` (per run, so `--restart` is a clean slate
   and practice sessions never reach the real session list),
   `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config` holding a copy of
-  the learner's configuration file, made once per workspace
-  (`copy_learner_config`, #940: the lessons keep the learner's email
-  and proxy, and a lesson's `config -s` never writes the real file),
+  the learner's configuration file while a step's shell runs
+  (`copy_learner_config`, removed after the shell unless the lesson
+  changed it; #940: the lessons keep the learner's email and proxy, and
+  a lesson's `config -s` never writes the real file),
   the shell's histories to files of the workspace
   (`TUTORIAL_HISTORY_FILES`: `HISTFILE`, `LESSHISTFILE`,
   `PYTHON_HISTORY`, `SQLITE_HISTORY`; #940: pytorial's

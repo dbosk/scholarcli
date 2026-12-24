@@ -28,10 +28,17 @@ module that reads it. `scholar config` is typerconf's command
   there is no scholar writer.
 - The tutorial shell (cli.nw `tutorial_shell_environment`, #940) sets
   `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config` and copies the
-  learner's `config_path()` file there once per workspace
-  (`copy_learner_config`, mode 600, dir 700; a failed copy is a
-  warning): lessons read the learner's email, proxy, User-Agent, keys
-  and so on, and a lesson's `config -s` writes only the copy.
+  learner's file there when a step's shell starts (`copy_learner_config`,
+  mode 600, dir 700; a failed copy is a warning); `tutorial_shell_runner`
+  removes it when the shell ends unless the lesson changed it
+  (`drop_unchanged_config_copy`, in a `finally`): pytorial never deletes
+  a workspace, so a copy left there would keep the address and the proxy
+  for good. A copy that is there is never overwritten (the lesson's
+  setting survives a resume in a new process). The learner's file is
+  remembered in `SCHOLAR_TUTORIAL_LEARNER_CONFIG` (`LEARNER_CONFIG_VAR`),
+  since after the first step the process's `SCHOLAR_CONFIG_DIR` names the
+  sandbox. Lessons read the learner's email, proxy, User-Agent, keys and
+  so on, and a lesson's `config -s` writes only the copy.
 
 ## Declared settings (the owners)
 

@@ -976,8 +976,12 @@ caveats), the undo is the guard.
 decisions and no context (`needs_check` in the JSON), unless the session
 is younger than `UNSCREENED_AGE` (a day, by its `timestamp`) and no
 pending decision holds a trace of a verdict (`decision_left_a_verdict`:
-`resets`, `screenings`, `llm_refusal`, `tags`): a fresh search is no lost
-review (#940; the first tutorial's `sessions list` warned). The paper registry
+`resets`, `llm_refusal`, `tags`; not `screenings`, a second screener may
+go first): a fresh search is no lost review (#940; the first tutorial's
+`sessions list` warned). A timestamp that cannot be read counts as
+`datetime.min` (old); the age is `session_age` (aware times compared
+with local time). The warning says "Not screened yet, or their
+decisions were lost". The paper registry
 is process-global, so tests that load sessions should use unique DOIs or
 `isolated_registry()`.
 
