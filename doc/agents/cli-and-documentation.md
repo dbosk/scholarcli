@@ -90,9 +90,15 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   visit (`walker.stuck`). The rule behind it (cli.nw
   `sec:tutorial-command`): every step can be finished after any mistake
   without `--restart`, so a step that changes the review checks the
-  state (a listing, `sessions show` groups, the labels' counts), never
+  state (a listing, `sessions show` groups), never
   words printed only the first time (a second `accept` says "defines
-  ... already", a second census finds nothing to sample). `scholar` and `llm` on the shell's PATH run the
+  ... already", a second census finds nothing to sample). A check names
+  the paper, not the number (#941 round 2): a person's decision can be
+  changed but never taken back to pending, so "Kept (6)" left a learner
+  who decided one paper more stuck for good; a check looks for the
+  paper in its group with its labels, `\(\d+\)` where only the
+  heading matters, and each walk has a retry with a decision more than
+  asked. `scholar` and `llm` on the shell's PATH run the
   stand-in module: sockets refused except loopback (a `REFUSED` line
   fails the test), `requests` answered by hand-made OpenAlex, Crossref,
   arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
@@ -146,17 +152,20 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   given the review's (`define`); `s` pressed on a pending paper (step
   3), then the paper kept with `T` and `supports-claim` (step 4); the
   false hit decided (its title says nothing of a discard; checked as the
-  paper under `Discarded (4)` with `off-topic-false-hit`, since the
+  paper under `Discarded` with `off-topic-false-hit`, since the
   agent's gulls already carry that label); on the command line the two
   refused keeps (a theme alone, an exclusion label) run in step 6, the
   third (`qualifies-claim` plus the theme) in step 7, since once it is
   recorded the first is no longer refused; the theme defined with
-  `--kind theme`, checked by the listing. The `T` dialog's checklist has
+  `--kind theme`, checked by the listing, and paper 5 shown under `Kept`
+  with `qualifies-claim`. The `T` dialog's checklist has
   the focus once the session holds labels (`Tab` goes to the field); a
   changed verdict opens `Your reason (Enter; Escape skips)`. A paper in
   a group is matched from the group's heading to the first words of its
-  title (`Kept \(6\):(?:(?!\nDiscarded \()[\s\S])*?Volunteer`), which
-  survives Rich's wrapping and less's pages.
+  title, and its labels up to its `doi:` line (`Kept
+  \(\d+\):(?:(?!\nDiscarded \()[\s\S])*?Volunteer bird
+  counters(?:(?!\n    doi:)[\s\S])*?\bsupports-claim\b`), which survives
+  Rich's wrapping and less's pages.
 - **The seed review** (`lessonseed.nw`, #941): `sketching-birds`,
   fourteen invented papers, six pending (every title ends in
   `(invented)`; the venue and the last sentence of each abstract say so
@@ -193,7 +202,9 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   mended by dismissing the review's too), then `llm sample --kept --census`
   in the TUI (filter `f s`, `C` confirms, paper 6 discarded) and
   `--discarded --census` (paper 8 kept), both checked by the state of
-  `sessions show`, not the sample's count; a census of the keeps cannot
+  `sessions show`, not the sample's count (step 6: no keep of the agent
+  left unreviewed under `Kept`; step 8: no `agent, unreviewed` line
+  under `Decided by`); a census of the keeps cannot
   find a wrong discard. The only search group
   it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
   `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
