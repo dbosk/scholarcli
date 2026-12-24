@@ -32,6 +32,7 @@ SRC_TEX+=	../src/scholar/tutorials/enrich-verify-export.tex
 SRC_TEX+=	../src/scholar/tutorials/tiered-search.tex
 SRC_TEX+=	../src/scholar/tutorials/llm-synthesis.tex
 SRC_TEX+=	../src/scholar/tutorials/scholar-with-an-agent.tex
+SRC_TEX+=	../src/scholar/lessonseed.tex
 SRC_TEX+=	../src/scholar/tutorials/patterns.tex
 SRC_TEX+=	../src/scholar/tutorials/walks.tex
 
