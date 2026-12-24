@@ -39,10 +39,10 @@ sessions never appear among your own.
 |---|---|
 | `first-search` | search, providers, output formats, saving a session |
 | `reviewing-in-the-tui` | screening with labels: the reason of a keep or a discard, themes, the review's own meanings |
-| `enrich-verify-export` | abstracts and open access, retractions, exports |
+| `enrich-verify-export` | abstracts and open access, retractions, exports, the provenance of sources |
 | `tiered-search` | a search screened in tiers, a sample of the rest |
 | `llm-synthesis` | setting up `llm`, LLM classification, an overview |
-| `scholar-with-an-agent` | what an agent does with Scholar, and how to check it |
+| `scholar-with-an-agent` | serving a review to an agent, its proposals and notes, checking its keeps and its discards |
 
 ```bash
 scholar tutorial list                       # the lessons and your progress
@@ -548,7 +548,7 @@ key, quotes not found in the cached full text or abstract
 (`--quotes`), and entries whose title, authors or year differ from
 Crossref (`--metadata`); it changes nothing.
 `prov found-via` prints, for each saved session that returned a paper,
-the `scholar search` command that repeats the search. Lesson `scholar-with-an-agent`.
+the `scholar search` command that repeats the search. Lesson `enrich-verify-export`.
 
 ## Full texts
 

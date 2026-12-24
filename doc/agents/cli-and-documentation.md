@@ -154,10 +154,19 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   learner's cache. llm-synthesis gives no `-t` (the default labels are offered)
   and its synthesis anchor accepts both `The review's research
   question:` (tools) and `## Research Question` (`--no-tools`).
-  scholar-with-an-agent asks for `scholar mcp claim-literate` at the
-  end (not the maintainer's backing-claims skill) and counts `COUNTER`
-  among the required fields, as `prov check` does
-  (`PROV_REQUIRED_FIELDS`).
+  scholar-with-an-agent ("Agents that screen a session", #941) works
+  on the seed: `llm context`, `scholar mcp` served twice (default: the
+  kept papers; `--limit '~s pending' --tool-groups read,review,propose
+  --decide --blind`; the walk types both under `timeout -s INT 8` and
+  lists the shown commands as `not_typed`), `llm status`, the agent's
+  proposals (accept `feedback`, reject the near copy `guided-walk`), a
+  note dismissed by its id (the walk reads it from `-f json`), then
+  `llm sample --kept --census` in the TUI (filter `f s`, `C` confirms,
+  paper 6 discarded) and `--discarded --census` (paper 8 kept); a
+  census of the keeps cannot find a wrong discard. The only search group
+  it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
+  `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
+  moved to enrich-verify-export (steps 8-9).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse
