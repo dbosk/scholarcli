@@ -423,8 +423,9 @@ does, with a reason, or one work that it knows is missing by its DOI, as
 with its counts, when you leave the conversation. `scholar mcp` and `llm ask`
 have nobody to ask, so there giving the group is your consent. A search that
 would bring more than 2,000 new records is refused (`--max-new-records`), and
-so is what would bring more than 2,000 in the whole run
-(`--max-new-records-total`). Several agents hear of each other's additions,
+so is what would bring more than that in the whole run, from the server's
+start (`--max-new-records-total`; the same number unless you give it).
+Several agents hear of each other's additions,
 and see which searches overlap with their own before one is added.
 
 The requests count against your own quotas, so a run may make 100 of each

@@ -130,7 +130,9 @@ application) does it, and `tools.searcher` is who asks.
   place in words (`where_words`, in every answer and in `list_searches`, never
   as options), and a note when the own queries differ. Other filters of the
   author's are told and cannot be changed. An option typed into a query
-  (`TYPED_OPTION`) is refused with the argument to give; nothing is sent.
+  (`typed_options`) is refused with the argument to give; nothing is sent. A
+  short option, or one after a dash, only with a value that fits, `-n` and `-f`
+  only beside another: a false refusal is worse than a wasted request.
 - *One known work*: `add_work(doi, why)` -> `plan_work`, `carry_out_work`,
   through `sessions add`'s `work_by_doi` and `save_work` (search-records.md,
   "Works found outside the searches"). By DOI only; tries and checks show DOIs.
@@ -158,9 +160,13 @@ application) does it, and `tools.searcher` is who asks.
   or a service reports fewer than `REPORTED_KEPT` 500 left. `add_search`:
   refused when it surely brings more new records than there is `room` for
   (before fetching), or does (before saving), or needs more requests than are
-  left. Room: `NEW_RECORDS_MOST` 2,000 a search (`--max-new-records`) and
-  `NEW_RECORDS_TOTAL` 2,000 a run (`--max-new-records-total`; `--max-new-records`
-  if that is more), single works counted too; none where a person is asked. The
+  left; asked in `plan` and again in `carry_out`, and with no room left nothing
+  is requested. Surely new: a provider's hits above the session's size, or the
+  papers of its first page that the session lacks, less the hits of searches
+  that another process added (`unseen_hits`). Room: `NEW_RECORDS_MOST` 2,000 a
+  search (`--max-new-records`) and as many a run, from a server's start
+  (`--max-new-records-total`, default: the bound for one search), single works
+  counted too; no bound where a person is asked. The
   numbers are judgement. The guideline names the desk's own
   (`searching_guideline(groups, desk)`; a version and the sizes have the
   defaults), and a refusal (`TooManyNew`) says not to change a query for a
