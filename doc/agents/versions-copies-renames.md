@@ -260,10 +260,15 @@ by: `tied_copies` and the loop of `reconcile_copies` (also through a third
 record), the append's homonym and adoption renames, `apply_tombstones`, `enrich.apply_lookup` (a preprint kept
 apart is not adopted; the paper keeps no record of that lookup),
 `work_threads`, `audit_row_keys` (own rows, "Unique works") and the lists of
-copies. NOT asked by: the deduplication of search results (it knows no
+copies. The full text of a linked version asks `version_kept_apart(session,
+paper, doi, pdf_url)` (`textsearch.known_versions`, `pdf.recorded_preprint_urls`):
+`link_refused`, as a returned paper does, so that a search and a reader agree on
+whose a version is (a DOI the other had by mistake costs nothing), or
+`keeps_apart` with a record held NOW that the link names (DOI, arXiv id, PDF
+address). `SearchDesk.holders` gives `WorkMatcher` the session, so a try counts
+such a paper as new, as the add makes it. NOT asked by: the deduplication of search results (it knows no
 session; both decisions stay, one gets the link to that search), blind
-review's `same_work_as_any`, and the full text of a linked version
-(`textsearch`). The version link itself stays. Two decisions under ONE id
+review's `same_work_as_any`. The version link itself stays. Two decisions under ONE id
 cannot be kept apart. A scholar from before this drops the field on its save
 (the pair is listed again by the next reconcile); the format is not raised,
 as for `label_kinds`.

@@ -192,9 +192,9 @@ verdict was made on")**: `reason_extra_texts(decision, kind,
 full_texts)` -> list or None. Only for an `llm` reason with `kind:
 tools` evidence: `unknown` in it -> [] (the model read no full text;
 before #670 the text cached now was used, a false pass); `sha256` ->
-`textsearch.cached_text_with_sha256(paper, sha256)` (hashes the text
+`textsearch.cached_text_with_sha256(paper, sha256, session)` (hashes the text
 files at every `cached_pdf_candidates` path and Europe PMC XML of
-`text_works(paper)`: own `(doi, pdf_url, url)`, then each
+`text_works(paper, session)`: own `(doi, pdf_url, url)`, then each
 `known_versions` entry; nothing extracted, judged or fetched; current
 or stale alike), None when none matches; neither key (no
 classification writes that; old or hand-made records) -> the text

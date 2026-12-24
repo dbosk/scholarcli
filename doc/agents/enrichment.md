@@ -598,7 +598,7 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   and Unpaywall per DOI stay with `pdf fetch --missing` (argued).
 - `textsearch.cached_full_text(..., fetch=None)`: own cached text ->
   versions' cached texts -> (with fetch) `fetched_full_text`: links of
-  `links_to_fetch(paper)` (own links first, then each `known_versions`
+  `links_to_fetch(paper, session)` (own links first, then each `known_versions`
   entry's), first that downloads is extracted at once (`cached_text_of`
   with extract=True) and gets `FullText.fetched = link`,
   `fetched_via` = route ("a known link", "a known link of its

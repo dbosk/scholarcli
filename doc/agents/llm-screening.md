@@ -2548,7 +2548,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `fa3bb9fcf2c5f253` since #892 (the
+  `TestSessionToolsVersionPinned`: `f43c3da7ab7791cf` since #920 (all pins of
+  that change: "#920" above; #953's tools are in no pin of a run without them);
+  before it `a6b81c7674df4f45`, `fa3bb9fcf2c5f253` since #892 (the
   search's options); before it `8669de11d76db59f` since #860
   (`list_themes` and `papers_by_theme` docstrings name the inclusion
   sections); before it `5dfbc13b6464fd0a` since #816 (line

@@ -245,6 +245,16 @@ unchanged.
   `published_versions`, `newer_versions`, `preprint_versions`; within a
   field list order; DOIs compared casefolded, the record's own and
   repeats skipped; a link without DOI by its pdf_url; junk ignored.
+  **Kept apart** (`sec:textsearch-kept-apart`, `TestVersionKeptApart`):
+  `known_versions(paper, session)` leaves out a version that a person keeps
+  apart from the paper (`review.version_kept_apart`; the reasons for its two
+  questions in review.nw `sec:kept-apart`), so also the cached text, the hash
+  lookup, `links_to_fetch`, `WorkIds.of` and `recorded_preprint_urls`. Every
+  function on the way takes `session=None`; a caller that HAS a session must
+  pass it, and `test_every_reader_gives_its_session` reads the sources of all
+  modules for calls without one (add a new reader function to its list). Not
+  covered: the record's own `pdf_url`, and a preprint that `pdf fetch` took
+  for the record's DOI before the person looked.
   An own text that exists but is unusable (not extracted, another
   work) is NOT replaced by a version's (its reason is actionable).
   Judged against the RECORD's title and ids (a renamed preprint is told
@@ -306,7 +316,7 @@ unchanged.
   spaces are between them (small capitals `S MALL C APITALS`, a stored
   title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
   **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
-  `judge_full_text(text, title, paged, ids=WorkIds.of(paper))`; every
+  `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
   reader goes through `full_text_found`, which passes them, also for a text
   that the run has just fetched (`cached_text_of` has no default for `ids`).
   `WorkIds`: DOIs and arXiv ids of the record AND of its version links
