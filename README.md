@@ -45,6 +45,16 @@ sessions never appear among your own.
 | `scholar-with-an-agent` | serving a review to an agent, its proposals and notes, checking its keeps and its discards |
 | `themes-while-screening` | the themes a review needs, made while screening, near copies, the synthesis's sections |
 
+Take them in this order: each builds on the ones above it. The agent
+lesson checks an agent's verdicts with labels as the screening lesson
+records them, and with samples as the tiered search draws them; the
+themes lesson takes up the agent's proposals and the synthesis of the
+LLM lesson. Three lessons (`reviewing-in-the-tui`,
+`scholar-with-an-agent`, `themes-while-screening`) work on a small
+review whose papers are invented for them, which each lesson lays out
+anew, so no step needs a model, a key or the network; a step's optional
+part that does says so.
+
 ```bash
 scholar tutorial list                       # the lessons and your progress
 scholar tutorial run --restart first-search # start a lesson over
