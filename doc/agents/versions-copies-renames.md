@@ -157,7 +157,10 @@ sessions, made in memory, not by the merge.
   no objection. Test titles need three words or more. What fails gets a
   pending decision; the pair is in `possible_copies`.
   `plausibly_same_work` only says what CAN be one work: it still finds the
-  candidates, and two that fit are no choice.
+  candidates, and two that fit are no choice. One exception to the rule: a
+  returned record WITHOUT a DOI whose hash id a decision holds joins that
+  decision by `plausibly_same_work` (years one apart, any title), as at
+  40abfff; one id is one decision.
 - `HeldWorks.take` / `change_paper`: the decision keeps `decision_id`,
   verdict, histories, links and its abstract; its paper is
   `stored_paper_with` (`one_entry_of`), another id is `record_rename`d.
