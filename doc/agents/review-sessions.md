@@ -2165,7 +2165,7 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   `plausibly_same_work`; an ambiguous copy alone); (2) a DOI-less copy
   and its DOI copy (`doi_copy_of` with `versions` over one paper per id,
   a published DOI before a preprint's, so two copies
-  under one DOI do not make the target ambiguous, and `foldable_copy`:
+  under one DOI do not make the target ambiguous, and `one_work_for_sure`:
   a copy without year or first author is only a possible copy); (3)
   `version_link_dois` (preprint/published links) naming another
   decision's id (`newer_versions` left out); (4) `renamed_copy_pairs` +

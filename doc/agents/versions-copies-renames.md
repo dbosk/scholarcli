@@ -130,47 +130,65 @@ PDF or XML of its own reads the cached text of a linked version
 and every reader is told whose text it is (text-search.md "Known
 versions").
 
-**One decision per work** (#942, review.nw
-`sec:one-decision-per-work`; commands tested on a file of November 2026
-in cli.nw `TestAnOldReviewGoesOn`). An append never makes a second
-decision for a work the session holds:
-- *Held without a DOI, returned with one*: the decision itself takes the
-  DOI (`<<give the DOI to the decision held without one>>`), its paper is
-  `one_entry_of(bare, with_doi)`, `record_rename(hash, doi)`;
-  `decision_id`, verdict, histories and links stay. Before, the append
-  COPIED the verdict to a new decision under the DOI and kept the old
-  one: 116 doubles in three real sessions, made in memory, not by the
-  merge.
-- Which decision: `DoiCopies.id_for` = `doi_copy_of(..., versions=True)`
-  behind `foldable_copy`, over all DOI papers held or returned in the
-  run, so the order of the results does not matter. DOIs of the copy's
-  own kind (published or preprint) are asked first; two of one kind =
-  no choice: the results are new, pending decisions and the old one
-  stays, a possible copy (before: both got its verdict). No year or no
-  author: likewise.
-- *Held with a DOI, returned without*: the result goes to the decision
-  its id leads to (`current_paper_id`: renames and folds) or that holds
-  its DOI copy, if `plausibly_same_work` (`<<join the paper to the
-  decision that holds its work now>>`, `add_found_copy`). Such results
-  are converted last (`returned.sort`).
+**One decision per work** (#942, review.nw `sec:one-decision-per-work`
+and `sec:held-works`; rules tested in `TestWhichDecisionHoldsAWork` and
+`TestOneDecisionPerWork`, commands on a file of November 2026 in cli.nw
+`TestAnOldReviewGoesOn`). Before, the append COPIED a verdict to a new
+decision under the DOI and kept the old one: 116 doubles in three real
+sessions, made in memory, not by the merge.
+- **One function**: `HeldWorks.holder(paper)` says which decision holds a
+  returned paper, for the append, `add_found_work` (`sessions add`) and
+  `add_papers_from_snowball` (`sessions chain`, the TUI). In order: under
+  its id (of several, the first plausible one); the decision that links
+  its DOI as a version (any decision, with a DOI or not); the one its id
+  leads to by `current_paper_id`; for a DOI paper the one bare decision it
+  is the DOI copy of, for a bare paper the decision with its DOI copy.
+  `add` and `chain` then still match by title and author, punctuation
+  aside (`WorkMatcher`, `find_session_work`), under the same guard
+  (`sure_title_match`).
+- **The guard**: `one_work_for_sure` (scholar.nw `sec:one-work-for-sure`),
+  for append, reconcile, tombstones of decisions added since the load, the
+  TUI's threads and the copy lists. A version link settles it. Else: the
+  title says something (`says_little`: `FRONT_MATTER_OPENINGS`, the one
+  list, or fewer than three words), no thesis beside another kind of venue
+  (`of_two_kinds`; scholar stores no publication type), first author named,
+  years equal, or one apart when the DOI is a preprint's. `known_id` (a
+  rename or fold leads from the id): a DOI settles it, a missing year is
+  no objection. Test titles need three words or more. What fails gets a
+  pending decision; the pair is in `possible_copies`.
+  `plausibly_same_work` only says what CAN be one work: it still finds the
+  candidates, and two that fit are no choice.
+- `HeldWorks.take` / `change_paper`: the decision keeps `decision_id`,
+  verdict, histories, links and its abstract; its paper is
+  `stored_paper_with` (`one_entry_of`), another id is `record_rename`d.
+- **Told**: `change_paper` notes each rename in `session._renamed_here`
+  (not stored); `told_renames(session)` gives the lines once: `search -n`
+  and `retry` on stderr, `rq`, `add`, `chain`, the TUI, the answer of
+  `add_search` and the server's line. `sessions show` counts former ids,
+  and its JSON has `renamed`. Enrich says its own (`changes`).
 - `one_entry_of` (scholar.nw `sec:one-entry-of-two`) keeps what the
   search-time guard keeps: a bare record that names a published venue
   beside a preprint's DOI stays the entry, under its hash id, with a
   `preprint_versions` link (no rename; a fold then maps the preprint's
   DOI to the hash id); a bare preprint beside a published DOI becomes a
   link on it; else the DOI copy, filled. Never a DOI on the other
-  record's venue. The search-time dedup is unchanged. The stored abstract
-  stays (`stored_paper_with`), and a fold keeps the abstract of a decided
-  DOI-less copy (unless the DOI copy's was given by hand): it is what the
-  verdict was given on and its reason quotes.
+  record's venue. The search-time dedup is unchanged. A fold keeps the
+  abstract of a decided DOI-less copy (unless the DOI copy's was given by
+  hand): the verdict was given on it.
+- A published DOI returned after a decision took the preprint's DOI is a
+  new, pending decision, as for any two DOIs without a link.
+- **Two namesakes, one hash** (`record_rename`, `unite_renames`): the map
+  leads an old id to one work. A rename whose old id already leads to a
+  decision of another year is not recorded, and a merge does not chain the
+  DOIs of two such works; the file's entry stands.
+- **Copied verdicts**: `verdicts_on_two_records` (`sessions show`) lists a
+  bare decision and a DOI decision with the same verdict of the same time
+  that no fold would join: an append before #942 copied it. A human verdict
+  without a time (before 2026-11-18) cannot be told.
+- Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
+  `former_paper_ids`, DOIs included.
 - A paper of a session in the registry is never lent to a namesake: the
   load takes the held object only if `may_be_copies`.
-- Not joined: a published DOI returned after a decision took the
-  preprint's DOI (or the reverse, unless the decision is DOI-less and
-  links it) is a new, pending decision, as for any two DOIs.
-- Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
-  `former_paper_ids`, so a sheet or verdicts file from before works in
-  `decide`, `screen`, `set-abstract` and the others that use it.
 
 **An id that changed since the file was written** (#895, #942,
 review.nw `sec:id-changed-since-written`): a paper's id is computed from
@@ -194,7 +212,8 @@ whatever the years), then `link_doi_less_copies` folds a DOI-less copy
 into the one published DOI copy whose `legacy_hash_paper_id` equals its
 id (`doi_copy_index`/`doi_copy_of`; preprints and ambiguous choices are
 left alone, and so is a copy without a year or a first author,
-`foldable_copy`). Blind review (#589, `llm_review.nw` "Hiding is
+`foldable_copy`; that is the search time's rule, a session's is
+`one_work_for_sure`). Blind review (#589, `llm_review.nw` "Hiding is
 broad, a sight is narrow") uses two relations: `same_work_as_any`
 (any shared `same_work_keys` key: id, version DOIs, title + first-author
 surname, so namesakes and author-less same-title records too) for
@@ -214,9 +233,11 @@ inner `save_session` takes it again), loads fresh, folds every
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
 notes; since #942 also a preprint's DOI copy, `_doi_copy_pairs` with
-`versions=True`, paper by `one_entry_of`, and copies of one work under
-one id, `_one_id_pairs`, which leave no tombstone but a retirement;
-repeated until no pair is left, so a second reconcile folds nothing),
+`versions=True`, paper by `one_entry_of`, all under `one_work_for_sure`;
+copies of one work under one id, `_one_id_pairs`, which leave no tombstone
+but a retirement, under a DOI only if the file stored one title for both,
+`stored_title`; and a pending decision into the one that links its DOI,
+`_linked_pairs`; repeated until no pair is left, so a second reconcile folds nothing),
 saves (its save meets the file it loaded, so `file_as_loaded`
 keeps the merge from taking anything from a file copy, and the
 survivor stays unpaired, kept out of the passes under the DOI by
@@ -439,7 +460,8 @@ the later `llm_refusal` by `at` (#512, review.nw
 `sec:refusal-at-a-fold`). Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
 (rename pairs that are not also DOI pairs), so `sessions show` lists
-them and `sessions reconcile` folds them (no `foldable_copy` guard,
+them and `sessions reconcile` folds them (since #942 under
+`one_work_for_sure` with `known_id`;
 but since the second review of #495 phase 2 `renamed_copy_pairs`
 requires `plausibly_same_work`: a 2008 namesake appended under the
 renamed-away hash id was folded into the 2021 work, a bug older than
