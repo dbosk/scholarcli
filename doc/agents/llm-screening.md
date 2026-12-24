@@ -2598,6 +2598,8 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
 - **Themes** of a kept paper: `synthesis_themes(kinds, tags)`, its
   labels that `audit_label_kind` reads as kind theme or as no kind (a
   dropped default keeps its default's kind, as in the audit table),
+  (kinds = `theme_kinds(session)`, in which a label the author rejected is
+  no theme, #922, review-sessions.md "A rejected label is no theme")
   never a category (`AUDIT_CATEGORIES`, by name, as the audit Themes
   column), a note or the mark (`outside_label_kinds`). So inclusion and
   exclusion labels (`computable-data`, `supports-claim`, a session's
