@@ -935,7 +935,9 @@ a match of every group the passage holds (#548); passed to
 `*args`). `select_grep_passages(passages, groups, per_group, max_chars,
 repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
 passages holding it, ordered body/appendix before references, then more groups
-held first (the method sentence: names + generat* + code*), then text
+held first (the method sentence: names + generat* + code*), then, of a
+group whose words must all occur, `GrepPassage.rank` (#920: more of its
+words, then a rarer one), then text
 order (review round 2026-12-07: text order gave p.1 title passages and
 related-work mentions first); a passage whose every match lies in the
 title or one abstract sentence (`repeats_only`, word for word,
@@ -2294,6 +2296,21 @@ of a full-text passage "matches at P, Q" (`GrepPassage.matches`, the first
 `MATCHES_PLACED` 10). `sessions grep` prints what it did. The ** marks stand
 where the match does, so they may split a number ("g+ **=0.3**9"): widening
 them would change `sessions grep` too, and was left.
+
+**Pins moved by #920** (the description of `search_text`: words side by side
+must all be in the paper, are counted each, passages with more of them and
+the rarer ones first, `near` between groups for words close together): tools
+1c36a143b0111e74 -> fc0ab0acf1583f3e, with new tags e8566d3dbd004edb ->
+f5b44678268fd185, with images 43bd10c659f01e0f -> 7dd25fa32dfc2a8e, proposal
+7ff82468ac53045e -> 4caa696cff3ad3bc, session a6b81c7674df4f45 ->
+f43c3da7ab7791cf, with images c0b7b5877f0ff832 -> 89a9d598cbbbad72 (so the
+synthesis cache with tools is written anew). The plain pin stands. A `--grep`
+version moves only when a group's words must all occur (`"50%" feedback`):
+`procedure["grep_passages"]`, since the passages of such a group are chosen
+in another order; other searches show what they showed.
+The answers' lines: `Group 1 ("50%" feedback): matched, 88 match(es): "50%" 1,
+"feedback" 87`; a session's block `KEY (TITLE): group 1: 3 match(es)
+("task" 1, "phase" 2)` (`words_counted`).
 
 **Pins moved by #893** (the query optional in `search_text`, its
 description; the session's tools also `list_labels` and

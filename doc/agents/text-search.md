@@ -374,6 +374,22 @@ unchanged.
   known fields when it holds. Note `not-in-fulltext` when a group holds
   in title+abstract but not in a usable full text alone (the reverse is
   the normal case and is not noted).
+- **Each word counted, the rarer first** (#920): `GroupOutcome.words` =
+  `[(written, count)]` for a group of two or more different terms, also when
+  the group does not hold (its own count is 0 then), near matches with
+  `near`; `words_counted(outcome)` -> `"50%" 1, "feedback" 87` (words that
+  stand nowhere left out of a matched group, at most `WORDS_COUNTED` = 8).
+  Shown by `sessions grep` (`matches: group 1: 88 ("50%" 1, "feedback" 87)`;
+  JSON `groups[].words` = {word: count}, absent for one word) and the tools
+  (llm-screening.md). `-c` prints the groups' counts as before.
+  **Order**: of a group whose top expression is an AND (words side by side;
+  `x AND y` are two groups), `GrepPassage.rank` = {group: (-parts shown,
+  matches of the rarest part shown)} (`group_parts`, `rank_passages`); lower
+  is better. `first_passages(passages, most)` (`sessions grep -m`, text and
+  JSON) keeps the best when all passages are of ONE such group, still in
+  text order; with several groups the first `most` as before.
+  `select_grep_passages` sorts by it after references-last and more groups.
+  `passage_cuts` keeps the sentence of the first match of each PART too.
 - **Near** (`--near N`, `grep_record(..., near=N)`, #522; textsearch.nw
   `sec:textsearch-near`): matched only where ONE match of EVERY group
   stands in ONE field with no two more than N words apart (distance =
