@@ -87,7 +87,11 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   is not asked); each step's near misses run
   first in a copy of the workspace and must be refused by
   `validate_step`, and each retry, in a copy too, must pass on its last
-  visit (`walker.stuck`). The rule behind it (cli.nw
+  visit (`walker.stuck`). Every command a shell step's hint names (a
+  code span beginning with `scholar` or `sessions`; `...` any text, a
+  word in capitals one word) must be typed by the step's walk or the
+  last visit of one of its retries (`hint_problems`, #941 round 2: two
+  hints had never been run, and one failed its own step). The rule behind it (cli.nw
   `sec:tutorial-command`): every step can be finished after any mistake
   without `--restart`, so a step that changes the review checks the
   state (a listing, `sessions show` groups), never
