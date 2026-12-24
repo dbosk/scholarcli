@@ -131,10 +131,27 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   after the sample is decided), llm-synthesis, scholar-with-an-agent.
   Every decision a lesson makes carries a label of the kind its rule
   needs (#793, mended in #940): a keep `supports-claim`, a discard
-  `off-topic-false-hit`. reviewing-in-the-tui has the learner press `s`
-  first and see it refused on a pending paper, then keep with `T`; the
-  second `T` dialog has the checklist focused (`Space`, `Tab`, then
-  type). llm-synthesis gives no `-t` (the default labels are offered)
+  `off-topic-false-hit`. reviewing-in-the-tui ("Screening with
+  labels", #941) screens the invented seed review `sketching-birds`
+  (below): `s` refused on a pending paper, then `T` with
+  `supports-claim`; a false hit discarded; on the command line one
+  paper kept with a theme alone, with an exclusion label (both refused)
+  and with `qualifies-claim` plus the theme; the theme defined with
+  `--kind theme`. The `T` dialog's checklist has the focus once the
+  session holds labels (`Tab` goes to the field).
+- **The seed review** (`lessonseed.nw`, #941): `sketching-birds`,
+  thirteen invented papers (venue, source `invented` and the last
+  sentence of each abstract say so; DOIs `10.5555/scholar-lesson.N`),
+  an agent's verdicts on eight with one wrong keep (6) and one wrong
+  discard (8), two proposals (one a near copy), two notes, the review's
+  meanings and kinds, a grouping and one full text (paper 9, a PDF in
+  the cache). Built by the code that builds a real review
+  (`save_search`, `put_verdict`, `apply_writes`, `import_pdf`), so it
+  follows the file format. The tutorial runner lays it for a lesson of
+  `SEEDED_LESSONS` (`lesson_seed_cache`, from the lesson id pytorial
+  passes as `prompt_name`), which also gets a cache in its workspace
+  (`SCHOLAR_CACHE_DIR`), so that the invented PDF never reaches the
+  learner's cache. llm-synthesis gives no `-t` (the default labels are offered)
   and its synthesis anchor accepts both `The review's research
   question:` (tools) and `## Research Question` (`--no-tools`).
   scholar-with-an-agent asks for `scholar mcp claim-literate` at the

@@ -38,7 +38,7 @@ sessions never appear among your own.
 | Lesson | What it covers |
 |---|---|
 | `first-search` | search, providers, output formats, saving a session |
-| `reviewing-in-the-tui` | recording decisions in the review screen |
+| `reviewing-in-the-tui` | screening with labels: the reason of a keep or a discard, themes, the review's own meanings |
 | `enrich-verify-export` | abstracts and open access, retractions, exports |
 | `tiered-search` | a search screened in tiers, a sample of the rest |
 | `llm-synthesis` | setting up `llm`, LLM classification, an overview |
