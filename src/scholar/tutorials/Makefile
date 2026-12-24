@@ -18,6 +18,7 @@ DOC+=		enrich-verify-export.tex
 DOC+=		tiered-search.tex
 DOC+=		llm-synthesis.tex
 DOC+=		scholar-with-an-agent.tex
+DOC+=		patterns.tex
 DOC+=		walks.tex
 
 # The walk of each lesson, which tests/test_tutorials.py types
@@ -31,12 +32,14 @@ all: ${MODULES} ${DOC} ${WALKS}
 %.walk.yaml: %.nw
 	notangle -R"[[$@]]" $< | cpif $@
 
-first-search.md: first-search.nw
-reviewing-in-the-tui.md: reviewing-in-the-tui.nw
-enrich-verify-export.md: enrich-verify-export.nw
-tiered-search.md: tiered-search.nw
-llm-synthesis.md: llm-synthesis.nw
-scholar-with-an-agent.md: scholar-with-an-agent.nw
+# A lesson's patterns are built from the pieces in patterns.nw, which
+# notangle reads with the lesson (NOTANGLE takes every .nw prerequisite).
+first-search.md: first-search.nw patterns.nw
+reviewing-in-the-tui.md: reviewing-in-the-tui.nw patterns.nw
+enrich-verify-export.md: enrich-verify-export.nw patterns.nw
+tiered-search.md: tiered-search.nw patterns.nw
+llm-synthesis.md: llm-synthesis.nw patterns.nw
+scholar-with-an-agent.md: scholar-with-an-agent.nw patterns.nw
 
 first-search.tex: first-search.nw
 reviewing-in-the-tui.tex: reviewing-in-the-tui.nw
@@ -44,6 +47,7 @@ enrich-verify-export.tex: enrich-verify-export.nw
 tiered-search.tex: tiered-search.nw
 llm-synthesis.tex: llm-synthesis.nw
 scholar-with-an-agent.tex: scholar-with-an-agent.nw
+patterns.tex: patterns.nw
 walks.tex: walks.nw
 
 # Names left out of the book's index (#360).

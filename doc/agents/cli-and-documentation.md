@@ -79,7 +79,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
   with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
   replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
-  `timeout --foreground 60 less`, `TMOUT=30`); each step's near miss runs
+  `timeout`/`gtimeout --foreground 60 less`, plain `less` without either;
+  `TMOUT=30`; skipped with the reason without a PTY, bash or less,
+  `WALKS_CANNOT_RUN`; `OLLAMA_HOST=127.0.0.1:9` so a developer's Ollama
+  is not asked); each step's near miss runs
   first in a copy of the workspace and must be refused by
   `validate_step`. `scholar` and `llm` on the shell's PATH run the
   stand-in module: sockets refused except loopback (a `REFUSED` line
@@ -96,8 +99,26 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `HOME` (600-line bash and Python histories, `.lesshst`, `.viminfo`,
   compared byte for byte; the history and XDG variables are removed
   for the walk), a shown command not typed
-  (a ```` ```text ```` block is output, not read). About 2.5 minutes for
+  (a ```` ```text ```` block is output, not read), or a command a sentence
+  tells to type (`told_commands`: a code span after run/then/with that
+  begins with scholar, llm, head or echo) not typed. About 2.5 minutes for
   the six lessons, no marker.
+- **Spellings of a command (#940).** The lessons' regex patterns are built
+  from the chunks of `src/scholar/tutorials/patterns.nw` (chapter
+  `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
+  `<<format option>>`, `<<output option>>`, `<<source option>>`,
+  `<<limit option>>`, `<<quote>>`, `<<end of word>>`,
+  `<<rest of the command>>`), which the tutorials Makefile gives to
+  notangle with every lesson (a prerequisite of each `.md`). An option is
+  required as `(?=<<rest of the command>>\s<<name option>><<quote>>NAME<<quote>><<end of word>>)`;
+  positionals in order. A new spelling goes there, once.
+  `test_a_step_takes_every_spelling_of_its_commands` (walks.nw, no shell)
+  respells every command a step shows or its walk types in each spelling
+  the command's Typer options declare (`declared_options`: short glued
+  and spaced, long spaced and with `=`, quoted, moved) and lengthens every
+  word the pattern names to `<word>-old`, which must be refused
+  (`longer_words`). In the book the lessons' listings show these chunks
+  as "never defined" (noweb weaves one file at a time).
 - **Lessons** (in order): first-search, reviewing-in-the-tui,
   enrich-verify-export, `tiered-search` (#310: one wording and its
   `--top 3` tier, a second wording, `sessions show`, a predicted then
