@@ -985,7 +985,7 @@ up in a thread) and returns the given object when nothing changed.
 | TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
 | TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
-| `sessions add --doi` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `_work_by_doi`, `keep_lookup_of_papers` after `add_found_work` | all but pdf_url | has a DOI |
+| `sessions add --doi`, the tool `add_work` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `work_by_doi`, `keep_lookup_of_papers` after `add_found_work` in `save_work` (both searching.nw) | all but pdf_url | has a DOI |
 For the last three no decision exists at the lookup:
 `keep_lookup_of_papers(session, lookup, stored=)` matches by paper id
 and writes only where the decision holds the text the lookup left, never
@@ -1159,7 +1159,7 @@ cached; the single lookup records the failure).
 
 **DOI lookup outside enrich (#380).** `sessions add --doi` looks up
 `Paper(title="", authors=[], doi=D)` for `ENRICHABLE_FIELDS`
-minus "pdf_url" (cli.nw `_work_by_doi`; through `look_up_papers` with its
+minus "pdf_url" (searching.nw `work_by_doi`; through `look_up_papers` with its
 record and origin kept since #845): the same
 provider order, but no Unpaywall and no preprint fallback, which could
 replace the work by a preprint under another DOI. No title afterwards =

@@ -412,23 +412,31 @@ time. Nor does one let them, or `llm ask`, add searches.
 
 With `search` a model or an agent can try a query, and is told how many
 records each database has for it, how many of the first page your review has,
-and a few titles that it lacks. It can list what was searched, and check by
-meaning what the searches missed. Nothing is recorded.
+and ten titles from all over that page. A try searches the fields and years
+that your own queries search (`--in title-abstract`, `--year`), unless the
+model chooses others, and says where it searched. It can list what was
+searched, and check by meaning what the searches missed. Nothing is recorded.
 
 With `search-add` it can add the search to the review, as `scholar search -n`
-does, with a reason. In the review TUI you are asked about each one, with its
-counts, when you leave the conversation. `scholar mcp` and `llm ask` have
-nobody to ask, so there giving the group is your consent, and a search that
-would bring more than 2,000 new records is refused (`--max-new-records`).
+does, with a reason, or one work that it knows is missing by its DOI, as
+`scholar sessions add` does. In the review TUI you are asked about each one,
+with its counts, when you leave the conversation. `scholar mcp` and `llm ask`
+have nobody to ask, so there giving the group is your consent. A search that
+would bring more than 2,000 new records is refused (`--max-new-records`), and
+so is what would bring more than 2,000 in the whole run
+(`--max-new-records-total`). Several agents hear of each other's additions,
+and see which searches overlap with their own before one is added.
 
 The requests count against your own quotas, so a run may make 100 of each
 service, of one with a daily quota a quarter of that (IEEE: 50), and none once
 half of the day's quota is used. The queries are the model's, written after
 reading the papers, which others wrote; they go to the databases under your
 keys and address, and each is shown in the terminal and, for `scholar mcp`,
-whole in the log (`--log`). `scholar sessions show`, the report and the
-audit table say who asked for a search and why, and which searches, yours
-too, were added after the screening had begun. The new records are pending,
+whole in the log (`--log`). The DOI of a work that is added goes to the
+services that `scholar enrich` asks. `scholar sessions show`, the report and
+the audit table say who asked for a search and why, and which searches, yours
+too, were added after the screening had begun; they count the works that a
+model or an agent added by hand apart from yours. The new records are pending,
 and nobody screens them until you have them screened.
 
 ## Agents that read a review
