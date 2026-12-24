@@ -15988,6 +15988,9 @@ class ReviewSession:
     folded: dict[str, str] = field(default_factory=dict)
     # Renamed papers: old id -> the id the session now holds it under
     renamed: dict[str, str] = field(default_factory=dict)
+    # Pairs of papers that a person keeps apart: key -> record
+    # (sec:kept-apart)
+    kept_apart: dict[str, dict] = field(default_factory=dict)
     # Retired decisions: decision id -> the decision id it went into
     # (None when that is unknown; sec:decision-ids)
     retired_decisions: dict[str, str | None] = field(default_factory=dict)
@@ -17879,6 +17882,9 @@ def create_review_session(
             session._file_digest = previous_session._file_digest
         session.folded = dict(previous_session.folded)
         session.renamed = dict(previous_session.renamed)
+        session.kept_apart = {
+            key: dict(record)
+            for key, record in previous_session.kept_apart.items()}
         session.retired_decisions = dict(previous_session.retired_decisions)
         <<carry the known studies over to the append>>
         <<carry the label meanings over to the append>>
@@ -20285,7 +20291,8 @@ for paper, links, found_by_provider in returned:
 
     renamed = renamed_lookup.get(paper_id)
     if renamed is not None and one_work_for_sure(
-            renamed.paper, paper, known_id=True):
+            renamed.paper, paper, known_id=True) and not keeps_apart(
+            session, get_paper_id(renamed.paper), paper_id):
         del renamed_lookup[paper_id]
         old_id = get_paper_id(renamed.paper)
         change_paper(session, renamed, replace(
@@ -20307,6 +20314,8 @@ for paper, links, found_by_provider in returned:
         if not published_doi:
             continue
         old_id = f"doi:{Paper._normalize_doi(published_doi)}"
+        if keeps_apart(session, old_id, paper_id):
+            continue
         replaced = decision_lookup.get(old_id)
         if replaced is not None:
             break
@@ -20418,7 +20427,8 @@ The fourth is the question of the reconcile's pairs, with the same answer
 holds or that were returned together, so neither the order of the results
 nor that of the decisions changes it.  With two DOIs of one kind to choose
 from no decision takes either, and with two decisions that a DOI fits it
-goes to neither.  What goes to no decision is a new, pending one.  The old
+goes to neither.  Nor does a decision take a paper that a person keeps
+apart from it (\cref{sec:kept-apart}), whatever link names it.  What goes to no decision is a new, pending one.  The old
 code copied a verdict in all these cases.  Where the new paper is likely
 but not sure to be a held work, [[sessions show]] lists the two as possible
 copies.
@@ -20498,8 +20508,10 @@ class HeldWorks:
         for held in self.by_id.get(paper_id, ()):
             if plausibly_same_work(paper, held.paper):
                 return held
-        if paper_id in self.linking:
-            return self.linking[paper_id]
+        linking = self.linking.get(paper_id)
+        if linking is not None and not keeps_apart(
+                self.session, paper_id, get_paper_id(linking.paper)):
+            return linking
         now = current_paper_id(self.session, paper_id, self.by_id)
         for held in self.by_id.get(now, ()) if now != paper_id else ():
             if one_work_for_sure(paper, held.paper, known_id=True):
@@ -22318,19 +22330,35 @@ def foldable_copies(
     session: ReviewSession,
 ) -> list[tuple[ReviewDecision, ReviewDecision]]:
     """The copy pairs `reconcile_copies` would fold (notes aside)."""
-    return [
-        (bare, with_doi) for bare, with_doi in _doi_copy_pairs(session)
+    return [(one, other) for one, other, _ in tied_copies(session)]
+
+
+def tied_copies(
+    session: ReviewSession,
+) -> list[tuple[ReviewDecision, ReviewDecision, str]]:
+    """The `foldable_copies`, each with what says that the two are one
+    work (`COPY_TIES`); no pair that a person keeps apart."""
+    pairs = [
+        (bare, with_doi, "title")
+        for bare, with_doi in _doi_copy_pairs(session)
         if one_work_for_sure(bare.paper, with_doi.paper)
-        and _fold_direction(bare, with_doi) is not None
     ] + [
-        (old, target) for old, target in _renamed_pairs_apart(session)
+        (old, target, "earlier-id")
+        for old, target in _renamed_pairs_apart(session)
         if one_work_for_sure(old.paper, target.paper, known_id=True)
-        and _fold_direction(old, target) is not None
     ] + [
-        (copy, first) for copy, first in _one_id_pairs(session)
+        (copy, first, "one-id") for copy, first in _one_id_pairs(session)
         if surely_one_id(copy, first)
-        and _fold_direction(copy, first) is not None
-    ] + _linked_pairs(session)
+    ] + [
+        (linked, linking, "version")
+        for linked, linking in _linked_pairs(session)
+    ]
+    apart = kept_apart_ids(session)
+    return [
+        (one, other, tie) for one, other, tie in pairs
+        if _fold_direction(one, other) is not None
+        and not (apart and paper_pair(one, other) in apart)
+    ]
 
 
 def _one_id_pairs(
@@ -22408,7 +22436,8 @@ def _renamed_pairs_apart(
 
 
 def reconcile_copies(
-    session: ReviewSession, *, trial: bool = False
+    session: ReviewSession, *, trial: bool = False,
+    made: "list[CopyFold] | None" = None,
 ) -> list[tuple[str, str]]:
     """Fold the foldable copy pairs of `session`, in memory.
 
@@ -22416,9 +22445,11 @@ def reconcile_copies(
     are not moved; `reconcile_session` does that after the write.
     Returns the `(old id, new id)` of each fold. With `trial` (a dry
     run, whose folds are never written) a warning says what a fold
-    would do, not what it did.
+    would do, not what it did. `made`, when given, gets what each fold
+    joined (`CopyFold`), in the same order. Two decisions that a person
+    keeps apart (`kept_apart`) are not folded, nor both into a third.
     """
-    pairs = foldable_copies(session)
+    pairs = tied_copies(session)
     if not pairs:
         return []
     try:
@@ -22428,20 +22459,29 @@ def reconcile_copies(
         return []
     folds: list[tuple[str, str]] = []
     removed: set[int] = set()
-    for bare, with_doi in pairs:
+    apart = kept_apart_ids(session)
+    for bare, with_doi, tie in pairs:
         if {id(bare), id(with_doi)} & removed:
+            continue
+        if apart and paper_pair(bare, with_doi) in apart:
             continue
         bare_id, doi_id = get_paper_id(bare.paper), get_paper_id(with_doi.paper)
         if bare_id != doi_id and bare_id in noted and doi_id in noted:
             continue
         survivor, absorbed = _fold_direction(bare, with_doi)
+        sides = [FoldedCopy.of(bare), FoldedCopy.of(with_doi)]
         <<fold [[absorbed]] into [[survivor]]>>
         new_id = get_paper_id(survivor.paper)
         old_id = bare_id if new_id == doi_id else doi_id
         if old_id != new_id:
             session.folded[old_id] = new_id
+            apart = {frozenset(new_id if i == old_id else i for i in pair)
+                     for pair in apart}
         retire_decision(session, absorbed, survivor)
         folds.append((old_id, new_id))
+        if made is not None:
+            made.append(CopyFold(
+                *(sides if new_id == doi_id else reversed(sides)), tie))
         if old_id in noted:
             noted.add(new_id)
         removed.add(id(absorbed))
@@ -22449,7 +22489,7 @@ def reconcile_copies(
     repoint_paper_ids(session)
     session._invalidate_cache()
     if folds:
-        folds += reconcile_copies(session, trial=trial)
+        folds += reconcile_copies(session, trial=trial, made=made)
     return folds
 @
 
@@ -22464,6 +22504,12 @@ identity (\cref{sec:retired-decisions}).
 A fold can make the next one possible: of three copies, two pending and
 one decided, the first fold joins two.  So the pairs are looked for again
 until there are none, and a second reconcile has nothing to do.
+
+A chain of folds can also bring together two papers that a person keeps
+apart (\cref{sec:kept-apart}): a third record that is a copy of both
+would take in the one and then the other.  So the pairs kept apart follow
+each fold, with the id that stays in the place of the id that goes, and
+are asked again before the next one.
 
 <<fold [[absorbed]] into [[survivor]]>>=
 before_fold = [
@@ -22755,12 +22801,41 @@ from scholar.notes import (
 
 The reconcile hands the outcome for each note to its caller in
 [[note_moves]], since [[sessions reconcile]] says what became of the
-notes, as it says what it folded.
+notes, as it says what it folded ([[made]], \cref{sec:judging-folds}).
 
+A command that changes many decisions at once works under the lock from
+reading to writing ([[locked_session]]), so that no other process can save
+in between: the reconcile, [[--keep-apart]] (\cref{sec:kept-apart}) and
+the removal of a label (\cref{sec:label-taken-off}).  The session was read
+once already, to find its file.  The second reading must give the file's
+papers and not those of the first: the registry would hand back the papers
+read before the wait for the lock, and the save, which trusts a file that
+it has just read (\cref{sec:file-as-loaded}), would undo what another
+process saved about them during the wait, an abstract, say.  So the second
+reading has a registry of its own.
+
+<<review imports>>=
+from scholar.scholar import isolated_registry
 <<review session functions>>=
+@contextmanager
+def locked_session(session: ReviewSession) -> Iterator[ReviewSession]:
+    """`session` read again from its file, under the file's lock, which is
+    held to the end of the block.
+
+    Raises `SessionNotSaved` when the lock cannot be had."""
+    path = session_file_path(session)
+    try:
+        with session_lock(path, hint=NOTHING_CHANGED_HINT), \
+                isolated_registry():
+            yield read_session_file(path, refuse_newer=True)
+    except LockNotTaken as error:
+        raise lock_refusal(error) from error
+
+
 def reconcile_session(
     name: str, *, dry_run: bool = False,
     note_moves: list[tuple[str, str, NoteMove]] | None = None,
+    made: "list[CopyFold] | None" = None,
 ) -> list[tuple[str, str]]:
     """Fold the foldable copies of the saved session `name`.
 
@@ -22769,7 +22844,8 @@ def reconcile_session(
     except those another session holds (`move_stranded_notes`), whose
     outcomes are added to `note_moves`
     when it is given. With `dry_run`, lists the folds without writing
-    anything. Returns the `(old id, new id)` of each fold (to be) made.
+    anything. Returns the `(old id, new id)` of each fold (to be) made;
+    `made`, when given, gets what each joined (`CopyFold`).
     `name` is a session argument (`resolve_session_argument`).
 
     Raises:
@@ -22781,18 +22857,11 @@ def reconcile_session(
     if session is None:
         raise FileNotFoundError(f"Session not found: {name}")
     if dry_run:
-        return reconcile_copies(session, trial=True)
-    try:
-        with session_lock(session_file_path(session),
-                          hint=NOTHING_CHANGED_HINT):
-            session = read_session_file(
-                session_file_path(session), refuse_newer=True
-            )
-            folds = reconcile_copies(session)
-            if folds:
-                save_session(session)
-    except LockNotTaken as error:
-        raise lock_refusal(error) from error
+        return reconcile_copies(session, trial=True, made=made)
+    with locked_session(session) as session:
+        folds = reconcile_copies(session, made=made)
+        if folds:
+            save_session(session)
     moves = move_stranded_notes(session)
     if note_moves is not None:
         note_moves.extend(moves)
@@ -23568,7 +23637,8 @@ def apply_tombstones(
     answers for its own key too. A decision the merge added from the
     file, or that this process added since it loaded (either has no
     `baseline_key`), is dropped only into a target whose year agrees
-    with its own (`years_agree`): a namesake under the id stays.
+    with its own (`years_agree`): a namesake under the id stays, and so
+    does a copy that a person keeps apart from the target.
     Every other copy stays. A dropped copy
     is recorded as retired into its target (`retire_decision`); the
     target takes the later of the two refusal records (`llm_refusal`).
@@ -23621,6 +23691,8 @@ def apply_tombstones(
             <<judge a stale copy whose fold target was renamed>>
         if (target is None or target is decision or id(target) in dropped
                 or not untouched
+                or keeps_apart(session, get_paper_id(decision.paper),
+                               get_paper_id(target.paper))
                 or (decision.baseline_key is None
                     and not one_work_for_sure(
                         decision.paper, target.paper, known_id=True))):
@@ -23925,6 +23997,576 @@ for copy in decision.same_id_copies:
 target.provider = united_providers(target.provider, decision.provider)
 @
 
+\subsubsection{A fold that a person can judge}
+\label{sec:judging-folds}
+
+A fold changes the review, and a person approves it.  Until December 2026
+the dry run listed the ids of each pair, 1\,117 of them for one review, and
+nobody can say from two ids whether a review is about to lose a paper
+(\url{https://github.com/dbosk/scholarcli/issues/952}).  So a fold now says
+what it joins ([[CopyFold]]): the two records as they were before it, and
+what ties them.  The command (\cref{sec:sessions-reconcile} in the command
+chapter) counts the pairs by kind, and shows the few that need a look.
+
+Which pairs need one follows from what ties them ([[COPY_TIES]]).  The rule
+for a title is strict (\cref{sec:one-work-for-sure} in the scholar module):
+a pair tied by it has one title and one first author.  A version link is
+different.  Once it is there it settles the question without a look at the
+titles, and a wrong one would join two papers, of which one would never be
+screened.  A record that the session held under another id is as sure as
+the rename was.  So the pair is compared with what the two records say:
+\begin{description}
+\item[The titles] are the same when their letters and digits are.  A pair of
+  one title needs no look, unless the title says little ([[says_little]]): two
+  editorials can be linked, since a search joins a preprint and a published
+  record by title and first author alone.
+\item[The abstracts] tell the two reasons for different titles apart.  A
+  paper that was rewritten under a new title usually keeps its abstract, as
+  both such pairs of the review above had; two papers do not share one.
+  They are compared by the letters of their beginnings
+  ([[ABSTRACT_LETTERS_COMPARED]] of them), since providers cut an abstract at
+  different places and write its symbols differently.  An abstract of a line
+  or two must agree in full.
+\end{description}
+What needs a look is a pair whose titles differ or say little, and whose
+abstracts do not agree or cannot be compared.
+
+A version link is stored as the DOI that a record names, and its kind.  It
+has no source of its own, but only scholar writes them, in two places, and
+the kind tells which ([[LINK_ORIGINS]]): [[preprint_versions]] when a
+preprint and a published record were met under one title and first author
+([[with_preprint]] in the scholar module), and [[published_versions]] when
+the lookup of a PDF put a preprint in the place of a published version
+(\cref{preprint-module}).  That titles met as one differ today is
+usual: a record takes the title that another provider gave its DOI later.
+
+<<review data structures>>=
+COPY_TIES = {
+    "title": "one title and first author",
+    "version": "a version link",
+    "one-id": "one id",
+    "earlier-id": "an id the paper had before",
+}
+LINK_ORIGINS = {
+    "preprint_versions": (
+        "its preprint",
+        "a search or a reconcile met both under one title and first author"),
+    "published_versions": (
+        "its published version",
+        "a lookup of the PDF put the preprint in its place"),
+}
+ABSTRACT_LETTERS_COMPARED = 300
+SHORT_ABSTRACT_LETTERS = 100
+
+
+@dataclass(frozen=True)
+class FoldedCopy:
+    """One of the two records that a fold joins, as it was before it."""
+
+    paper: Paper
+    status: DecisionStatus
+    source: ReviewSource
+
+    @classmethod
+    def of(cls, decision: ReviewDecision) -> "FoldedCopy":
+        """`decision` as it is now."""
+        return cls(decision.paper, decision.status, decision.source)
+
+    @property
+    def verdict(self) -> str:
+        """The verdict in words, with who gave it."""
+        if self.status == DecisionStatus.PENDING:
+            return "not screened"
+        return f"{self.status.value} ({source_label(self.source)})"
+
+
+@dataclass(frozen=True)
+class CopyFold:
+    """What a fold joins: the record whose id goes (`old`), the one whose
+    id stays (`new`), and what says that they are one work (`tie`, of
+    `COPY_TIES`)."""
+
+    old: FoldedCopy
+    new: FoldedCopy
+    tie: str
+
+    @property
+    def same_title(self) -> bool:
+        """Whether the titles have the same letters and digits."""
+        one, other = (audit_work_key(copy.paper)[0]
+                      for copy in (self.old, self.new))
+        return one == other
+
+    @property
+    def abstracts(self) -> str:
+        """How the abstracts compare (`compared_abstracts`)."""
+        return compared_abstracts(self.old.paper.abstract,
+                                  self.new.paper.abstract)
+
+    @property
+    def title_tells(self) -> bool:
+        """Whether the titles alone say that the two are one work."""
+        return self.same_title and not says_little(self.new.paper.title)
+
+    @property
+    def needs_look(self) -> bool:
+        """Whether a person should look before the two are joined."""
+        return not self.title_tells and self.abstracts != "same"
+
+    @property
+    def verdicts(self) -> tuple[DecisionStatus, DecisionStatus]:
+        """The two statuses, a pending one last."""
+        return tuple(sorted(
+            (self.old.status, self.new.status),
+            key=lambda status: status == DecisionStatus.PENDING))
+
+    @property
+    def link(self) -> tuple[Paper, Paper, str] | None:
+        """The version link that ties the two: the record that has it, the
+        one it names, and the field it is in; None for another tie."""
+        if self.tie != "version":
+            return None
+        for held, named in ((self.new.paper, self.old.paper),
+                            (self.old.paper, self.new.paper)):
+            for name in LINK_ORIGINS:
+                if get_paper_id(named) in version_link_dois(
+                        Paper(title="", authors=[],
+                              **{name: getattr(held, name)})):
+                    return held, named, name
+        return None
+<<review session functions>>=
+def compared_abstracts(one: str | None, other: str | None) -> str:
+    """"same" when two abstracts begin with the same letters and digits,
+    "other" when not, "missing" when there are not two."""
+    texts = [
+        "".join(c for c in (text or "").casefold() if c.isalnum())
+        .removeprefix("abstract") for text in (one, other)
+    ]
+    if not all(texts):
+        return "missing"
+    compared = min(ABSTRACT_LETTERS_COMPARED, *map(len, texts))
+    if compared < SHORT_ABSTRACT_LETTERS:
+        return "same" if texts[0] == texts[1] else "other"
+    return "same" if texts[0][:compared] == texts[1][:compared] else "other"
+
+
+def folds_to_look_at_first(folds: "list[CopyFold]") -> "list[CopyFold]":
+    """`folds` with those that need a look first, then those of two
+    titles and one abstract, each kind in its order."""
+    return sorted(folds, key=lambda fold: (
+        not fold.needs_look, fold.title_tells, fold.same_title))
+<<review imports>>=
+from scholar.scholar import version_link_dois
+@
+
+Let's verify the comparison on pairs that differ in one thing each.  The
+abstract is one that a provider cut and another began with a heading.
+
+<<test functions>>=
+class TestWhatAFoldJoins:
+  """What a person is told of a pair (#952)."""
+
+  TEXT = ("We let 40 novices trace loops on paper and compare their answers "
+          "with those of novices who run the program instead. Tracing "
+          "helped those who had not met loops before. ")
+
+  def _fold(self, tie="version", old=None, new=None):
+    def copy(doi, **fields):
+      return FoldedCopy(
+        Paper(**{"title": "Tracing loops by hand", "authors": ["Ada"],
+                 "year": 2021, "doi": doi, **fields}),
+        DecisionStatus.PENDING, ReviewSource.HUMAN)
+    return CopyFold(copy("10.48550/arXiv.2101.1", **(old or {})),
+                    copy("10.5555/acm", **(new or {})), tie)
+
+  @pytest.mark.parametrize("one, other, expected", [
+    (TEXT, TEXT, "same"), (TEXT, "Abstract: " + TEXT[:150] + "...", "same"),
+    (TEXT, TEXT.upper().replace(".", " ;"), "same"),
+    (TEXT, "In contrast. " + TEXT, "other"),
+    ("To appear.", "To appear. " + TEXT, "other"),
+    ("To appear.", "to appear", "same"),
+    (TEXT, None, "missing"), ("", "", "missing"), ("...", TEXT, "missing")])
+  def test_the_abstracts(self, one, other, expected):
+    assert compared_abstracts(one, other) == expected
+    assert compared_abstracts(other, one) == expected
+
+  def test_which_pairs_need_a_look(self):
+    text, other = {"abstract": self.TEXT}, {"title": "Pen, paper and loops"}
+    assert not self._fold().needs_look
+    assert self._fold(old=other).needs_look
+    assert self._fold(old={**other, **text}).needs_look
+    assert not self._fold(old={**other, **text}, new=text).needs_look
+    editorial = {"title": "Editorial"}
+    assert self._fold(old=editorial, new=editorial).needs_look
+    looks = [self._fold(), self._fold(old={**other, **text}, new=text),
+             self._fold(old=other)]
+    assert folds_to_look_at_first(looks) == looks[::-1]
+
+  def test_where_a_link_is(self):
+    fold = self._fold(new={"preprint_versions": [
+      {"doi": "10.48550/ARXIV.2101.1", "pdf_url": None}]})
+    assert fold.link == (fold.new.paper, fold.old.paper, "preprint_versions")
+    fold = self._fold(old={"published_versions": [
+      {"doi": "10.5555/ACM", "relation": "preprint-of"}]})
+    assert fold.link == (fold.old.paper, fold.new.paper,
+                         "published_versions")
+    assert self._fold().link is None
+    assert replace(fold, tie="title").link is None
+@
+
+\subsubsection{Two papers that a person keeps apart}
+\label{sec:kept-apart}
+
+The rules above can be wrong, and a person who has looked at a pair knows
+better.  What they find is stored in the session, in [[kept_apart]], and
+from then on no command joins the two:
+\begin{description}
+\item[A reconcile] folds neither into the other, nor both into a third
+  record ([[tied_copies]], [[reconcile_copies]]).
+\item[What brings a paper in] (a search that is added, [[sessions add]],
+  [[sessions chain]]) gives neither the paper of the other, whatever link
+  names it ([[HeldWorks]] and the two renames of the append,
+  \cref{sec:held-works}).
+\item[A lookup] that would adopt the one as the preprint of the other leaves
+  the paper as it is ([[apply_lookup]] in the enrichment module).
+\item[A save] does not drop the one for a tombstone that leads to the other
+  ([[apply_tombstones]]).
+\item[What shows works] has them as two: the rows of the TUI
+  ([[work_threads]]), the audit table and the number of unique works
+  ([[audit_row_keys]]).  The lists of copies for the user leave the pair out,
+  since it is settled.
+\end{description}
+The link between two such records stays where it is.  The next search may
+find it again, and a person who takes the decision back needs it.  Nor does
+the blind review change: it hides a verdict from whoever might recognise the
+paper, and two papers that somebody had to tell apart are alike enough.
+
+A search that returns both papers may join them before the session is asked,
+since the deduplication of results knows no session.  The two decisions stay
+as they are, and only the first is then linked to that search.
+
+\paragraph{How it is stored.}
+A pair is a record with the two paper ids ([[papers]]), the time, and the
+name and the reason if given.  The ids are those that the session uses now:
+they follow a rename or a fold with some other record, as the ids of the
+samples do ([[repoint_paper_ids]]).  Decision ids do not change, and would
+need no following, but a merge can issue them anew
+(\cref{sec:copies-in-the-merge}), and a person reads the file.  The key of a
+record is made of the two ids as they were when it was written, and never
+changes, so that the merge of a save can compare three sides of one record
+([[merged_label_meanings]]): two processes that keep two pairs apart keep
+both, and a pair let go in one is not brought back by another that had read
+it.  Both sides' ids are first made current, so that following a rename
+alone is no change.
+
+The pairs are saved only when there are any, and an append carries them
+over.  A Scholar from before this drops them when it saves the session, as
+it drops every field that it does not know, and the next reconcile lists
+the pair again.  The format of the file is not raised for that, for the
+reason given for the kinds of labels (\cref{sec:label-kinds}): the older
+Scholar could then not save the session at all.
+
+<<review session functions>>=
+def paper_pair(one: ReviewDecision, other: ReviewDecision) -> frozenset[str]:
+    """The paper ids of two decisions."""
+    return frozenset((get_paper_id(one.paper), get_paper_id(other.paper)))
+
+
+def kept_apart_ids(session: ReviewSession) -> set[frozenset[str]]:
+    """The pairs of paper ids that a person keeps apart in `session`."""
+    return {frozenset(record["papers"])
+            for record in session.kept_apart.values()}
+
+
+def keeps_apart(session: ReviewSession, one_id: str, other_id: str) -> bool:
+    """Whether a person keeps the papers of two ids apart in `session`."""
+    return bool(session.kept_apart) \
+        and frozenset((one_id, other_id)) in kept_apart_ids(session)
+
+
+def keep_papers_apart(
+    session: ReviewSession, one_id: str, other_id: str, at: str, *,
+    by: str | None = None, note: str | None = None,
+) -> bool:
+    """Record that a person keeps the papers of two ids apart; False when
+    `session` had them apart already."""
+    if keeps_apart(session, one_id, other_id):
+        return False
+    papers = sorted((one_id, other_id))
+    key = " ".join(papers)
+    if key in session.kept_apart:
+        key = f"{key} {at}"
+    session.kept_apart = {**session.kept_apart, key: {
+        "papers": papers, "at": at, **({"by": by} if by else {}),
+        **({"note": note} if note else {})}}
+    return True
+
+
+def let_papers_join(
+    session: ReviewSession, one_id: str, other_id: str
+) -> bool:
+    """Take back that the papers of two ids are kept apart; False when
+    they were not."""
+    if not keeps_apart(session, one_id, other_id):
+        return False
+    session.kept_apart = {
+        key: record for key, record in session.kept_apart.items()
+        if set(record["papers"]) != {one_id, other_id}}
+    return True
+
+
+def stored_kept_apart(data: dict) -> dict[str, dict]:
+    """The well-formed pairs kept apart of a session file's `data`."""
+    stored = data.get("kept_apart")
+    return {
+        str(key): dict(record)
+        for key, record in (stored if isinstance(stored, dict) else {}).items()
+        if isinstance(record, dict) and isinstance(record.get("papers"), list)
+        and len(record["papers"]) == len(set(map(str, record["papers"]))) == 2
+        and all(isinstance(paper, str) for paper in record["papers"])
+    }
+
+
+def repointed_pairs(
+    session: ReviewSession, records: dict[str, dict], held: set[str]
+) -> dict[str, dict]:
+    """The pairs `records` under the ids that `session` uses now, as new
+    records; a pair that would become one paper stays as it is."""
+    pairs = {}
+    for key, record in records.items():
+        papers = sorted(current_paper_id(session, paper_id, held)
+                        for paper_id in record["papers"])
+        pairs[key] = record if papers[0] == papers[1] \
+            else {**record, "papers": papers}
+    return pairs
+<<merge the pairs kept apart from disk>>=
+held_now = {get_paper_id(d.paper) for d in session.decisions}
+session.kept_apart = merged_label_meanings(*(
+    repointed_pairs(session, records, held_now)
+    for records in (session.kept_apart, on_disk.kept_apart)
+), repointed_pairs(session, base.kept_apart, held_now) if base else None)
+@
+
+The merge runs before the tombstones are applied, since they ask it.
+
+Let's verify what respects a pair, each through the function that commands
+call, and each beside the same case without the pair.  A bare record is a
+copy of two DOI records in turn; the published record links the DOI of the
+other.  In every case the pair kept apart leaves both decisions, with the
+verdicts that they had.
+
+<<test functions>>=
+class TestPapersKeptApart:
+  """No command joins two papers that a person keeps apart (#952)."""
+
+  WORK = dict(title="Tracing loops by hand", authors=["Ada Lovelace"])
+  ARXIV, ACM = "10.48550/arXiv.2101.1", "10.5555/acm"
+  LINK = {"preprint_versions": [{"doi": ARXIV, "pdf_url": None}]}
+
+  @pytest.fixture(autouse=True)
+  def _own_data(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def _paper(self, year=2021, doi=None, **other):
+    return Paper(**{**self.WORK, "year": year, "doi": doi, **other})
+
+  def _save(self, *papers, kept=(0,), apart=None, **fields):
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      session = ReviewSession(
+        query="q", providers=["dblp"], timestamp=datetime(2026, 12, 24),
+        name="apart", decisions=[ReviewDecision(
+          paper=paper, provider="dblp",
+          status=DecisionStatus.KEPT if n in kept else DecisionStatus.PENDING,
+          tags=["supports-claim"] if n in kept else [])
+          for n, paper in enumerate(papers)], **fields)
+      if apart:
+        assert keep_papers_apart(session, papers[apart[0]].id,
+                                 papers[apart[1]].id, "2026-12-24T10:00:00")
+      return save_session(session)
+
+  def _load(self):
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      return load_session("apart")
+
+  def _verdicts(self):
+    return sorted((d.paper.id, d.status.value)
+                  for d in self._load().decisions)
+
+  @pytest.mark.parametrize("apart", [None, (0, 1)])
+  def test_a_reconcile_leaves_the_pair(self, apart):
+    published, preprint = self._paper(doi=self.ACM, **self.LINK), \
+      self._paper(2015, doi=self.ARXIV, title="Pen, paper and loops")
+    self._save(published, preprint, apart=apart)
+    before = self._verdicts()
+    assert len(foldable_copies(self._load())) == (0 if apart else 1)
+    assert len(reconcile_session("apart")) == (0 if apart else 1)
+    assert (self._verdicts() == before) == bool(apart)
+
+  @pytest.mark.parametrize("apart", [None, (1, 2)])
+  @pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 0, 2)])
+  def test_a_third_record_does_not_join_them(self, apart, order):
+    """The bare record is the DOI record's copy, and links the preprint."""
+    papers = [self._paper(**self.LINK), self._paper(doi=self.ACM),
+              self._paper(2015, doi=self.ARXIV)]
+    apart = apart and tuple(order.index(n) for n in apart)
+    self._save(*(papers[n] for n in order), kept=(), apart=apart)
+    assert len(reconcile_session("apart", dry_run=True)) == (
+      1 if apart else 2)
+    reconcile_session("apart")
+    ids = [paper_id for paper_id, _ in self._verdicts()]
+    assert len(ids) == (2 if apart else 1)
+    if apart:
+      assert set(ids) == {f"doi:{self.ACM}", f"doi:{self.ARXIV.lower()}"}
+      assert reconcile_session("apart") == []
+
+  @pytest.mark.parametrize("apart", [False, True])
+  def test_the_lists_of_copies_leave_the_pair_out(self, apart):
+    bare, with_doi = self._paper(2021), self._paper(2021, doi=self.ACM)
+    for later, status, listed in (
+        (2021, "discarded", conflicting_copies), (2021, "kept", alike_copies),
+        (2022, "discarded", possible_copies)):
+      session = ReviewSession(
+        query="q", providers=[], timestamp=datetime(2026, 12, 24), decisions=[
+          ReviewDecision(paper=bare, provider="p", tags=["a"],
+                         status=DecisionStatus.KEPT),
+          ReviewDecision(paper=replace(with_doi, year=later), provider="p",
+                         tags=["b"], status=DecisionStatus(status))])
+      if apart:
+        keep_papers_apart(session, bare.id, with_doi.id, "t")
+      assert len(listed(session)) == (0 if apart else 1), listed
+      assert (r"\item[Unique works] " + ("2" if apart else "1")
+              in report_work_items(session))
+
+  @pytest.mark.parametrize("apart", [None, (0, 1)])
+  def test_an_append_gives_neither_the_other(self, apart):
+    """The preprint is held, and comes back with a year that is not its
+    own and as the preprint of the other; the published record links it."""
+    from scholar.scholar import SearchResult, isolated_registry
+    published = self._paper(doi=self.ACM, **self.LINK)
+    preprint = self._paper(2018, doi=self.ARXIV)
+    again = replace(preprint, year=2021, abstract="Of the preprint.",
+                    published_versions=[{"doi": self.ACM,
+                                         "relation": "preprint-of"}])
+    self._save(published, preprint, kept=(0, 1), apart=apart)
+    for papers in ([again], [published, again]):
+      with isolated_registry():
+        save_session(create_review_session([SearchResult(
+          query="again", provider="x", timestamp="t", papers=papers)],
+          "q", "apart"))
+    assert self._verdicts() == [
+      (f"doi:{self.ARXIV.lower()}", "kept"), (f"doi:{self.ACM}", "kept")]
+    texts = {d.paper.id: d.paper.abstract for d in self._load().decisions}
+    assert bool(texts[f"doi:{self.ACM}"]) == (not apart)
+    assert bool(kept_apart_ids(self._load())) == bool(apart)
+
+  def test_the_pair_follows_a_rename_and_a_fold(self):
+    bare, other = self._paper(), self._paper(
+      doi="10.5555/other", title="Another one on loops")
+    copy = self._paper(doi=self.ACM)
+    self._save(bare, other, copy, apart=(0, 1))
+    assert len(reconcile_session("apart")) == 1
+    assert kept_apart_ids(self._load()) == {
+      frozenset((f"doi:{self.ACM}", other.id))}
+    session = self._load()
+    record_rename(session, other.id, "doi:10.5555/new")
+    session.decisions[1].paper = replace(other, doi="10.5555/new")
+    save_session(session)
+    [record] = self._load().kept_apart.values()
+    assert record["papers"] == [f"doi:{self.ACM}", "doi:10.5555/new"]
+    assert record["at"] == "2026-12-24T10:00:00"
+
+  def test_two_processes(self):
+    """Each keeps a pair, one lets the other's go; none is lost or
+    brought back, and a rename in between is no change of the pair."""
+    papers = [self._paper(doi=f"10.5555/p{n}", title=f"Work number {n} here")
+              for n in range(4)]
+    self._save(*papers, apart=(0, 1))
+    ours, theirs, stale = self._load(), self._load(), self._load()
+    keep_papers_apart(ours, papers[2].id, papers[3].id, "t2", by="Ada")
+    save_session(ours)
+    assert let_papers_join(theirs, papers[1].id, papers[0].id)
+    assert not let_papers_join(theirs, papers[1].id, papers[0].id)
+    save_session(theirs)
+    change_paper(stale, stale.decisions[0],
+                 replace(papers[0], doi="10.5555/renamed"))
+    save_session(stale)
+    [record] = self._load().kept_apart.values()
+    assert record == {"papers": [papers[2].id, papers[3].id], "at": "t2",
+                      "by": "Ada"}
+
+  @pytest.mark.parametrize("apart", [False, True])
+  def test_a_tombstone_does_not_drop_the_one(self, apart):
+    """A process that did not know the record meets it in the file, under
+    an id folded into the other's."""
+    bare, with_doi = self._paper(), self._paper(doi=self.ACM)
+    self._save(with_doi, folded={bare.id: with_doi.id})
+    stale, author = self._load(), self._load()
+    author.decisions.append(ReviewDecision(paper=bare, provider="dblp"))
+    if apart:
+      keep_papers_apart(author, bare.id, with_doi.id, "t")
+    save_session(author)
+    save_session(stale)
+    assert len(self._load().decisions) == (2 if apart else 1)
+
+  def test_nothing_is_written_when_there_is_none(self):
+    path = self._save(self._paper())
+    data = json.loads(path.read_text())
+    assert "kept_apart" not in data
+    good = {"papers": ["hash:a", "hash:b"], "at": "t"}
+    for bad in ([], "x", {"k": 1}, {"k": {}}, {"k": {"papers": ["a"]}},
+                {"k": {"papers": ["a", "a"]}}, {"k": {"papers": ["a", 1]}},
+                {"k": {"papers": [["a"], "b"]}}):
+      data["kept_apart"] = {**bad, "good": good} if isinstance(bad, dict) \
+        else bad
+      path.write_text(json.dumps(data))
+      assert self._load().kept_apart == (
+        {"good": good} if isinstance(bad, dict) else {})
+@
+
+A process that waits for the lock reads the file that it then gets.  Another
+process, a real one, holds the lock, gives a paper an abstract and lets go;
+the reconcile that waited folds a pair elsewhere in the session and keeps
+the abstract.
+
+<<test functions>>=
+def test_a_reconcile_that_waited_undoes_nothing(tmp_path, monkeypatch):
+  import subprocess
+  import sys
+  import scholar.review as review
+  from scholar.scholar import isolated_registry
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  bare = Paper(title="A Work on Loops", authors=["Ada Lovelace"], year=2021)
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["p"], name="waits",
+      timestamp=datetime(2026, 12, 24), decisions=[
+        ReviewDecision(paper=paper, provider="p") for paper in (
+          bare, replace(bare, doi="10.5555/waits"),
+          replace(bare, title="Another work of hers", doi="10.5555/w2"))]))
+  read = review.load_session_argument
+
+  def read_and_wait(*args, **kwargs):
+    """What the reconcile read before it waited for the other process."""
+    session = read(*args, **kwargs)
+    subprocess.run([sys.executable, "-c", (
+      "from dataclasses import replace\n"
+      "from scholar.review import load_session, save_session\n"
+      "session = load_session('waits')\n"
+      "last = session.decisions[-1]\n"
+      "last.paper = replace(last.paper, abstract='Found meanwhile.')\n"
+      "save_session(session)\n")], check=True, timeout=120)
+    return session
+
+  monkeypatch.setattr(review, "load_session_argument", read_and_wait)
+  with isolated_registry():
+    assert len(reconcile_session("waits")) == 1
+  with isolated_registry():
+    assert load_session("waits").decisions[-1].paper.abstract \
+      == "Found meanwhile."
+@
+
 \paragraph{Renames.}
 \label{sec:session-renames}
 A fold is not the only way a paper changes its id.  A paper is
@@ -24094,17 +24736,18 @@ def repoint_paper_ids(session: ReviewSession) -> None:
     """Repoint stored paper ids of folded-away or renamed papers.
 
     The source papers of the snowball rounds and of their outcomes, the
-    drawn papers of both kinds of sample, and the papers the models'
-    proposals and notes were written on; an id a decision still holds
-    stays.
+    drawn papers of both kinds of sample, the papers the models'
+    proposals and notes were written on, and the pairs kept apart; an id
+    a decision still holds stays.
     """
     if not session.folded and not session.renamed:
         return
     if not (session.snowball_rounds or session.llm_samples
             or session.tier_samples or session.label_proposals
-            or session.model_notes):
+            or session.model_notes or session.kept_apart):
         return
     held = {get_paper_id(d.paper) for d in session.decisions}
+    session.kept_apart = repointed_pairs(session, session.kept_apart, held)
     session.label_proposals = repointed_records(
         session, session.label_proposals, held)
     session.model_notes = repointed_records(
@@ -25669,6 +26312,9 @@ changing it:
   unreconciled without being said.  Folding is not widened to that key:
   it ignores the year, and a fold is not taken back.
 \end{description}
+No list has a pair that a person keeps apart (\cref{sec:kept-apart}):
+the question that it asks is answered.
+
 A pair here is first a DOI-less copy and its DOI copy, the pairs
 [[sessions reconcile]] works on.  The other kind is two decisions under
 one id.  A session should hold one decision per id, but a re-run of a
@@ -25807,9 +26453,10 @@ def _decided_pairs(
 
     The DOI-less copies paired with their DOI copies that could be
     folded, the copies of renamed papers (`renamed_copy_pairs`), then
-    the copies under one id (`same_id_pairs`).
+    the copies under one id (`same_id_pairs`); without the pairs that a
+    person keeps apart.
     """
-    return [
+    pairs = [
         (bare, with_doi) for bare, with_doi in _doi_copy_pairs(session)
         if one_work_for_sure(bare.paper, with_doi.paper)
         and bare.is_decided and with_doi.is_decided
@@ -25819,6 +26466,9 @@ def _decided_pairs(
         if old.is_decided and target.is_decided
         and decision_verdict(old) != decision_verdict(target)
     ] + same_id_pairs(session)
+    apart = kept_apart_ids(session)
+    return [pair for pair in pairs
+            if not (apart and paper_pair(*pair) in apart)]
 
 
 def conflicting_copies(session: ReviewSession) -> list[CopyConflict]:
@@ -25857,15 +26507,24 @@ def possible_copies(session: ReviewSession) -> list[ReviewDecision]:
         id(copy) for copy, first in _one_id_pairs(session)
         if not surely_one_id(copy, first)
     }
-    doi_keys = {
-        audit_work_key(d.paper) for d in session.decisions if d.paper.doi
-    }
+    with_doi: dict[tuple[str, str], set[str]] = {}
+    for d in session.decisions:
+        if d.paper.doi:
+            with_doi.setdefault(audit_work_key(d.paper), set()).add(
+                get_paper_id(d.paper))
+    apart = kept_apart_ids(session)
+
+    def has_copy(d: ReviewDecision) -> bool:
+        """Whether a DOI decision, not kept apart from `d`, has its key."""
+        paper_id, key = get_paper_id(d.paper), audit_work_key(d.paper)
+        found = with_doi.get(key) if key[0] else None
+        return bool(found) and not (apart and all(
+            frozenset((paper_id, other)) in apart for other in found))
+
     return [
         d for d in session.decisions
-        if id(d) not in listed and (id(d) in one_id or (
-            not d.paper.doi and audit_work_key(d.paper)[0]
-            and audit_work_key(d.paper) in doi_keys
-        ))
+        if id(d) not in listed and (
+            id(d) in one_id or (not d.paper.doi and has_copy(d)))
     ]
 
 
@@ -25878,6 +26537,7 @@ def verdicts_on_two_records(session: ReviewSession) -> list[CopyConflict]:
     does not tell, and is left out.
     """
     folded = {frozenset((id(a), id(b))) for a, b in foldable_copies(session)}
+    apart = kept_apart_ids(session)
     by_copy: dict[str, list[ReviewDecision]] = {}
     for decision in session.decisions:
         if decision.paper.doi and decision.is_decided:
@@ -25894,6 +26554,7 @@ def verdicts_on_two_records(session: ReviewSession) -> list[CopyConflict]:
         and decision_verdict(bare) == decision_verdict(copy)
         and bare.human_decided_at == copy.human_decided_at
         and frozenset((id(bare), id(copy))) not in folded
+        and not (apart and paper_pair(bare, copy) in apart)
     ]
 
 
@@ -28113,6 +28774,7 @@ def read_session_file(
         <<load the saved grouping>>
         session.folded = dict(data.get("folded") or {})
         session.renamed = dict(data.get("renamed") or {})
+        session.kept_apart = stored_kept_apart(data)
 
         stored: dict[int, Paper] = {}
         stored_keys: dict[int, str] = {}
@@ -29302,6 +29964,7 @@ data = {
     <<serialise the saved grouping>>
     **({"folded": session.folded} if session.folded else {}),
     **({"renamed": session.renamed} if session.renamed else {}),
+    **({"kept_apart": session.kept_apart} if session.kept_apart else {}),
     **({"retired_decisions": session.retired_decisions}
        if session.retired_decisions else {}),
     "decisions": [
@@ -30479,7 +31142,8 @@ class SessionBaseline:
     and `label_meanings` and `label_kinds` hold copies of the glossary;
     `label_proposals` and `model_notes` copies of what models proposed
     and noted; `synthesis_sections` the states of the saved grouping's
-    sections (`SynthesisSection.state`).
+    sections (`SynthesisSection.state`); `kept_apart` copies of the pairs
+    a person keeps apart.
     """
     decisions: dict[str, tuple]
     research_context: str | None
@@ -30494,6 +31158,7 @@ class SessionBaseline:
     label_proposals: dict[str, dict] = field(default_factory=dict)
     model_notes: dict[str, dict] = field(default_factory=dict)
     synthesis_sections: tuple = ()
+    kept_apart: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def of(
@@ -30539,6 +31204,8 @@ class SessionBaseline:
             model_notes={key: dict(record) for key, record
                          in session.model_notes.items()},
             synthesis_sections=sections_state(session.synthesis_sections),
+            kept_apart={key: dict(record) for key, record
+                        in session.kept_apart.items()},
         )
 @
 
@@ -30808,6 +31475,7 @@ def merge_concurrent_changes(
         <<give the rename's target the identity of our stale copy>>
     <<give a decision whose identity another holds a free one>>
     settle_rename_cycles(session)
+    <<merge the pairs kept apart from disk>>
     apply_tombstones(session, base, paired)
 
     <<merge research context from disk>>
@@ -39035,13 +39703,14 @@ BASELINE_FIELD_TYPES = {
     "retired": dict, "known_studies": dict, "label_meanings": dict,
     "label_kinds": dict,
     "label_proposals": dict, "model_notes": dict, "groups": dict,
-    "synthesis_sections": tuple,
+    "synthesis_sections": tuple, "kept_apart": dict,
 }
 BASELINE_FIELDS_ADDED_LATER = {
     "known_studies": {"dict": []}, "label_meanings": {"dict": []},
     "label_kinds": {"dict": []},
     "label_proposals": {"dict": []}, "model_notes": {"dict": []},
     "groups": {"dict": []}, "synthesis_sections": {"tuple": []},
+    "kept_apart": {"dict": []},
 }
 
 
@@ -39109,8 +39778,10 @@ def baseline_from_data(data) -> "SessionBaseline | None":
         raise ValueError("not a baseline: a group is not a string")
     if not all(isinstance(k, str) and isinstance(v, dict)
                for k, v in [*values["label_proposals"].items(),
-                            *values["model_notes"].items()]):
-        raise ValueError("not a baseline: a proposal or note is not a dict")
+                            *values["model_notes"].items(),
+                            *values["kept_apart"].items()]):
+        raise ValueError("not a baseline: a proposal, note or pair is not "
+                         "a dict")
     if not all(is_section_state(state)
                for state in values["synthesis_sections"]):
         raise ValueError("not a baseline: a section is not a section's state")
@@ -39207,6 +39878,8 @@ class TestKeptBaselineCodec:
     session.synthesis_sections = [
       SynthesisSection("Tracing by hand", ("t", "loops"), "Both trace."),
       SynthesisSection("Odd", ("odd",))]
+    session.kept_apart = {"a b": {"papers": ["doi:10.5555/plain", "hash:b"],
+                                  "at": "2026-12-24T00:00:00+00:00"}}
     return session
 
   @staticmethod
@@ -39244,6 +39917,7 @@ class TestKeptBaselineCodec:
     lambda d: d.update(label_proposals={"dict": [["k", "a string"]]}),
     lambda d: d.update(model_notes={"dict": [[1, {"dict": []}]]}),
     lambda d: d.update(synthesis_sections={"list": []}),
+    lambda d: d.update(kept_apart={"dict": [["k", "a string"]]}),
     lambda d: d.update(synthesis_sections={"tuple": [{"tuple": [
       "name", {"list": ["t"]}, ""]}]}),
   ])
@@ -39291,6 +39965,11 @@ class TestKeptBaselineCodec:
       ("Odd", ("odd",), ""))
     data.pop("synthesis_sections")
     assert baseline_from_data(data).synthesis_sections == ()
+
+  def test_a_file_kept_before_pairs_were_kept_apart(self):
+    data = baseline_data(SessionBaseline.of(self._awkward()))
+    data.pop("kept_apart")
+    assert baseline_from_data(data).kept_apart == {}
 @
 
 The recovery reads the kept file as a session, gives it back its
@@ -59620,7 +60299,35 @@ class TestAuditNonLatinTitles:
     assert not any("scholarnonlatin" in line for line in lines)
 @
 
+A row is a work, and its records are those whose titles and first authors
+agree.  Two that a person keeps apart (\cref{sec:kept-apart}) are two
+works, so each has a row, whatever their titles.  A third record of that
+title, kept apart from neither, stands with the first.
+
 <<review report generation>>=
+def audit_row_keys(session: ReviewSession) -> dict[int, tuple]:
+    """The key of the audit row of each decision, by the decision's `id`:
+    its `audit_work_key`, and a number that tells the rows of papers kept
+    apart from each other."""
+    apart = kept_apart_ids(session)
+    rows: dict[tuple[str, str], list[set[str]]] = {}
+    keys = {}
+    for decision in session.decisions:
+        work, number = audit_work_key(decision.paper), 0
+        if apart:
+            paper_id = get_paper_id(decision.paper)
+            held = rows.setdefault(work, [])
+            number = next(
+                (n for n, ids in enumerate(held) if not any(
+                    frozenset((paper_id, other)) in apart for other in ids)),
+                len(held))
+            if number == len(held):
+                held.append(set())
+            held[number].add(paper_id)
+        keys[id(decision)] = (*work, number)
+    return keys
+
+
 def collect_audit_rows(
     session: ReviewSession,
     *,
@@ -59641,25 +60348,27 @@ def collect_audit_rows(
     def cited(key: tuple[str, str]) -> bool | None:
         return None if cited_works is None else key in cited_works
 
-    rows: dict[tuple[str, str], AuditRow] = {}
-    copies: dict[tuple[str, str], list[ReviewDecision]] = {}
-    best: dict[tuple[str, str], ReviewDecision] = {}
-    best_rank: dict[tuple[str, str], tuple[int, ...]] = {}
-    year_rank: dict[tuple[str, str], tuple[int, ...]] = {}
+    rows: dict[tuple, AuditRow] = {}
+    copies: dict[tuple, list[ReviewDecision]] = {}
+    best: dict[tuple, ReviewDecision] = {}
+    best_rank: dict[tuple, tuple[int, ...]] = {}
+    year_rank: dict[tuple, tuple[int, ...]] = {}
+    row_keys = audit_row_keys(session)
     labels = audit_labels(session)
     rank_rules = {"notes": strings["notes"], "labels": labels}
     for decision in session.decisions:
         paper = decision.paper
         year = str(paper.year) if paper.year else ""
-        key = audit_work_key(paper)
+        key = row_keys[id(decision)]
+        work = key[:2]
         providers = provider_short_names(
             ", ".join(decision_provider_evidence(decision))
         )
         reason, order, confidence_by = audit_reason_and_confidence(
-            decision, strings=strings, cited=cited(key), labels=labels,
+            decision, strings=strings, cited=cited(work), labels=labels,
         )
         <<rank the copy on the screening's order>>
-        uncited = audit_uncited_keep(decision, cited(key))
+        uncited = audit_uncited_keep(decision, cited(work))
         excluded = audit_excluded(decision)
         criterion = audit_exclusion_criterion(
             decision, notes=strings["notes"], labels=labels,
@@ -59682,9 +60391,9 @@ def collect_audit_rows(
                 excluded=excluded,
                 criterion=criterion,
                 version=version,
-                work=key,
+                work=work,
                 uncited=uncited,
-                cited=bool(cited(key)),
+                cited=bool(cited(work)),
                 nonlatin_title=nonlatin_title,
                 confidence_by=confidence_by,
                 proposed=audit_proposal(decision, confidence_by),
@@ -60267,7 +60976,7 @@ lent = [
 ]
 if any(lent):
     row.reason, _ = audit_reason(
-        best[key], strings=strings, also_notes=lent, cited=cited(key),
+        best[key], strings=strings, also_notes=lent, cited=cited(row.work),
         labels=labels,
     )
     <<count a lent version note>>

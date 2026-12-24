@@ -149,6 +149,9 @@ context (#107). `review.save_session` now:
   removed. Whole, not per section: a grouping is accepted as a whole,
   and sections merged from two proposals could hold a theme twice.
   Tested in review.nw `TestSynthesisSectionsStored`.
+  The pairs kept apart `kept_apart` (#952) merge three ways per key as
+  the proposals do, ids made current first (versions-copies-renames.md
+  "Pairs kept apart").
   Paper metadata
   of a paper both hold is merged three ways too (#206,
   `paper_merged_from(ours, theirs, base_state)`): the baseline keeps
