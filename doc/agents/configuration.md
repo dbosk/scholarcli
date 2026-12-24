@@ -26,6 +26,25 @@ module that reads it. `scholar config` is typerconf's command
   `PYTEST_CURRENT_TEST` is set raises `RuntimeError`.
 - Write it in code with `typerconf.set(name, value)` (`None` removes);
   there is no scholar writer.
+- The tutorial shell (cli.nw `tutorial_shell_environment`, #940) sets
+  `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config`. At each step's
+  start `copy_learner_config` writes the learner's file there (mode 600,
+  dir 700; a failed copy or an unreadable file is a warning) with the
+  lesson's own settings (`lesson-settings.json`) laid over it, and
+  `config.json.copied`: an HMAC-SHA256 of each value under a random key
+  per copy (no values). `tutorial_shell_runner` turns SIGHUP/SIGTERM
+  into `SystemExit(128+n)` while the shell runs (`ending_on_hangup`,
+  old handlers restored), and in a `finally` `keep_lesson_settings`
+  keeps only the settings the copy changed (`changed_settings` against
+  the record; null = removed) and removes the copy and the record. A
+  copy left by SIGKILL is read the same way at the next start; one
+  without a record is dropped. pytorial never deletes a workspace, so
+  nothing else may keep the address or the proxy there. The learner's
+  file is remembered in `SCHOLAR_TUTORIAL_LEARNER_CONFIG`
+  (`LEARNER_CONFIG_VAR`), since after the first step the process's
+  `SCHOLAR_CONFIG_DIR` names the sandbox. Lessons read the learner's
+  email, proxy, User-Agent, keys and so on, and a lesson's `config -s`
+  writes only the copy.
 
 ## Declared settings (the owners)
 

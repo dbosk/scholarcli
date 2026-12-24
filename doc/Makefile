@@ -32,6 +32,8 @@ SRC_TEX+=	../src/scholar/tutorials/enrich-verify-export.tex
 SRC_TEX+=	../src/scholar/tutorials/tiered-search.tex
 SRC_TEX+=	../src/scholar/tutorials/llm-synthesis.tex
 SRC_TEX+=	../src/scholar/tutorials/scholar-with-an-agent.tex
+SRC_TEX+=	../src/scholar/tutorials/patterns.tex
+SRC_TEX+=	../src/scholar/tutorials/walks.tex
 
 # The part on the methods behind the defaults: plain LaTeX chapters, the
 # tables generated for them, and the bibliography they cite.

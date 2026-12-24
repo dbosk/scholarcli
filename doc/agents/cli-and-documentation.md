@@ -40,7 +40,18 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   the chapter's own content, so it goes in body prose, not `\ltnote`.
 - **Sandbox.** `tutorial_shell_runner` sets `SCHOLAR_DATA_DIR` to
   `<workspace>/scholar-data` (per run, so `--restart` is a clean slate
-  and practice sessions never reach the real session list) and prepends
+  and practice sessions never reach the real session list),
+  `SCHOLAR_CONFIG_DIR` to `<workspace>/scholar-config` holding a copy of
+  the learner's configuration file while a step's shell runs
+  (`copy_learner_config`, removed after the shell unless the lesson
+  changed it; #940: the lessons keep the learner's email and proxy, and
+  a lesson's `config -s` never writes the real file),
+  the shell's histories to files of the workspace
+  (`TUTORIAL_HISTORY_FILES`: `HISTFILE`, `LESSHISTFILE`,
+  `PYTHON_HISTORY`, `SQLITE_HISTORY`; #940: pytorial's
+  `bash --noprofile --norc -i` with the real HOME cut `~/.bash_history`
+  to 500 lines; Vim's viminfo and wget's hsts are left, see cli.nw
+  `sec:tutorial-command`), and prepends
   the interpreter's bin dir to `PATH` (so `uv run scholar tutorial run`
   finds the same `scholar` and `llm`). The cache is shared on purpose.
   Rate-limit memory lives in the data dir, so lessons only use keyless
@@ -57,13 +68,79 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `src/scholar/tutorials/Makefile` (`MODULES` and `DOC` plus the two
   dependency lines), `TUTORIAL_FILES` in `cli.nw`, `SRC_TEX` in
   `doc/Makefile`, and an `\input` in `doc/scholar.tex`. The parametrised
-  test in `cli.nw` then loads it with pytorial's parser.
+  test in `cli.nw` then loads it with pytorial's parser, and the walk
+  test needs its walk (next item).
+- **Walks (#940).** `src/scholar/tutorials/walks.nw` (chapter
+  `ch:tutorial-walks`) tangles `tests/test_tutorials.py` and
+  `tests/tutorial_standins.py`. Each lesson defines the root chunk
+  `<id>.walk.yaml` in pieces, one after each step's chunk (tangled by the
+  tutorials Makefile, `WALKS`, gitignored): `title`, `typed`, `keys`,
+  `miss`, `miss_keys`, `not_typed`, or `answer`/`miss_answer`.
+  `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
+  with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
+  replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
+  `timeout`/`gtimeout --foreground 60 less`, plain `less` without either;
+  `TMOUT=30`; skipped with the reason without a PTY, bash or less,
+  `WALKS_CANNOT_RUN`; `OLLAMA_HOST=127.0.0.1:9` so a developer's Ollama
+  is not asked); each step's near miss runs
+  first in a copy of the workspace and must be refused by
+  `validate_step`. `scholar` and `llm` on the shell's PATH run the
+  stand-in module: sockets refused except loopback (a `REFUSED` line
+  fails the test), `requests` answered by hand-made OpenAlex, Crossref,
+  arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
+  better; none were made, no live requests), an `llm` plugin model
+  `walk-model`, Textual run headless at 80x24 with the keys of
+  `TUTORIAL_KEYS` (`type:WORD` types), `signal.alarm(120)`. The walk
+  sets `CODEX_HOME` and `LLM_USER_PATH` to its own directories:
+  `llm-openai-via-codex` sends `~/.codex/auth.json`'s token to
+  chatgpt.com when models are listed, `llm-gpt4all` fetches gpt4all.io
+  (its cache file is pre-seeded with `[]`). Fails on a blocked step, a
+  passed near miss, a step without a walk, a changed file in its own
+  `HOME` (600-line bash and Python histories, `.lesshst`, `.viminfo`,
+  compared byte for byte; the history and XDG variables are removed
+  for the walk), a shown command not typed
+  (a ```` ```text ```` block is output, not read), or a command a sentence
+  tells to type (`told_commands`: a code span after run/then/with that
+  begins with scholar, llm, head or echo) not typed. About 2.5 minutes for
+  the six lessons, no marker.
+- **Spellings of a command (#940).** The lessons' regex patterns are built
+  from the chunks of `src/scholar/tutorials/patterns.nw` (chapter
+  `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
+  `<<format option>>`, `<<output option>>`, `<<source option>>`,
+  `<<limit option>>`, `<<quote>>`, `<<end of word>>`,
+  `<<rest of the command>>`, `<<options before the arguments>>`), which
+  the tutorials Makefile gives to
+  notangle with every lesson (a prerequisite of each `.md`). An option is
+  required as `(?=<<rest of the command>>\s<<name option>><<quote>>NAME<<quote>><<end of word>>)`;
+  the lookaheads stand right after the command's words, and positionals
+  follow in order after `<<options before the arguments>>`. A new
+  spelling goes there, once.
+  `test_a_step_takes_every_spelling_of_its_commands` (walks.nw, no shell)
+  respells every command a step shows or its walk types in each spelling
+  the command's Typer options declare (`declared_options`: short glued
+  and spaced, long spaced and with `=`, quoted, moved to the end, to the
+  first option and before the arguments) and lengthens every
+  word the pattern names to `<word>-old`, which must be refused
+  (`longer_words`). In the book the lessons' listings show these chunks
+  as "never defined" (noweb weaves one file at a time).
 - **Lessons** (in order): first-search, reviewing-in-the-tui,
   enrich-verify-export, `tiered-search` (#310: one wording and its
   `--top 3` tier, a second wording, `sessions show`, a predicted then
   exported tier of two answers (with and without `--top`),
   `--rest-sample 2 --seed 7`, `sessions tier-sample --report` before and
   after the sample is decided), llm-synthesis, scholar-with-an-agent.
+  Every decision a lesson makes carries a label of the kind its rule
+  needs (#793, mended in #940): a keep `supports-claim`, a discard
+  `off-topic-false-hit`. reviewing-in-the-tui has the learner press `s`
+  first and see it refused on a pending paper, then keep with `T`; the
+  second `T` dialog has the checklist focused (`Space`, `Tab`, then
+  type). llm-synthesis gives no `-t` (the default labels are offered)
+  and its synthesis anchor accepts both `The review's research
+  question:` (tools) and `## Research Question` (`--no-tools`).
+  scholar-with-an-agent asks for `scholar mcp claim-literate` at the
+  end (not the maintainer's backing-claims skill) and counts `COUNTER`
+  among the required fields, as `prov check` does
+  (`PROV_REQUIRED_FIELDS`).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse

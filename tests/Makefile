@@ -24,8 +24,10 @@ TESTS+=		test_llmtools.py
 TESTS+=		test_mcpserver.py
 TESTS+=		test_pdf.py
 TESTS+=		test_utils.py
+TESTS+=		test_tutorials.py
 
 CONFIG+=	conftest.py
+CONFIG+=	tutorial_standins.py
 
 .PHONY: all clean distclean test
 
@@ -108,6 +110,13 @@ test_pdf.py: ../src/scholar/pdf.nw
 
 test_utils.py: ../src/scholar/utils.nw
 	notangle -R"test [[utils.py]]" $< | cpif $@
+
+test_tutorials.py: ../src/scholar/tutorials/walks.nw
+	notangle -R"test [[tutorials.py]]" $< | cpif $@
+
+# The process that stands in for scholar in the walks of the lessons.
+tutorial_standins.py: ../src/scholar/tutorials/walks.nw
+	notangle -R"[[tutorial_standins.py]]" $< | cpif $@
 
 conftest.py: ../src/scholar/cache.nw
 	notangle -R"[[conftest.py]]" $< | cpif $@
