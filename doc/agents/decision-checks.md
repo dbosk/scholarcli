@@ -108,7 +108,8 @@ closing line (`test_the_warnings_of_decide_are_shown`, PR #611).
 `sec:decide-quote-check`).** Pure functions: `quotes_in_reason`
 (text between double marks `"…"`, `“…”`, `”…”`, `„…“`/`„…”`, `«…»`,
 `»…«`; never single marks, apostrophes; a straight `"` right after a
-letter or digit opens nothing: `5" disks`), `unmatched_quotes(reason,
+letter or digit opens nothing: `5" disks`; read with
+`plain_quote_marks`, below), `unmatched_quotes(reason,
 paper, extra_texts=())` (quotes of >= `MIN_QUOTE_WORDS` = 3 words,
 shorter = "not checked", never matched; compared with title, abstract
 and the extras after `normalized_for_quotes`: `clean_metadata_text`,
@@ -167,6 +168,18 @@ more counted "; N more quote(s) found joined"), JSON `joined_quotes`
 (`[{quote, text, joins: [{end, joined_to, record_word}]}]`, absent when
 empty); the report's quote sentence adds ", N a quote found only with a
 word joined to its neighbour in the record" per kind when N > 0.
+**A mark escaped once too often (#917, review.nw
+`sec:escaped-quote-marks`)**: `plain_quote_marks(reason)` writes `\"`
+(one backslash or more) as `"` where the mark begins or ends a quote and
+has a partner on its other side. Kept: LaTeX accents (between a letter
+and a letter or backslash, or before `{`), code between backticks, a
+mark without a partner. Applied before a machine's reason is checked and
+stored: `checked_agent_reason` (`--reason`, both files, `--source llm`,
+`sessions screen`, `scholar mcp` through `agent_verdict_line`) and
+`parse_llm_response` (`llm classify`, second screens, tools); and by the
+check itself (`quote_matches`), for reasons stored before. A human's
+reason (`read_human_reason`) is left alone. Every way in is tested by
+`test_a_mark_escaped_twice_is_read_by_every_way_in`.
 **An agent's full text (#893)**: an agent that decided over MCP has
 `agent_evidence` (`{"kind": "tools", "via": "mcp", "sha256" | "unknown"}`),
 and its reason's quotes are looked for in that text by the same rule as a
@@ -179,9 +192,9 @@ verdict was made on")**: `reason_extra_texts(decision, kind,
 full_texts)` -> list or None. Only for an `llm` reason with `kind:
 tools` evidence: `unknown` in it -> [] (the model read no full text;
 before #670 the text cached now was used, a false pass); `sha256` ->
-`textsearch.cached_text_with_sha256(paper, sha256)` (hashes the text
+`textsearch.cached_text_with_sha256(paper, sha256, session)` (hashes the text
 files at every `cached_pdf_candidates` path and Europe PMC XML of
-`text_works(paper)`: own `(doi, pdf_url, url)`, then each
+`text_works(paper, session)`: own `(doi, pdf_url, url)`, then each
 `known_versions` entry; nothing extracted, judged or fetched; current
 or stale alike), None when none matches; neither key (no
 classification writes that; old or hand-made records) -> the text
@@ -205,6 +218,12 @@ the preprint's text deleted), `test_a_model_that_read_no_full_text_quotes_the_re
 textsearch `test_a_text_is_found_by_its_hash_whoever_s_it_is`, cli
 `TestShowTheQuoteCheck.test_a_quote_of_a_changed_text_is_neither`,
 review `TestReportReasonQuotes.test_the_sentence_counts_quotes_of_a_changed_text_apart`.
+A text that is cached, but is that of a version kept apart from the record since
+(#952), has not changed: `ReasonQuoteCheck.text_apart` (`text_apart_quotes_of`,
+tally key `text_apart`, `TEXT_APART_MARK`, JSON `text_apart_quotes`), "the model
+read the text of a version you keep apart from this record; screen it again"
+(`READ_APART`); told by looking for the hash once more with `session=None`
+(`read_text_kept_apart`).
 A text on a drive that is not mounted (`PDFCacheUnreachable`, #883) is
 neither changed nor lacking the quote: `reason_quote_checks` raises, or
 with a list `unreachable` (`sessions show`) appends `(decision, error)`
@@ -458,7 +477,15 @@ record of the run, which is named; as the script did; all parts when
 each is own but not in order), `paraphrase` (>=
 `QUOTE_PARAPHRASE_WORD_SHARE` = 0.75 of the missing parts' words in
 the record) or
-`unsupported`; cli `quote_miss_advice` appends "(KIND[, found in ID];
+`unsupported` (`extra_texts`, a full text the decider read, count as the
+record since #917). **Where a quote parts from the text (#917,
+`sec:quote-parts-from`)**: `quote_departure(quote, paper, extra_texts)` ->
+(last 3 words found, what the quote goes on with, what the text goes on
+with, share of the quote's words found) when >= `MIN_QUOTE_WORDS` words of
+its beginning stand in a text; told in place of `paraphrase`, and of
+`unsupported` when the share is >= 0.5: `(found up to "treated recursion
+as": there the quote goes on "loops" and the text goes on "a loop.";
+quote it as it stands)`; a mixup stays one. cli `quote_miss_advice` appends "(KIND[, found in ID];
 what to do)" (`QUOTE_MISS_ADVICE`) to the first `QUOTE_PROBLEMS_SHOWN`
 misses that have no affix advice (classing every miss of a large file
 would search every record per miss).

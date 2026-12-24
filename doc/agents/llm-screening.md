@@ -935,7 +935,9 @@ a match of every group the passage holds (#548); passed to
 `*args`). `select_grep_passages(passages, groups, per_group, max_chars,
 repeats=())` -> `GrepSelection(blocks, counts)`: candidates per group =
 passages holding it, ordered body/appendix before references, then more groups
-held first (the method sentence: names + generat* + code*), then text
+held first (the method sentence: names + generat* + code*), then, of a
+group whose words must all occur, `GrepPassage.rank` (#920: more of its
+words, then a rarer one), then text
 order (review round 2026-12-07: text order gave p.1 title passages and
 related-work mentions first); a passage whose every match lies in the
 title or one abstract sentence (`repeats_only`, word for word,
@@ -2295,6 +2297,21 @@ of a full-text passage "matches at P, Q" (`GrepPassage.matches`, the first
 where the match does, so they may split a number ("g+ **=0.3**9"): widening
 them would change `sessions grep` too, and was left.
 
+**Pins moved by #920** (the description of `search_text`: words side by side
+must all be in the paper, are counted each, passages with more of them and
+the rarer ones first, `near` between groups for words close together): tools
+1c36a143b0111e74 -> fc0ab0acf1583f3e, with new tags e8566d3dbd004edb ->
+f5b44678268fd185, with images 43bd10c659f01e0f -> 7dd25fa32dfc2a8e, proposal
+7ff82468ac53045e -> 4caa696cff3ad3bc, session a6b81c7674df4f45 ->
+f43c3da7ab7791cf, with images c0b7b5877f0ff832 -> 89a9d598cbbbad72 (so the
+synthesis cache with tools is written anew). The plain pin stands. A `--grep`
+version moves only when a group's words must all occur (`"50%" feedback`):
+`procedure["grep_passages"]`, since the passages of such a group are chosen
+in another order; other searches show what they showed.
+The answers' lines: `Group 1 ("50%" feedback): matched, 88 match(es): "50%" 1,
+"feedback" 87`; a session's block `KEY (TITLE): group 1: 3 match(es)
+("task" 1, "phase" 2)` (`words_counted`).
+
 **Pins moved by #893** (the query optional in `search_text`, its
 description; the session's tools also `list_labels` and
 `label_examples`): tools 4f5629f442d07ae1 -> 1c36a143b0111e74, with new tags
@@ -2343,13 +2360,16 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
   (`model_for_tools`). llm-openai-plugin rebuilds a request from
   `response.attachments`, which llm leaves empty: `ToolChainAnswer` fills
   it. `image_options` asks OpenAI's models for high detail (the plugin's
-  default is low, 512 pixels). Tried: the requests, never a provider's
-  answer; the table in the section says which are documented (Anthropic),
-  untried and reported as refused.
+  default is low, 512 pixels). Tried: the requests, and of the providers'
+  answers Gemini's (#915); the table in the section says which are documented
+  (Anthropic), untried and reported as refused.
 - **A refusal costs no answer** (`ToolChainAnswer.text_of`): a request that
   brings new images and is turned down (400, 415, 422, or a `ModelError` with
   words of images or roles; never length or credit: `may_refuse_images`) is
   made once more without them (`asked_without_images`, `IMAGES_NOT_SHOWN`).
+  Refused for the size or the number of the images (`IMAGE_LIMIT_WORDS`,
+  `refused_because` -> `IMAGE_OVER_A_LIMIT`, #915): the tool is off for that
+  conversation only, and nobody is told that images are refused at all.
   Passes it, the provider refuses images: the user is told once, the tool is
   off for the process (`IMAGES_REFUSED`); fails it too, the first error is
   raised. Pages that no answer followed are struck from `pages_seen`
@@ -2528,7 +2548,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `fa3bb9fcf2c5f253` since #892 (the
+  `TestSessionToolsVersionPinned`: `f43c3da7ab7791cf` since #920 (all pins of
+  that change: "#920" above; #953's tools are in no pin of a run without them);
+  before it `a6b81c7674df4f45`, `fa3bb9fcf2c5f253` since #892 (the
   search's options); before it `8669de11d76db59f` since #860
   (`list_themes` and `papers_by_theme` docstrings name the inclusion
   sections); before it `5dfbc13b6464fd0a` since #816 (line
