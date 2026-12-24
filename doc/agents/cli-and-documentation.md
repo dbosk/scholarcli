@@ -102,7 +102,32 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   who decided one paper more stuck for good; a check looks for the
   paper in its group with its labels, `\(\d+\)` where only the
   heading matters, and each walk has a retry with a decision more than
-  asked. `scholar` and `llm` on the shell's PATH run the
+  asked. A step marked `by_hand: [N]` is also typed a key at a time
+  on a terminal of N columns (`type_by_hand`, `TypedTerminal`: each key
+  once echoed, each line once the shell, `> ` or the pager waits), since
+  only typing by hand makes readline wrap a line at the margin (#941
+  round 3: B5, C7, C10 at 80, A4, B8 at 60); the seeded lessons'
+  steps are also walked at 60 columns (`NARROW`), where Rich wraps the
+  listings, and a seeded lesson fails on any request the stand-ins
+  answered (`ANSWERED`), since no service knows its papers.
+  **A line typed across the margin** (cli.nw `sec:margin-wraps`):
+  readline writes `" \r"` where a typed line meets the last column, and
+  pytorial's `apply_line_editing` takes the `\r` for a return to the
+  start of the line, so the end of the command overwrote its start and a
+  flag at its end was lost (every lesson; a paste or a walk's burst is
+  echoed by the terminal and never showed it). pytorial's fault, mended
+  in `tutorial_shell_runner`: `without_margin_wraps` /
+  `joined_at_the_margin` drop a `" \r"` whose space stands in the column
+  after the last of the terminal's width (read at the shell's start and
+  end), not before a newline, send a later `\r` of that line to its
+  row's start, and turn readline's moves up or down a row (CSI `A`/`B`,
+  or `ESC M` where the terminal's description says so, as under screen
+  or tmux; the walks met it) into moves along the line by the width; a
+  progress line's `" \r"` elsewhere stays. A correction
+  that goes back up over the margin is still misread (retyping passes).
+  The walks' cases go through the same function. Remove it when
+  pytorial's line editing knows the margin. `scholar` and `llm` on the
+  shell's PATH run the
   stand-in module: sockets refused except loopback (a `REFUSED` line
   fails the test), `requests` answered by hand-made OpenAlex, Crossref,
   arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
@@ -119,8 +144,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   for the walk), a shown command not typed
   (a ```` ```text ```` block is output, not read), or a command a sentence
   tells to type (`told_commands`: a code span after run/then/with that
-  begins with scholar, llm, head or echo) not typed. About 2.5 minutes for
-  the six lessons, no marker.
+  begins with scholar, llm, head or echo) not typed. About 17 minutes for
+  the seven lessons (2026-12-24; scholar-with-an-agent 8, its
+  narrow and by-hand cases included; run it alone to stay under ten
+  minutes a command), no marker.
 - **Spellings of a command (#940).** The lessons' regex patterns are built
   from the chunks of `src/scholar/tutorials/patterns.nw` (chapter
   `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
@@ -187,8 +214,8 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   data and moved in whole, the session last, so a seed stopped halfway
   leaves nothing and is laid whole at the next start; a lay killed
   outright leaves its `.seed-*`, which the next lay removes once it is
-  an hour old (`remove_stale_buildings`; a younger one may be another
-  lay's at work). The tutorial runner lays it for a lesson of
+  an hour old (`remove_stale_buildings`, also when the seed is there
+  and none is laid; a younger one may be another lay's at work). The tutorial runner lays it for a lesson of
   `SEEDED_LESSONS` (`lesson_seed_cache`, from the lesson id pytorial
   passes as `prompt_name`), which also gets a cache in its workspace
   (`SCHOLAR_CACHE_DIR`), so that the invented PDF never reaches the
@@ -208,12 +235,15 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   dismissed by its id (the walk reads it from `-f json`; checked by the
   last listing, which holds no note about the review; a dismissed note
   cannot be restored, so dismissing the paper's note by mistake is
-  mended by dismissing the review's too), then `llm sample --kept --census`
+  mended by dismissing the review's too, which only the hint says), then `llm sample --kept --census`
   in the TUI (filter `f s`, `C` confirms, paper 6 discarded) and
   `--discarded --census` (paper 8 kept), both checked by the state of
-  `sessions show`, not the sample's count (step 6: no keep of the agent
-  left unreviewed under `Kept`; step 8: no `agent, unreviewed` line
-  under `Decided by`); a census of the keeps cannot
+  `sessions show`, not the sample's count (step 6: the four right keeps
+  named under `Kept` and none of the agent's left unreviewed there;
+  step 8: the pupils and the phones named under `Discarded`, and no
+  `agent, unreviewed` in the `Decided by` block, read up to its blank
+  line since Rich wraps its lines under 66 columns); the mends say to
+  run the census again; a census of the keeps cannot
   find a wrong discard. The only search group
   it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
   `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
@@ -225,8 +255,11 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   lesson changes it only to compare), which themes it expects (none it
   must have), and the theme `sketch-detail` coined on paper 12 in the
   TUI (checked in either order of the labels) and defined `--kind
-  theme`; `llm synthesize --dry-run | grep -E "grouping|PROMPT:|research
-  question:"` (offline, no model; the dry run prints its lines unwrapped
+  theme`; `llm synthesize --dry-run --no-enrich | grep -E
+  "grouping|PROMPT:|research question:"` (offline, no model;
+  `--no-enrich`, since a learner who kept paper 9, which has no
+  abstract, by a slip in step 6 sent every later dry run to the
+  services; the dry run prints its lines unwrapped
   through `print_dry_run_prompt`) shows the near copy `guided-walk` as a
   section of its own, the grouping's `guided-walks` left out, and the
   context at the head of every prompt; `reject guided-walk` (whose
