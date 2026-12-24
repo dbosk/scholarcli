@@ -183,8 +183,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   read,review,propose --decide --blind`: six, each option paired in the
   text with the line it adds; the walk types both under `timeout -s INT
   8` and lists the shown commands as `not_typed`), `llm status`, the
-  agent's proposals (accept `feedback`, reject the near copy
-  `guided-walk`; a wrong accept is mended with `undefine`), a note
+  agent's proposals (accept `feedback`, reject the near copy with
+  `reject guided-walk --untag`, #919, which also takes it off the
+  agent's paper and changes no verdict; a wrong accept is mended with
+  `undefine`), a note
   dismissed by its id (the walk reads it from `-f json`; checked by the
   last listing, which holds no note about the review; a dismissed note
   cannot be restored, so dismissing the paper's note by mistake is
@@ -208,10 +210,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   through `print_dry_run_prompt`) shows the near copy `guided-walk` as a
   section of its own, the grouping's `guided-walks` left out, and the
   context at the head of every prompt; `reject guided-walk` (whose
-  output prints `sessions decide ... --untag guided-walk`), then the
-  lesson's own `sessions decide --untag guided-walk --tag guided-walks`
-  (the keep becomes the learner's; when #919's `labels ... --untag`
-  lands only that command and its sentence change), checked by the dry
+  output offers `reject ... --untag`, #919, which cannot put
+  `guided-walks` on; one sentence says so), then the lesson's own
+  `sessions decide --untag guided-walk --tag guided-walks` (the keep
+  becomes the learner's), checked by the dry
   run's line of themes in no section (`sketch-detail` alone, no line
   left out); the dry run again with `--ignore-grouping`. `llm themes` is optional
   prose in the last step (it needs a model).
