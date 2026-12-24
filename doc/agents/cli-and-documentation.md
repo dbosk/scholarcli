@@ -75,16 +75,24 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `tests/tutorial_standins.py`. Each lesson defines the root chunk
   `<id>.walk.yaml` in pieces, one after each step's chunk (tangled by the
   tutorials Makefile, `WALKS`, gitignored): `title`, `typed`, `keys`,
-  `miss`, `miss_keys`, `not_typed`, or `answer`/`miss_answer`.
+  `miss`, `miss_keys`, `misses` (more near misses), `retries` (likely
+  mistakes, each a list of visits `{typed, keys}` ending with the step
+  done right), `not_typed`, or `answer`/`miss_answer`.
   `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
   with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
   replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
   `timeout`/`gtimeout --foreground 60 less`, plain `less` without either;
   `TMOUT=30`; skipped with the reason without a PTY, bash or less,
   `WALKS_CANNOT_RUN`; `OLLAMA_HOST=127.0.0.1:9` so a developer's Ollama
-  is not asked); each step's near miss runs
+  is not asked); each step's near misses run
   first in a copy of the workspace and must be refused by
-  `validate_step`. `scholar` and `llm` on the shell's PATH run the
+  `validate_step`, and each retry, in a copy too, must pass on its last
+  visit (`walker.stuck`). The rule behind it (cli.nw
+  `sec:tutorial-command`): every step can be finished after any mistake
+  without `--restart`, so a step that changes the review checks the
+  state (a listing, `sessions show` groups, the labels' counts), never
+  words printed only the first time (a second `accept` says "defines
+  ... already", a second census finds nothing to sample). `scholar` and `llm` on the shell's PATH run the
   stand-in module: sockets refused except loopback (a `REFUSED` line
   fails the test), `requests` answered by hand-made OpenAlex, Crossref,
   arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
@@ -134,21 +142,35 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   needs (#793, mended in #940): a keep `supports-claim`, a discard
   `off-topic-false-hit`. reviewing-in-the-tui ("Screening with
   labels", #941) screens the invented seed review `sketching-birds`
-  (below): `s` refused on a pending paper, then `T` with
-  `supports-claim`; a false hit discarded; on the command line one
-  paper kept with a theme alone, with an exclusion label (both refused)
-  and with `qualifies-claim` plus the theme; the theme defined with
-  `--kind theme`. The `T` dialog's checklist has the focus once the
-  session holds labels (`Tab` goes to the field).
+  (below): `qualifies-claim` shown with its built-in meaning and then
+  given the review's (`define`); `s` pressed on a pending paper (step
+  3), then the paper kept with `T` and `supports-claim` (step 4); the
+  false hit decided (its title says nothing of a discard; checked as the
+  paper under `Discarded (4)` with `off-topic-false-hit`, since the
+  agent's gulls already carry that label); on the command line the two
+  refused keeps (a theme alone, an exclusion label) run in step 6, the
+  third (`qualifies-claim` plus the theme) in step 7, since once it is
+  recorded the first is no longer refused; the theme defined with
+  `--kind theme`, checked by the listing. The `T` dialog's checklist has
+  the focus once the session holds labels (`Tab` goes to the field); a
+  changed verdict opens `Your reason (Enter; Escape skips)`. A paper in
+  a group is matched from the group's heading to the first words of its
+  title (`Kept \(6\):(?:(?!\nDiscarded \()[\s\S])*?Volunteer`), which
+  survives Rich's wrapping and less's pages.
 - **The seed review** (`lessonseed.nw`, #941): `sketching-birds`,
-  thirteen invented papers (venue, source `invented` and the last
-  sentence of each abstract say so; DOIs `10.5555/scholar-lesson.N`),
+  fourteen invented papers, six pending (every title ends in
+  `(invented)`; the venue and the last sentence of each abstract say so
+  too; the source is `scholar-lessons`, since listings print the source
+  after the title; DOIs `10.5555/scholar-lesson.N`; a test exports the
+  seed as BibTeX, CSV, report and audit table and finds the marks),
   an agent's verdicts on eight with one wrong keep (6) and one wrong
   discard (8), two proposals (one a near copy), two notes, the review's
   meanings and kinds, a grouping and one full text (paper 9, a PDF in
   the cache). Built by the code that builds a real review
   (`save_search`, `put_verdict`, `apply_writes`, `import_pdf`), so it
-  follows the file format. The tutorial runner lays it for a lesson of
+  follows the file format; built in a `.seed-*` directory beside the
+  data and moved in whole, the session last, so a seed stopped halfway
+  leaves nothing and is laid whole at the next start. The tutorial runner lays it for a lesson of
   `SEEDED_LESSONS` (`lesson_seed_cache`, from the lesson id pytorial
   passes as `prompt_name`), which also gets a cache in its workspace
   (`SCHOLAR_CACHE_DIR`), so that the invented PDF never reaches the
@@ -157,29 +179,40 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   question:` (tools) and `## Research Question` (`--no-tools`).
   scholar-with-an-agent ("Agents that screen a session", #941) works
   on the seed: `llm context`, `scholar mcp` served twice (default: the
-  kept papers; `--limit '~s pending' --tool-groups read,review,propose
-  --decide --blind`; the walk types both under `timeout -s INT 8` and
-  lists the shown commands as `not_typed`), `llm status`, the agent's
-  proposals (accept `feedback`, reject the near copy `guided-walk`), a
-  note dismissed by its id (the walk reads it from `-f json`), then
-  `llm sample --kept --census` in the TUI (filter `f s`, `C` confirms,
-  paper 6 discarded) and `--discarded --census` (paper 8 kept); a
-  census of the keeps cannot find a wrong discard. The only search group
+  five kept papers; `--limit '~s pending' --tool-groups
+  read,review,propose --decide --blind`: six, each option paired in the
+  text with the line it adds; the walk types both under `timeout -s INT
+  8` and lists the shown commands as `not_typed`), `llm status`, the
+  agent's proposals (accept `feedback`, reject the near copy
+  `guided-walk`; a wrong accept is mended with `undefine`), a note
+  dismissed by its id (the walk reads it from `-f json`; checked by the
+  listing after it, where the note about the paper is the only one; a
+  dismissed note cannot be restored), then `llm sample --kept --census`
+  in the TUI (filter `f s`, `C` confirms, paper 6 discarded) and
+  `--discarded --census` (paper 8 kept), both checked by the state of
+  `sessions show`, not the sample's count; a census of the keeps cannot
+  find a wrong discard. The only search group
   it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
   `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
   moved to enrich-verify-export (steps 8-9).
   themes-while-screening ("Themes found while screening", #941) works
   on the seed: accept `feedback`; a claim to test as the context, then
   which themes it expects (a theme true of every paper divides nothing);
-  an open question, and the theme `sketch-detail` coined on paper 12 in
-  the TUI and defined `--kind theme`; `llm synthesize --dry-run | grep
-  -E "grouping|PROMPT:"` (offline, no model) shows the near copy
-  `guided-walk` as a section of its own and the grouping's
-  `guided-walks` left out; `reject guided-walk`, then the `sessions
-  decide --untag guided-walk --tag guided-walks` that the rejection
-  prints (the keep becomes the learner's; when #919's `labels ...
-  --untag` lands only that command and its sentence change); the dry
-  run again, and with `--ignore-grouping`. `llm themes` is optional
+  an open question (a review is of one kind from its question on; the
+  lesson changes it only to compare), which themes it expects (none it
+  must have), and the theme `sketch-detail` coined on paper 12 in the
+  TUI (checked in either order of the labels) and defined `--kind
+  theme`; `llm synthesize --dry-run | grep -E "grouping|PROMPT:|research
+  question:"` (offline, no model; the dry run prints its lines unwrapped
+  through `print_dry_run_prompt`) shows the near copy `guided-walk` as a
+  section of its own, the grouping's `guided-walks` left out, and the
+  context at the head of every prompt; `reject guided-walk` (whose
+  output prints `sessions decide ... --untag guided-walk`), then the
+  lesson's own `sessions decide --untag guided-walk --tag guided-walks`
+  (the keep becomes the learner's; when #919's `labels ... --untag`
+  lands only that command and its sentence change), checked by the dry
+  run's line of themes in no section (`sketch-detail` alone, no line
+  left out); the dry run again with `--ignore-grouping`. `llm themes` is optional
   prose in the last step (it needs a model).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
