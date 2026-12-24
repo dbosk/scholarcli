@@ -64,7 +64,9 @@ and tags, the record stays). Shown by `sessions show` ("(X taken off DATE by
 NAME)", JSON `labels_removed`), not in the CSV. Left alone and listed
 (`label_is_needed`): a discard with no exclusion label left by the declared
 kinds (also when it had none before), a keep losing its only inclusion label,
-and a decision whose deciding category it is (`changes_the_verdict`).
+and a decision whose deciding category it is (`changes_the_verdict`); the
+advice after the list goes by the reason. Screenings keep the label, as what
+one person said then; `review_screening_of` does not compare it.
 Pending papers lose it. A scholar from before drops the record on its save,
 not the untagging. `sessions decide --untag` stays a decision.
 **`scholar sessions reset S (--doi D|--paper-id ID|--source SRC|--all)

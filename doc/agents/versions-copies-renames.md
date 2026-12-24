@@ -199,10 +199,13 @@ sessions, made in memory, not by the merge.
 title, version, one-id, earlier-id). `reconcile_copies(..., made=[])` and
 `reconcile_session(..., made=[])` fill `made` with a `CopyFold(old, new,
 tie)` per fold: both records before it (`FoldedCopy`: paper, status,
-source), `old` the one whose id goes. `needs_look` = titles differ or say
+source), `old` the one whose id goes. `needs_look` = the first authors differ
+(`other_author`: the first of neither is among the authors of the other, by
+`shared_names`, so "Peng-Hui Li" is "Penghui Li"), or titles differ or say
 little (`says_little`) and `compared_abstracts` is not "same" (first 300
-letters and digits, a leading "Abstract" dropped; under 100 letters the
-whole; "missing" needs a look too). `CopyFold.link` names the record with
+letters and digits, a leading "Abstract" dropped; "unknown" under 100
+letters, a placeholder; "missing"). On the 25,190-record session 4 of 1,181
+pairs, none of them for the author's name. `CopyFold.link` names the record with
 the version link and its field; a link stores no source, but only scholar
 writes them: `preprint_versions` where a search or fold met both under one
 title and first author, `published_versions` where a PDF lookup adopted the
@@ -213,7 +216,8 @@ the pairs to look at, then those of two titles and one abstract, at most
 looks first; stdout is CSV only). Ids that were joined: `folded` in `sessions
 show -f json`. `locked_session(session)` = lock, then the file read again in a
 registry of its own, for commands that change many decisions at once
-(reconcile, `--keep-apart`, `labels --untag`): with the shared registry a
+(reconcile, `--keep-apart`, `labels --untag`, `recover_agent_journal`; takes a
+session or a path): with the shared registry a
 paper read before the wait for the lock was saved over a change made during
 it (`test_a_reconcile_that_waited_undoes_nothing`).
 
@@ -221,11 +225,19 @@ it (`test_a_reconcile_that_waited_undoes_nothing`).
 `TestPapersKeptApart`): `sessions reconcile S --keep-apart ID ID [--by]
 [--note] [--dry-run]`, `--undo` takes it back; folds nothing in that run.
 Stored in `ReviewSession.kept_apart`: key (the two ids as first written,
-never changed) -> `{"papers": [id, id], "at", "by", "note"}`, only when there
-are any. `papers` follow renames and folds (`repoint_paper_ids` ->
-`repointed_pairs`; a pair that would become one id stays as it was); merged
-three ways per key after both sides' ids are made current, before
-`apply_tombstones`; in the kept baseline's codec; carried by an append. Ask
+never changed) -> `{"papers": [id, id], "also": [[id, id], ...], "at", "by",
+"note"}`, only when there are any. `papers` follow renames and folds
+(`repoint_paper_ids` -> `repointed_pairs`, `move_kept_apart` in
+`record_rename`). `also` = the pairs with every other id that the folds and
+renames connect with either (`linked_ids`), and with what was folded into
+either before the person looked: a stale process can bring such a record
+back, under its old id or a new one, and it is kept apart too (not a held id
+of another year, a namesake; not an id both papers lead to). The
+merge goes by key alone (gone on a side that had loaded it = let go) and
+unites both sides' pairs, before `apply_tombstones`; in the kept baseline's
+codec; carried by an append. Checked with 6,500 random runs of three
+processes (reload, decide, rename, reconcile, append, keep apart): no pair
+joined, none forgotten. Ask
 `keeps_apart(session, id, id)`, or `kept_apart_ids(session)` in a loop. Asked
 by: `tied_copies` and the loop of `reconcile_copies` (also through a third
 record), `HeldWorks.holder` (version links), the append's homonym and
@@ -240,13 +252,26 @@ cannot be kept apart. A scholar from before this drops the field on its save
 (the pair is listed again by the next reconcile); the format is not raised,
 as for `label_kinds`.
 
+**A held record is not folded** (review.nw `sec:unfold-held-records`): a save
+ends with `unfold_held_records`: a `folded` entry whose id a decision holds (a
+stale process brought the copy back, decided) becomes a `renamed` entry, so
+that samples, notes and pairs naming the id mean the record that is there, and
+the two are listed and reconciled as a renamed pair.
+
+**The lists of copies together**: `copy_lists(session)` (`CopyLists`) makes
+all lists of `sessions show`, its JSON and the report, each record told once,
+and finds `foldable_copies` and `_decided_pairs` once (1.8 s on 25,190
+records). Take it, not the single functions, when more than one is needed.
+
 **Two verdicts on one title** (review.nw `sec:two-verdicts-on-one-title`,
 `TestTwoVerdictsOnOneTitle`): `verdicts_apart_on_one_title(session)` =
 `CopyConflict`s of records with one title (letters, `letters_of`; not one that
-`says_little`) and a shared author (`author_names`: the surname of one is the
-first or last name of the other; hyphens, accents, order and initials aside),
+`says_little`) and a shared author (`names_of`, `shared_names`: the surname of
+one is the first or last name of the other, or the same words in another
+order; hyphens, accents and initials aside),
 one kept and one discarded, e.g. a publisher's DOI and an arXiv DOI without a
-version link. Shown by `sessions show` (list; JSON
+version link. The conflicting copies are not repeated, which the list says.
+Shown by `sessions show` (list; JSON
 `two_verdicts_on_one_title`) and counted in the report; merges nothing. Left
 out: pairs of `_decided_pairs` (already conflicting) and pairs kept apart
 (so `--keep-apart` settles one). A real session of 25,190 records: 5 works,

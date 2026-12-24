@@ -1130,11 +1130,17 @@ a run (llm-screening.md, "The review's room").
 
 **A rejected label is no theme** (#922, review.nw `sec:rejected-labels`):
 `rejected_labels(session)` = proposals with status `rejected` that the
-glossary does not define (since #922 with `rejected_at`; older rejections
-have no date). Readers of THEMES take `theme_kinds(session)`, not
+glossary does not define and that no kind makes a reason (since #922 with
+`rejected_at`; older rejections have no date). It is the one question for
+readers and for takers of labels: `labels_left_out` (llm_review.nw) keeps them
+from the classifier's vocabulary, its examples and its answers, with tools and
+without; `SessionTools.rejected_labels` and the recorder of `scholar mcp`
+refuse or leave them out. Readers of THEMES take `theme_kinds(session)`, not
 `session.label_kinds`: the stored kinds with `REJECTED_LABEL` for those (a
 label the author made an inclusion or exclusion label stays one);
-`theme_labels` leaves it out. The value is never stored. So it is no theme in
+`theme_labels` leaves it out. The value is never stored. The audit table has
+its own reader, `AuditLabels.rejected`: no theme on a kept row, still one on a
+discard. So it is no theme in
 `theme_counts`, the synthesis (plain, tools, `-t`/`-i`, `llm themes`,
 `list_themes`; the writer is not shown it), the report's sections, matrix and
 Themes column, `themes list`, the TUI's tag choices, the labels asked for by
