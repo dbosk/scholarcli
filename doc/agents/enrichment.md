@@ -1079,7 +1079,7 @@ title lookup made". `apply_lookup` gives the DOI after the lookup
 (in `scholar enrich` before the Crossref check), unless a decision of ANOTHER paper holds
 that id (then `doi_held`, id kept, yellow line) or the id changed
 (preprint). Copies under the same old hash id are one paper: all get
-the DOI (or `session.renamed[old] == new`), the
+the DOI (or `session.renamed[old] == new` and the years agree, #952), the
 session's other decisions of that id (later chunks, unselected) get it
 at once, unless they are namesakes (`plausibly_same_work`, years; since
 #845, before every decision under the hash id got it); `apply_lookup` runs `record_rename` once (no

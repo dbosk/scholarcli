@@ -1134,7 +1134,8 @@ glossary does not define and that no kind makes a reason (since #922 with
 `rejected_at`; older rejections have no date). It is the one question for
 readers and for takers of labels: `labels_left_out` (llm_review.nw) keeps them
 from the classifier's vocabulary, its examples and its answers, with tools and
-without; `SessionTools.rejected_labels` and the recorder of `scholar mcp`
+without, and `llm classify --tag` says so in one line when it is given one (only
+`define` takes a rejection back, `accept` refuses); `SessionTools.rejected_labels` and the recorder of `scholar mcp`
 refuse or leave them out. Readers of THEMES take `theme_kinds(session)`, not
 `session.label_kinds`: the stored kinds with `REJECTED_LABEL` for those (a
 label the author made an inclusion or exclusion label stays one);

@@ -199,18 +199,18 @@ sessions, made in memory, not by the merge.
 title, version, one-id, earlier-id). `reconcile_copies(..., made=[])` and
 `reconcile_session(..., made=[])` fill `made` with a `CopyFold(old, new,
 tie)` per fold: both records before it (`FoldedCopy`: paper, status,
-source), `old` the one whose id goes. `needs_look` = the first authors differ
-(`other_author`: the first of neither is among the authors of the other, by
-`shared_names`, so "Peng-Hui Li" is "Penghui Li"), or titles differ or say
-little (`says_little`) and `compared_abstracts` is not "same" (first 300
-letters and digits, a leading "Abstract" dropped; "unknown" under 100
-letters, a placeholder; "missing"). On the 25,190-record session 4 of 1,181
+source), `old` the one whose id goes. `needs_look` = `compared_abstracts` is
+not "same" (first 300 letters and digits, a leading "Abstract" dropped;
+"unknown" under 100 letters, a placeholder; "missing") and titles differ, say
+little (`says_little`) or have two first authors (`other_author`: the first of
+neither is among the authors of the other, by `shared_names`, so "Peng-Hui Li"
+is "Penghui Li"); with one abstract only two titles AND two first authors. On the 25,190-record session 4 of 1,181
 pairs, none of them for the author's name. `CopyFold.link` names the record with
 the version link and its field; a link stores no source, but only scholar
 writes them: `preprint_versions` where a search or fold met both under one
 title and first author, `published_versions` where a PDF lookup adopted the
 preprint (`LINK_ORIGINS`). The command prints a table (kind by verdicts),
-the pairs to look at, then those of two titles and one abstract, at most
+the pairs to look at, then those that only the abstract settles, at most
 `FOLDS_SHOWN` (30) of these; one-title pairs only when there are at most
 `FOLDS_ALL_SHOWN` (12) in all, else a line that names `-f csv` (every pair,
 looks first; stdout is CSV only). Ids that were joined: `folded` in `sessions
@@ -232,16 +232,30 @@ never changed) -> `{"papers": [id, id], "also": [[id, id], ...], "at", "by",
 renames connect with either (`linked_ids`), and with what was folded into
 either before the person looked: a stale process can bring such a record
 back, under its old id or a new one, and it is kept apart too (not a held id
-of another year, a namesake; not an id both papers lead to). The
+of another year, a namesake; not an id both papers lead to). What a person
+SAID is the pair of `papers` or of the ids in the key (`about_pair`); `also`
+only follows from it and can hold a wrong DOI that one of them once had. So
+only a named pair refuses a version link that a held record has
+(`named_apart`: `HeldWorks.holder`, `WorkMatcher`, `find_session_work`); the
+paper so refused follows no rename (a fold it does), becomes a record of its
+own and is listed (`possible_copies` takes a record with a DOI whose id the
+renames lead to another held one). `let_papers_join` takes away the record of
+the named pair with all of its `also`, and returns it; a pair that is only in
+`also` cannot be undone alone (the next save would derive it again), so
+`--undo` refuses it with exit 2 and names the person's pair and its command
+(`records_apart`). An id that two records hold is refused (exit 1), both
+named. The
 merge goes by key alone (gone on a side that had loaded it = let go) and
 unites both sides' pairs, before `apply_tombstones`; in the kept baseline's
-codec; carried by an append. Checked with 6,500 random runs of three
-processes (reload, decide, rename, reconcile, append, keep apart): no pair
-joined, none forgotten. Ask
+codec; carried by an append. Checked with random runs of three
+processes (reload, decide, rename, reconcile, append, keep apart, undo): no
+pair joined in 4,200, nor with namesakes. Known limit: an id renamed into a
+paper BEFORE the person looked is not in `also` (one folded into it is), so a
+stale process that brings it back after a reconcile also folded there can
+leave a record that is not kept apart (1 of 1,200 runs). Ask
 `keeps_apart(session, id, id)`, or `kept_apart_ids(session)` in a loop. Asked
 by: `tied_copies` and the loop of `reconcile_copies` (also through a third
-record), `HeldWorks.holder` (version links), the append's homonym and
-adoption renames, `apply_tombstones`, `enrich.apply_lookup` (a preprint kept
+record), the append's homonym and adoption renames, `apply_tombstones`, `enrich.apply_lookup` (a preprint kept
 apart is not adopted; the paper keeps no record of that lookup),
 `work_threads`, `audit_row_keys` (own rows, "Unique works") and the lists of
 copies. NOT asked by: the deduplication of search results (it knows no
