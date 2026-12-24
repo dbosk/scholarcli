@@ -16,7 +16,10 @@ the records found, with their titles, in FILE, and reads them from there when
 it exists, since to find them takes most of the time; the file is as private
 as the sessions. `--sample N` shows N of the texts that only the ids or the
 letters of the title let in, drawn with a fixed seed: the stored title and the
-beginning of the first page, to be looked at.
+beginning of the first page, to be looked at. `--chance N` asks, instead of
+all that, how often the second sign that a DOI needs is there by chance: of N
+records drawn with a fixed seed, and the first pages of other texts that name
+an author of theirs. It prints counts alone.
 """
 
 import argparse
@@ -120,6 +123,78 @@ def left_alone(record: dict, text: str, now) -> str | None:
     return None
 
 
+PAGES_A_RECORD = 20
+PAGES_LOOKED_AT = 200  # of those with a surname, for each record
+
+
+def chance(records: list[dict], pdfs: Path, drawn: int) -> None:
+    """How often an author of a record, and then the second sign, is on the
+    first page of another paper."""
+    from scholar import textsearch
+
+    records = [record for record in records if record["paged"]]
+    pages, naming = {}, {}
+    for name in sorted({record["text"] for record in records}):
+        with open(pdfs / name, encoding="utf-8", errors="replace") as text:
+            pages[name] = text.read(60_000).split("\f", 1)[0]
+        for word in set(textsearch.words_of(
+                textsearch.without_accents(pages[name]))):
+            naming.setdefault(word, []).append(name)
+    print(f"first pages: {len(pages)}")
+    draw = random.Random(944)
+    records = draw.sample(records, min(drawn, len(records)))
+    names = sorted(pages)
+    tally = Counter()
+
+    def others(record: dict, candidates) -> list[str]:
+        """Those of `candidates` that are not the record's own paper."""
+        return [name for name in candidates if name != record["text"]
+                and not textsearch.title_in_text(record["title"] or "",
+                                                 pages[name])]
+
+    for record in records:
+        ids = textsearch.WorkIds.of(SimpleNamespace(**record))
+        for name in others(record, draw.sample(names, 5)):
+            tally["random pages"] += 1
+            tally["random pages with the title's sign"] += bool(
+                sign_of_title(record["title"], pages[name]))
+            tally["random pages that name an author"] += ids.author_named(
+                pages[name])
+        found = sorted({name for _, surname in ids.authors
+                        for name in naming.get(surname[-1], ())})
+        found = draw.sample(found, min(len(found), PAGES_LOOKED_AT))
+        found = [name for name in found if ids.author_named(pages[name])]
+        for place, name in enumerate(others(record, found)[:PAGES_A_RECORD]):
+            page = pages[name]
+            several = len(ids.surnames_named(page)) > 1
+            titled = sign_of_title(record["title"], page)
+            pair = sign_of_title(record["title"], page, 2)
+            for whose in ("all", "one a record")[:1 if place else 2]:
+                pages_of = f"pages of others that name an author, {whose}"
+                tally[pages_of] += 1
+                tally[f"  {whose}: a second author"] += several
+                tally[f"  {whose}: the title's sign"] += titled
+                tally[f"  {whose}: either, the second sign"] += (
+                    several or titled)
+                tally[f"  {whose}: either, with two words in a row"] += (
+                    several or pair)
+    print(f"records drawn: {len(records)}; at most {PAGES_A_RECORD} pages of "
+          "others that name an author, each")
+    for words, count in tally.items():
+        print(f"{count:7} {words}")
+
+
+def sign_of_title(title: str | None, page: str, size: int = 3) -> bool:
+    """Whether `size` words of `title` in a row are on `page`, as
+    `WorkIds.second_sign` looks for them."""
+    from scholar import textsearch
+
+    title = textsearch.strip_tags(title or "")
+    size = min(len(textsearch.words_of(title)), size)
+    return bool(size and textsearch.word_runs(title, size)
+                & textsearch.word_runs(page, size))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("cache", type=Path)
@@ -127,6 +202,7 @@ def main() -> None:
     parser.add_argument("--largest", type=float)
     parser.add_argument("--found", type=Path)
     parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--chance", type=int, default=0)
     options = parser.parse_args()
     own = borrow_cache(options.cache)
     try:
@@ -138,7 +214,10 @@ def main() -> None:
             if options.found:
                 options.found.write_text(
                     "".join(json.dumps(record) + "\n" for record in records))
-        report(records, options.cache / "pdfs", options.sample)
+        if options.chance:
+            chance(records, options.cache / "pdfs", options.chance)
+        else:
+            report(records, options.cache / "pdfs", options.sample)
     finally:
         shutil.rmtree(own)
 

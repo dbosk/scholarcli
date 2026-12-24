@@ -321,7 +321,8 @@ unchanged.
   an arXiv stamp (`ARXIV_STAMP`: id with version, [category], date) or, when
   there is none, a DOI alone on its line (`dois_of_page`: only its label or
   an ISSN beside it; columns split at 3+ blanks; one broken over two lines is
-  put together; not after a references heading, nor when the two lines above
+  put together, only after "/", ".", "-" or "_" and when the whole is own; not
+  after a references heading, nor when the two lines above
   speak of a version, correction, data ... (`ABOUT_ANOTHER_WORK`), nor when
   the four above hold a year and an author of the record = a reference; void
   on the whole page when one of the first `NOTICE_LINES` = 10 lines has a word
@@ -330,14 +331,21 @@ unchanged.
   there (`names_author`, case kept: the surname with a capital, and the given
   name, or an initial of it, at most `NAME_GAP` = 3 words before it or
   directly after; an INITIAL of the record only directly at the surname, past
-  other initials and particles; "The", "A" in prose, "and" are no names; not
+  other initials and particles, and after it only as an initial: "Smith,
+  Brown" is no B. Smith; "The", "A" in prose, "and" are no names; not
   what follows somebody else's given name + surname; mail addresses count,
   `names_in_addresses`). The surname alone took a book chapter for another
   one, whose author had it as a middle name; a prefix rule took "the" for
-  Theodore. A DOI (not a stamp) also needs a second sign (`second_sign`): two
-  words of the title in a row, not both stop words, or a second author of
-  another surname. It costs 2 right papers of 20 in the cache, on purpose
-  (orchestrator, 2026-12-24): a wrong text that is read is worse than a right
+  Theodore. A DOI (not a stamp) also needs a second sign (`second_sign`):
+  `TITLE_RUN` = 3 words of the title in a row, two of them content words
+  (`word_runs`; a shorter title whole), or a second author of another surname.
+  It costs 3 right papers of 20 in the cache, on purpose (orchestrator,
+  2026-12-24), and is WEAK: on other papers' first pages that name an author of
+  the record it stands on 12 percent (158 of 1,350, `measure.py --chance
+  1000`), with two words in a row on 21; the reviewer's draw had 29 and 42.
+  What gets past is above all another paper of the same team; the DOI alone on
+  its line carries the rule. Stop rule agreed: with fewer than 15 let-ins by a
+  DOI the DOI part goes out. A wrong text that is read is worse than a right
   one to open by hand. Own -> usable without the title,
   `FullText.identified` = "arXiv:..." | "doi:..." (`as_dict` key only then).
   Stamps none of which is own, when the record knows an arXiv id -> unknown
@@ -351,9 +359,9 @@ unchanged.
   Nothing judged is stored: texts are judged at each reading, so an
   `unknown: title-not-found` in an old decision's evidence is history.
   `pdf fetch` passes no ids, as it passes no title. Measured
-  (`doc/eval/title-or-id/`, 2026-12-24, 10,921 records with a text): 364
-  refused for the title -> 233; 75 by arXiv id, 18 by DOI, 38 by letters,
-  all 131 looked at and right; 0 newly refused.
+  (`doc/eval/title-or-id/`, 2026-12-24, 10,949 records with a text): 367
+  refused for the title -> 234; 78 by arXiv id, 17 by DOI, 38 by letters,
+  all 133 looked at and right; 0 newly refused.
   `cache-unreachable` (#883) is only given by `reachable_full_text`,
   for readers that go on when the PDF cache's drive is not mounted;
   `cached_full_text` raises (`sessions grep` exits 2). See
