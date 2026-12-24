@@ -247,14 +247,20 @@ unchanged.
   repeats skipped; a link without DOI by its pdf_url; junk ignored.
   **Kept apart** (`sec:textsearch-kept-apart`, `TestVersionKeptApart`):
   `known_versions(paper, session)` leaves out a version that a person keeps
-  apart from the paper (`review.version_kept_apart`; the reasons for its two
-  questions in review.nw `sec:kept-apart`), so also the cached text, the hash
-  lookup, `links_to_fetch`, `WorkIds.of` and `recorded_preprint_urls`. Every
-  function on the way takes `session=None`; a caller that HAS a session must
-  pass it, and `test_every_reader_gives_its_session` reads the sources of all
-  modules for calls without one (add a new reader function to its list). Not
-  covered: the record's own `pdf_url`, and a preprint that `pdf fetch` took
-  for the record's DOI before the person looked.
+  apart from the paper (`review.links_apart`; the reasons in review.nw
+  `sec:kept-apart`), so also the cached text, the hash lookup, `links_to_fetch`,
+  `WorkIds.of` and `recorded_preprint_urls`. The same function goes as `apart`
+  to the PDF module's own candidates (`cached_pdf_candidates`,
+  `doi_download_of`, `known_pdf_links`, `download_by_doi`, `download_doi_pdf`,
+  `fetch_missing`): Unpaywall's cached link, the DOI's stored download (by its
+  recorded url), Semantic Scholar's and the record's own links are left out too
+  when they name the other paper; the failure says `KEPT_APART_LINK`. An import
+  under the DOI always counts. A caller that HAS a session must pass it, and
+  `test_every_reader_gives_its_session` reads the sources of all modules for
+  calls without one (places by `inspect.signature`, `session=None` outright is
+  without; exceptions in its short list with a reason; add a new reader function
+  to its names). Not knowable: a copy at an address that no record has
+  (a repository's), a file under the DOI's key without a record.
   An own text that exists but is unusable (not extracted, another
   work) is NOT replaced by a version's (its reason is actionable).
   Judged against the RECORD's title and ids (a renamed preprint is told

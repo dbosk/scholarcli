@@ -260,12 +260,20 @@ by: `tied_copies` and the loop of `reconcile_copies` (also through a third
 record), the append's homonym and adoption renames, `apply_tombstones`, `enrich.apply_lookup` (a preprint kept
 apart is not adopted; the paper keeps no record of that lookup),
 `work_threads`, `audit_row_keys` (own rows, "Unique works") and the lists of
-copies. The full text of a linked version asks `version_kept_apart(session,
-paper, doi, pdf_url)` (`textsearch.known_versions`, `pdf.recorded_preprint_urls`):
-`link_refused`, as a returned paper does, so that a search and a reader agree on
-whose a version is (a DOI the other had by mistake costs nothing), or
-`keeps_apart` with a record held NOW that the link names (DOI, arXiv id, PDF
-address). `SearchDesk.holders` gives `WorkMatcher` the session, so a try counts
+copies. **Whose text a link leads to**: `links_apart(session, paper)` gives a
+function `(doi, url) -> bool` that is true when the link names a work kept apart
+(`names_apart`; `version_kept_apart` asks it once). The works are the ids that
+`link_refused` refuses, as for a returned paper, so that a search and a reader
+agree on whose a version is (a DOI the other had by mistake costs nothing), and
+the records held NOW that `keeps_apart` names, by DOI, `pdf_url` and `url`.
+`named_by_links` reads a link: the address without scheme, the arXiv id or DOI
+in it, with and without a version number. A link with the paper's OWN DOI or
+arXiv id is its own (the preprint's arXiv PDF is often the published record's
+`pdf_url` too); an address without one that both have is nobody's. Asked for
+every link to a full text, whoever gave it: versions, the record's `pdf_url`
+and `url`, Unpaywall, Semantic Scholar, OpenAlex, the address of a stored
+download (see text-search.md, "Kept apart"), and by `enrich.apply_lookup` for an
+adoption by address alone. `SearchDesk.holders` gives `WorkMatcher` the session, so a try counts
 such a paper as new, as the add makes it. NOT asked by: the deduplication of search results (it knows no
 session; both decisions stay, one gets the link to that search), blind
 review's `same_work_as_any`. The version link itself stays. Two decisions under ONE id

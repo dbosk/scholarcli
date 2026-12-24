@@ -218,6 +218,12 @@ the preprint's text deleted), `test_a_model_that_read_no_full_text_quotes_the_re
 textsearch `test_a_text_is_found_by_its_hash_whoever_s_it_is`, cli
 `TestShowTheQuoteCheck.test_a_quote_of_a_changed_text_is_neither`,
 review `TestReportReasonQuotes.test_the_sentence_counts_quotes_of_a_changed_text_apart`.
+A text that is cached, but is that of a version kept apart from the record since
+(#952), has not changed: `ReasonQuoteCheck.text_apart` (`text_apart_quotes_of`,
+tally key `text_apart`, `TEXT_APART_MARK`, JSON `text_apart_quotes`), "the model
+read the text of a version you keep apart from this record; screen it again"
+(`READ_APART`); told by looking for the hash once more with `session=None`
+(`read_text_kept_apart`).
 A text on a drive that is not mounted (`PDFCacheUnreachable`, #883) is
 neither changed nor lacking the quote: `reason_quote_checks` raises, or
 with a list `unreachable` (`sessions show`) appends `(decision, error)`
