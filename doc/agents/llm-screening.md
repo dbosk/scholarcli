@@ -2360,13 +2360,16 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
   (`model_for_tools`). llm-openai-plugin rebuilds a request from
   `response.attachments`, which llm leaves empty: `ToolChainAnswer` fills
   it. `image_options` asks OpenAI's models for high detail (the plugin's
-  default is low, 512 pixels). Tried: the requests, never a provider's
-  answer; the table in the section says which are documented (Anthropic),
-  untried and reported as refused.
+  default is low, 512 pixels). Tried: the requests, and of the providers'
+  answers Gemini's (#915); the table in the section says which are documented
+  (Anthropic), untried and reported as refused.
 - **A refusal costs no answer** (`ToolChainAnswer.text_of`): a request that
   brings new images and is turned down (400, 415, 422, or a `ModelError` with
   words of images or roles; never length or credit: `may_refuse_images`) is
   made once more without them (`asked_without_images`, `IMAGES_NOT_SHOWN`).
+  Refused for the size or the number of the images (`IMAGE_LIMIT_WORDS`,
+  `refused_because` -> `IMAGE_OVER_A_LIMIT`, #915): the tool is off for that
+  conversation only, and nobody is told that images are refused at all.
   Passes it, the provider refuses images: the user is told once, the tool is
   off for the process (`IMAGES_REFUSED`); fails it too, the first error is
   raised. Pages that no answer followed are struck from `pages_seen`

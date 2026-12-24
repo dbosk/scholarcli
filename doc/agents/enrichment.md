@@ -470,7 +470,9 @@ a trace.
   whose glyphs are letters);
   or, from the text alone, an inverted exclamation mark before a number
   (`SIGN_AS_MARK`: TeX's minus in charts), a letter that stands alone before
-  one (`SIGN_AS_LETTER`: a quarter for =, a thorn for +, mathabx's accents) or
+  one (`SIGN_AS_LETTER`: a quarter for =, a thorn for +, mathabx's accents;
+  since #915 not an acute accent before a decade ("the ´90s") nor a
+  quarter after a word of `NO_STATISTIC` such as "of", "about") or
   statistics with a lone 5 for = (`SIGN_AS_DIGIT`).
 - **A text that is not PDFium's** (its first such page is not in it; mostly
   `pdftotext -layout` from before `pdf fetch --text`): lost too where it has
@@ -488,12 +490,21 @@ a trace.
   it when the rule changes) and the hashes of the text and the PDF, so nothing
   is written beside the PDFs; the version of pypdfium2 is in the value, not in
   the key. `look_for_lost_signs` does the work and gives `PDFIUM_LOCK` up after
-  every page. `lost_signs_told()` for records asks nothing.
+  every page. `lost_signs_told()` for records asks nothing. A cache that
+  cannot be read or made means that the PDF is asked each time, never "none
+  lost" (#915).
 - **Said**: the tools' first result from a text, and a session's search for
   the papers it shows (`signs_line`, `SessionTools.signs_note`); whoever
   shows passages of a `GrepRecord` asks its `lost_signs(shown)`, which asks
   the text only for a passage with a digit (`sessions grep` and its JSON, not
   `-l`/`-L`/`-c`; `GrepEvidence`: prompt, record, the TUI's passages);
+  since #915 `--json` asks for any passage FOUND, so `-m 0` warns too, and
+  each passage shown with a digit on such a page is marked
+  (`GrepPassage.pages`, `pages_without_signs`, `signs_mark`: "signs lost on
+  p. 8" beside the page in `sessions grep`, the tools' `[fulltext, ...]`
+  heads and the TUI; JSON passage `lost_signs`: [8]; not in the `--grep`
+  prompt, whose template is versioned). Not done (#915, 10): to tell signs
+  lost in formulas from those in results, which no rule at hand tells;
   `QuoteCandidate.lost_signs` (`pdf quote`, the passages of `llm classify
   --no-tools --full-text`); the record (`lost_signs` in `llm_evidence`,
   `read_from[key]`, `agent_evidence`); from the record alone
