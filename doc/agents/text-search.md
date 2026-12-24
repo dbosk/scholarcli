@@ -325,6 +325,9 @@ unchanged.
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
   reader goes through `full_text_found`, which passes them, also for a text
   that the run has just fetched (`cached_text_of` has no default for `ids`).
+  `ids` is a function there (`partial(WorkIds.of, paper, session)`), called only
+  for a text whose title is not found or whose page 1 has an arXiv stamp: over
+  25,000 records without texts the ids took 2 of 9 s.
   `WorkIds`: DOIs and arXiv ids of the record AND of its version links
   (`known_versions`, by their DOIs; a record without a DOI by the arXiv id in
   its `url`), and the authors as (first given name, surname words;
