@@ -1128,6 +1128,28 @@ makes room: while 20 proposals are open or 40 notes wait
 further writes, whatever command or run, and the command says so once
 a run (llm-screening.md, "The review's room").
 
+**A rejected label is no theme** (#922, review.nw `sec:rejected-labels`):
+`rejected_labels(session)` = proposals with status `rejected` that the
+glossary does not define (since #922 with `rejected_at`; older rejections
+have no date). Readers of THEMES take `theme_kinds(session)`, not
+`session.label_kinds`: the stored kinds with `REJECTED_LABEL` for those (a
+label the author made an inclusion or exclusion label stays one);
+`theme_labels` leaves it out. The value is never stored. So it is no theme in
+`theme_counts`, the synthesis (plain, tools, `-t`/`-i`, `llm themes`,
+`list_themes`; the writer is not shown it), the report's sections, matrix and
+Themes column, `themes list`, the TUI's tag choices, the labels asked for by
+the rescreen, and the completion of `--tag` (`--untag` offers it).
+`label_uses` counts it under a kind of its own, `rejected`. The kinds of
+decisions (`label_rule_breaches`, the audit table) are read from
+`label_kinds` as before, and a discard's motivations keep it (it may be the
+only reason). `rejected_labels_note(session)` is the one line that counts the
+kept papers with one: the report's summary, `sessions show`, `llm synthesize`
+(grouping notes), `llm themes`. `sessions labels` lists them apart (group
+`rejected`, only those still on papers). The CSV keeps the tag. The report
+lists kept papers without any label under "Papers without a theme"; before,
+they were in its tables and in no section. Tested through every path of the
+synthesis by the session `one-rejected` of `INCLUSION_SESSIONS`.
+
 **Label completion** (cli.nw `sec:label-completion`): `sessions labels
 S accept|reject` completes the open proposals ("proposed: MEANING"),
 `dismiss` the note ids (with the note's text), read from the file by
