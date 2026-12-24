@@ -20,9 +20,9 @@ hour for a million records, and keeps them, titles and all, in `found.jsonl`:
 do not publish that file, nor what `--sample` prints.
 
 The numbers in `src/scholar/textsearch.nw` ("What the rule does to a cache")
-are of a run on 2026-12-24, 17:40, on the maintainer's 10,949 records with a
+are of a run on 2026-12-24, 19:10, on the maintainer's 10,953 records with a
 cached text: 367 refused for the title before, 234 with the ids. They move as
-the sessions and the cache grow: runs earlier that day had 10,819 and 10,921.
+the sessions and the cache grow: runs earlier that day had 10,819 to 10,949.
 `--chance` asks how often the second sign that a DOI needs stands on another
-paper's page that names an author of the record: 158 of 1,350 pages, and 285
+paper's page that names an author of the record: 160 of 1,355 pages, and 278
 with two words of the title in place of three. It prints counts alone.

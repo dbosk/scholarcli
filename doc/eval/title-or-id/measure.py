@@ -168,7 +168,7 @@ def chance(records: list[dict], pdfs: Path, drawn: int) -> None:
             page = pages[name]
             several = len(ids.surnames_named(page)) > 1
             titled = sign_of_title(record["title"], page)
-            pair = sign_of_title(record["title"], page, 2)
+            pair = sign_of_title(record["title"], page, 2, 1)
             for whose in ("all", "one a record")[:1 if place else 2]:
                 pages_of = f"pages of others that name an author, {whose}"
                 tally[pages_of] += 1
@@ -184,15 +184,16 @@ def chance(records: list[dict], pdfs: Path, drawn: int) -> None:
         print(f"{count:7} {words}")
 
 
-def sign_of_title(title: str | None, page: str, size: int = 3) -> bool:
-    """Whether `size` words of `title` in a row are on `page`, as
-    `WorkIds.second_sign` looks for them."""
+def sign_of_title(title: str | None, page: str, size: int = 3,
+                  content: int = 2) -> bool:
+    """Whether `size` words of `title` in a row, `content` of them no words
+    such as "of", are on `page`, as `WorkIds.second_sign` looks for them."""
     from scholar import textsearch
 
     title = textsearch.strip_tags(title or "")
     size = min(len(textsearch.words_of(title)), size)
-    return bool(size and textsearch.word_runs(title, size)
-                & textsearch.word_runs(page, size))
+    return size > 1 and bool(textsearch.word_runs(title, size, content)
+                             & textsearch.word_runs(page, size, content))
 
 
 def main() -> None:

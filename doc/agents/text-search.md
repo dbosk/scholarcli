@@ -307,7 +307,8 @@ unchanged.
   title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
   **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper))`; every
-  reader goes through `full_text_found`, which passes them.
+  reader goes through `full_text_found`, which passes them, also for a text
+  that the run has just fetched (`cached_text_of` has no default for `ids`).
   `WorkIds`: DOIs and arXiv ids of the record AND of its version links
   (`known_versions`, by their DOIs; a record without a DOI by the arXiv id in
   its `url`), and the authors as (first given name, surname words;
@@ -338,10 +339,11 @@ unchanged.
   one, whose author had it as a middle name; a prefix rule took "the" for
   Theodore. A DOI (not a stamp) also needs a second sign (`second_sign`):
   `TITLE_RUN` = 3 words of the title in a row, two of them content words
-  (`word_runs`; a shorter title whole), or a second author of another surname.
+  (`word_runs`; of a title of two words both, and both content words; a title of
+  one word is no sign), or a second author of another surname.
   It costs 3 right papers of 20 in the cache, on purpose (orchestrator,
   2026-12-24), and is WEAK: on other papers' first pages that name an author of
-  the record it stands on 12 percent (158 of 1,350, `measure.py --chance
+  the record it stands on 12 percent (160 of 1,355, `measure.py --chance
   1000`), with two words in a row on 21; the reviewer's draw had 29 and 42.
   What gets past is above all another paper of the same team; the DOI alone on
   its line carries the rule. Stop rule agreed: with fewer than 15 let-ins by a
@@ -359,7 +361,7 @@ unchanged.
   Nothing judged is stored: texts are judged at each reading, so an
   `unknown: title-not-found` in an old decision's evidence is history.
   `pdf fetch` passes no ids, as it passes no title. Measured
-  (`doc/eval/title-or-id/`, 2026-12-24, 10,949 records with a text): 367
+  (`doc/eval/title-or-id/`, 2026-12-24, 10,953 records with a text): 367
   refused for the title -> 234; 78 by arXiv id, 17 by DOI, 38 by letters,
   all 133 looked at and right; 0 newly refused.
   `cache-unreachable` (#883) is only given by `reachable_full_text`,
