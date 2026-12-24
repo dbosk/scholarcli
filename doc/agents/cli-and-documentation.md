@@ -186,8 +186,9 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   agent's proposals (accept `feedback`, reject the near copy
   `guided-walk`; a wrong accept is mended with `undefine`), a note
   dismissed by its id (the walk reads it from `-f json`; checked by the
-  listing after it, where the note about the paper is the only one; a
-  dismissed note cannot be restored), then `llm sample --kept --census`
+  last listing, which holds no note about the review; a dismissed note
+  cannot be restored, so dismissing the paper's note by mistake is
+  mended by dismissing the review's too), then `llm sample --kept --census`
   in the TUI (filter `f s`, `C` confirms, paper 6 discarded) and
   `--discarded --census` (paper 8 kept), both checked by the state of
   `sessions show`, not the sample's count; a census of the keeps cannot
