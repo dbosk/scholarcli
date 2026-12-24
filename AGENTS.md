@@ -242,7 +242,8 @@ of the moment. `conftest.py` therefore
 sets `SCHOLAR_CACHE_DIR`/`SCHOLAR_DATA_DIR`/`SCHOLAR_CONFIG_DIR` to a
 per-process temp dir at import time (the fixture gives each test its
 own `SCHOLAR_CONFIG_DIR`); keep it free of module-level `scholar` imports. It sets
-`LLM_USER_PATH` there too and unsets `LLM_LOAD_PLUGINS` (#367: the
+`LLM_USER_PATH` and `XDG_STATE_HOME` (pytorial's state, #940) there
+too and unsets `LLM_LOAD_PLUGINS` (#367: the
 llm-ollama plugin makes its cache directory when `llm` is imported), so
 a test sees no key, alias or default model of the developer's.
 A live test that must ask the developer's model takes the
