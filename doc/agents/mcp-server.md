@@ -140,8 +140,9 @@ told; journal first).
   more). No tool takes a
   proposal back. Blind agents get neither, with `--themes` either.
 - *Rejected and still carried*: `list_labels` says so (`rejected_proposals`);
-  `sessions labels S reject` tells the author who carries it and prints the
-  commands that take it off (`label_removal_lines`).
+  `sessions labels S reject` tells the author how many papers carry it and
+  prints the command that takes it off, the same with `--untag`
+  (`tell_or_take_off`, #919); on the papers it is no theme (#922).
 - *A verdict may carry* any proposal the agent is shown (`shown_proposals`),
   but the rules of the kinds are asked without it (`reasons` in
   `agent_verdict_problems`), so it is never a reason. A rejected one is refused
@@ -218,7 +219,13 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
 
 **Searching (`search`, `search-add`, #914, `sec:mcp-searches`).** One
 `SearchDesk` for all agents (`SharedSession.searches`; tool-groups.md has the
-tools and the bounds), its turns taken one at a time (`TURN_WAIT`). `add_search`
+tools and the bounds), its turns taken one at a time (`TURN_WAIT`). What others
+added since an agent's last call, a user's search from another terminal too,
+comes once after its next answer (`searches_news`, `SearchDesk.added_by_others`;
+`SEARCHES_TOLD` 5, the newest), without the reasons for blind agents;
+`SharedSession.news` writes it and the news of the labels
+(`VerdictRecorder.news` gives pairs of what to say and the lines). It needs no
+recorder. `add_search`
 writes to the session's *file* (`save_search` loads it a second time; refused
 when the memory is short, tool-groups.md), beside whatever is in
 memory and in the journal; the next save of a server that writes merges the new

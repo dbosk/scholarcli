@@ -44,7 +44,7 @@ for the default.
 | `--no-examples` | takes `review` away: it shows decided papers |
 | `--confirmed-examples-only`, `--exclude-tag` | agree with `review`: the scope and the labels follow them |
 | `scholar mcp --decide` | adds `decide` to the choice |
-| `--max-new-records` (`mcp`, `ask`) | needs `search-add` |
+| `--max-new-records`, `--max-new-records-total` (`mcp`, `ask`) | need `search-add` (`new_records_alone`) |
 
 `tools.mcp` refuses `decide` (`option_only`): agents record only when the
 command line says so. `tools.mcp` and `tools.ask` refuse `search-add` for the
@@ -111,7 +111,7 @@ the end; the synthesis's session holds them, and the section is cached.
 **Searching (`search`, `search-add`, #914)**, given at `mcp`, `ask` and `tui`,
 never by default; not at `classify` (a run of thousands of papers would reach
 every bound in its first ones), `themes` or `synthesize`. The tools
-(`try_query`, `check_search`, `list_searches`, `add_search`) are methods of
+(`try_query`, `check_search`, `list_searches`, `add_search`, `add_work`) are methods of
 `SearchTools` (llmtools.nw `sec:llmtools-searches`), below `LabelTools`, so
 both kinds of reader have them. They only tell; a `SearchDesk` (searching.nw
 `sec:search-desk`; `tools.searches`, one a server, a run of `ask`, an
@@ -121,6 +121,35 @@ application) does it, and `tools.searcher` is who asks.
   compares the two files. `rq` and `search --review` still save by themselves
   (a query per provider; the review comes between). `check_search` and
   `sessions check` both ask by `search_provider`.
+- *Where a try searches* (#953, `sec:desk-fields`): as the review's own current
+  queries at that provider (people's, not machines'; the most common filter
+  set, of ties the latest; at a provider not asked before as at the others),
+  with all their filters, unless `search_in` (`title-abstract`, `all`; there is
+  no title search, since `--in` has none) or `year` is given. `how_asked` ->
+  `Asked(filters, where, note)`: only the filters that the provider applies, the
+  place in words (`where_words`, in every answer and in `list_searches`, never
+  as options), and a note when the own queries differ. Other filters of the
+  author's are told and cannot be changed. An option typed into a query
+  (`typed_options`) is refused with the argument to give; nothing is sent. A
+  short option, or one after a dash, only with a value that fits, `-n` and `-f`
+  only beside another: a false refusal is worse than a wasted request.
+- *One known work*: `add_work(doi, why)` -> `plan_work`, `carry_out_work`,
+  through `sessions add`'s `work_by_doi` and `save_work` (search-records.md,
+  "Works found outside the searches"). By DOI only; tries and checks show DOIs.
+  `titles_asked_for`: a query of phrases of `TITLE_WORDS` 5 or more words that
+  stand in a found title gets the hint, in the try and before the add.
+- *Shown first* (`what_speaks_against`): the first `add_search` adds nothing
+  when the query is a title, or when searches of the review overlap: one that
+  found a fifth of the records read (`OVERLAP_SHARE`, by `found_by`), or has
+  half of all the terms of the two at the same provider (`overlaps`). The same
+  call again adds; it costs no request. Once per asker, search and overlapping
+  search.
+- *The titles of a try* (`spread_over_ranks`): `TITLES_SHOWN` 10, evenly from
+  the first to the last record of the page, with rank, `new` or `in the review`.
+- *Turns* (`turn`): one provider's page a turn, first come first served
+  (`queue`); a remembered try needs none. Who waits longer than `TURN_WAIT` 5 s
+  hears in how many seconds to come back (`seconds_left`). A try that is
+  turned away half-way tells what has answered; an add is turned away whole.
 - *A try* is the search without a limit, ended by the guard once the provider
   has announced its total (`first_total_known`), so with one page (`FirstPage`);
   with a limit S2 would ask another endpoint. An answer of one page is cached
@@ -129,9 +158,20 @@ application) does it, and `tools.searcher` is who asks.
   ratelimit.nw `sec:ratelimit-guard`): `REQUESTS_A_RUN` 100 a quota group and
   run, a quarter of a declared daily quota, nothing once half of it is used
   or a service reports fewer than `REPORTED_KEPT` 500 left. `add_search`:
-  refused when it surely brings more than `NEW_RECORDS_MOST` 2,000 new records
+  refused when it surely brings more new records than there is `room` for
   (before fetching), or does (before saving), or needs more requests than are
-  left. The numbers are judgement.
+  left; asked in `plan` and again in `carry_out`, and with no room left nothing
+  is requested. Surely new: a provider's hits above the session's size, or the
+  papers of its first page that the session lacks, less the hits of searches
+  that another process added (`unseen_hits`). Room: `NEW_RECORDS_MOST` 2,000 a
+  search (`--max-new-records`) and as many a run, from a server's start
+  (`--max-new-records-total`, default: the bound for one search), single works
+  counted too; no bound where a person is asked. The
+  numbers are judgement. The guideline names the desk's own
+  (`searching_guideline(groups, desk)`; a version and the sizes have the
+  defaults), and a refusal (`TooManyNew`) says not to change a query for a
+  bound but to ask the author, by `add_note` if the reader has it
+  (`how_to_tell`).
 - *No waiting*: everything a desk asks is within `giving_up_at_once()`
   (`asking_services`), an added search too; a refusal says when the service
   can be asked again (`when_again`), and an added search that broke off is
@@ -150,18 +190,21 @@ application) does it, and `tools.searcher` is who asks.
   be asked, no answer) is told and not recorded; one that fails during the run
   is recorded as failed. A search that a bound or a stop ends is not added.
 - *The record*: `SearchRecord.added` (search-records.md).
-- *What a blind reader gets*: `try_query` and `add_search` whole ("the review
-  has it" is no verdict); `list_searches` without how far the screening had
+- *What a blind reader gets*: `try_query`, `add_search` and `add_work` whole
+  ("the review has it", and which search found how many of a page, are no
+  verdicts); `list_searches`, the overlapping searches and the news of others'
+  (one function, `search_line`) without how far the screening had
   come, the reasons and the notes on retired searches; `check_search` without
   which the known studies are. Proof: the sweeps, with `SEARCH_SECRETS`
   planted, and `test_what_a_blind_searcher_is_told_does_not_follow_the_verdicts`.
 - *Safety*: a query is one line of at most `QUERY_MAX` 4,000 printable
   characters, sent as one parameter; names only of registered providers that
-  are available; no filter. Whatever stands in a query leaves the computer.
+  are available; the fields and the years from a short list each; a DOI by its
+  pattern. Whatever stands in a query leaves the computer.
 
 **Sizes** (characters a request, counted 2026-12-23, `group_size`): a paper's
 reader 6,400 with its default, `review` +4,600, `propose` 1,800, `decide`
 +1,000; the synthesis 10,500 to 10,800, `propose` +2,100; an agent of the
 server 7,400 with `read`, `review` +3,200, `propose` +2,400, `decide` +1,400;
-`search` +2,200 and `search-add` +1,000 everywhere.
+`search` +3,100 and `search-add` +2,200 everywhere (2026-12-24, #953).
 No counter of tokens is installed.
