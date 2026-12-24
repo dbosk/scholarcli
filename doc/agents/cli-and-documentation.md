@@ -153,7 +153,9 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `off-topic-false-hit`. reviewing-in-the-tui ("Screening with
   labels", #941) screens the invented seed review `sketching-birds`
   (below): `qualifies-claim` shown with its built-in meaning and then
-  given the review's (`define`); `s` pressed on a pending paper (step
+  given the review's (`define`; checked under `Inclusion criteria`,
+  since Scholar accepts `--kind exclusion` there and step 7's keep is
+  then refused); `s` pressed on a pending paper (step
   3), then the paper kept with `T` and `supports-claim` (step 4); the
   false hit decided (its title says nothing of a discard; checked as the
   paper under `Discarded` with `off-topic-false-hit`, since the
@@ -183,7 +185,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   (`save_search`, `put_verdict`, `apply_writes`, `import_pdf`), so it
   follows the file format; built in a `.seed-*` directory beside the
   data and moved in whole, the session last, so a seed stopped halfway
-  leaves nothing and is laid whole at the next start. The tutorial runner lays it for a lesson of
+  leaves nothing and is laid whole at the next start; a lay killed
+  outright leaves its `.seed-*`, which the next lay removes once it is
+  an hour old (`remove_stale_buildings`; a younger one may be another
+  lay's at work). The tutorial runner lays it for a lesson of
   `SEEDED_LESSONS` (`lesson_seed_cache`, from the lesson id pytorial
   passes as `prompt_name`), which also gets a cache in its workspace
   (`SCHOLAR_CACHE_DIR`), so that the invented PDF never reaches the
@@ -216,7 +221,7 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   themes-while-screening ("Themes found while screening", #941) works
   on the seed: accept `feedback`; a claim to test as the context, then
   which themes it expects (a theme true of every paper divides nothing);
-  an open question (a review is of one kind from its question on; the
+  an open question (a review keeps the kind its question gives it; the
   lesson changes it only to compare), which themes it expects (none it
   must have), and the theme `sketch-detail` coined on paper 12 in the
   TUI (checked in either order of the labels) and defined `--kind
@@ -229,8 +234,9 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `guided-walks` on; one sentence says so), then the lesson's own
   `sessions decide --untag guided-walk --tag guided-walks` (the keep
   becomes the learner's), checked by the dry
-  run's line of themes in no section (`sketch-detail` alone, no line
-  left out); the dry run again with `--ignore-grouping`. `llm themes` is optional
+  run's line before the first section (no theme of the grouping left
+  out, no `guided-walk` among the themes in no section; other coined
+  themes may stand there); the dry run again with `--ignore-grouping`. `llm themes` is optional
   prose in the last step (it needs a model).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
