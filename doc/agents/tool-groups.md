@@ -165,8 +165,11 @@ application) does it, and `tools.searcher` is who asks.
   (before fetching), or does (before saving), or needs more requests than are
   left; asked in `plan` and again in `carry_out`, and with no room left nothing
   is requested. Surely new: a provider's hits above the session's size, or the
-  papers of its first page that the session lacks, less the hits of searches
-  that another process added (`unseen_hits`). Room: `NEW_RECORDS_MOST` 2,000 a
+  papers of its first page that the session lacks. Papers that another process
+  added are read from the file when they would decide (`take_up_others`, paced;
+  they join `SearchDesk.added`); while that rests or fails, the hits of its
+  searches are taken off (`unseen_hits`). With no room left a try says so
+  (`is_full`, `room_text`), to blind readers too. Room: `NEW_RECORDS_MOST` 2,000 a
   search (`--max-new-records`) and as many a run, from a server's start
   (`--max-new-records-total`, default: the bound for one search), single works
   counted too; no bound where a person is asked. The
