@@ -1997,7 +1997,11 @@ def plan(self, query, names, why, by: str, *, search_in=None, year=None
                 f"{name}: {reason}" for name, reason in left_out.items()
             )
         )
-    self.refuse_too_much(plan)
+    if self.may_read_others(plan):
+        with self.adding_turn():  # one reads for all that wait here
+            self.refuse_too_much(plan)
+    else:
+        self.refuse_too_much(plan)
     plan.held = {t.name: sum(self.held(t.papers)) for t in plan.tried}
     return plan
 
@@ -2074,13 +2078,20 @@ def refuse_without_room(self) -> None:
         raise TooManyNew(f"nothing was added: {self.room()[1]}",
                          none_left=True)
 
+def may_read_others(self, plan: SearchPlan) -> bool:
+    """Whether `refuse_too_much` would read the session's file for `plan`."""
+    most, _ = self.room()
+    return bool(most is not None and time.monotonic() >= self.read_again_at
+                and self.unseen_hits() and self.too_many(plan, most))
+
 def refuse_too_much(self, plan: SearchPlan) -> None:
     """`SearchRefused` when `plan` would surely bring too many new records,
-    or take more requests than the run may make."""
+    or take more requests than the run may make. The caller has the turn
+    when this may read the file (`may_read_others`)."""
     self.refuse_without_room()
     most, bound = self.room()
     if most is not None and self.too_many(plan, most):
-        if self.unseen_hits():
+        if self.may_read_others(plan):
             self.take_up_others()
         surely = self.too_many(plan, most, self.unseen_hits())
         if surely:
@@ -2149,6 +2160,19 @@ search records does.  While it rests, or when the file cannot be read, the
 hits are taken off as before: a search too many is fetched, and none is
 refused wrongly.
 
+Several agents may come to this at once, and each would read the whole file
+with the memory that was found free for one.  So the read is done under the
+desk's turn, as every search is, and is no lock of its own.  Who waited for
+the turn asks again whether the hits are still unseen ([[may_read_others]]),
+and finds that the first one's read serves it.  A wait that is too long ends
+as every wait for a turn does, with when to come back, and the page that was
+read is remembered, so that coming back costs no request.  [[carry_out]] has
+the turn already, and a turn is not taken within a turn.  The order of the
+locks is the turn first: what is done under it takes the desk's own
+[[turns]] for a moment, and the server's lock on its writings ([[writing]],
+\cref{sec:mcp-decide}) only to tell of a search that was added.  Nobody who
+holds that lock waits for a turn.
+
 <<search desk methods>>=
 def unseen_hits(self) -> int:
     """How many papers, at most, the session's file may have from searches
@@ -2159,11 +2183,9 @@ def unseen_hits(self) -> int:
                for record in self.records())
 
 def take_up_others(self) -> None:
-    """Know the papers that other processes have added to the session's file,
-    unless reading them took long and was not long ago."""
+    """Know the papers that other processes have added to the session's file.
+    The caller has the turn, since this reads the whole file."""
     began = time.monotonic()
-    if began < self.read_again_at:
-        return
     # the records first: what is added after them is seen another time
     hits = {r.key: r.hits or 0 for r in self.records()}
     try:
@@ -2576,6 +2598,78 @@ class TestAdding:
       monkeypatch.setattr(searching, "load_own_session", broken)
     plan = desk.plan("q", ["openalex"], "a gap", "agent")
     assert plan.names == ["openalex"] and desk.added == []
+
+  def test_one_reads_the_file_for_all_that_add(self, databases,
+                                               monkeypatch):
+    """Eight agents plan at once, and each search is refused but for what
+    another process added: one read at a time, and one is enough."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import scholar.searching as searching
+    databases.holds("typed", range(300), "openalex")
+    for n in range(8):
+      databases.holds(f"q{n}", range(1_000, 1_200), "openalex")
+    desk = desk_of(review(papers=range(300)), most_new=150)
+    save_search(run_search("typed", ["openalex"]), "typed", "s")
+    monkeypatch.setattr(searching, "TURN_WAIT", 60)
+    real, reads, under_way, most = searching.load_own_session, [], [], []
+    ready = threading.Barrier(8)
+
+    def slowly(*arguments):
+      under_way.append(1), most.append(len(under_way))
+      try:
+        threading.Event().wait(0.2)
+        reads.append(1)
+        return real(*arguments)
+      finally:
+        under_way.pop()
+
+    monkeypatch.setattr(searching, "load_own_session", slowly)
+
+    def plan(n):
+      desk.try_query(f"q{n}", ["openalex"])
+      ready.wait(30)
+      with pytest.raises(TooManyNew, match="at least 200 new records"):
+        desk.plan(f"q{n}", ["openalex"], "a gap", f"agent-{n}")
+
+    with ThreadPoolExecutor(8) as pool:
+      list(pool.map(plan, range(8)))
+    assert (len(reads), max(most)) == (1, 1)
+    assert len(desk.queue) == 0 and desk.session_size() == 300
+
+  def test_who_waits_too_long_for_the_file_is_told(self, databases,
+                                                   monkeypatch):
+    """The read is under the desk's turn, so the wait ends as every other,
+    with when to come back; the page that was read is remembered."""
+    import scholar.searching as searching
+    databases.holds("typed", range(300), "openalex")
+    databases.holds("q", range(1_000, 1_200), "openalex")
+    desk = desk_of(review(papers=range(300)), most_new=150)
+    save_search(run_search("typed", ["openalex"]), "typed", "s")
+    desk.try_query("q", ["openalex"])
+    asked = len(databases.requests)
+    monkeypatch.setattr(searching, "TURN_WAIT", 0.05)
+    first_page = desk.first_page
+    holding = []
+
+    def then_another_holds(*arguments):
+      found = first_page(*arguments)
+      if not holding:
+        holding.append(TestTakingTurns._held(desk, waits=False))
+      return found
+
+    monkeypatch.setattr(desk, "first_page", then_another_holds)
+    try:
+      with pytest.raises(SearchRefused, match="^nothing was added: another "
+                         "search is being made; ask the same again in about"):
+        desk.plan("q", ["openalex"], "a gap", "agent")
+    finally:
+      thread, release = holding[0]
+      release.set()
+      thread.join()
+    with pytest.raises(TooManyNew, match="at least 200 new records"):
+      desk.plan("q", ["openalex"], "a gap", "agent")
+    assert len(databases.requests) == asked
 
   def test_the_file_is_read_only_when_it_decides(self, databases,
                                                  monkeypatch):
@@ -3244,11 +3338,23 @@ def test_no_search_is_begun_without_the_memory(databases, monkeypatch):
   assert refused.value.quoted == (
     "scholar search -n s -p openalex --year 2020- --in title-abstract -- "
     "other && scholar search -n s -p hal --year 2020- -- other")
+  # the memory comes before the bound on records, which may have to read the
+  # whole file to know what is new
+  databases.holds("wide", range(1_000, 1_200), "openalex")
+  with monkeypatch.context() as roomy:
+    roomy.setattr(searching, "memory_available", lambda: None)
+    wide = desk.plan("wide", ["openalex"], "a gap", "agent")
+  desk.most_new = 10
+  monkeypatch.setattr(searching, "load_own_session", None)
+  with pytest.raises(SearchRefused, match="of memory, and"):
+    desk.carry_out(wide)
+  desk.most_new = 2_000
+  asked = databases.asked("openalex")
   kept = desk.path.rename(desk.path.with_name("elsewhere"))
   with pytest.raises(SearchRefused, match="the session's file is gone"):
     desk.carry_out(plan)
   kept.rename(desk.path)
-  assert databases.asked("openalex") == 1
+  assert databases.asked("openalex") == asked == 2
   for enough in (7 * size, None):
     monkeypatch.setattr(searching, "memory_available", lambda: enough)
     desk.plan("it's", ["openalex"], "a gap", "agent")
@@ -3323,8 +3429,9 @@ class TestTakingTurns:
   """One search at a time, and nobody's try is lost to another's."""
 
   @staticmethod
-  def _held(desk, needs=1):
-    """A thread that holds the desk until its `release` is set."""
+  def _held(desk, needs=1, waits=True):
+    """A thread that holds the desk until its `release` is set; from now on,
+    or without `waits` as soon as it is free."""
     import threading
     holds, release = threading.Event(), threading.Event()
 
@@ -3335,7 +3442,7 @@ class TestTakingTurns:
 
     thread = threading.Thread(target=work)
     thread.start()
-    assert holds.wait(5)
+    assert not waits or holds.wait(5)
     return thread, release
 
   def test_what_was_tried_is_answered_at_once(self, databases, monkeypatch):
