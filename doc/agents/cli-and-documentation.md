@@ -125,6 +125,18 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   or tmux; the walks met it) into moves along the line by the width; a
   progress line's `" \r"` elsewhere stays. A correction
   that goes back up over the margin is still misread (retyping passes).
+  The count is readline's, which starts each prompt at column 0 whatever
+  is left on the line (recorded after `printf abc`): it starts anew at
+  `ESC [?2004h`, which bash writes before each prompt, and entering the
+  alternate screen (`?1049h`, `?1047h`, `?47h`) saves it and leaving
+  restores it, for an inputrc with bracketed paste off. Without these,
+  the review TUI or `less` earlier in a visit (absolute moves the count
+  does not follow) left a later wrapped line unjoined at 60 columns
+  (A4, B6, B8 done right, found by hand; the walks run the TUI
+  headless). Tests: `TestMarginWrapsAfterAProgram`, recordings of
+  `printf`, real `less` and the real TUI. Still not covered: a line left
+  open with bracketed paste off, a window resized and set back in one
+  visit, a correction back over the margin.
   The walks' cases go through the same function. Remove it when
   pytorial's line editing knows the margin. `scholar` and `llm` on the
   shell's PATH run the
