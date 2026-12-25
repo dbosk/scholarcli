@@ -127,12 +127,15 @@ told; journal first).
   `add_note`.
 - *Shown before it is taken* (`show_first`): the first call answers with labels
   of nearly that name and with proposals of others that this agent has not seen
-  (`unseen`, by agent), and records nothing; the same call again records. An
+  (`unseen`, by agent), and records nothing; the same call again records. A
+  name is put off `PUT_OFF_MOST` 2 times at most; what came after that is told
+  with the answer that records it (`news`). An
   answer, no error (`NextStep`; also for a label that is there).
 - *The one proposed first stays* is told with every list (times, `proposed_line`).
 - *Agents' words are set apart* in one function, `proposed_line` (`set_apart`:
-  a JSON string; `PLAIN_NAME` for proposed labels). Anything new that shows an
-  agent's words to another uses it. `label_name_problem` (review.nw) refuses
+  a JSON string; `shown_name`: a label that is no `PLAIN_NAME`, one with a
+  colon or parentheses, say, which `PROPOSED_NAME` allows). Anything new that
+  shows an agent's words to another uses it. `label_name_problem` (review.nw) refuses
   what is not printable, for every way of defining and for verdict lines.
 - *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
   any order, a plural's s and what divides words aside, or the same written
