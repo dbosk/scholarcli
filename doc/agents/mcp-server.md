@@ -133,9 +133,11 @@ told; journal first).
   answer, no error (`NextStep`; also for a label that is there).
 - *The one proposed first stays* is told with every list (times, `proposed_line`).
 - *Agents' words are set apart* in one function, `proposed_line` (`set_apart`:
-  a JSON string; `shown_name`: a label that is no `PLAIN_NAME`, one with a
-  colon or parentheses, say, which `PROPOSED_NAME` allows). Anything new that
-  shows an agent's words to another uses it. `label_name_problem` (review.nw) refuses
+  a JSON string; `shown_name`, review.nw: a label's or an agent's name that is
+  no `PLAIN_NAME`, one with a colon or parentheses, say, which `PROPOSED_NAME`
+  allows). Anything new that shows an agent's words to another uses it;
+  `test_no_name_passes_for_scholars_words` asks every reading tool. The
+  classifier's and the synthesis's own prompts print names as they are. `label_name_problem` (review.nw) refuses
   what is not printable, for every way of defining and for verdict lines.
 - *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
   any order, a plural's s and what divides words aside, or the same written
