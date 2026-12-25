@@ -11,6 +11,7 @@ MODULES+=	enrich-verify-export.md
 MODULES+=	tiered-search.md
 MODULES+=	llm-synthesis.md
 MODULES+=	scholar-with-an-agent.md
+MODULES+=	themes-while-screening.md
 
 DOC+=		first-search.tex
 DOC+=		reviewing-in-the-tui.tex
@@ -18,6 +19,7 @@ DOC+=		enrich-verify-export.tex
 DOC+=		tiered-search.tex
 DOC+=		llm-synthesis.tex
 DOC+=		scholar-with-an-agent.tex
+DOC+=		themes-while-screening.tex
 DOC+=		patterns.tex
 DOC+=		walks.tex
 
@@ -40,6 +42,7 @@ enrich-verify-export.md: enrich-verify-export.nw patterns.nw
 tiered-search.md: tiered-search.nw patterns.nw
 llm-synthesis.md: llm-synthesis.nw patterns.nw
 scholar-with-an-agent.md: scholar-with-an-agent.nw patterns.nw
+themes-while-screening.md: themes-while-screening.nw patterns.nw
 
 first-search.tex: first-search.nw
 reviewing-in-the-tui.tex: reviewing-in-the-tui.nw
@@ -47,6 +50,7 @@ enrich-verify-export.tex: enrich-verify-export.nw
 tiered-search.tex: tiered-search.nw
 llm-synthesis.tex: llm-synthesis.nw
 scholar-with-an-agent.tex: scholar-with-an-agent.nw
+themes-while-screening.tex: themes-while-screening.nw
 patterns.tex: patterns.nw
 walks.tex: walks.nw
 

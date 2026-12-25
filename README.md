@@ -38,11 +38,22 @@ sessions never appear among your own.
 | Lesson | What it covers |
 |---|---|
 | `first-search` | search, providers, output formats, saving a session |
-| `reviewing-in-the-tui` | recording decisions in the review screen |
-| `enrich-verify-export` | abstracts and open access, retractions, exports |
+| `reviewing-in-the-tui` | screening with labels: the reason of a keep or a discard, themes, the review's own meanings |
+| `enrich-verify-export` | abstracts and open access, retractions, exports, the provenance of sources |
 | `tiered-search` | a search screened in tiers, a sample of the rest |
 | `llm-synthesis` | setting up `llm`, LLM classification, an overview |
-| `scholar-with-an-agent` | what an agent does with Scholar, and how to check it |
+| `scholar-with-an-agent` | serving a review to an agent, its proposals and notes, checking its keeps and its discards |
+| `themes-while-screening` | the themes a review needs, made while screening, near copies, the synthesis's sections |
+
+Take them in this order: each builds on the ones above it. The agent
+lesson checks an agent's verdicts with labels as the screening lesson
+records them, and with samples as the tiered search draws them; the
+themes lesson takes up the agent's proposals and the synthesis of the
+LLM lesson. Three lessons (`reviewing-in-the-tui`,
+`scholar-with-an-agent`, `themes-while-screening`) work on a small
+review whose papers are invented for them, which each lesson lays out
+anew, so no step needs a model, a key or the network; a step's optional
+part that does says so.
 
 ```bash
 scholar tutorial list                       # the lessons and your progress
@@ -558,7 +569,7 @@ key, quotes not found in the cached full text or abstract
 (`--quotes`), and entries whose title, authors or year differ from
 Crossref (`--metadata`); it changes nothing.
 `prov found-via` prints, for each saved session that returned a paper,
-the `scholar search` command that repeats the search. Lesson `scholar-with-an-agent`.
+the `scholar search` command that repeats the search. Lesson `enrich-verify-export`.
 
 ## Full texts
 

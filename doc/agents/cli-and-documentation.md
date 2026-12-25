@@ -75,16 +75,71 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `tests/tutorial_standins.py`. Each lesson defines the root chunk
   `<id>.walk.yaml` in pieces, one after each step's chunk (tangled by the
   tutorials Makefile, `WALKS`, gitignored): `title`, `typed`, `keys`,
-  `miss`, `miss_keys`, `not_typed`, or `answer`/`miss_answer`.
+  `miss`, `miss_keys`, `misses` (more near misses), `retries` (likely
+  mistakes, each a list of visits `{typed, keys}` ending with the step
+  done right), `not_typed`, or `answer`/`miss_answer`.
   `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
   with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
   replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
   `timeout`/`gtimeout --foreground 60 less`, plain `less` without either;
   `TMOUT=30`; skipped with the reason without a PTY, bash or less,
   `WALKS_CANNOT_RUN`; `OLLAMA_HOST=127.0.0.1:9` so a developer's Ollama
-  is not asked); each step's near miss runs
+  is not asked); each step's near misses run
   first in a copy of the workspace and must be refused by
-  `validate_step`. `scholar` and `llm` on the shell's PATH run the
+  `validate_step`, and each retry, in a copy too, must pass on its last
+  visit (`walker.stuck`). Every command a shell step's hint names (a
+  code span beginning with `scholar` or `sessions`; `...` any text, a
+  word in capitals one word) must be typed by the step's walk or the
+  last visit of one of its retries (`hint_problems`, #941 round 2: two
+  hints had never been run, and one failed its own step). The rule behind it (cli.nw
+  `sec:tutorial-command`): every step can be finished after any mistake
+  without `--restart`, so a step that changes the review checks the
+  state (a listing, `sessions show` groups), never
+  words printed only the first time (a second `accept` says "defines
+  ... already", a second census finds nothing to sample). A check names
+  the paper, not the number (#941 round 2): a person's decision can be
+  changed but never taken back to pending, so "Kept (6)" left a learner
+  who decided one paper more stuck for good; a check looks for the
+  paper in its group with its labels, `\(\d+\)` where only the
+  heading matters, and each walk has a retry with a decision more than
+  asked. A step marked `by_hand: [N]` is also typed a key at a time
+  on a terminal of N columns (`type_by_hand`, `TypedTerminal`: each key
+  once echoed, each line once the shell, `> ` or the pager waits), since
+  only typing by hand makes readline wrap a line at the margin (#941
+  round 3: B5, C7, C10 at 80, A4, B8 at 60); the seeded lessons'
+  steps are also walked at 60 columns (`NARROW`), where Rich wraps the
+  listings, and a seeded lesson fails on any request the stand-ins
+  answered (`ANSWERED`), since no service knows its papers.
+  **A line typed across the margin** (cli.nw `sec:margin-wraps`):
+  readline writes `" \r"` where a typed line meets the last column, and
+  pytorial's `apply_line_editing` takes the `\r` for a return to the
+  start of the line, so the end of the command overwrote its start and a
+  flag at its end was lost (every lesson; a paste or a walk's burst is
+  echoed by the terminal and never showed it). pytorial's fault, mended
+  in `tutorial_shell_runner`: `without_margin_wraps` /
+  `joined_at_the_margin` drop a `" \r"` whose space stands in the column
+  after the last of the terminal's width (read at the shell's start and
+  end), not before a newline, send a later `\r` of that line to its
+  row's start, and turn readline's moves up or down a row (CSI `A`/`B`,
+  or `ESC M` where the terminal's description says so, as under screen
+  or tmux; the walks met it) into moves along the line by the width; a
+  progress line's `" \r"` elsewhere stays. A correction
+  that goes back up over the margin is still misread (retyping passes).
+  The count is readline's, which starts each prompt at column 0 whatever
+  is left on the line (recorded after `printf abc`): it starts anew at
+  `ESC [?2004h`, which bash writes before each prompt, and entering the
+  alternate screen (`?1049h`, `?1047h`, `?47h`) saves it and leaving
+  restores it, for an inputrc with bracketed paste off. Without these,
+  the review TUI or `less` earlier in a visit (absolute moves the count
+  does not follow) left a later wrapped line unjoined at 60 columns
+  (A4, B6, B8 done right, found by hand; the walks run the TUI
+  headless). Tests: `TestMarginWrapsAfterAProgram`, recordings of
+  `printf`, real `less` and the real TUI. Still not covered: a line left
+  open with bracketed paste off, a window resized and set back in one
+  visit, a correction back over the margin.
+  The walks' cases go through the same function. Remove it when
+  pytorial's line editing knows the margin. `scholar` and `llm` on the
+  shell's PATH run the
   stand-in module: sockets refused except loopback (a `REFUSED` line
   fails the test), `requests` answered by hand-made OpenAlex, Crossref,
   arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
@@ -101,8 +156,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   for the walk), a shown command not typed
   (a ```` ```text ```` block is output, not read), or a command a sentence
   tells to type (`told_commands`: a code span after run/then/with that
-  begins with scholar, llm, head or echo) not typed. About 2.5 minutes for
-  the six lessons, no marker.
+  begins with scholar, llm, head or echo) not typed. About 17 minutes for
+  the seven lessons (2026-12-24; scholar-with-an-agent 8, its
+  narrow and by-hand cases included; run it alone to stay under ten
+  minutes a command), no marker.
 - **Spellings of a command (#940).** The lessons' regex patterns are built
   from the chunks of `src/scholar/tutorials/patterns.nw` (chapter
   `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
@@ -128,19 +185,104 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   `--top 3` tier, a second wording, `sessions show`, a predicted then
   exported tier of two answers (with and without `--top`),
   `--rest-sample 2 --seed 7`, `sessions tier-sample --report` before and
-  after the sample is decided), llm-synthesis, scholar-with-an-agent.
+  after the sample is decided), llm-synthesis, scholar-with-an-agent,
+  themes-while-screening (#941, last).
   Every decision a lesson makes carries a label of the kind its rule
   needs (#793, mended in #940): a keep `supports-claim`, a discard
-  `off-topic-false-hit`. reviewing-in-the-tui has the learner press `s`
-  first and see it refused on a pending paper, then keep with `T`; the
-  second `T` dialog has the checklist focused (`Space`, `Tab`, then
-  type). llm-synthesis gives no `-t` (the default labels are offered)
+  `off-topic-false-hit`. reviewing-in-the-tui ("Screening with
+  labels", #941) screens the invented seed review `sketching-birds`
+  (below): `qualifies-claim` shown with its built-in meaning and then
+  given the review's (`define`; checked under `Inclusion criteria`,
+  since Scholar accepts `--kind exclusion` there and step 7's keep is
+  then refused); `s` pressed on a pending paper (step
+  3), then the paper kept with `T` and `supports-claim` (step 4); the
+  false hit decided (its title says nothing of a discard; checked as the
+  paper under `Discarded` with `off-topic-false-hit`, since the
+  agent's gulls already carry that label); on the command line the two
+  refused keeps (a theme alone, an exclusion label) run in step 6, the
+  third (`qualifies-claim` plus the theme) in step 7, since once it is
+  recorded the first is no longer refused; the theme defined with
+  `--kind theme`, checked by the listing, and paper 5 shown under `Kept`
+  with `qualifies-claim`. The `T` dialog's checklist has
+  the focus once the session holds labels (`Tab` goes to the field); a
+  changed verdict opens `Your reason (Enter; Escape skips)`. A paper in
+  a group is matched from the group's heading to the first words of its
+  title, and its labels up to its `doi:` line (`Kept
+  \(\d+\):(?:(?!\nDiscarded \()[\s\S])*?Volunteer bird
+  counters(?:(?!\n    doi:)[\s\S])*?\bsupports-claim\b`), which survives
+  Rich's wrapping and less's pages.
+- **The seed review** (`lessonseed.nw`, #941): `sketching-birds`,
+  fourteen invented papers, six pending (every title ends in
+  `(invented)`; the venue and the last sentence of each abstract say so
+  too; the source is `scholar-lessons`, since listings print the source
+  after the title; DOIs `10.5555/scholar-lesson.N`; a test exports the
+  seed as BibTeX, CSV, report and audit table and finds the marks),
+  an agent's verdicts on eight with one wrong keep (6) and one wrong
+  discard (8), two proposals (one a near copy), two notes, the review's
+  meanings and kinds, a grouping and one full text (paper 9, a PDF in
+  the cache). Built by the code that builds a real review
+  (`save_search`, `put_verdict`, `apply_writes`, `import_pdf`), so it
+  follows the file format; built in a `.seed-*` directory beside the
+  data and moved in whole, the session last, so a seed stopped halfway
+  leaves nothing and is laid whole at the next start; a lay killed
+  outright leaves its `.seed-*`, which the next lay removes once it is
+  an hour old (`remove_stale_buildings`, also when the seed is there
+  and none is laid; a younger one may be another lay's at work). The tutorial runner lays it for a lesson of
+  `SEEDED_LESSONS` (`lesson_seed_cache`, from the lesson id pytorial
+  passes as `prompt_name`), which also gets a cache in its workspace
+  (`SCHOLAR_CACHE_DIR`), so that the invented PDF never reaches the
+  learner's cache. llm-synthesis gives no `-t` (the default labels are offered)
   and its synthesis anchor accepts both `The review's research
   question:` (tools) and `## Research Question` (`--no-tools`).
-  scholar-with-an-agent asks for `scholar mcp claim-literate` at the
-  end (not the maintainer's backing-claims skill) and counts `COUNTER`
-  among the required fields, as `prov check` does
-  (`PROV_REQUIRED_FIELDS`).
+  scholar-with-an-agent ("Agents that screen a session", #941) works
+  on the seed: `llm context`, `scholar mcp` served twice (default: the
+  five kept papers; `--limit '~s pending' --tool-groups
+  read,review,propose --decide --blind`: six, each option paired in the
+  text with the line it adds; the walk types both under `timeout -s INT
+  8` and lists the shown commands as `not_typed`), `llm status`, the
+  agent's proposals (accept `feedback`, reject the near copy with
+  `reject guided-walk --untag`, #919, which also takes it off the
+  agent's paper and changes no verdict; a wrong accept is mended with
+  `undefine`), a note
+  dismissed by its id (the walk reads it from `-f json`; checked by the
+  last listing, which holds no note about the review; a dismissed note
+  cannot be restored, so dismissing the paper's note by mistake is
+  mended by dismissing the review's too, which only the hint says), then `llm sample --kept --census`
+  in the TUI (filter `f s`, `C` confirms, paper 6 discarded) and
+  `--discarded --census` (paper 8 kept), both checked by the state of
+  `sessions show`, not the sample's count (step 6: the four right keeps
+  named under `Kept` and none of the agent's left unreviewed there;
+  step 8: the pupils and the phones named under `Discarded`, and no
+  `agent, unreviewed` in the `Decided by` block, read up to its blank
+  line since Rich wraps its lines under 66 columns); the mends say to
+  run the census again; a census of the keeps cannot
+  find a wrong discard. The only search group
+  it names is `search` (#953). The provenance steps (`-f bibtex+prov`,
+  `prov check`, the six fields `PROV_REQUIRED_FIELDS` with `COUNTER`)
+  moved to enrich-verify-export (steps 8-9).
+  themes-while-screening ("Themes found while screening", #941) works
+  on the seed: accept `feedback`; a claim to test as the context, then
+  which themes it expects (a theme true of every paper divides nothing);
+  an open question (a review keeps the kind its question gives it; the
+  lesson changes it only to compare), which themes it expects (none it
+  must have), and the theme `sketch-detail` coined on paper 12 in the
+  TUI (checked in either order of the labels) and defined `--kind
+  theme`; `llm synthesize --dry-run --no-enrich | grep -E
+  "grouping|PROMPT:|research question:"` (offline, no model;
+  `--no-enrich`, since a learner who kept paper 9, which has no
+  abstract, by a slip in step 6 sent every later dry run to the
+  services; the dry run prints its lines unwrapped
+  through `print_dry_run_prompt`) shows the near copy `guided-walk` as a
+  section of its own, the grouping's `guided-walks` left out, and the
+  context at the head of every prompt; `reject guided-walk` (whose
+  output offers `reject ... --untag`, #919, which cannot put
+  `guided-walks` on; one sentence says so), then the lesson's own
+  `sessions decide --untag guided-walk --tag guided-walks` (the keep
+  becomes the learner's), checked by the dry
+  run's line before the first section (no theme of the grouping left
+  out, no `guided-walk` among the themes in no section; other coined
+  themes may stand there); the dry run again with `--ignore-grouping`. `llm themes` is optional
+  prose in the last step (it needs a model).
   OpenAlex, arXiv and HAL record `order: relevance`; Semantic Scholar
   (key optional) records relevance, `citations` (limited bulk) or
   `unknown` (unlimited) by `s2_order`, but its anonymous pool may refuse

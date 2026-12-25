@@ -388,7 +388,7 @@ OpenAlex pages of 200 against the metered budget.
   (`tutorial_commands(text, typed=True)`) and
   `test_tutorial_patterns_match_commands_as_typed` checks every regex
   pattern of every lesson; a pattern spanning a continued command uses
-  `(?:.|\\\n)*` instead of `.*` (scholar-with-an-agent's two searches).
+  `(?:.|\\\n)*` instead of `.*` (a command shown over two lines).
   `TestShowPinnedOutput` pins a limit-1000 record's `--limit 1000`.
 
 ## Order of answers (#303)

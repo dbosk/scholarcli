@@ -27,6 +27,7 @@ MODULES+=	toolgroups.py
 MODULES+=	llmtools.py
 MODULES+=	mcpserver.py
 MODULES+=	agentjournal.py
+MODULES+=	lessonseed.py
 MODULES+=	__main__.py
 
 DOC+=		scholar.tex
@@ -55,6 +56,7 @@ DOC+=		searching.tex
 DOC+=		toolgroups.tex
 DOC+=		llmtools.tex
 DOC+=		mcpserver.tex
+DOC+=		lessonseed.tex
 
 .PHONY: all clean distclean
 

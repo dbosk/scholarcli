@@ -25,6 +25,7 @@ TESTS+=		test_mcpserver.py
 TESTS+=		test_pdf.py
 TESTS+=		test_utils.py
 TESTS+=		test_tutorials.py
+TESTS+=		test_lessonseed.py
 
 CONFIG+=	conftest.py
 CONFIG+=	tutorial_standins.py
@@ -104,6 +105,9 @@ test_llmtools.py: ../src/scholar/llmtools.nw
 
 test_mcpserver.py: ../src/scholar/mcpserver.nw
 	notangle -R"test [[mcpserver.py]]" $< | cpif $@
+
+test_lessonseed.py: ../src/scholar/lessonseed.nw
+	notangle -R"test [[lessonseed.py]]" $< | cpif $@
 
 test_pdf.py: ../src/scholar/pdf.nw
 	notangle -R"test [[pdf.py]]" $< | cpif $@
