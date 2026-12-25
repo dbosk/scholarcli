@@ -16712,6 +16712,7 @@ class PaperChat(ModelChat):
         self.decision = decision
         self.unblinding = False
         self.hidden: set[int] = set()
+        self.hidden_calls: set[int] = set()
         self.proposal_told = None
         self.searches_told: list = []
 
@@ -16832,6 +16833,7 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
                 lambda text, kind: self.from_turn(chat.add, text, kind)),
             with_decision=self.with_decision, writes=self.writes,
             machine_hidden=lambda d: id(d) in chat.hidden,
+            call_hidden=lambda d: id(d) in chat.hidden_calls,
             fetch=self.fetch, texts=self.model_texts,
             searches=self.desk_for_searches(),
         )
@@ -17139,6 +17141,11 @@ def start_turn(self, chat: PaperChat, kind: str, question: str = "",
     hidden = self.copy_of_hidden()
     shown = self.told_shown(chat.decision, hidden)
     chat.hidden = self.hidden_decisions(hidden)
+    from scholar.llm_review import is_confirmed
+
+    chat.hidden_calls = {
+        id(d) for d in self.session.decisions
+        if is_confirmed(d) and not self.told_shown(d, hidden)}
     self.tell_tools(chat)
 
     def turn():
@@ -17440,7 +17447,9 @@ reveals a decision only for the next turn, which errs on the side of
 hiding.  The snapshot holds the copies of the hidden decisions' works
 too ([[copy_of_hidden]], below): the discard of a sampled paper's
 preprint is the sampled paper's discard, and an example of it would
-give the hidden verdict away.
+give the hidden verdict away.  The human's decisions whose machine's call is
+not shown ([[told_shown]], the rule for the paper at hand) are a snapshot of
+the same kind ([[hidden_calls]]).
 
 <<app methods for the model>>=
 def keep_writes(self, chat: PaperChat, prompt_version=None) -> None:
@@ -18337,11 +18346,23 @@ def group_refusal(self, chat: PaperChat, group: str) -> str | None:
     if group == "search-add":
         return self.desk_for_searches().adding_problem()
     if hidden_from_blind((group,)) and chat.conversation.reads_blind():
-        return OTHERS_MAY_TELL.format(
-            "a verdict that is still hidden from you"
-            if chat.conversation.blind else
-            "the decision that --without-decision leaves out")
+        return self.hidden_words() if chat.conversation.blind else (
+            OTHERS_MAY_TELL.format(
+                "the decision that --without-decision leaves out"))
     return None
+
+def hidden_words(self) -> str:
+    """Why the model gets no `review` while verdicts are hidden from the
+    reviewer, how many are, and what ends it."""
+    from scholar.cli import hidden_verdicts_words
+
+    return hidden_verdicts_words(
+        self.session, self.hidden_decisions(), "you", self.hiding_ends())
+
+def hiding_ends(self) -> str:
+    """What ends the hiding, for `hidden_verdicts_words`."""
+    return ("when you have judged {}, or without blind mode "
+            f"({self.key_of(PaperReviewApp, 'blind')} in the list)")
 <<tui model helpers>>=
 DECIDE_GIVEN = (
     "You gave the model a tool to propose its classification of "
@@ -18585,8 +18606,9 @@ def test_blind_mode_keeps_the_review_from_the_model(self, monkeypatch):
 
   app, _ = self.run(script, session=session, blind=True)
   assert ("The model gets no tools of review here: a reason or a note that it "
-          "shows on another paper may tell a verdict that is still hidden "
-          "from you.") in app.notices
+          "shows on another paper may tell the one verdict that is still "
+          "hidden from you; the group comes when you have judged it, or "
+          "without blind mode (b in the list).") in app.notices
   assert "review" not in seen["blind"] and "review" not in seen["again"]
   assert "review" in seen["open"]
   for number in (1, 3):
@@ -24027,10 +24049,14 @@ def machine_shown(self, decision: ReviewDecision) -> bool:
 def hidden_decisions(self, hidden=None) -> set[int]:
     """What the model may tell nothing of: every unreviewed machine verdict
     of the session that the human has not been shown (`is_hidden`), on a
-    paper of the run or not."""
+    paper of the run or not, and the copies of their works."""
     from scholar.cli import hidden_from_model
 
     return hidden_from_model(self.session, self.is_hidden)
+
+def hiding_ends(self) -> str:
+    """See `PaperReviewApp.hiding_ends`."""
+    return "when you have seen or decided {}, or with --show-machine"
 
 def copy_of_hidden(self):
     """A function of a decision: whether it is hidden, as a chosen
@@ -31625,7 +31651,12 @@ def test_a_hidden_verdict_keeps_the_review_from_the_model(
         continue
       told = "\n".join([self.said(app)] + [
         text for chat in app.chats.values() for text, _ in chat.lines])
-      assert "may tell a verdict that is still hidden from you" in told
+      count = len(copies) + outside
+      assert ("may tell " + ("the one verdict that is" if count == 1 else
+                             f"one of the {count} verdicts that are")
+              + " still hidden from you; the group comes when you have seen "
+              f"or decided {'it' if count == 1 else 'them all'}, or with "
+              "--show-machine") in told
 @
 
 What the model may tell its asker of the machines' verdicts is one question,
@@ -31705,6 +31736,76 @@ def test_a_verdict_on_any_other_paper_is_not_told(
   assert ("read_note" in offered) == seen
   assert ("wombatreason" in told) == seen
   assert ("An unrelated kept work" in told) == seen
+@
+
+Two more things follow the asker's rule.  A copy of the work is hidden with
+the verdict that is: here the reviewer has seen an agent's verdict on a
+preprint, and the published paper's is still hidden, which the preprint's
+would tell.  And the machine's call under a human's decision, which
+[[decide -i]] does not show with the paper at hand, is not told of another
+paper either.
+
+<<decide mode test methods>>=
+@pytest.mark.parametrize("asker", ["decide -i", "blind mode", "ask --by",
+                                   "ask"])
+def test_what_would_tell_a_hidden_verdict_goes_with_it(
+  self, asker, tmp_path, monkeypatch
+):
+  from typer.testing import CliRunner
+  from scholar.cli import app as command
+  from scholar.review import (
+    LLMSample, load_session, save_session, seen_record,
+  )
+  from test_llmtools import call, tool_outputs
+
+  def other(doi, reason, title="An unrelated kept work", **more):
+    return ReviewDecision(
+      paper=Paper(title=title, authors=["Z. Other"], doi=doi, year=2021),
+      provider="s2", status=DecisionStatus.KEPT,
+      tags=["supports-claim", "wombat-theme"], agent_by="screener",
+      agent_reason=reason, **more)
+  unread = ReviewSource.AGENT_UNREVIEWED
+  self.with_copies(
+    tmp_path, monkeypatch, other("10.5555/hidden", "Hidden.", source=unread),
+    other("10.5555/copy", "Copied.", source=unread),
+    other("10.5555/reviewed", "Agreed.", "A work that was reviewed",
+          source=ReviewSource.AGENT_REVIEWED))
+  session = load_session("inter")
+  copy = next(d for d in session.decisions
+              if d.paper.doi == "10.5555/copy")
+  copy.add_seen(seen_record(
+    "Tester", "asked", "2026-12-09T00:00:00+00:00", via="llm-ask"))
+  by_name = asker in ("decide -i", "ask --by")
+  if not by_name:
+    session.llm_samples = [LLMSample(
+      sample_id="s1", seed=1, drawn_at="2026-12-08T00:00:00+00:00",
+      criteria={}, sessions=["inter"], population=1, population_digest="d",
+      size=1, papers=[{"paper_id": "doi:10.5555/hidden", "status": "kept",
+                       "source": "agent_unreviewed", "confidence": None}])]
+  save_session(session)
+  model = TestModelInTheTUI.model(monkeypatch, [
+    [call("label_examples", label="wombat-theme")], "Asked."])
+  if asker == "decide -i":
+    self.run(["enter", "?", self.ask("What else was kept?"),
+              self.turn_ends, "escape", "J"], keys=("two",))
+  elif asker == "blind mode":
+    async def script(pilot, app):
+      app.open_conversation(app.session.decisions[1])
+      await pilot.pause()
+      await TestModelInTheTUI.ask(pilot, app, "What?")
+      await TestModelInTheTUI.settle(pilot, app)
+    TestModelInTheTUI.run(script, session=load_session("inter"), blind=True)
+  else:
+    result = CliRunner().invoke(command, [
+      "llm", "ask", "inter", "--doi", "10.5555/i-two", "--no-fetch",
+      *(["--by", "Tester"] if by_name else []), "What?"])
+    assert result.exit_code == 0, result.output
+  [examples] = tool_outputs(model.prompts[1])
+  assert "A work that was reviewed" in examples
+  assert "An unrelated kept work" not in examples
+  assert "1 of 1 decided paper(s)" in examples
+  assert ("Decided by: a human\n" in examples) == by_name
+  assert ("Agreed." in examples) != by_name
 @
 
 The answer to such a paper is the reviewer's verdict on the copy's

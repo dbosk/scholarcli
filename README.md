@@ -414,7 +414,8 @@ review sample is not reviewed. Nor is it given with `--second-screen` and
 papers. (Examples of a label come with `read`, as before: a few papers, never
 one whose verdict is hidden.) If you ask for `review` all the
 same the command refuses; a setting that gives it is left aside, with a line
-that says so. In the same way `llm ask --read-only` is `llm ask` without
+that says so. Either says how many verdicts are hidden and what ends it. In
+the same way `llm ask --read-only` is `llm ask` without
 `propose` and `search-add`. A setting never lets the agents of `scholar mcp`
 record decisions: that takes `--decide`, or `decide` in `--tool-groups`, each
 time. Nor does one let them, or `llm ask`, add searches.

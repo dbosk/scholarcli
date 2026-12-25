@@ -1248,7 +1248,8 @@ each marked (`example_decider`: "a human", "a human, who
 confirmed|changed the verdict of the classifier (scholar llm
 classify), model M, prompt version V", "the classifier (...), model M,
 prompt version V, not reviewed by a human", "an agent (NAME), not
-reviewed by a human"; none of the unreviewed ones with
+reviewed by a human"; only "a human" where the caller hides the machine's
+call, `call_hidden`, #935; none of the unreviewed ones with
 `confirmed_examples_only`, #593; no decided paper at all with
 `no_examples`, #605: the answer is then `Label "X". <meaning> This run
 classifies without examples, so no decided paper is shown.`, glossary
@@ -1895,7 +1896,7 @@ decision's machine record only with `--show-machine` or `revealed`,
 else `not is_hidden(d)`; both call the module functions `machine_shown_to`/`machine_hidden_from(d, by,
 show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
-`start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
+`start_turn`), `llm ask` `machine_shown_to_asker(session, by)(d)`:
 with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
 nothing revealed or noted; needs no copy test, since it hides every
 unreviewed machine verdict until NAME screened or saw that record),

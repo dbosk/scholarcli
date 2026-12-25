@@ -65023,23 +65023,29 @@ def test_a_verdict_hidden_from_the_asker_keeps_the_review_away(
   self, tmp_path, monkeypatch
 ):
   """--by NAME: a machine decided a paper that NAME has not screened; a
-  reason elsewhere could tell it."""
+  reason elsewhere could tell it. The refusal says how many verdicts there
+  are and what ends it."""
   from scholar.review import ReviewSource
   import test_llmtools
   whole = test_llmtools.kept_session
   def decided_by_a_model(*args):
     session = whole(*args)
-    session.decisions[1].source = ReviewSource.LLM_UNREVIEWED
+    for decision in session.decisions[:decided]:
+      decision.source = ReviewSource.LLM_UNREVIEWED
     return session
   result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
                            "--tool-groups", "review")
   assert result.exit_code == 0 and "read_note" in self.given(model)
   monkeypatch.setattr(test_llmtools, "kept_session", decided_by_a_model)
-  result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
-                           "--tool-groups", "review")
-  assert result.exit_code == 2 and model.prompts == []
-  assert "may tell a verdict that is still hidden from Anna" in " ".join(
-    result.output.split())
+  for decided, verdicts, them in (
+      (1, "the one verdict that is", "it"),
+      (3, "one of the 3 verdicts that are", "them all")):
+    result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
+                             "--tool-groups", "review")
+    assert result.exit_code == 2 and model.prompts == []
+    assert (f"may tell {verdicts} still hidden from Anna; the group comes "
+            f"when Anna has seen or decided {them}, as in scholar sessions "
+            "decide -i --by Anna.") in " ".join(result.output.split())
   result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
                            "review")
   assert result.exit_code == 0 and "read_note" in self.given(model)
@@ -65067,7 +65073,9 @@ def test_a_review_sample_keeps_the_review_away(self, tmp_path, monkeypatch,
   result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
                            "review")
   assert result.exit_code == 2 and model.prompts == [], result.output
-  assert "hidden from whoever is to review the sample" in " ".join(
+  assert ("may tell the one verdict that is still hidden from whoever is to "
+          "review the sample; the group comes when the sample is reviewed, "
+          "as in scholar sessions resume --blind.") in " ".join(
     result.output.split())
 
 def test_what_a_classification_keeps_of_its_groups(self, tmp_path,
@@ -65116,6 +65124,32 @@ def test_a_synthesis_leaves_notes_when_it_may(self, tmp_path, monkeypatch,
   assert list(session.label_proposals) == ["by-hand"]
   assert "proposed 1 label and left 1 note for the review's author" in \
     " ".join(result.output.split())
+
+def test_a_failed_section_saves_what_waits(self, tmp_path, monkeypatch):
+  """The disk was full when the note was to be saved, and is not when the
+  run ends without its section."""
+  import errno
+  import scholar.review as reviewing
+  from scholar.review import load_session
+  from test_llmtools import call
+  write, for_now = os.fsync, reviewing.save_for_now
+  def full(fd):
+    raise OSError(errno.ENOSPC, "No space left on device")
+  def while_full(session, **options):
+    monkeypatch.setattr(os, "fsync", full)
+    try:
+      return for_now(session, **options)
+    finally:
+      monkeypatch.setattr(os, "fsync", write)
+  monkeypatch.setattr(reviewing, "save_for_now", while_full)
+  result, _ = self.run(
+    "synthesize", tmp_path, monkeypatch, "--tool-groups", "propose",
+    steps=[[call("add_note", text="Two themes are one.")], *["No."] * 3])
+  assert result.exit_code == 1, result.output
+  assert "Not saved yet (No space left on device)" in " ".join(
+    result.output.split())
+  assert [n["text"] for n in load_session("groups").model_notes.values()] == [
+    "Two themes are one."]
 
 @pytest.mark.parametrize("room_again", [True, False])
 def test_a_full_disk_costs_no_section(self, tmp_path, monkeypatch,
@@ -65445,11 +65479,18 @@ def llm_ask(
     )[:1]
     hidden = hidden_from_model(session, machine_hidden_from_asker(session,
                                                                   by))
+    shown = machine_shown_to_asker(session, by)
     if hidden:
-        chosen = blind_tool_groups(console, chosen, OTHERS_MAY_TELL.format(
-            "a verdict that is still hidden from "
-            + (by.strip() if by is not None else
-               "whoever is to review the sample")))
+        import shlex
+
+        whom = by.strip() if by is not None else None
+        chosen = blind_tool_groups(console, chosen, hidden_verdicts_words(
+            session, hidden,
+            *((whom, f"when {whom} has seen or decided {{}}, as in scholar "
+               f"sessions decide -i --by {shlex.quote(whom)}") if whom else
+              ("whoever is to review the sample",
+               "when the sample is reviewed, as in scholar sessions resume "
+               "--blind"))))
     try:
         limits = tool_limits(max_tool_calls, max_read, setting=True,
                              groups=chosen.groups)
@@ -65480,6 +65521,7 @@ def llm_ask(
         with_decision=not without_decision,
         writes=WriteBudget(writable=not read_only),
         machine_hidden=lambda other: id(other) in hidden,
+        call_hidden=lambda other: not shown(other),
         fetch=reader_fetch(no_fetch),
         blind=bool(hidden),
         searches=searches,
@@ -65489,7 +65531,7 @@ def llm_ask(
         f"{decision.paper.title}",
         markup=False, highlight=False, soft_wrap=True,
     )
-    machine_shown = machine_shown_to_asker(session, decision, by)
+    machine_shown = shown(decision)
     told = conversation.stored_decision(machine_shown) is not None
     try:
         answer = conversation.ask(question, machine_shown=machine_shown)
@@ -65690,14 +65732,16 @@ checked first, inside the conversation, so it leaves the decision out
 with [[--by]] or without.
 
 <<llm command helpers>>=
-def machine_shown_to_asker(session, decision, by) -> bool:
-    """Whether `llm ask` tells the machine's verdicts on `decision`: as
+def machine_shown_to_asker(session, by):
+    """The rule of `llm ask` for the paper at hand, a function of a
+    decision: whether the machine's verdicts on it are told, as
     `decide -i --by` shows them to `by`, or, without a name, unless the
     paper or a copy of its work is in a review sample (hidden by the
     TUI's blind mode)."""
     if by is not None:
-        return machine_shown_to(decision, by.strip())
-    return not machine_hidden_from_asker(session, by)(decision)
+        return lambda decision: machine_shown_to(decision, by.strip())
+    hidden = machine_hidden_from_asker(session, by)
+    return lambda decision: not hidden(decision)
 @
 
 The same rule decides which machine decisions are examples of a label
@@ -65734,17 +65778,58 @@ on a paper that is shown may speak of one that is hidden, which no rule on
 papers finds.  [[decide -i]] once left out only the papers of its run, so
 that its model could tell the verdicts of all others.
 
-A record under a human's decision is not among them: [[decide -i]] hides from
-the asker which machine proposed what a human then decided, on the paper at
-hand, but the decision itself is the human's and is shown everywhere.
+A copy of a hidden verdict's paper goes with it ([[same_work_as_any]]), for
+every asker.  The two rules of a named screener do without the test for the
+paper at hand, since they hide each copy's verdict until the screener has seen
+that copy; but one who has seen the preprint's verdict and not the published
+paper's would be told of the first as an example, which is as good as the
+second.
+
+A human's decision is not among them: the decision is the human's and is
+shown everywhere.  Which machine proposed what the human then confirmed or
+changed is another matter.  [[decide -i]] hides it with the paper at hand,
+and so do the tools of other papers: what the asker's rule for the paper at
+hand does not show ([[machine_shown_to_asker]], the TUI's [[told_shown]]) is
+no more told of another ([[call_hidden]],
+\cref{sec:llmtools-label-examples}).
+
+Since every unreviewed verdict of the session counts, one run of the
+classifier takes [[review]] away from a named person until the last of its
+verdicts is seen.  Without a word on that the group looks broken, so the
+refusal says how many verdicts are hidden and what ends it, in the same words
+for every asker ([[hidden_verdicts_words]]).
 
 <<llm command helpers>>=
 def hidden_from_model(session, rule) -> set[int]:
     """The decisions of `session` that a model may tell its asker nothing
     of, by `id`: all those that `rule`, a function of a decision, hides from
-    the asker. While there is one, the asker is blind, and the model gets no
-    group of tools that shows what was decided."""
-    return {id(decision) for decision in session.decisions if rule(decision)}
+    the asker, and the copies of their works. While there is one, the asker
+    is blind, and the model gets no group of tools that shows what was
+    decided."""
+    from scholar.llm_review import same_work_as_any
+
+    hidden = [decision for decision in session.decisions if rule(decision)]
+    if not hidden:
+        return set()
+    copy = same_work_as_any(hidden)
+    return {id(decision) for decision in hidden} | {
+        id(decision) for decision in session.decisions if copy(decision)}
+
+
+def hidden_verdicts_words(session, hidden, whom: str, ends: str) -> str:
+    """Why a model gets no group that shows the other papers' decisions,
+    while those of `hidden` (`hidden_from_model`) are hidden from `whom`: how
+    many machines' verdicts they hold, and what `ends` it, where {} stands
+    for them."""
+    from scholar.llm_review import is_unreviewed_machine
+
+    count = sum(id(decision) in hidden and is_unreviewed_machine(decision)
+                for decision in session.decisions)
+    verdicts = "the one verdict that is" if count == 1 else (
+        f"one of the {count:,} verdicts that are")
+    return (OTHERS_MAY_TELL.format(f"{verdicts} still hidden from {whom}")
+            + "; the group comes "
+            + ends.format("it" if count == 1 else "them all"))
 @
 
 The answer comes first, then what may make it doubtful: that it was cut

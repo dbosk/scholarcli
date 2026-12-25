@@ -85,13 +85,19 @@ of the class beside that the table withholds (`hidden_from_blind`).
 **One rule for one asker** (cli.nw `hidden_from_model(session, rule)`, called
 by `llm ask` and by the TUI's `hidden_decisions`): every decision of the
 session that the asker's rule hides, whatever paper is asked about and whatever
-papers a run was started for, is no example and in no scope, and while there is
-one the asker is blind (no `review`). The rules: a screener with a name or in
+papers a run was started for, with the copies of their works, is no example and
+in no scope, and while there is
+one the asker is blind (no `review`; `hidden_verdicts_words` says how many and
+what ends it, for every asker). The rules: a screener with a name or in
 `decide -i`, `machine_hidden_from`; `llm ask` without a name, the copies of the
 sampled papers; the TUI's blind mode, `copy_of_hidden`. `decide -i` left out
-only the papers of its run before, for `label_examples` too. Which machine
-proposed what a human then decided is not covered: that record is told of other
-papers. Proofs: `test_a_verdict_on_any_other_paper_is_not_told` (the four
+only the papers of its run before, for `label_examples` too. The machine's call
+under a human's decision follows the rule for the paper at hand
+(`machine_shown_to_asker`, `told_shown`; `call_hidden` in the tools): where it
+is hidden, `label_examples` and `paper_info` say "a human", without the call's
+confidence, a confirmed agent's reason, or the corrected ones first (#935). Why
+`review` is refused whole and not given in part: llmtools.nw
+`sec:llmtools-other-papers`. Proofs: `test_what_would_tell_a_hidden_verdict_goes_with_it`, `test_a_verdict_on_any_other_paper_is_not_told` (the four
 askers), `test_a_blind_asker_learns_nothing_through_a_group` (every tool
 called, with everything on, answers as with the defaults).
 
