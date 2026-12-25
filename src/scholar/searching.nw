@@ -467,7 +467,7 @@ class SearchDesk:
         self.guard = RequestGuard(requests)
         self.turns = threading.Condition()
         self.queue: deque = deque()
-        self.current: tuple[int, float, int] | None = None
+        self.current: tuple[int, float, int, str] | None = None
         self.tries: OrderedDict[tuple[str, str, str], Tried] = OrderedDict()
         self.added: list = []
         self.shown: set[str] = set()
@@ -1670,23 +1670,26 @@ class Tried:
 class DeskBusy(SearchRefused):
     """A search that did not get its turn; `why` says when to come back."""
 
-    def __init__(self, seconds: int):
-        self.why = ("another search is being made; ask the same again in "
-                    f"about {seconds} seconds")
+    def __init__(self, seconds: int, doing: str):
+        self.why = (f"{doing}; ask the same again in about {seconds} "
+                    "seconds")
         super().__init__(f"nothing was asked: {self.why}")
 <<search desk methods>>=
 @contextlib.contextmanager
-def turn(self, needs: int = 1):
-    """Hold the desk for a search of `needs` requests; `DeskBusy` when
-    others hold it for too long."""
+def turn(self, needs: int = 1, doing: str = SEARCHING):
+    """Hold the desk for a search of `needs` requests, or for what it is
+    `doing`, as others are told; `DeskBusy` when others hold it for too
+    long."""
     ticket = object()
     with self.turns:
         self.queue.append(ticket)
         if not self.turns.wait_for(
                 lambda: self.queue[0] is ticket, TURN_WAIT):
             self.queue.remove(ticket)
-            raise DeskBusy(self.seconds_left())
-        self.current = needs, time.monotonic(), self.guard.counts.total()
+            raise DeskBusy(self.seconds_left(),
+                           self.current[-1] if self.current else SEARCHING)
+        self.current = (needs, time.monotonic(), self.guard.counts.total(),
+                        doing)
     try:
         self.forget_taken_up()
         yield
@@ -1701,7 +1704,7 @@ def seconds_left(self) -> int:
     done; a second a request until it has made one."""
     left = 0.0
     if self.current is not None:
-        needs, began, before = self.current
+        needs, began, before, _ = self.current
         made = self.guard.counts.total() - before
         took = time.monotonic() - began
         left = max(needs - made, 0) * (took / made if made else 1)
@@ -1783,6 +1786,8 @@ def first_page(self, query: str, name: str, asked: Asked) -> Tried:
 <<searching constants>>=
 TRIES_KEPT = 50  # the answers of a run that are remembered
 TURN_WAIT = 5  # seconds that a search waits for another one
+SEARCHING = "another search is being made"
+READING_THE_FILE = "the review's file is being read for another search"
 TURN_AGAIN_MOST = 600  # seconds after which to come back, at most
 <<searching imports>>=
 import contextlib
@@ -1998,19 +2003,20 @@ def plan(self, query, names, why, by: str, *, search_in=None, year=None
             )
         )
     if self.may_read_others(plan):
-        with self.adding_turn():  # one reads for all that wait here
+        # one reads for all that wait here
+        with self.adding_turn(doing=READING_THE_FILE):
             self.refuse_too_much(plan)
     else:
-        self.refuse_too_much(plan)
+        self.refuse_too_much(plan, may_read=False)
     plan.held = {t.name: sum(self.held(t.papers)) for t in plan.tried}
     return plan
 
 @contextlib.contextmanager
-def adding_turn(self, needs: int = 1):
+def adding_turn(self, needs: int = 1, doing: str = SEARCHING):
     """`turn` for adding something, in whose words a desk that is busy is
     told."""
     try:
-        with self.turn(needs):
+        with self.turn(needs, doing):
             yield
     except DeskBusy as busy:
         raise SearchRefused(f"nothing was added: {busy.why}") from None
@@ -2084,14 +2090,15 @@ def may_read_others(self, plan: SearchPlan) -> bool:
     return bool(most is not None and time.monotonic() >= self.read_again_at
                 and self.unseen_hits() and self.too_many(plan, most))
 
-def refuse_too_much(self, plan: SearchPlan) -> None:
+def refuse_too_much(self, plan: SearchPlan, may_read: bool = True) -> None:
     """`SearchRefused` when `plan` would surely bring too many new records,
-    or take more requests than the run may make. The caller has the turn
-    when this may read the file (`may_read_others`)."""
+    or take more requests than the run may make. The caller has the turn,
+    under which the file may be read (`may_read_others`), or gives
+    `may_read` as False."""
     self.refuse_without_room()
     most, bound = self.room()
     if most is not None and self.too_many(plan, most):
-        if self.may_read_others(plan):
+        if may_read and self.may_read_others(plan):
             self.take_up_others()
         surely = self.too_many(plan, most, self.unseen_hits())
         if surely:
@@ -2655,13 +2662,15 @@ class TestAdding:
     def then_another_holds(*arguments):
       found = first_page(*arguments)
       if not holding:
-        holding.append(TestTakingTurns._held(desk, waits=False))
+        holding.append(TestTakingTurns._held(
+          desk, waits=False, doing=READING_THE_FILE))
       return found
 
     monkeypatch.setattr(desk, "first_page", then_another_holds)
     try:
-      with pytest.raises(SearchRefused, match="^nothing was added: another "
-                         "search is being made; ask the same again in about"):
+      with pytest.raises(SearchRefused, match="^nothing was added: the "
+                         "review's file is being read for another search; "
+                         "ask the same again in about 10 seconds"):
         desk.plan("q", ["openalex"], "a gap", "agent")
     finally:
       thread, release = holding[0]
@@ -2670,6 +2679,26 @@ class TestAdding:
     with pytest.raises(TooManyNew, match="at least 200 new records"):
       desk.plan("q", ["openalex"], "a gap", "agent")
     assert len(databases.requests) == asked
+
+  def test_the_file_is_not_read_without_the_turn(self, databases,
+                                                 monkeypatch):
+    """Another process saves, or the rest ends, just after the look that
+    found nothing to read: the hits are taken off, and nothing is read."""
+    import scholar.searching as searching
+    databases.holds("typed", range(300), "openalex")
+    databases.holds("q", range(1_000, 1_200), "openalex")
+    desk = desk_of(review(papers=range(300)), most_new=150)
+    save_search(run_search("typed", ["openalex"]), "typed", "s")
+    real, looks = desk.may_read_others, []
+
+    def too_early(plan):
+      looks.append(plan)
+      return len(looks) > 1 and real(plan)
+
+    monkeypatch.setattr(desk, "may_read_others", too_early)
+    monkeypatch.setattr(searching, "load_own_session", None)
+    assert desk.plan("q", ["openalex"], "a gap", "agent").hits() == 200
+    assert len(looks) == 1
 
   def test_the_file_is_read_only_when_it_decides(self, databases,
                                                  monkeypatch):
@@ -3429,14 +3458,14 @@ class TestTakingTurns:
   """One search at a time, and nobody's try is lost to another's."""
 
   @staticmethod
-  def _held(desk, needs=1, waits=True):
+  def _held(desk, needs=1, waits=True, **doing):
     """A thread that holds the desk until its `release` is set; from now on,
     or without `waits` as soon as it is free."""
     import threading
     holds, release = threading.Event(), threading.Event()
 
     def work():
-      with desk.turn(needs):
+      with desk.turn(needs, **doing):
         holds.set()
         release.wait(20)
 

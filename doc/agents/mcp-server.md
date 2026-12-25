@@ -136,7 +136,10 @@ told; journal first).
   a JSON string; `shown_name`, review.nw: a label's or an agent's name that is
   no `PLAIN_NAME`, one with a colon or parentheses, say, which `PROPOSED_NAME`
   allows). Anything new that shows an agent's words to another uses it;
-  `test_no_name_passes_for_scholars_words` asks every reading tool. The
+  `test_no_name_passes_for_scholars_words` asks every reading tool. A name that
+  comes back in those marks is read by one rule (`name_as_meant`), for every
+  argument that names something (`NAMES_SOMETHING` in test_llmtools.py; a new
+  argument must be put there or in `NAMES_NOTHING`). The
   classifier's and the synthesis's own prompts print names as they are. `label_name_problem` (review.nw) refuses
   what is not printable, for every way of defining and for verdict lines.
 - *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
