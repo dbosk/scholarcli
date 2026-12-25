@@ -62,7 +62,10 @@ that is not offered is told and logged like any. Reading changes nothing in the 
 
 **Scope**: the kept papers; `--limit PATTERN` (`command_limit`), `--ids
 FILE` (`parse_screen_sheet`: a sheet or a list), both: the pattern selects
-among the listed. There is no `--pending`: `--limit '~s pending'`.
+among the listed. An id that a paper had before leads to it, for `--ids`, the
+other commands that take ids (`decisions_by_doi_and_id`, said by
+`tell_former_names`) and the tools (`SessionTools.former_names`, said by
+`told_name`, #943). There is no `--pending`: `--limit '~s pending'`.
 
 **Blind** (`--blind`, needs a scope; `--themes` lists the review's themes,
 left out otherwise, `blind_themes`): in the tool classes, see

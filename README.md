@@ -504,6 +504,15 @@ dollars a paper against 0.020 over the server. Agents of Claude Code
 did not connect again in that trial when the server had been stopped and
 started, so start them anew after a restart.
 
+Wait for the line that begins with `Serving` before you start the agents:
+until then, and when the start ended with an error, nobody listens at the
+address. In one screening the agents of a server that had ended answered
+politely that they had no tools, and their client ended with status 0. So
+treat an agent's client that is refused at the address of the setup line as
+an error of its run, whatever its status, and look at the server's terminal.
+An id in `--ids` that a paper had before `scholar enrich` or `sessions
+reconcile` changed it still leads to the paper, and the server says so.
+
 Agents with `propose` suggest labels that the review lacks, themes unless you
 allow criteria too with `--propose-criteria`, and leave you notes where the
 research context leaves a case open. Each is told of what the others propose,

@@ -1028,8 +1028,8 @@ judges it), else the first; every decision of a selected id is enriched; < 1 is
 exit 2 with classify's words, before the session is read; no
 `--provider`, as classify) and `--doi D` / `--paper-id ID`
 (repeatable, matched as `sessions decide` matches: DOI casefolded,
-id exact, every decision under it; `cli.decisions_named`; decide keeps
-its own loop; any unknown name: `Not in session: ...` lines, exit 1,
+id exact, every decision under it, a former id leads on;
+`cli.decisions_named`; any unknown name: `Not in session: ...` lines, exit 1,
 no request, no save). All narrow `selected` by intersection with each
 other and `--pending-only`, so every step (metadata, Unpaywall,
 adoption, Crossref, `abstract_lookup`) covers only them. `scope` grows
