@@ -215,7 +215,8 @@ application) does it, and `tools.searcher` is who asks.
   pattern. Whatever stands in a query leaves the computer.
 
 **Sizes** (characters a request, counted 2026-12-23, `group_size`): a paper's
-reader 6,400 with its default, `review` +4,600, `propose` 1,800, `decide`
+reader 6,400 with its default (700 more for a question, which has
+`list_labels`, #929), `review` +4,600, `propose` 1,800, `decide`
 +1,000; the synthesis 10,500 to 10,800, `propose` +2,100; an agent of the
 server 7,400 with `read`, `review` +3,200, `propose` +2,400, `decide` +1,400;
 `search` +3,100 and `search-add` +2,200 everywhere (2026-12-24, #953).

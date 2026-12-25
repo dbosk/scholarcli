@@ -13,7 +13,11 @@ defines no tool of its own: a missing one goes into llmtools.nw.
 (llmtools.nw `sec:llmtools-groups`) has a `ToolRow` for each tool of scholar's
 own models and of the agents: group, `writes`, `network`, what it does for a
 blind reader (`BLIND_OFFERED`, `BLIND_IN_PART` with `hides`, `BLIND_WITHHELD`),
-and why a kind of reader differs (`not_at`, `also_at`, `only_with`).
+and why a kind of reader differs (`not_at`, `also_at`, `only_with`). The reason
+`IN_THE_PROMPT` holds only for a prompt that has the matter: whoever makes a
+turn names the tools whose matter its prompt lacks (`not_in_prompt`), and those
+are offered (`list_labels` to a question, not to a classification, whose
+versions stand).
 `offered_names(owner, limits,
 groups, blind)` makes every list from it; there is no other list. **To add a
 tool**: a method marked `@model_tool` on `PaperTools`, `SessionTools` or
