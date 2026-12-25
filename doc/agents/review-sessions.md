@@ -59,8 +59,8 @@ unknown source string stays an `is_unknown` pseudo-member); a record
 without a provider gets provider `previous`, like its paper's sources
 (the restore gave `""` before).
 Tests of this
-path need `isolated_registry()` between runs, else `Paper.from_dict`
-returns the held object and hides the loss. The save
+path need `isolated_registry()` between runs, else what this process
+changed and did not save hides the loss. The save
 confirmation goes to stderr so `-f json`/`-f bibtex` stdout stays pure.
 `scholar sessions decide <name> --keep|--discard --doi ...|--paper-id ...
 --tag ...` records decisions non-interactively; discarding requires a tag

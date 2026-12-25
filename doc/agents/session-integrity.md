@@ -388,7 +388,8 @@ context (#107). `review.save_session` now:
   (Crossref notices united, above).
   `read_session_file` takes the baseline from the file's copy
   (`as_stored`, the copies of one work merged, #482), not from the
-  registry's held object, else the
+  paper the decision gets (`paper_as_read`, "A session read again"
+  below), else the
   file's older values would overwrite ours; the save's re-read passes
   `record_baseline=False` (it never needs one). Cost on an
   11,162-paper session copy: ~5 MB, load ~+10%. Nothing is taken or
@@ -396,10 +397,43 @@ context (#107). `review.save_session` now:
   collide). The decision keeps its very `Paper` object when nothing
   changed. The file is read with
   `read_session_file(path, use_registry=False)`, else the registry
-  would hand back our own objects and hide the file's copies; a paper
-  new on disk is registered (`register`), and if this process
-  already holds a copy of the same work, that copy wins, gaps filled
-  from the file (a held namesake: the file's paper stays).
+  would mix our own changes in and hide the file's copies; a paper
+  new on disk goes through `paper_as_read` like a paper of a reading, and
+  if this process has found a copy of the same work itself, that copy
+  wins, gaps filled from the file (a held namesake: the file's paper
+  stays).
+- **a session read again** (#958, review.nw `sec:session-read-again`):
+  one process reads a session several times (`sessions retry`, `llm
+  themes`, `llm ask`, `decide -i`, a `SearchDesk` in `scholar mcp`, ...;
+  the table there lists them all). The rule, in
+  `paper_as_read(as_stored)`, the one place for every reading with the
+  registry and for the papers that a merge adds: *the file's paper, with
+  the fields this process changed since it last read or saved the paper*.
+  `PaperRegistry.register_stored(paper, state)` remembers the file's
+  `paper_state` beside the paper; `stored_state(id)` None = a search or a
+  lookup of this process found it: the held object itself is given and all
+  its differences are ours (as before). Otherwise
+  `with_changes_since(held, since, stored)`: per field, `held` against
+  `since`; changed fields are carried (copied; the Unpaywall pair whole),
+  a field both changed is settled by `paper_merged_from`; references and
+  citations (in no file) are kept. **The held object is never changed**:
+  the older session holds it with its own baseline, so a value put into it
+  would count as that session's change and be written over a newer one.
+  Two readings therefore give two objects; equal text is shared
+  (`share_values`). `save_session` registers what it wrote
+  (`register_saved_papers`), or a saved change would count as unsaved for
+  ever. Two sessions that hold one paper keep their own values; only a
+  change not yet saved goes from one to the other. Before: the second
+  reading gave the papers of the first, and the save wrote them over what
+  another process (or this one, through a new `Paper`) had saved between;
+  `llm sample A B` wrote A's papers into B's file. So a caller needs no
+  registry of its own and no `get_registry().clear()` (taken out of
+  `locked_session` and of `scholar mcp`'s start). Tests:
+  `TestASessionReadAgain` (every stored field, a second real process; 12
+  random runs against a model), `TestCommandsThatReadTwice` in cli.nw:
+  add a new command that reads twice there. Cost
+  (`doc/eval/session-memory/measure.py again|held`, 25,000 papers): first
+  load unchanged, a second 3.5 s for 2.8; memory in the prose.
 - **guards**: `warn_if_decisions_dropped` logs a WARNING (session,
   before/after decided counts, `.bak` path) when the save still leaves
   fewer decided papers than the file has, beyond this process's own
@@ -985,8 +1019,8 @@ go first): a fresh search is no lost review (#940; the first tutorial's
 `datetime.min` (old); the age is `session_age` (aware times compared
 with local time). The warning says "Not screened yet, or their
 decisions were lost". The paper registry
-is process-global, so tests that load sessions should use unique DOIs or
-`isolated_registry()`.
+is process-global, so a test that plays another process in this one, or
+wants no unsaved change of an earlier session, uses `isolated_registry()`.
 
 `sessions export -o` names a directory when it ends in a separator or
 names an existing directory (#338): the files go inside it as

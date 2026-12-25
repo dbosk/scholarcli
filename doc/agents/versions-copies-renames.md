@@ -191,7 +191,8 @@ sessions, made in memory, not by the merge.
 - Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
   `former_paper_ids`, DOIs included.
 - A paper of a session in the registry is never lent to a namesake: the
-  load takes the held object only if `may_be_copies`.
+  load takes anything of the held object only if `may_be_copies`
+  (`paper_as_read`, session-integrity.md "a session read again").
 
 **What a reconcile shows** (#952, review.nw `sec:judging-folds`, cli.nw
 `sec:sessions-reconcile`; `TestWhatAFoldJoins`, `TestReconcileToBeJudged`):
@@ -214,12 +215,12 @@ the pairs to look at, then those that only the abstract settles, at most
 `FOLDS_SHOWN` (30) of these; one-title pairs only when there are at most
 `FOLDS_ALL_SHOWN` (12) in all, else a line that names `-f csv` (every pair,
 looks first; stdout is CSV only). Ids that were joined: `folded` in `sessions
-show -f json`. `locked_session(session)` = lock, then the file read again in a
-registry of its own, for commands that change many decisions at once
+show -f json`. `locked_session(session)` = lock, then the file read again, for
+commands that change many decisions at once
 (reconcile, `--keep-apart`, `labels --untag`, `recover_agent_journal`; takes a
-session or a path): with the shared registry a
-paper read before the wait for the lock was saved over a change made during
-it (`test_a_reconcile_that_waited_undoes_nothing`).
+session or a path). The second reading gives what was saved during the wait
+for the lock (`test_a_reconcile_that_waited_undoes_nothing`); since #958 every
+second reading does, so it needs no registry of its own.
 
 **Pairs kept apart** (#952, review.nw `sec:kept-apart`,
 `TestPapersKeptApart`): `sessions reconcile S --keep-apart ID ID [--by]
@@ -864,6 +865,6 @@ after the next save), so a deliberate edit on a later copy alone (a
 doubtful abstract replaced only there) is lost on reload; paper states
 are by id, so a concurrent change to the second work of an id (a
 namesake) is kept only where our copy lacks the field (per-decision
-states would change `baseline_data`); a paper the registry held before
-the load (another session of the same process) is not filled from the
-file until the next save's merge.
+states would change `baseline_data`); a paper that a search or a lookup of
+this process found before the load is not filled from the file until the
+next save's merge (one of another session is the file's, #958).
