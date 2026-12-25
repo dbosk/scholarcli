@@ -465,7 +465,9 @@ refactoring of `search`. Not run, with a "not run again: reason" line,
 all decided BEFORE `search` is called (`search -n` saves the session
 whenever it is called with a registered provider, even when it ran
 nothing, and sets the session's query to the record's; tests check the
-file's bytes): merged records (`is_merged`), ranked providers, a
+file's bytes): merged records (`is_merged`), a query without words (#956,
+from before `search` refused one; the line names `sessions retire-search`),
+ranked providers, a
 provider not registered (`get_provider` None), a record without a limit
 (legacy or built outside Scholar: unknown, and `search` without
 `--limit` fetches everything; remedy: run its line by hand with a

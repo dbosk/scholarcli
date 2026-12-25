@@ -1368,7 +1368,7 @@ from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers, expand_provider_names, listening_for_totals,
 )
-from scholar.searching import run_search
+from scholar.searching import QueryWithoutWords, run_search
 import sys
 
 # Determine which providers will be used. Group aliases (e.g.
@@ -1412,13 +1412,16 @@ if name or review:
     <<refuse an append the save would refuse>>
 
 with listening_for_totals(large_total_notices() if limit is None else None):
-    merged_results = run_search(
-        query,
-        None if provider is None else provider_names,
-        limit=effective_limit,
-        filters=filters,
-        dedup=dedup,
-    )
+    try:
+        merged_results = run_search(
+            query,
+            None if provider is None else provider_names,
+            limit=effective_limit,
+            filters=filters,
+            dedup=dedup,
+        )
+    except QueryWithoutWords as error:
+        exit_on_query_without_words(error)
 
 # Optionally enrich papers with missing abstracts
 <<enrich papers if requested>>
@@ -1457,6 +1460,22 @@ display_results(
     spreadsheet_safe=(SPREADSHEET_SAFE_DEFAULT if spreadsheet_safe is None
                       else spreadsheet_safe),
 )
+@
+
+A query without words is refused by [[run_search]] before any provider is
+asked (\cref{sec:run-search}).  That is a malformed command line, so the
+command ends with status~2, and a script that lost its variable does not go
+on as if it had searched.  [[rq]] and [[sessions check]] end in the same way.
+
+<<session error helpers>>=
+def exit_on_query_without_words(error) -> NoReturn:
+    """Say on stderr that a query has no words, and exit with status 2."""
+    Console(stderr=True).print(
+        f"[red]{escape(str(error))}.[/red] No provider was asked and "
+        "nothing was saved.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(2)
 @
 
 Let's verify the default and the notice
@@ -2974,11 +2993,11 @@ import re
 from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers,
-    get_provider,
     expand_provider_names,
     listening_for_totals,
 )
-from scholar.scholar import SearchResult, search_provider
+from scholar.scholar import SearchResult
+from scholar.searching import QueryWithoutWords, require_words, run_search
 from scholar.review import create_review_session, save_session
 from scholar.llm_review import (
     classify_papers_with_llm,
@@ -3091,27 +3110,33 @@ except (ValueError, ImportError) as e:
     raise typer.Exit(1)
 @
 
-[[rq]] runs each provider's own query through [[search_provider]], the
-function behind [[Search.execute]] (\cref{sec:skipped-providers} in
-the [[scholar]] module), so a provider whose quota is spent is recorded
-as skipped, with its reason, exactly as in [[search]]
-(\url{https://github.com/dbosk/scholar/issues/165}); before, [[rq]]
-called the provider directly and never looked at the limiter first.
+[[rq]] runs each provider's own query through [[run_search]]
+(\cref{sec:run-search}), as [[search]] runs its one query, so a provider
+whose quota is spent is recorded as skipped, with its reason
+(\url{https://github.com/dbosk/scholar/issues/165}).  The answers are kept
+apart, one a provider, since each has a query of its own.
+
+A model can answer with a query that has no words.
+[[generate_provider_queries]] takes such an answer for none and uses the
+question instead, so what is refused here is only a question whose first line
+has no words.  The queries are looked at together before the first provider is
+asked: a refusal in the middle would come after requests that the session does
+not get.
 
 <<execute rq provider searches>>=
+try:
+    for pname in provider_names:
+        require_words(provider_queries[pname])
+except QueryWithoutWords as error:
+    exit_on_query_without_words(error)
 results: list[SearchResult] = []
-timestamp = datetime.now().isoformat()
 notices = large_total_notices() if limit is None else None
 for pname in provider_names:
-    p = get_provider(pname)
-    if p is None:
-        continue
-
-    q = provider_queries.get(pname, rq_text)
     with listening_for_totals(notices):
-        results.append(search_provider(
-            p, q, effective_limit, filters, timestamp=timestamp,
-        ))
+        results += run_search(
+            provider_queries[pname], [pname], limit=effective_limit,
+            filters=filters, dedup=False,
+        )
 
 if not results:
     console.print("[yellow]No results returned[/yellow]")
@@ -3277,10 +3302,19 @@ if research_question is None:
 else:
     rq_text = research_question.strip()
 
-if not rq_text:
+if not rq_text and research_question is None:
     console.print("[red]Research question cannot be empty[/red]")
     raise typer.Exit(1)
+try:
+    require_words(rq_text)
+except QueryWithoutWords as error:
+    exit_on_query_without_words(error)
 @
+
+An editor left without a question is a change of mind and ends with status~1.
+A question without words (\cref{sec:query-without-words}) that was given is
+the mistake that [[search]] refuses, and ends as it does, before the model is
+asked.
 
 The tests stand in for [[click.edit]] as those of the notes do
 (\cref{notes-module}): the guard of the test suite refuses a real
@@ -3296,7 +3330,7 @@ is asked.
 class TestRQAsksInTheEditor:
   """rq without a question asks for it in the editor (#759)."""
 
-  def question_run(self, tmp_path, monkeypatch, edited):
+  def question_run(self, tmp_path, monkeypatch, edited, written="q"):
     import json
     import sys
     import types
@@ -3336,7 +3370,7 @@ class TestRQAsksInTheEditor:
             "paper_index": 0, "decision": "kept", "tags": ["theme"],
             "confidence": 0.9, "reasoning": "Relevant.",
           }]})
-        return Reply({"queries": [{"provider": "mock", "query": "q"}]})
+        return Reply({"queries": [{"provider": "mock", "query": written}]})
 
     llm_mod = types.ModuleType("llm")
     llm_mod.get_model = lambda model_id=None: Model()
@@ -3374,6 +3408,34 @@ class TestRQAsksInTheEditor:
     provider.search.assert_not_called()
 @
 
+A query without words that the model wrote is no query, and the question is
+searched for instead.  When the line that would be searched for has no words
+either, nobody is asked, and no session is made.
+
+<<test functions>>=
+class TestRQWithoutWords:
+  """A provider's query without words is not sent (#956)."""
+
+  question_run = TestRQAsksInTheEditor.question_run
+
+  def test_the_model_writes_no_words(self, tmp_path, monkeypatch):
+    question = "Do novices misread recursion?"
+    result, provider, _, _ = self.question_run(
+      tmp_path, monkeypatch, question, written='("" OR "")')
+    assert result.exit_code == 0, result.output
+    [call] = provider.search.call_args_list
+    assert call.args == (question,)
+
+  def test_nothing_is_left_to_search_for(self, tmp_path, monkeypatch):
+    result, provider, _, prompts = self.question_run(
+      tmp_path, monkeypatch, '""\nDo novices misread it?', written="AND")
+    assert result.exit_code == 2, result.output
+    assert "has no words to search for" in result.stderr
+    assert len(prompts) == 1
+    provider.search.assert_not_called()
+    assert not list(tmp_path.glob("review_sessions/*.json"))
+@
+
 \subsection{Generating provider queries}
 
 We ask the LLM to generate one query per provider.
@@ -3393,6 +3455,7 @@ def generate_provider_queries(
             "Install it with: pip install llm"
         )
 
+    from scholar.query import has_words
     from scholar.utils import resolve_llm_model
 
     model_obj = resolve_llm_model(llm, model_id)
@@ -3488,12 +3551,12 @@ def generate_provider_queries(
         for item in data["queries"]:
             pname = str(item.get("provider", "")).strip()
             q = str(item.get("query", "")).strip()
-            if pname and q:
+            if pname and has_words(q):
                 queries[pname] = q
     elif isinstance(data, dict):
         # Allow mapping form: {"openalex": "...", ...}
         for pname, q in data.items():
-            if isinstance(q, str) and q.strip():
+            if isinstance(q, str) and has_words(q):
                 queries[str(pname)] = q.strip()
 
     # Fill missing providers with a simple fallback query
@@ -48997,6 +49060,11 @@ be, and are named with the reason instead of being run:
   provider, recorded under keys of their own: the merged record would
   stay beside them, as failed as before.  Its searches are better run
   one provider at a time, and the merged record retired.
+\item[A query without words] It is no search
+  (\cref{sec:query-without-words}), and [[search]] refuses it.  Sessions
+  hold such records from before it did
+  (\url{https://github.com/dbosk/scholarcli/issues/956}); [[sessions
+  retire-search]] takes one out of what the report counts.
 \item[A ranked search] The semantic search ([[is_ranked_provider]]) is
   a check on the keyword searches rather than one of them, and it is
   run by hand.
@@ -49047,12 +49115,16 @@ call would come too late to keep the file as it was.
 def retry_record_problem(record) -> str | None:
     """Why `record`'s search is not run again, or None to run it."""
     from scholar.providers import DBLP_CAP_WORDS, get_provider
+    from scholar.query import has_words
     from scholar.ratelimit import format_retry, limiter_for
 
     if record.is_merged:
         return ("a merged record from before searches were recorded per "
                 "provider; run its searches one provider at a time and "
                 "retire it")
+    if not has_words(record.query):
+        return ("its query has no words to search for; scholar sessions "
+                "retire-search takes it out of the current searches")
     if is_ranked_provider(record.provider):
         return "a ranked search, the semantic check; run it by hand"
     provider = get_provider(record.provider)
@@ -49872,6 +49944,42 @@ def test_what_cannot_be_run_is_named(self, tmp_path, monkeypatch):
     assert f"would not be run: {reason}" in flat
   assert "0 of 5 searches would be run again" in flat
   assert path.read_bytes() == stored
+@
+
+A record without words is named with the way to take it out, which works for
+it by its id and by its empty query, and can be undone.
+
+<<sessions retry test methods>>=
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_a_query_without_words_is_not_run_and_can_be_retired(
+    self, tmp_path, monkeypatch, dry):
+  """A record from before such a query was refused (#956)."""
+  from scholar.review import (
+    ReviewSession, SearchRecord, load_session, save_session,
+  )
+  fake = ScriptedProvider("flaky")
+  self._install(tmp_path, monkeypatch, fake)
+  path = save_session(ReviewSession(
+    query="q", providers=["flaky"], timestamp=datetime(2026, 12, 24),
+    name="retry", search_records=[
+      SearchRecord("", "flaky", limit=0, hits=0, error="HTTP 400")]))
+  before = path.read_bytes()
+  result, flat = self._retry(*dry)
+  assert result.exit_code == 0, result.output
+  assert "its query has no words to search for; scholar sessions " \
+    "retire-search takes it out of the current searches" in flat
+  assert fake.calls == [] and path.read_bytes() == before
+  [record] = load_session("retry").search_records
+  for way in (["--record", record.record_id], ["--query", ""]):
+    retired = runner.invoke(
+      app, ["sessions", "retire-search", "retry", *way])
+    assert retired.exit_code == 0, retired.output
+    [kept] = load_session("retry").search_records
+    assert kept.retired is not None
+    assert "nothing to run again" in self._retry()[1]
+    undone = runner.invoke(
+      app, ["sessions", "retire-search", "retry", *way, "--undo"])
+    assert undone.exit_code == 0, undone.output
 @
 
 A search whose provider has spent its quota is not run either, for the
@@ -61260,6 +61368,13 @@ elif backend == "openalex":
 if usage_error:
     err.print(f"[red]{escape(usage_error)}[/red]")
     raise typer.Exit(2)
+from scholar.searching import QueryWithoutWords, require_words
+
+try:
+    for question in semantic:
+        require_words(question)
+except QueryWithoutWords as error:
+    exit_on_query_without_words(error)
 @
 
 Loading is strict, so an unreadable file is an error and not a missing

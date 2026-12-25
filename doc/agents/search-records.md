@@ -486,6 +486,23 @@ tool-groups.md "Where a try searches"). `stored_filters(dict)` (scholar.nw)
 makes a `SearchFilters` of a record's dict. `run_search(filters=)` also takes
 a dict by provider, for searches whose providers are asked differently.
 
+**A query without words** (#956) is refused in `run_search`
+(`QueryWithoutWords`, from `require_words`), before a provider is asked or
+anything is saved. `query.has_words` (query.nw `sec:query-without-words`)
+decides: only blanks, quotes of any kind, parentheses, field codes and
+upper-case AND/OR/NOT/ANDNOT are no words; all else is sent (`*:*`, a lone
+`and`, `SAME`, `PUBYEAR > 2019`, Semantic Scholar's signs), since refusing a
+query that means something is worse than sending one that does not. Exit 2 for
+`search`, `rq` (its question, before the model; then all its queries together,
+where a model's query without words counts as none and the question is used)
+and `sessions check` (`cli.exit_on_query_without_words`); a `SearchRefused`
+from `SearchDesk.checked_text` for the tools. An editor left empty in `rq`
+stays exit 1. `sessions retry` names such an old record, does not run it and
+points to `sessions retire-search`. DBLP's own check stays. Who calls
+`search_provider` or `Search` is pinned by
+`TestWithoutWords.test_nobody_else_asks_a_provider`; the library's
+`scholar.search()` is not checked.
+
 `--exact` (`SearchFilters.exact`, #524) is a filter on the same terms:
 `{"exact": True}` / `exact:1` only when set, `--exact` from
 `filter_flags`, kept in a record only where `HONOURS_EXACT is True`

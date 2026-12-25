@@ -1050,6 +1050,8 @@ searched again.
 
 ## Query Structure and `scholar lint` (#379)
 
+(`has_words`, which refuses a query without words: search-records.md.)
+
 `query.nw` (`scholar.query`, no network; imports `scholar.providers`
 for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
