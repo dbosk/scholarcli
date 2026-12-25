@@ -398,10 +398,9 @@ context (#107). `review.save_session` now:
   changed. The file is read with
   `read_session_file(path, use_registry=False)`, else the registry
   would mix our own changes in and hide the file's copies; a paper
-  new on disk goes through `paper_as_read` like a paper of a reading, and
-  if this process has found a copy of the same work itself, that copy
-  wins, gaps filled from the file (a held namesake: the file's paper
-  stays).
+  new on disk goes through `paper_as_read` like a paper of a reading
+  (a find of this process wins, gaps filled from the file, in a copy; a held
+  namesake: the file's paper stays).
 - **a session read again** (#958, review.nw `sec:session-read-again`):
   one process reads a session several times (`sessions retry`, `llm
   themes`, `llm ask`, `decide -i`, a `SearchDesk` in `scholar mcp`, ...;
@@ -409,14 +408,26 @@ context (#107). `review.save_session` now:
   `paper_as_read(as_stored)`, the one place for every reading with the
   registry and for the papers that a merge adds: *the file's paper, with
   the fields this process changed since it last read or saved the paper*.
-  `PaperRegistry.register_stored(paper, state)` remembers the file's
-  `paper_state` beside the paper; `stored_state(id)` None = a search or a
-  lookup of this process found it: the held object itself is given and all
-  its differences are ours (as before). Otherwise
-  `with_changes_since(held, since, stored)`: per field, `held` against
-  `since`; changed fields are carried (copied; the Unpaywall pair whole),
-  a field both changed is settled by `paper_merged_from`; references and
-  citations (in no file) are kept. **The held object is never changed**:
+  `PaperRegistry.register_stored(paper, state)` keeps the file's
+  `paper_state` and the paper as one entry (`entry(id)`: read it once, for
+  `scholar mcp`'s threads; `paper_as_read` starts over when a save has put
+  another entry there meanwhile). State None = a search or a
+  lookup of this process found the paper (a **find**): the held object
+  itself is given, and what it has is ours; its gaps are filled from the
+  file and lists united, in place (`find_beside`; a copy for a paper that a
+  merge adds). Before, a bare reference registered before the load made the
+  next save blank the saved abstract and venue, since a save over a file as
+  loaded merges nothing. Otherwise
+  `with_changes_since(held, since, stored, state)`: per field, `held`
+  against `since`; changed fields are carried (copied; the Unpaywall pair
+  whole; of united lists only our own entries, `own_entries`, so nothing of
+  session A's file goes into B's). When the file has changed too
+  `paper_merged_from` settles it; when it has not (`state == since`) our
+  fields stand, an emptied one too. References and
+  citations (in no file) are kept. Ids: a paper that gets its DOI from an
+  arXiv address at the load is looked up under its hash too, with the state
+  found there; `register_saved_papers` also settles the entries under ids
+  that `renamed`/`folded` lead from. **The held object is never changed**:
   the older session holds it with its own baseline, so a value put into it
   would count as that session's change and be written over a newer one.
   Two readings therefore give two objects; equal text is shared
@@ -433,7 +444,7 @@ context (#107). `review.save_session` now:
   random runs against a model), `TestCommandsThatReadTwice` in cli.nw:
   add a new command that reads twice there. Cost
   (`doc/eval/session-memory/measure.py again|held`, 25,000 papers): first
-  load unchanged, a second 3.5 s for 2.8; memory in the prose.
+  load unchanged, a second 3.0 s for 2.8; memory in the prose.
 - **guards**: `warn_if_decisions_dropped` logs a WARNING (session,
   before/after decided counts, `.bak` path) when the save still leaves
   fewer decided papers than the file has, beyond this process's own

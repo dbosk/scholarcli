@@ -865,6 +865,6 @@ after the next save), so a deliberate edit on a later copy alone (a
 doubtful abstract replaced only there) is lost on reload; paper states
 are by id, so a concurrent change to the second work of an id (a
 namesake) is kept only where our copy lacks the field (per-decision
-states would change `baseline_data`); a paper that a search or a lookup of
-this process found before the load is not filled from the file until the
-next save's merge (one of another session is the file's, #958).
+states would change `baseline_data`). A paper that a search or a lookup of
+this process found before the load keeps what it has and gets its gaps from
+the file at the load (until #958 it kept its gaps, and the save wrote them).
