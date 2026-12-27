@@ -207,6 +207,21 @@ Details: `session-integrity.md` (merge, format) and
   Not changed: `sessions known` (prints the record's label without
   the number) and the audit table (counts searches per provider,
   prints no search's hits).
+- Answers cut short without an error (#430, scholar.nw `sec:stopped-short`).
+  `stopped_short(search)` (a `SearchResult` or `SearchRecord`) is the one
+  place that decides: OpenAlex or a server pinned to it
+  (`OPENALEX_PAGED_PROVIDERS`), no error, at most 10,000 papers where
+  `min(limit, total)` is above 10,000, answered (fetch date for a cached
+  answer; no date = old) no later than 2026-12-04, when #426 mended the
+  paging. No slack: the old paging could bring no more. A count below the
+  total alone says nothing, since copies are folded (measured 2026-12-27 on
+  260 sessions: OpenAlex up to 1.2 %, DBLP up to 50 % and Scopus up to 18 %
+  of small answers), so no other provider has a rule. It reads as
+  "9,914 of 39,288, incomplete (scholar read at most 10,000 works of an
+  answer then)" in `search_hits_label`; the audit caption counts it as
+  incomplete, `sessions known` as `KNOWN_INCOMPLETE`, `record_then` says it,
+  the CSV writes `# Missing:`, `sessions show -f json` gives
+  `stopped_short`. Running one again: session-corrections.md.
 - Search dates (#167). `SearchResult`/`SearchRecord` have `searched_at`
   (UTC ISO, the run; `utils.utc_now_iso`), `fetched_at` (when the
   service answered; for a cache hit the original fetch, `None` =

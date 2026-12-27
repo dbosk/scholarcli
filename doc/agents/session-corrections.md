@@ -445,7 +445,7 @@ current, M retired" (only when any is retired), line suffix
 "(retired <date>: note)", JSON `retired` when set.
 
 **`scholar sessions retry S [-p P]... [--incomplete] [--zeros]
-[--doubtful-zeros] [--dry-run]`**
+[--doubtful-zeros] [--stopped-short] [--record ID]... [--dry-run]`**
 (#376, cli.nw `sec:sessions-retry`) runs again the current searches
 that `failed_outright` (failed without a paper, or skipped for a spent
 quota; retired ones never), with `--incomplete` also those with papers
@@ -528,6 +528,17 @@ hand". K = current `failed_outright`, N = current records, ARG =
 after the session is opened) and `sessions decide` with a source other
 than human. A merged record counts as failed in the warning but is
 never retried: retire it.
+
+An answer that an older scholar cut (`stopped_short`, search-records.md; #430)
+is selected by none of these, not by `--incomplete` either: a user may have
+completed it with split searches, and the unsplit one brings its whole answer
+beside theirs. A retry, its dry run and an empty selection list such searches
+last (`cut_searches_note`) with that warning. `--stopped-short` adds them and
+asks first (`confirmed`: no by default, no at end of input, so a script names
+them); `--record ID` (alone, exit 2 with another selection) runs exactly the
+named current searches, whatever is wrong with them, a zero included, and
+refuses one that answered in full (exit 2). Both run a cut answer past the
+cache, which still holds it.
 
 `--zeros` runs each selected zero inside `providers.refreshing_cache()`
 (`run_search_again(..., refresh=True)`), so the service is asked past
