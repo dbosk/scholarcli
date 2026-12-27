@@ -33,7 +33,8 @@ decision of the paper. Prints `from -> to: N` counts; `--dry-run`
 writes nothing (no copy). Otherwise `keep_copy_before_run(session,
 "pre-relabel")`, one `_utcnow()` time for all records, `save_session`.
 Each decision records `ReviewDecision.relabelled`
-(`[{"from", "to", "at", "note", "by", "is_example"}]`; `by` only as
+(`[{"from", "to", "at", "note", "by", "is_example"}]`, plus
+`llm_confidence` from an LLM source to `agent`, #579; `by` only as
 given, never guessed; `add_relabel` once each, kept sorted by `at`,
 ties in insertion order): saved
 only when non-empty, old files load `[]`, kept by the append copy,
@@ -118,7 +119,8 @@ is `by` (#739); `ValueError` otherwise. History in `ReviewDecision.resets`
 fields are kept, omitted when empty; `add_reset` once each, sorted by
 `at`; the record is built by `reset_record`, which a machine
 `sessions decide` over another screener's unreviewed decision also
-uses to keep the replaced verdict without a reset, #682, note
+uses to keep the replaced verdict without a reset, #682 (a kept
+call's `classifier_confidence` is in `trace`, #579), note
 `REPLACED_NOTE`, see screenings-agreement.md), persisted exactly like
 `relabelled` (saved when non-empty, old
 files `[]`, append copy, merge union after `mine`, in

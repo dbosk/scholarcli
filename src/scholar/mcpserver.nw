@@ -1728,7 +1728,8 @@ from scholar.llmtools import TOOL_PLACES, framed, searches_news, table_row
 from scholar.notes import get_paper_id
 from scholar.review import (
     DecisionStatus, SessionNotSaved, batch_reason_key, decided_by_hand,
-    decision_trace, pages_seen, session_argument, session_file_path,
+    decision_trace, machine_confidence, pages_seen, session_argument,
+    session_file_path,
 )
 from scholar.utils import utc_now_iso
 @
@@ -2052,7 +2053,7 @@ def stored_verdict(decision, verdict: "AgentVerdict",
     `outcome`."""
     if outcome == "decided":
         return {"status": decision.status.value, "tags": decision.tags,
-                "confidence": decision.llm_confidence}
+                "confidence": machine_confidence(decision)}
     return next(
         record for record in reversed(decision.screenings)
         if (record["name"], record["at"]) == (verdict.by, verdict.at)
@@ -3146,17 +3147,27 @@ def has_verdict(decision, verdict: AgentVerdict) -> bool:
         for record in review.record_verdicts(decision))
 
 
+def copies_decided_by_hand(session, decision) -> list:
+    """The decisions of `session` on the paper of `decision`, it or another
+    copy, that a human made or confirmed."""
+    from scholar.notes import get_paper_id
+    from scholar.review import decided_by_hand
+
+    paper_id = get_paper_id(decision.paper)
+    return [d for d in session.decisions
+            if decided_by_hand(d) and get_paper_id(d.paper) == paper_id]
+
+
 def put_verdict(session, verdict: AgentVerdict) -> str:
     """Put `verdict` in `session`, in memory: `decided` when it is the
     decision now, `screened` when it stands beside the decision (a second
-    screener's, or one a human or a later screener decided over), and
+    screener's, or one a human, on any copy of the paper, or a later
+    screener decided over), and
     `missing` when the session has not the paper."""
     from scholar.cli import (
         VerdictLine, record_declared_screening, record_verdicts,
     )
-    from scholar.review import (
-        DecisionStatus, _iso_after, decided_by_hand, decision_trace,
-    )
+    from scholar.review import DecisionStatus, _iso_after, decision_trace
 
     decision = decision_of(session, verdict)
     if decision is None:
@@ -3164,7 +3175,8 @@ def put_verdict(session, verdict: AgentVerdict) -> str:
     decider = decision_trace(decision).decider
     later = decision.is_decided and decider is not None and _iso_after(
         decider.at or "", verdict.at)
-    if verdict.screening or decided_by_hand(decision) or later:
+    if (verdict.screening or later
+            or copies_decided_by_hand(session, decision)):
         record_declared_screening(
             session, decision, name=verdict.by, blind=verdict.blind,
             kind="agent", status=verdict.verdict, tags=list(verdict.tags),
@@ -3220,7 +3232,15 @@ were given on one paper meanwhile, the one of the process that saves
 stands.  That is wrong here: a human who decides a paper in the review TUI
 while the agents work, and saves first, would lose the decision to an
 agent.  So the server saves with [[hands_stand]], as the recovery of a
-refused save does, and a human's verdict stands.  Either way the other
+refused save does, and a human's verdict stands.  It stands for the paper:
+an agent decides a paper that the review holds once (\cref{sec:mcp-recorder}),
+but another process can add a second copy and a human decide that one before
+the save, and then the agent's verdict yields on its copy too
+(\cref{sec:hands-on-copies} in the review module).  The agent was told that
+its verdict is on disk and in the session file after the next save, and so it
+is, beside the decision it was given on, as for a paper that the human
+decided itself; its next call on the paper is refused, since the review holds
+it twice.  Either way the other
 verdict is kept, beside the decision or in the paper's history
 (\cref{sec:merge-lost-verdicts} in the review module): what an agent was
 told is recorded stays on the record, whoever decided over it.  That holds
@@ -3271,15 +3291,15 @@ def note_instead(label: str, record: dict) -> AgentWriting:
 
 def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
     """Save `session`, which has the `verdicts`, with a human's decision
-    made meanwhile standing over an agent's; return the verdicts that so
-    went beside the decision.
+    made meanwhile standing over an agent's, on every copy of the paper;
+    return the verdicts that so went beside a decision.
 
     Raises:
         SessionNotSaved: Nothing was written to the session's file; the
             verdicts are in `journal`.
     """
     from scholar.review import (
-        SessionNotSaved, decided_by_hand, save_session, session_file_path,
+        SessionNotSaved, save_session, session_file_path,
     )
 
     try:
@@ -3294,7 +3314,7 @@ def save_verdicts(session, verdicts, journal: Path) -> list[AgentVerdict]:
         verdict for verdict in last_verdicts(verdicts)
         if not verdict.screening
         and (decision := decision_of(session, verdict)) is not None
-        and decided_by_hand(decision)]
+        and copies_decided_by_hand(session, decision)]
 
 
 @dataclass
@@ -3814,6 +3834,58 @@ def test_a_human_who_decides_meanwhile_is_not_overruled(
     assert decisions[doi].agent_by == "one"
 @
 
+Another process adds a second copy of a paper that an agent decided, as a
+search does, and a human decides that copy.  The agent's verdict yields on
+its own copy, pending again with the verdict beside it, the user is told,
+and the agent's next call on the paper is refused.  The same holds for a
+verdict that a kill left in the journal and that is put in after the human
+decided.
+
+<<test functions>>=
+@pytest.mark.parametrize("left", [False, True])
+def test_a_human_who_decides_another_copy_is_not_overruled(
+  tmp_path, monkeypatch, left
+):
+  from dataclasses import replace
+  from scholar.review import (
+    ReviewDecision, ReviewSource, load_session, save_session,
+  )
+  from scholar.scholar import isolated_registry
+  said = []
+  shared = deciding(deciding_session(tmp_path, monkeypatch), said)
+  text, failed = decide(shared)
+  assert not failed and "in the session file after the next save" in text
+  path = killed(shared) if left else None
+  with isolated_registry():
+    other = load_session("deciding")
+    paper = next(d.paper for d in other.decisions
+                 if d.paper.doi == "10.5555/tracing")
+    other.decisions.append(ReviewDecision(
+      paper=replace(paper), provider="another", tags=["off-topic-false-hit"],
+      status=DecisionStatus.DISCARDED, source=ReviewSource.HUMAN,
+      human_by="Kim"))
+    save_session(other)
+  if left:
+    assert recover_agent_journal(path).outcomes == {"screened": 1}
+  else:
+    assert shared.recorder.save()
+    assert any("decided by a human meanwhile" in line
+               and "beside it, on the copy" in line for line in said)
+    text, failed = decide(shared)
+    assert failed and "holds this paper more than once" in text
+    ended(shared)
+  with isolated_registry():
+    copies = {d.provider: d for d in load_session("deciding").decisions
+              if d.paper.doi == "10.5555/tracing"}
+  hand = copies.pop("another")
+  [given] = copies.values()
+  assert (hand.status, hand.human_by) == (DecisionStatus.DISCARDED, "Kim")
+  assert (given.status, given.agent_by) == (DecisionStatus.PENDING, None)
+  [beside] = given.screenings
+  assert (beside["name"], beside["status"], beside["reason"]) == (
+    "one", "kept", WHY)
+@
+
 Another process may also give a paper another id, by finding its DOI.  The
 agents go on naming the paper by its key, and by the new id; a verdict taken
 under the old id finds the paper.
@@ -4100,8 +4172,9 @@ def save(self) -> bool:
         return False
     self.say(f"Saved {counted(saved)} in {self.path.name}.")
     for verdict in beside:
-        self.say(f"{verdict.paper_id} was decided by a human meanwhile; the "
-                 f"verdict of {verdict.by} stands beside that decision.")
+        self.say(f"{verdict.paper_id} was decided by a human meanwhile, whose "
+                 f"decision stands; the verdict of {verdict.by} is kept "
+                 "beside it, on the copy that it was given on.")
     return True
 
 

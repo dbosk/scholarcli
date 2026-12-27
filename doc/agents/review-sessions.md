@@ -103,17 +103,37 @@ run's model/prompt/reason). `--keep-trace` (#245) skips that call for
 call keeps `LLM_AUDIT_FIELDS` and the report's LLM screening section
 (`first_made_by_llm`) still counts it with its model and prompt; all
 other decide rules are unchanged. It needs `-c` (exit 2 before loading
-otherwise: the confidence column is the current decider's, never a
+otherwise: the decider's confidence, never a
 kept classifier number); with `--source llm` it is refused (exit 2
 before loading: a relayed verdict is a new run, and the kept trace
 would be read as its); with `--source human` it is only noted (a
-human never clears the trace). Nothing new is stored: `sessions show`
+human never clears the trace).
+**Two confidences** (#579, review.nw `sec:two-confidences`):
+`llm_confidence` is the number of whoever decided, an agent's too, in
+every stored file; `classifier_confidence` is the classifier's own in the
+earlier call an agent's decision keeps (`--keep-trace`), None otherwise.
+Ask with the functions: `machine_confidence(d)` = the decider's (TUI
+list, `~n`, `llm sample`, examples, audit table, `paper_info`, MCP,
+`decision_trace`'s decider), `classifier_confidence(d)` = the
+classifier's, None when the file cannot say (an agent's decision over a
+kept trace with one number, stored before the field or saved since by an
+older scholar: the agent's; a correction of it says so on stderr).
+`relabel_source` llm → agent notes `llm_confidence` in its record, so a
+later correction knows it. Not in `LLM_AUDIT_FIELDS` (in
+`MACHINE_AUDIT_FIELDS`: cleared, in a reset's trace); in
+`decision_verdict` it shares `llm_confidence`'s place, a pair when set
+(kept baselines compare by place); `take_verdict_of` takes both. CSV:
+`llm_confidence` as stored, `classifier_confidence` before `paper_id`. An
+older scholar drops the field on its save: missing, never wrong, so
+`SESSION_FORMAT` stays 2. `sessions show`
 marks a decision whose `llm_model` is set but whose source is not
 `llm`/`llm_reviewed` (`cli.earlier_classifier_trace`;
 `CLASSIFIER_SOURCES` duplicates `llm_review.LLM_SOURCES` so `show`
 does not import llm_review and its caches, a test keeps them equal)
 with "(llm trace: earlier classifier call)" and JSON `"llm_trace":
-"earlier classifier call"` (key absent otherwise). The
+"earlier classifier call"` (key absent otherwise); with two confidences
+the mark adds ", of confidence 0.4; the agent's is 0.75" and the JSON
+`agent_confidence` and `classifier_confidence`. The
 per-decision CSV shows the kept trace in its classifier columns (#281,
 see LLM Screening Record).
 
@@ -344,7 +364,8 @@ batch)` (kinds agent/llm/human; stored field names unchanged). Decider
 by source alone (not status): `REVIEWED_BY_A_HUMAN` → human part,
 unreviewed known → the machine part (`MACHINE_OF_SOURCE`), unknown
 source → None; `machine` = the source's machine also when reviewed;
-`llm_confidence` only on that machine's part (a human part never has a
+the confidence on that machine's part, on both machines' when stored
+apart (#579; a human part never has a
 confidence); `confirmed` = reviewed source, decided, `is_example`
 False; `parts` = every kind with any field set plus decider/machine
 (an earlier classifier call under an agent's `--keep-trace` is a part,

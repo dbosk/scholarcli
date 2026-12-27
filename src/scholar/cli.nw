@@ -2998,11 +2998,11 @@ from scholar.providers import (
 )
 from scholar.scholar import SearchResult
 from scholar.searching import QueryWithoutWords, run_search
-from scholar.review import create_review_session, save_session
+from scholar.review import create_review_session, session_file_path
 from scholar.llm_review import (
     classify_papers_with_llm,
-    apply_llm_decisions,
     get_review_statistics,
+    save_llm_decisions,
 )
 
 console = Console()
@@ -3210,7 +3210,6 @@ try:
         without_abstract=True,
         title_lookups=title_lookups,
     )
-    updated = apply_llm_decisions(session, batch)
 except ValueError as e:
     console.print(f"[red]Error: {escape(str(e))}[/red]")
     raise typer.Exit(1)
@@ -3228,18 +3227,38 @@ paper two of its providers find becomes one decision, so the two counts
 agree there; the line counts ids so that it stays right if that
 changes.
 
+[[rq]] can continue a session that has a file, and a person may decide
+one of its papers while the model answers.  So the answers are applied
+and saved as those of [[llm classify]] are, by [[save_llm_decisions]],
+under the file's lock and against the file as it is then
+(\cref{sec:classify-decided-meanwhile} in the LLM review module), and
+the summary says what became of the answers that were not applied with
+the lines of [[llm classify]] ([[print_decided_meanwhile]],
+\cref{sec:say-decided-meanwhile}).  Until
+\url{https://github.com/dbosk/scholarcli/issues/490} [[rq]] applied the
+answers to the session in memory and saved it, and the save's merge
+then kept the model's verdict over the person's with only a warning in
+the log.  A save that is refused ends the command with the message
+every refused save gives ([[SessionNotSaved]]), the answers in the
+file it names.
+
 <<save rq session and print summary>>=
 from scholar.notes import get_paper_id
 
-session_path = save_session(session)
+answers_not_applied: list[str] = []
+updated, decided_elsewhere = save_llm_decisions(
+    session, batch, answers_not_applied
+)
 stats = get_review_statistics(session)
 
-console.print(f"[green]Saved session:[/green] {escape(str(session_path))}")
+console.print("[green]Saved session:[/green] "
+              f"{escape(str(session_file_path(session)))}")
 console.print(f"  Total papers: {stats['total']}")
 console.print(
     "  Labeled by LLM: "
     f"{len({get_paper_id(d.paper) for d in updated})}"
 )
+print_decided_meanwhile(console, decided_elsewhere, answers_not_applied)
 console.print(f"  Pending: {stats['pending']}")
 print_withheld_papers(console, session, batch.withheld)
 print_refused_papers(console, session, batch.refused,
@@ -15435,6 +15454,11 @@ model is recorded but the source is not a classifier's, the fields
 describe an earlier call.  The listing says so after the title
 ([[llm trace: earlier classifier call]]) and the JSON entry carries
 [["llm_trace": "earlier classifier call"]], only for such decisions.
+Where the agent's confidence is stored beside the classifier's
+(\cref{sec:two-confidences} in the review module) the mark gives both, and
+the entry has them as [[agent_confidence]] and [[classifier_confidence]],
+names that say whose each is, as the stored [[llm_confidence]] does not; the
+listing shows no confidence otherwise.
 A decision whose source is [[llm]] or [[llm_reviewed]] is not marked:
 its fields describe the call that made it, which is why
 [[sessions decide]] refuses [[--keep-trace]] for a relayed classifier
@@ -15448,6 +15472,17 @@ the two sets equal.
 <<sessions command>>=
 EARLIER_TRACE_LABEL = "earlier classifier call"
 CLASSIFIER_SOURCES = frozenset({"llm", "llm_reviewed"})
+
+
+def earlier_trace_mark(decision) -> str:
+    """The listing's mark of an earlier classifier call, with the two
+    confidences where an agent's is stored beside the classifier's."""
+    mark = f"llm trace: {EARLIER_TRACE_LABEL}"
+    if (decision.classifier_confidence is None
+            or decision.llm_confidence is None):
+        return mark
+    return (f"{mark}, of confidence {decision.classifier_confidence:g}; "
+            f"the agent's is {decision.llm_confidence:g}")
 
 
 def earlier_classifier_trace(decision) -> bool:
@@ -16591,7 +16626,7 @@ def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
         notes.append((f"({abstract_mark(decision)})", "dim"))
     earlier = earlier_classifier_trace(decision)
     if earlier:
-        notes.append((f"(llm trace: {EARLIER_TRACE_LABEL})", "dim"))
+        notes.append((f"({earlier_trace_mark(decision)})", "dim"))
     if decision.llm_evidence:
         notes += [(f"({mark})", "dim") for mark in (
             evidence_mark(decision.llm_evidence, earlier),
@@ -17794,6 +17829,11 @@ def sessions_show(
                         if earlier_classifier_trace(d) else {}
                     ),
                     **agent_audit_of(d),
+                    **(
+                        {"agent_confidence": d.llm_confidence,
+                         "classifier_confidence": d.classifier_confidence}
+                        if d.classifier_confidence is not None else {}
+                    ),
                     **human_record_of(d),
                     "llm_batch": d.llm_batch,
                     **(
@@ -20590,7 +20630,8 @@ the CSV through [[SpreadsheetSafeWriter]]
 reference, the characters, the prefix and its limits): every text cell
 that begins with a character a spreadsheet program may read as the
 start of a formula, or with the quote, gets one [[']] in front; a
-number in the [[year]] and [[llm_confidence]] columns is left as it
+number in the numeric columns ([[CSV_NUMERIC_COLUMNS]]: the year, the
+places and the confidences) is left as it
 is, and anything else there is treated as text.  It
 takes the help text, the [[None]] default and the one-line switch of
 [[search]]'s flag (\cref{sec:search-csv-spreadsheet-safe}).  The
@@ -25269,7 +25310,7 @@ def test_resume_hands_the_model_to_the_tui(tmp_path, monkeypatch):
 
   class FakeApp:
     return_code = 0
-    cut_off = []
+    cut_off = model_answers = ()
 
     def __init__(self, session, **options):
       handed.update(options)
@@ -25525,7 +25566,10 @@ def sessions_decide(
             "--keep-trace",
             help="With --source agent: keep the stored record of the "
                  "earlier classifier call (model, prompt version, "
-                 "reason, date, truncation) instead of clearing it. "
+                 "reason, date, truncation, confidence) instead of "
+                 "clearing it; the agent's -c is stored beside the "
+                 "classifier's confidence (which an older scholar drops "
+                 "when it saves the session). "
                  "Needs -c. Refused with --source llm; no effect for a "
                  "human decision.",
         ),
@@ -25741,7 +25785,8 @@ def sessions_decide(
     an agent's correction made on top of that call (--source agent
     only; refused with --source llm, a new run whose trace would be
     taken for the old one's). It needs -c, so the confidence shown is
-    the corrector's own. `sessions show` marks the kept fields as an
+    the corrector's own; the classifier's is kept with its call.
+    `sessions show` marks the kept fields as an
     earlier classifier call. An agent or LLM decision that replaces
     another screener's unreviewed decision keeps the replaced verdict
     in the decision's history, as `sessions reset` would, so that
@@ -25901,9 +25946,11 @@ def sessions_decide(
     """
     from scholar.review import (
         AGENT_AUDIT_FIELDS, AUDIT_CATEGORIES, CopyConflict, DecisionStatus,
-        ReviewSource, categories_held, changes_the_verdict, decided_by_hand,
+        ReviewSource, categories_held, changes_the_verdict,
+        classifier_confidence, decided_by_hand,
         clear_human_record, clear_machine_audit, copy_conflict_line,
         bears_tag_problem, decision_refusal, decision_tags,
+        holds_classifier_call,
         one_category_message, record_human_decision,
         same_id_pairs, save_session,
     )
@@ -25949,6 +25996,7 @@ def sessions_decide(
     <<warn of a human's decision without a name over a human's>>
     <<warn of undeclared labels a keep takes over from a discard>>
 
+    <<say whose confidence is not known>>
     decided_at = utc_now_iso()
     resets_before = {id(d): list(d.resets) for d in selected.values()}
     audit_before = {
@@ -26241,7 +26289,8 @@ def record_verdicts(
     from scholar.llm_review import mark_as_reviewed
     from scholar.review import (
         AGENT_AUDIT_FIELDS, ReviewSource, changes_the_verdict,
-        clear_human_record, clear_machine_audit, decision_tags,
+        classifier_confidence, clear_human_record, clear_machine_audit,
+        decision_tags,
         human_reason_to_record, unfit_on_keep,
         keep_replaced_verdict, record_human_decision,
         record_review_screening, replaced_verdict,
@@ -26272,6 +26321,7 @@ tags_after = decision_tags(
 <<take the verdict the decision replaces>>
 <<record a human's review of a machine's call as a screening>>
 if source in MACHINE_DECISION_SOURCES:
+    kept_confidence = classifier_confidence(decision) if keep_trace else None
     decision.status = status
     decision.source = ReviewSource(source)
     decision.is_example = False
@@ -26279,6 +26329,7 @@ if source in MACHINE_DECISION_SOURCES:
         clear_machine_audit(decision)
     decision.llm_confidence = confidence
     <<record the agent's reason>>
+    decision.classifier_confidence = kept_confidence
     keep_replaced_verdict(decision, replaced)
 elif decision.source.is_unreviewed:
     mark_as_reviewed(
@@ -27797,16 +27848,24 @@ run that made it: nothing on the record could tell the two apart.
 So that combination is a usage error (status~2), refused with the
 other options before the session is loaded.
 
-The flag needs [[--confidence]].  The confidence is not one of the
-classifier's fields: it belongs to whoever made the current decision,
-and the audit table prints it as that decider's number.  A machine
+The flag needs [[--confidence]].  The confidence that the audit table
+prints is that of whoever made the current decision.  A machine
 decision without [[-c]] clears it (above), so a corrector that left
 it out would get the table's \enquote{missing} mark; but if the flag
-kept it, the classifier's number would be shown as the agent's
+let the classifier's number stand for it, that would be shown as the agent's
 without anybody having said so.  A correction on top of a kept trace
 therefore states its own number, and leaving it out is a usage error
 (status~2), refused with the other options before the session is
-loaded.  A human decision never clears the trace
+loaded.  The number is the decision's ([[llm_confidence]], as for every
+machine decision), and the classifier's is kept with the rest of its
+call, in [[classifier_confidence]]
+(\cref{sec:two-confidences} in the review module).  Until
+\url{https://github.com/dbosk/scholarcli/issues/579} the agent's was
+written over it, and the kept trace then paired the classifier's model,
+prompt and reason with a confidence that the classifier never gave.  A
+Scholar from before that drops the classifier's number when it saves the
+session, as it did when it recorded the decision; the agent's stays.
+A human decision never clears the trace
 (\cref{sec:llm-audit-fields} in the review module), so for a human
 the flag has nothing to do: it is accepted with a note, as
 [[--confidence]] is, so that a script that always passes it keeps
@@ -27854,14 +27913,34 @@ if bare:
     raise typer.Exit(2)
 @
 
-Nothing new is stored: the kept fields and the agent's source together
-already say that the fields describe an earlier call, and
+That the fields describe an earlier call needs no field: the kept fields
+and the agent's source together already say it, and
 [[sessions show]] says so (\cref{sec:sessions-show-trace}).
+
+The classifier's number is not always known.  A decision that an older
+version stored, an agent's over a kept classifier call, holds one number,
+and the file does not say whose ([[classifier_confidence]]).  A correction
+of it stores the agent's number and none for the classifier, and the
+command says for how many records that was so, on standard error, rather
+than let the number go without a word.
+
+<<say whose confidence is not known>>=
+if keep_trace and source == "agent":
+    unknown = sum(
+        d.llm_confidence is not None and holds_classifier_call(d)
+        and classifier_confidence(d) is None for d in selected.values())
+    if unknown:
+        Console(stderr=True).print(
+            f"[yellow]{unknown} decision(s): the stored confidence may be "
+            "an earlier agent's, so the classifier's is recorded as not "
+            "known.[/yellow]", soft_wrap=True)
+@
 
 Let's check the case of the issue: a relabelled classifier call,
 discarded but tagged [[supports-claim]], corrected by the agent.  With
-the flag the category is replaced, the classifier's fields stay, the
-confidence is the agent's and the report still names the model;
+the flag the category is replaced, the classifier's fields stay with its
+confidence, the agent's confidence is beside it, and the report still
+names the model;
 without it the fields are cleared, as before.  A relayed verdict
 ([[--source llm]]) is refused with the flag, before the session is
 loaded.
@@ -27922,12 +28001,90 @@ def test_the_correction_keeps_the_classifier_call(
   assert decision.tags == ["off-topic-false-hit"]
   assert decision.source is ReviewSource.AGENT_UNREVIEWED
   assert llm_audit_of(decision) == self.AUDIT
-  assert decision.llm_confidence == 0.8
+  assert (decision.llm_confidence, decision.classifier_confidence) \
+    == (0.8, 0.9)
+  assert "not known" not in result.output
   assert decision.is_example is False
   assert [r["to"] for r in decision.relabelled] == ["agent"]
   report = " ".join(build_llm_screening_latex(session))
   assert "model m-1: 1" in report
   assert "0123456789abcdef" in report
+
+def test_a_second_correction_keeps_the_classifiers_confidence(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+
+  self._make_session(tmp_path, monkeypatch)
+  for confidence in ("0.8", "0.6"):
+    result = self._decide(*self.CORRECTION, "-c", confidence,
+                          "--source", "agent", "--keep-trace")
+    assert result.exit_code == 0, result.output
+  [decision] = load_session("trace").decisions
+  assert (decision.llm_confidence, decision.classifier_confidence) \
+    == (0.6, 0.9)
+
+def test_a_number_of_an_older_version_is_not_called_the_classifiers(
+  self, tmp_path, monkeypatch
+):
+  from scholar.review import load_session
+
+  path = self._make_session(tmp_path, monkeypatch)
+  data = json.loads(path.read_text())
+  del data["decisions"][0]["relabelled"][0]["llm_confidence"]
+  path.write_text(json.dumps(data))
+  result = self._decide(*self.CORRECTION, "-c", "0.8",
+                        "--source", "agent", "--keep-trace")
+  assert result.exit_code == 0, result.output
+  [decision] = load_session("trace").decisions
+  assert (decision.llm_confidence, decision.classifier_confidence) \
+    == (0.8, None)
+  assert ("1 decision(s): the stored confidence may be an earlier agent's, "
+          "so the classifier's is recorded as not known.") \
+    in " ".join(result.output.split())
+
+def test_the_exports_give_both(self, tmp_path, monkeypatch):
+  import csv
+
+  self._make_session(tmp_path, monkeypatch)
+  self._decide(*self.CORRECTION, "-c", "0.8", "--source", "agent",
+               "--keep-trace")
+  text = runner.invoke(app, ["sessions", "show", "trace"])
+  assert ("(llm trace: earlier classifier call, of confidence 0.9; the "
+          "agent's is 0.8)") in " ".join(text.output.split())
+  shown = json.loads(runner.invoke(
+    app, ["sessions", "show", "trace", "-f", "json"]).output)
+  [entry] = shown["decisions"]
+  assert (entry["agent_confidence"], entry["classifier_confidence"]) \
+    == (0.8, 0.9)
+  result = runner.invoke(app, ["sessions", "export", "trace", "-f", "all",
+                               "-o", str(tmp_path / "out")])
+  assert result.exit_code == 0, result.output
+  with (tmp_path / "out.csv").open(newline="") as f:
+    [row] = csv.DictReader(f)
+  assert (row["llm_confidence"], row["classifier_confidence"]) \
+    == ("0.800", "0.900")
+
+def test_an_agents_own_decision_reads_as_before(self, tmp_path,
+                                                monkeypatch):
+  import csv
+
+  path = self._make_session(tmp_path, monkeypatch)
+  result = self._decide(*self.CORRECTION, "-c", "0.8", "--source", "agent")
+  assert result.exit_code == 0, result.output
+  [stored] = json.loads(path.read_text())["decisions"]
+  assert stored["llm_confidence"] == 0.8
+  assert "classifier_confidence" not in stored
+  assert json.loads(path.read_text())["format"] == 2
+  shown = json.loads(runner.invoke(
+    app, ["sessions", "show", "trace", "-f", "json"]).output)
+  assert "agent_confidence" not in shown["decisions"][0]
+  runner.invoke(app, ["sessions", "export", "trace", "-f", "csv",
+                      "-o", str(tmp_path / "out")])
+  with (tmp_path / "out.csv").open(newline="") as f:
+    [row] = csv.DictReader(f)
+  assert (row["llm_confidence"], row["classifier_confidence"]) \
+    == ("0.800", "")
 
 def test_without_the_flag_the_trace_is_cleared(
   self, tmp_path, monkeypatch
@@ -64588,7 +64745,9 @@ def llm_classify(
     reset since the draw are skipped. The prompt holds
     no verdict of the screened papers (they are no examples, and
     --include-llm-examples is refused). Papers the model already
-    screened since their last reset are skipped unless --rescreen. A
+    screened since their last reset are skipped unless --rescreen,
+    and those its provider refused in an earlier second screen unless
+    --retry-refused. A
     decision the same model made is screened too, and the run says so.
 
     --top K and --min-providers N classify only a first tier of the
@@ -67410,12 +67569,12 @@ def finished(self, decision, batch, conversation):
 
     changed = False
     if self.screening:
-        if batch.decisions or any(conversation.written):
+        if batch.decisions or batch.refused or any(conversation.written):
             if self.copy_path is None:
                 self.copy_path = keep_copy_before_run(self.session,
                                                       "pre-screen")
             save_session(self.session)
-            self.saved += 1
+            self.saved += bool(batch.decisions or any(conversation.written))
             self.lookups_saved.clear()
     else:
         from scholar.llm_review import save_llm_decisions
@@ -72655,6 +72814,7 @@ def test_theme_grouping(self, tmp_path, monkeypatch):
 
 
 \subsection{Papers decided meanwhile by another process}
+\label{sec:say-decided-meanwhile}
 
 A person may decide a paper of the batch while the model answers, in
 the TUI or with [[sessions decide]].  The answers are applied and saved
@@ -72675,23 +72835,32 @@ and gets its answer.)  Such an answer is not applied
 (\cref{sec:decision-application} in the LLM review module), and a
 line of its own counts it, so that every answer the model gave is
 accounted for; what is still pending is shown again on the next run.
+The lines are a function, since [[rq]] says the same of its answers
+(\url{https://github.com/dbosk/scholarcli/issues/490}).
 
 <<say how many papers were decided meanwhile>>=
-if decided_elsewhere:
-    console.print(
-        f"[yellow]{_counted(len(decided_elsewhere), 'paper', 'papers')} "
-        "decided meanwhile by another process: left as "
-        f"{'it is' if len(decided_elsewhere) == 1 else 'they are'}"
-        "[/yellow]"
-    )
-if answers_not_applied:
-    console.print(
-        f"[yellow]{_counted(len(answers_not_applied), 'answer', 'answers')}"
-        " not applied: the paper changed meanwhile (decided, folded or "
-        "renamed); what is pending is shown again on the next run"
-        "[/yellow]",
-        soft_wrap=True,
-    )
+print_decided_meanwhile(console, decided_elsewhere, answers_not_applied)
+<<llm command>>=
+def print_decided_meanwhile(console, decided_elsewhere,
+                            not_applied) -> None:
+    """Say how many answers of a run `save_llm_decisions` did not store:
+    of the papers decided by another process meanwhile, and of those
+    changed otherwise (`not_applied`)."""
+    if decided_elsewhere:
+        console.print(
+            f"[yellow]{_counted(len(decided_elsewhere), 'paper', 'papers')} "
+            "decided meanwhile by another process: left as "
+            f"{'it is' if len(decided_elsewhere) == 1 else 'they are'}"
+            "[/yellow]"
+        )
+    if not_applied:
+        console.print(
+            f"[yellow]{_counted(len(not_applied), 'answer', 'answers')}"
+            " not applied: the paper changed meanwhile (decided, folded or "
+            "renamed); what is pending is shown again on the next run"
+            "[/yellow]",
+            soft_wrap=True,
+        )
 @
 
 A paper of which one copy was decided by hand and another is pending
@@ -72836,6 +73005,21 @@ def test_a_paper_decided_meanwhile_is_left(self, tmp_path, monkeypatch):
   assert stored["one"] == stored["three"] \
     == ("kept", "llm", ["supports-claim", "recursion"])
 
+def test_a_newer_file_loses_no_answer(self, tmp_path, monkeypatch):
+  from scholar.review import (
+    SessionNotSaved, load_session, session_file_path, unsaved_session_files,
+  )
+
+  TestClassifyIds._make_session(None, tmp_path, monkeypatch)
+  path = session_file_path(load_session("ids"))
+  result = self._classify(monkeypatch, lambda: path.write_text(
+    path.read_text().replace('"format": 2', '"format": 99')))
+  assert isinstance(result.exception, SessionNotSaved)
+  [kept] = unsaved_session_files()
+  verdicts = self._verdicts(kept)
+  assert len(verdicts) == 4
+  assert "pending" not in {status for status, _, _ in verdicts.values()}
+
 def test_an_undisturbed_run_says_nothing_of_it(self, tmp_path,
                                                monkeypatch):
   TestClassifyIds._make_session(None, tmp_path, monkeypatch)
@@ -72843,6 +73027,132 @@ def test_an_undisturbed_run_says_nothing_of_it(self, tmp_path,
   assert result.exit_code == 0, result.output
   assert "Classified 3 papers" in result.output
   assert "meanwhile" not in result.output
+@
+
+[[rq]] keeps a person's verdict in the same way.  It continues here a
+saved session that holds a pending paper, and its invented search
+returns that paper and a new one.  While the model classifies them,
+another load of the file decides the first by hand and saves: the hand
+verdict stands in the file, the new paper gets the model's, and the
+summary counts both as [[llm classify]] does.  When the other process
+has folded the first paper into a copy the model was not shown, the
+answer has no paper to go to, and the summary says that.  A file that
+can no longer be read when the answers are saved is left as it is; the
+answers are in the kept file.  Only the model is a stand-in (that of
+the run's tally, \cref{sec:llm-classify-run-cost}), and the search's
+answer.
+
+<<classify decided meanwhile test methods>>=
+def _rq(self, tmp_path, monkeypatch, meanwhile):
+  import sys
+  import types
+  from scholar import providers
+  from scholar.review import (
+    ReviewDecision, ReviewSession, load_session, save_session,
+    session_file_path,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  first, _, third = TestClassifierRunCostLine()._papers()
+  save_session(ReviewSession(
+    query="Do novices misread recursion?", providers=["fake"],
+    timestamp=datetime(2026, 12, 27), name="rq-meanwhile",
+    decisions=[ReviewDecision(paper=first, provider="fake")]))
+  path = session_file_path(load_session("rq-meanwhile"))
+  provider = Mock()
+  provider.name = "fake"
+  provider.is_available.return_value = True
+  provider.search.return_value = [first, third]
+  monkeypatch.setattr(providers, "PROVIDERS", {"fake": provider})
+  model = TestClassifierRunCostLine._model()
+
+  class DecidingMeanwhile:
+    model_id = model.model_id
+
+    def prompt(self, prompt):
+      if "Papers to Classify" in prompt:
+        meanwhile(path)
+      return model.prompt(prompt)
+
+  llm_mod = types.ModuleType("llm")
+  llm_mod.get_model = lambda model_id=None: DecidingMeanwhile()
+  monkeypatch.setitem(sys.modules, "llm", llm_mod)
+  return path, runner.invoke(app, [
+    "rq", "Do novices misread recursion?", "--provider", "fake",
+    "--count", "5", "--no-enrich", "-n", "rq-meanwhile"])
+
+@staticmethod
+def _verdicts(path):
+  from scholar.review import read_session_file
+
+  return {d.paper.title: (d.status.value, d.source.value, d.tags)
+          for d in read_session_file(path, use_registry=False).decisions}
+
+BY_THE_MODEL = ("kept", "llm", ["supports-claim"])
+
+def test_rq_leaves_a_paper_decided_meanwhile(self, tmp_path, monkeypatch):
+  from scholar.review import (
+    DecisionStatus, ReviewSource, read_session_file, record_human_decision,
+    save_session,
+  )
+
+  def decide_first(path):
+    other = read_session_file(path, use_registry=False)
+    [decision] = other.decisions
+    decision.status = DecisionStatus.DISCARDED
+    decision.tags = ["by-hand"]
+    decision.source = ReviewSource.HUMAN
+    record_human_decision(decision, "decide", by="a reviewer")
+    save_session(other)
+
+  path, result = self._rq(tmp_path, monkeypatch, decide_first)
+  assert result.exit_code == 0, result.output
+  assert self._verdicts(path) == {
+    "First Paper": ("discarded", "human", ["by-hand"]),
+    "Third Paper": self.BY_THE_MODEL}
+  assert "Labeled by LLM: 1" in result.output
+  assert ("1 paper decided meanwhile by another process: left as it is"
+          in result.output)
+
+def test_rq_says_an_answer_that_found_no_paper(self, tmp_path,
+                                               monkeypatch):
+  from scholar.review import (
+    ReviewDecision, read_session_file, save_session,
+  )
+
+  def fold_first(path):
+    other = read_session_file(path, use_registry=False)
+    [first] = other.decisions
+    other.decisions = [ReviewDecision(
+      paper=Paper(title="First Paper", authors=["Ada Lovelace"],
+                  doi="10.5555/cost-published"), provider="fake")]
+    other.folded[first.paper.id] = "doi:10.5555/cost-published"
+    save_session(other)
+
+  path, result = self._rq(tmp_path, monkeypatch, fold_first)
+  assert result.exit_code == 0, result.output
+  assert self._verdicts(path) == {
+    "First Paper": ("pending", "human", []),
+    "Third Paper": self.BY_THE_MODEL}
+  assert "1 answer not applied: the paper changed meanwhile" \
+    in result.output
+
+@pytest.mark.parametrize("damage", [
+  lambda text: "{ not json",
+  lambda text: text.replace('"format": 2', '"format": 99')])
+def test_rq_keeps_its_answers_when_the_save_is_refused(
+  self, tmp_path, monkeypatch, damage
+):
+  from scholar.review import SessionNotSaved, unsaved_session_files
+
+  path, result = self._rq(
+    tmp_path, monkeypatch,
+    lambda path: path.write_text(damage(path.read_text())))
+  assert isinstance(result.exception, SessionNotSaved)
+  assert damage(path.read_text()) == path.read_text()
+  [kept] = unsaved_session_files()
+  assert self._verdicts(kept) == {"First Paper": self.BY_THE_MODEL,
+                                  "Third Paper": self.BY_THE_MODEL}
 @
 
 
@@ -73078,7 +73388,9 @@ The papers the model's provider refused to judge, even one at a time
 after the withheld ones, under a heading of their own, since the
 remedy differs again: the model did not judge them, and the next batch
 would be refused them too.  Each line names the paper, its id and the
-category the provider gave, as \enquote{refused (cyber)}.
+category the provider gave, as \enquote{refused (cyber)}, and, when the
+model had answered about it before the refusal, what was wrong with the
+answer.
 
 What the heading promises depends on what was recorded, which the
 caller says with [[recorded]], the ids that got the record.  When some
@@ -73092,10 +73404,18 @@ while the model was being refused, which leaves it without a record
 ([[apply_llm_decisions]] in the LLM review module), or it may have
 refused it too and saved a newer record, which wins the merge.  So
 the line says only what is known: no record kept here, decided or
-refused meanwhile by another process.  The second screen records no refusal at all and passes no
-[[recorded]]; its heading only says that no screening was stored.
-The ids recorded are read from the session after the save: a decision
-whose refusal record has the run's time ([[recorded_refusals]]).
+refused meanwhile by another process.  The second screen records its
+refusals apart (\cref{sec:screen-refusals} in the review module) and
+passes the ids of the papers it gave one to; its heading says that no
+screening was stored, and the same of later runs.
+In an ordinary run
+the ids recorded are read from the session after the save: a decision
+whose refusal record has the time of the run, or in a run with tools, which
+asks about each paper in a batch of its own, of the paper's batch
+([[recorded_refusals]]).  Until the review of
+\url{https://github.com/dbosk/scholarcli/issues/511} the merged result's
+one time was compared, that of the last paper answered, and a refusal
+that was on the record was listed as having none.
 
 <<llm command>>=
 def print_refused_papers(
@@ -73126,6 +73446,8 @@ def print_refused_papers(
     for paper in refused:
         reason = "refused" + (f" ({paper.category})" if paper.category
                               else "")
+        if paper.unusable:
+            reason += f", after an unusable answer: {paper.unusable}"
         if recorded is not None and paper.paper_id not in recorded:
             reason += ("; no record kept here (decided or refused "
                        "meanwhile by another process)")
@@ -73138,13 +73460,15 @@ def print_refused_papers(
 
 
 def recorded_refusals(session, batch) -> set[str]:
-    """The ids whose refusal record `batch` wrote (by its time)."""
+    """The ids whose refusal record `batch` wrote (by its time, or those
+    of the batches it was merged from)."""
     from scholar.notes import get_paper_id
 
+    times = {paper.at or batch.timestamp for paper in batch.refused}
     return {
         get_paper_id(d.paper) for d in session.decisions
         if isinstance(d.llm_refusal, dict)
-        and d.llm_refusal.get("at") == batch.timestamp
+        and d.llm_refusal.get("at") in times
     }
 
 
@@ -73154,11 +73478,14 @@ def refused_left_out_line(decisions, remedy: str) -> str | None:
 
     left_out = {d.paper.id for d in decisions
                 if not d.is_decided and refused_by_classifier(d)}
-    if not left_out:
-        return None
-    return (f"{_counted(len(left_out), 'paper', 'papers')} the model's "
+    return refused_left_out(len(left_out), remedy) if left_out else None
+
+
+def refused_left_out(count: int, remedy: str) -> str:
+    """Say that a run leaves out `count` papers refused before."""
+    return (f"{_counted(count, 'paper', 'papers')} the model's "
             "provider refused to judge before "
-            f"{'is' if len(left_out) == 1 else 'are'} left out ({remedy} "
+            f"{'is' if count == 1 else 'are'} left out ({remedy} "
             "sends them again).")
 @
 
@@ -73301,6 +73628,156 @@ it out.  A verdict relayed later with [[sessions decide --source llm]]
 ends the refusal, though it records no time.
 
 <<classify refusals test methods>>=
+def test_a_recorded_refusal_is_not_told_as_lost_with_tools(
+  self, tmp_path, monkeypatch
+):
+  """Every paper's conversation takes its time; here a minute."""
+  import itertools
+  from datetime import datetime as real, timedelta, timezone
+  from types import SimpleNamespace
+  import scholar.llm_review as llm_review
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch)
+  self._reading(monkeypatch, {"First Paper"})
+  minutes = itertools.count()
+  start = real(2026, 12, 27, 10, tzinfo=timezone.utc)
+  monkeypatch.setattr(llm_review, "datetime", SimpleNamespace(
+    now=lambda *_: start + timedelta(minutes=next(minutes)),
+    fromisoformat=real.fromisoformat))
+  result = runner.invoke(app, ["llm", "classify", "run-cost", "--no-enrich",
+                               "--no-examples"])
+  assert result.exit_code == 0, result.output
+  assert self.LISTED in result.output.splitlines()
+  assert "  First Paper (doi:10.5555/cost-0: refused (cyber))" \
+    in result.output.splitlines()
+  times = {d.llm_decided_at or d.llm_refusal["at"]
+           for d in load_session("run-cost").decisions}
+  assert len(times) == 3
+
+def test_an_unusable_answer_is_told_with_the_refusal(self, tmp_path,
+                                                      monkeypatch):
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch)
+  model = self._model(set())
+  real = model.prompt
+  monkeypatch.setattr(type(model), "prompt", lambda self, prompt: (
+    real(prompt) if "Third Paper" in prompt
+    else TestClassifyRefusals._model({"Second Paper"}).prompt(prompt)))
+  TestClassifierRunCostLine()._install(monkeypatch, model)
+  result = runner.invoke(app, ["llm", "classify", "--no-tools", "run-cost",
+                               "--no-examples", "--no-enrich"])
+  assert result.exit_code == 0, result.output
+  assert ("  Second Paper (doi:10.5555/cost-1: refused (cyber), after an "
+          "unusable answer: no answer for this paper)") \
+    in result.output.splitlines()
+  assert load_session("run-cost").decisions[1].llm_refusal is not None
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_second_screen_leaves_it_out_too(self, tmp_path, monkeypatch,
+                                           tools):
+  """#511: every run of a second screen sent the refused paper again."""
+  from scholar.agreement import screener_verdicts
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch, decided=True)
+
+  def screen(refuse, *options):
+    return self._second_screen(monkeypatch, tools, refuse, *options)
+
+  model, first = screen({"Third Paper"})
+  assert first.exit_code == 0, first.output
+  lines = first.output.splitlines()
+  assert ("No screening stored, not judged by the model (1); later runs "
+          "leave them out unless --retry-refused:") in lines
+  assert "  Left to screen: 0" in lines
+  third = load_session("run-cost").decisions[2]
+  assert [(r["model"], r["category"]) for r in third.screen_refusals] \
+    == [("stub-model", "cyber")]
+  assert third.llm_refusal is None and third.screenings == []
+  assert len(screener_verdicts(third)) == 1
+
+  model, again = screen({"Third Paper"})
+  assert (again.exit_code, model.shown) == (1, [])
+  assert ("2 already screened by it since their last reset (--rescreen "
+          "screens them again); 1 its provider refused before "
+          "(--retry-refused sends them again)") \
+    in " ".join(again.output.split())
+
+  model, rescreen = screen((), "--rescreen")
+  assert rescreen.exit_code == 0, rescreen.output
+  assert "Third Paper" not in {t for shown in model.shown for t in shown}
+  assert ("1 paper the model's provider refused to judge before is left "
+          "out (--retry-refused sends them again).") \
+    in rescreen.output.splitlines()
+
+  model, retried = screen((), "--retry-refused")
+  assert retried.exit_code == 0, retried.output
+  assert model.shown == [["Third Paper"]]
+  assert "Left to screen: 0" in retried.output
+  [screening] = [s for s in load_session("run-cost").decisions[2].screenings
+                 if s["origin"] == "screen"]
+  assert screening["name"] == "stub-model"
+  model, last = screen(())
+  assert "3 already screened by it" in " ".join(last.output.split())
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_second_screen_of_refused_papers_only_is_saved(
+  self, tmp_path, monkeypatch, tools
+):
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch, decided=True)
+  every = {"First Paper", "Second Paper", "Third Paper"}
+  _, result = self._second_screen(monkeypatch, tools, every)
+  assert "Left to screen: 0" in result.output
+  assert [len(d.screen_refusals)
+          for d in load_session("run-cost").decisions] == [1, 1, 1]
+  model, again = self._second_screen(monkeypatch, tools, every)
+  assert (again.exit_code, model.shown) == (1, [])
+
+def _second_screen(self, monkeypatch, tools, refuse, *options):
+  model = self._model(refuse)
+  TestClassifierRunCostLine()._install(monkeypatch, model)
+  if tools:
+    model = self._reading(monkeypatch, refuse)
+  return model, runner.invoke(app, [
+    "llm", "classify", "run-cost", "--second-screen", "--over", "all",
+    "--no-enrich", *([] if tools else ["--no-tools"]), *options])
+
+@staticmethod
+def _reading(monkeypatch, refuse):
+  """The tests' model with tools, refusing the papers `refuse`."""
+  import re
+  import scholar.llm_review as llm_review
+  from llm_anthropic import ClaudeRefusal
+  from test_llmtools import ScriptedModel
+  from types import SimpleNamespace
+
+  class Refusing(ScriptedModel):
+    model_id = "stub-model"
+
+    def __init__(self):
+      super().__init__([])
+      self.shown = []
+
+    def execute(self, prompt, stream, response, conversation):
+      titles = re.findall(r"\[Paper \d+\]\nTitle: (.*)", prompt.prompt)
+      self.shown.append(titles)
+      if set(refuse) & set(titles):
+        raise ClaudeRefusal({"category": "cyber", "explanation": "No."})
+      self.steps = [json.dumps({"classifications": [{
+        "paper_index": 0, "decision": "kept", "tags": ["supports-claim"],
+        "confidence": 0.8, "reasoning": "On recursion."}]})]
+      return super().execute(prompt, stream, response, conversation)
+
+  model = Refusing()
+  monkeypatch.setattr(llm_review, "llm",
+                      SimpleNamespace(get_model=lambda *_: model),
+                      raising=False)
+  return model
+
 def test_a_paper_decided_meanwhile_is_not_called_recorded(
   self, tmp_path, monkeypatch
 ):
@@ -74788,7 +75265,8 @@ retry_refused: Annotated[
     typer.Option(
         "--retry-refused",
         help="Also send the papers the model's provider refused to "
-             "judge in an earlier run (left out otherwise).",
+             "judge in an earlier run (left out otherwise); with "
+             "--second-screen those it refused to screen there.",
     ),
 ] = False,
 <<classify without abstract option>>=
@@ -75798,7 +76276,9 @@ checks it ([[<<refuse a sample the session does not hold>>]], which
 reads [[sample]], [[session]] and [[console]] under these names and
 exits with status~2 listing the ids the session holds).  Then the run
 goes as an ordinary classification does, except at the end: nothing is
-applied.  The session is saved only when a screening was recorded,
+applied.  The session is saved only when a screening was recorded, or a
+paper that the provider refused to have screened
+(\cref{sec:screen-refusals} in the review module),
 after a copy of the file as [[sessions screen]] keeps one
 ([[keep_copy_before_run]], label [[pre-screen]]), and [[save_session]]
 merges what other processes saved meanwhile.  A run with nothing left
@@ -75828,6 +76308,7 @@ try:
         session, count,
         model_id=select_model_id(model_selection, "analytic"),
         over=over, sample=sample, rescreen=rescreen,
+        retry_refused=retry_refused,
         ids=paper_ids.ids if paper_ids is not None else None,
         dry_run=dry_run, enrich_missing=not no_enrich,
         require_examples=not no_examples, use_fulltext=full_text,
@@ -75862,7 +76343,7 @@ if dry_run:
 copy_path = None
 if each_paper is not None:
     copy_path = each_paper.copy_path
-elif screen.screened:
+elif screen.screened or screen.refusals:
     copy_path = review.keep_copy_before_run(session, "pre-screen")
     save_session(session)
 <<report the second screen>>
@@ -75875,9 +76356,12 @@ since the run looks like a classification (a filled abstract is a
 change of the paper's record, which the help states).  A screen by the model that
 made the decision is announced on a line of its own, so that nobody
 reads it as an independent screener without being told.  The papers
-skipped are counted, each with its cause, and the number left to screen
+skipped are counted, each with its cause, those the provider refused
+before in the words of the ordinary run ([[refused_left_out]]), and the
+number left to screen
 lets a script repeat the run until it reaches zero.  It counts only the
-papers the model can read; those without an abstract and a completed
+papers the model can read and its provider has not refused; those
+without an abstract and a completed
 lookup are counted apart in the same line, when there are any
 (\cref{sec:second-screen} in the LLM review module), since another run
 would not screen them before they are looked up.  Under
@@ -75917,6 +76401,10 @@ if screen.already_screened:
         "them again).",
         soft_wrap=True,
     )
+if screen.refused_before:
+    console.print("[yellow]" + escape(refused_left_out(
+        screen.refused_before, "--retry-refused")) + "[/yellow]",
+        soft_wrap=True)
 if screen.selection.reset_since_draw:
     console.print(
         "  Skipped sampled decision(s) no longer drawn: "
@@ -75944,6 +76432,7 @@ print_withheld_papers(console, session, screen.batch.withheld,
 print_refused_papers(
     console, session, screen.batch.refused,
     heading="No screening stored, not judged by the model",
+    recorded={d.paper.id for d in screen.refusals},
 )
 print_text_unknown(console, text_left, screen.batch.text_fallback,
                    text_remedy, left_as="not screened")

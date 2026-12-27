@@ -135,7 +135,7 @@ from scholar.cache import get_cache_dir, load_cache, register_cache
 from scholar.pdf import PDFCacheUnreachable
 from scholar.review import (
     ReviewSession, ReviewDecision, DecisionStatus, ReviewSource, label_key,
-    pages_seen, plain_quote_marks,
+    machine_confidence, pages_seen, plain_quote_marks,
 )
 from scholar.scholar import Paper
 
@@ -242,10 +242,17 @@ there is nothing to keep and nothing to mend in a retry.
 <<llm review data structures>>=
 @dataclass
 class RefusedPaper:
-    """A paper the model's provider refused to judge, even alone."""
+    """A paper the model's provider refused to judge, even alone.
+
+    `unusable` says what was wrong with an answer the model gave before
+    the refusal, if it gave one; `at` is the time of the paper's own
+    batch, in a run that asked about each paper apart (`merged_batch`).
+    """
 
     paper_id: str
     category: str | None = None
+    unusable: str | None = None
+    at: str | None = None
 
 
 @dataclass
@@ -270,9 +277,12 @@ class LLMBatchResult:
             unusable or broke the one-category rule even after the
             retry; their papers stay pending
         requests: Requests sent to the model in the run: the batch
-            and, when any answer was unusable, one retry
+            and, when any answer was unusable, one retry, each split
+            when it was refused
         retried: Ids of the papers asked again in the retry, because
             their first answer was unusable
+        retry_requests: How many of the requests were the retry's
+        retry_refusals: How many of those were refused
         input_reported: How many of the requests reported an input
             token count
         output_reported: How many reported an output token count
@@ -341,6 +351,8 @@ class LLMBatchResult:
                                     compare=False)
     refused: list[RefusedPaper] = field(default_factory=list)
     refusals: int = 0
+    retry_requests: int = 0
+    retry_refusals: int = 0
     evidence: dict[str, dict] = field(default_factory=dict)
     text_unknown: list[tuple[str, str]] = field(default_factory=list)
     text_fallback: list[str] = field(default_factory=list)
@@ -605,7 +617,9 @@ def get_example_decisions(
     def sort_key(d: ReviewDecision) -> tuple[int, int, float]:
         example_priority = 0 if d.is_example else 1
         unreviewed = 0 if is_confirmed(d) else 1
-        confidence = d.llm_confidence if d.llm_confidence is not None else 1.0
+        confidence = machine_confidence(d)
+        if confidence is None:
+            confidence = 1.0
         return (example_priority, unreviewed, confidence)
 
     kept_examples.sort(key=sort_key)
@@ -3192,6 +3206,8 @@ def classify_papers_with_llm(
         withheld=withheld,
         refused=refused,
         refusals=refusals,
+        retry_requests=retry_requests,
+        retry_refusals=retry_refusals,
         unread=left_unread,
         title_lookups=title_tally.made - made_before,
         answers_file=answers_file,
@@ -5858,8 +5874,34 @@ order of the batch.  A second response with no JSON at all, which
 with it.  Every paper asked again is recorded in [[retried]], whatever
 came of it.
 
+\paragraph{A refused retry is halved.}
+\label{sec:retry-halved}
+The one request holds papers from different parts of the batch, and the
+provider refuses a request, not a paper (\cref{sec:classify-refusals}).
+Until \url{https://github.com/dbosk/scholarcli/issues/514} a refused
+retry was a failed one, so one paper that the provider will not judge
+withheld every paper asked with it: in the probe of the issue, one whose
+verdict had been unusable, beside three of a part whose connection had
+failed.  So the retry is asked as the first request is, by the same
+function ([[ask_halving_refusals]]): refused, it is split in two halves,
+down to the single paper.  A retry that is not refused is the one request
+it was.  A refused one costs what a refused batch of its size does, and
+the run's line counts its requests and refusals.
+
+A paper refused alone is a refused paper like those of the first request,
+recorded as one and left out of later runs, whether the first request got
+no answer about it, since its part failed, or an unusable one.  Withheld
+for the unusable answer, as a first version had it, the paper would be
+asked about in the next run's batch, which it can have refused and halved
+down to it once more.  What was wrong with the answer goes with the
+refusal ([[unusable]]), so that the run's list tells it, and the raw
+answers are kept as a withheld paper's are
+(\cref{sec:keep-withheld-answers}).
+
 <<ask again, in one request, about the unusable answers>>=
 retried: list[str] = []
+retry_requests = retry_refusals = 0
+answered_unusably: list[LLMDecision] = []
 retry_text: str | None = None
 failure = ""
 needing = [i for i, d in enumerate(decisions) if _needs_retry(d, allowed)]
@@ -5871,36 +5913,76 @@ if needing:
         len(needing),
     )
     <<choose the papers to ask again>>
-    retry_prompt = prompt_for(
-        again, [paper_quotes[i] for i in shown] if paper_quotes else None,
-    ) + _retry_reminder(allowed, categories) + _retry_reasons([
-        (shown.index(index), _unusable_reason(decisions[position]))
-        for position, index in zip(needing, chosen_for)
-    ])
+    <<build the retry's prompt for some of the papers>>
+    requests_before = requests.count
+    retry_answered, refused_again, retry_failed, retry_refusals = \
+        ask_halving_refusals(lambda text: requests.ask(model, text),
+                             retry_prompt_of, len(again), keep_failures=True)
+    retry_requests = requests.count - requests_before
+    refusals += retry_refusals
     answers = []
-    try:
-        retry_text = requests.ask(model, retry_prompt)
-    except PDFCacheUnreachable:  # the paper's text, not its request
-        raise
-    except Exception as error:
-        failure = f"retry request failed: {retry_failure_reason(error)}"
-    else:
+    failures: dict[int, str] = {
+        p: f"retry request failed: {reason}"
+        for part, reason in retry_failed for p in part}
+    for part, part_text in retry_answered:
         try:
-            answers = parse(retry_text, again)
+            answers += parse(part_text, [again[p] for p in part])
         except ValueError as error:
-            failure = f"retry unreadable: {error}"
-    if failure:
+            failures |= {p: f"retry unreadable: {error}" for p in part}
+    retry_text = "\n\n".join(text for _, text in retry_answered) or None
+    <<sort the papers the retry was refused for>>
+    if failures:
+        failure = "; ".join(dict.fromkeys(failures.values()))
         <<withhold the papers of a failed retry>>
     <<put each new answer in place of the first>>
+    <<leave the papers only refused out of the answers>>
+@
+
+A half's prompt is the retry's with only its papers, the reasons of those
+papers beside them.
+
+<<build the retry's prompt for some of the papers>>=
+def retry_prompt_of(part: list[int]) -> str:
+    asked = [shown[p] for p in part]
+    return prompt_for(
+        [again[p] for p in part],
+        [paper_quotes[i] for i in asked] if paper_quotes else None,
+    ) + _retry_reminder(allowed, categories) + _retry_reasons([
+        (asked.index(index), _unusable_reason(decisions[position]))
+        for position, index in zip(needing, chosen_for) if index in asked
+    ])
+@
+
+[[never_answered]] holds the papers of the first request's parts that
+failed without a refusal, by their place in the batch: they have no answer
+to tell of.
+
+<<sort the papers the retry was refused for>>=
+position_of = dict(zip(chosen_for, needing))
+left_out = {position_of[shown[p]] for p, _ in refused_again}
+for p, category in refused_again:
+    unusable = None
+    if shown[p] not in never_answered:
+        first = _withheld_after_retry(decisions[position_of[shown[p]]], "")
+        answered_unusably.append(first)
+        unusable = first.problem
+    refused.append(RefusedPaper(get_paper_id(again[p].paper), category,
+                                unusable))
+if refused_again:
+    place = {get_paper_id(d.paper): i for i, d in enumerate(to_classify)}
+    refused.sort(key=lambda paper: place[paper.paper_id])
+<<leave the papers only refused out of the answers>>=
+decisions = [d for position, d in enumerate(decisions)
+             if position not in left_out]
 @
 
 A retry request can fail as any request can: the connection is
 refused, the service answers with an error, the model's plugin raises.
 The exception is caught whatever its class, since each plugin raises
-its own, but only around the request: the retry's prompt is built
-before it, so a fault in scholar's own code (in building the prompt,
-say) still ends the run as a fault rather than passing for a failed
-request.  The first request has no
+its own, but only around the request: the prompt is built outside
+([[ask_halving_refusals]]), so a fault in scholar's own code (in building
+the prompt, say) still ends the run as a fault rather than passing for a
+failed request.  The first request has no
 such fallback: when it fails, no paper has an answer, and its
 exception leaves [[classify_papers_with_llm]] as before (the command
 ends with it, and nothing is decided).
@@ -5932,9 +6014,11 @@ for the other [[requests]] exceptions for the same reason.
 
 <<withhold the papers of a failed retry>>=
 logger.warning("%s; its papers stay withheld", failure)
-for position in needing:
-    decisions[position] = _withheld_after_retry(decisions[position],
-                                                failure)
+failure_of = {shown[p]: reason for p, reason in failures.items()}
+for position, index in zip(needing, chosen_for):
+    if index in failure_of:
+        decisions[position] = _withheld_after_retry(decisions[position],
+                                                    failure_of[index])
 <<llm review llm interaction>>=
 NO_TAG_LEFT = "no tag left inside the vocabulary"
 
@@ -6039,8 +6123,10 @@ if withheld:
         "category that fits the decision, after the retry",
         len(withheld),
     )
+if withheld or answered_unusably:
     answers_file = keep_withheld_answers(
         session, model.model_id, withheld, first_text, retry_text, failure,
+        refused=answered_unusably,
     )
 else:
     answers_file = None
@@ -7400,11 +7486,14 @@ def run_cost_line(
         <<say the conversations of a run with tools>>
     else:
         requests = "Requests: 1 batch"
-        if batch.refusals:
-            <<say how the refused batch was split>>
+        requests += refused_split(
+            batch.requests - batch.retry_requests,
+            batch.refusals - batch.retry_refusals)
         if again:
-            requests += f" + 1 retry of {again} paper" + ("" if again == 1
-                                                          else "s")
+            requests += (f" + 1 retry of {again} paper"
+                         + ("" if again == 1 else "s")
+                         + refused_split(batch.retry_requests,
+                                         batch.retry_refusals))
     parts = [requests, f"{withheld_as}: {len(batch.withheld)}"]
     if batch.failed:
         parts.append(f"failed: {len(batch.failed)}")
@@ -7527,8 +7616,11 @@ def merged_batch(
         answers_file=next(
             (b.answers_file for b in batches if b.answers_file), None
         ),
-        refused=[r for b in batches for r in b.refused],
+        refused=[dataclasses.replace(r, at=b.timestamp)
+                 for b in batches for r in b.refused],
         refusals=sum(b.refusals for b in batches),
+        retry_requests=sum(b.retry_requests for b in batches),
+        retry_refusals=sum(b.retry_refusals for b in batches),
         evidence={k: v for b in batches for k, v in b.evidence.items()},
         conversations=conversations,
         model_calls=sum(b.model_calls for b in batches),
@@ -8330,14 +8422,11 @@ treated as a failed retry is: its papers are withheld, with the reason
 worded by [[retry_failure_reason]] (no key is quoted), and the halving
 goes on with the other parts.  Being withheld, those papers are asked
 again in the run's one retry, which a passing failure does not
-prevent; if the retry fails too, they stay pending.  That one retry
-asks about every withheld paper in one request, so one paper can make
-it fail for the others.  When a part failed for a passing reason, its
-papers have not been tried one at a time, and one of them may be a
-paper the provider refuses; the retry is then refused as a whole
-(\cref{sec:retry-one-paper}), and the papers whose answer it could
-have mended stay withheld as well.  Nothing is lost: they stay
-pending, and the next run asks about them again.  This keeps the
+prevent; if the retry fails too, they stay pending.  When a part failed
+for a passing reason, its papers have not been tried one at a time, and
+one of them may be a paper the provider refuses; the retry is then
+refused, and halved as the batch was (\cref{sec:retry-halved}), so that
+the other papers get their answers.  This keeps the
 answers and the refusals with no new path: the withheld papers are
 listed, their raw answers kept and the rest applied, as for any
 withheld paper.  Keeping the answers and ending the run anyway would
@@ -8349,6 +8438,7 @@ def ask_halving_refusals(
     ask: Callable[[str], str],
     prompt_of: Callable[[list[int]], str],
     count: int,
+    keep_failures: bool = False,
 ) -> tuple[
     list[tuple[list[int], str]],
     list[tuple[int, str | None]],
@@ -8363,8 +8453,10 @@ def ask_halving_refusals(
     refusal's category; the parts whose request failed otherwise
     after a refusal, with the reason (`retry_failure_reason`); and
     the number of refused requests. An exception of the first request
-    that is no refusal (`is_refusal`) is raised. No paper is no
-    request.
+    that is no refusal (`is_refusal`) is raised, unless `keep_failures`
+    asks for it among the failed parts. A cache of texts that cannot be
+    reached (`PDFCacheUnreachable`) is no failed request and is always
+    raised. No paper is no request.
     """
     answered: list[tuple[list[int], str]] = []
     refused: list[tuple[int, str | None]] = []
@@ -8376,9 +8468,11 @@ def ask_halving_refusals(
         part_prompt = prompt_of(part)
         try:
             text = ask(part_prompt)
+        except PDFCacheUnreachable:  # the paper's text, not its request
+            raise
         except Exception as error:
             if not is_refusal(error):
-                if not refusals:
+                if not refusals and not keep_failures:
                     raise
                 failed.append((part, retry_failure_reason(error)))
                 continue
@@ -8440,10 +8534,8 @@ the others in the batch's order.  The answers of all parts together
 are the run's first answer, which [[keep_withheld_answers]] keeps when
 papers are withheld.  The retry
 that follows (\cref{sec:retry-one-paper}) asks only about papers that
-were answered, so a refused paper is never in it.  A retry request
-that is refused is a failed retry like any other: its papers were
-answered once, unusably, so they are withheld, with the reason
-[[retry request failed: ClaudeRefusal]].
+were answered or whose request failed, so a paper known to be refused is
+never in it.
 
 <<ask about the batch, halving what the model refuses>>=
 from scholar.notes import get_paper_id
@@ -8469,6 +8561,7 @@ if refusals:
     )
 refused = [RefusedPaper(get_paper_id(to_classify[i].paper), category)
            for i, category in refused_at]
+never_answered = {i for part, _ in failed_parts for i in part}
 first_text = "\n\n".join(text for _, text in answered)
 
 
@@ -8532,17 +8625,20 @@ The run's line ([[run_cost_line]], \cref{sec:classifier-run-cost})
 says what the halving cost: how many requests the batch took and how
 many of them were refused, before the retry, and, beside the papers
 left pending, how many papers the model did not judge.  A batch that is
-not refused reads as before.  The batch's requests are the run's
-requests less the retry, which is sent exactly when some paper is asked
-again.
+not refused reads as before.  A refused retry (\cref{sec:retry-halved})
+is said in the same words after its papers, so the batch's requests are
+the run's less the retry's ([[retry_requests]]).
 
-<<say how the refused batch was split>>=
-asked = batch.requests - (1 if again else 0)
-if asked == 1:
-    requests += ", refused"
-else:
-    requests += (f" split into {asked} requests after {batch.refusals} "
-                 + ("refusal" if batch.refusals == 1 else "refusals"))
+<<llm review llm interaction>>=
+def refused_split(asked: int, refusals: int) -> str:
+    """Say how a batch or a retry, refused `refusals` times, was split
+    into `asked` requests; "" when it was not refused."""
+    if not refusals:
+        return ""
+    if asked == 1:
+        return ", refused"
+    return (f" split into {asked} requests after {refusals} "
+            + ("refusal" if refusals == 1 else "refusals"))
 @
 
 Let's check the halving with the stand-in that answers each paper by
@@ -8779,65 +8875,108 @@ def test_what_is_no_refusal(self):
   assert not is_refusal(NotAModelError())
 @
 
-A retry that the provider refuses is a failed retry
-(\cref{sec:retry-one-paper}): the paper asked again was answered once,
-unusably, so it is withheld, with the refusal named by its class, and
-counted as no refused paper.  Here the stand-in refuses from its second
+A paper that the provider refuses alone in the retry is refused, also when
+it was answered before, unusably (\cref{sec:retry-halved}): its record says
+so, the next run leaves it out, the refusal tells what was wrong with the
+answer, whose text is kept, and the line says that
+the retry was refused.  Here the stand-in refuses from its second
 prompt on.
 
 <<classifier refusal test methods>>=
-def test_a_refused_retry_withholds_its_papers(self, monkeypatch):
+def test_a_paper_refused_alone_in_the_retry_is_refused(self, monkeypatch):
   pytest.importorskip("llm_anthropic")
   model = TitleAnsweringModel(
     {"Beta Stacks": [TestRetryOnlyTheUnusable.MAYBE]}, refuse_from=2,
   ).install(monkeypatch)
+  session = TestRetryOnlyTheUnusable()._session()
   result = classify_papers_with_llm(
-    TestRetryOnlyTheUnusable()._session(), model_id="stub-model",
+    session, model_id="stub-model",
     enrich_missing=False, require_examples=False,
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   assert model.shown[1] == ["Beta Stacks"]
-  assert [d.problem for d in result.withheld] == [
-    "invalid decision 'maybe'; retry request failed: ClaudeRefusal"]
-  assert (result.refused, result.refusals, len(result.decisions)) \
-    == ([], 0, 4)
+  assert result.refused == [RefusedPaper(
+    self._id(session, "Beta Stacks"), "cyber", "invalid decision 'maybe'")]
+  assert (result.withheld, result.refusals, len(result.decisions)) \
+    == ([], 1, 4)
+  text = result.answers_file.read_text()
+  assert '"decision": "maybe"' in text
+  assert (f"withheld: 0\nrefused after an unusable answer: 1\n"
+          f"  {self._id(session, 'Beta Stacks')}: invalid decision 'maybe'"
+          "\n") in text
+  assert kept_answers_line(result).startswith(
+    "Raw answers of the papers refused after an unusable answer kept in ")
   assert run_cost_line(result).startswith(
-    "Requests: 1 batch + 1 retry of 1 paper; left pending: 1; tokens: ")
+    "Requests: 1 batch + 1 retry of 1 paper, refused; left pending: 0; "
+    "refused, not judged by the model: 1; tokens: ")
+  apply_llm_decisions(session, result)
+  beta = next(d for d in session.decisions
+              if d.paper.title == "Beta Stacks")
+  assert refused_by_classifier(beta)
 @
 
 After a refusal, a request may fail in another way, or a part's answer
 may not be read.  The answers the run has already paid for are kept:
 the papers of that part are withheld, as the papers of a failed retry
-are, and asked again in the run's one retry.  In the first test the
-second half fails with a refused connection; asked again, its papers
-include the refused one, so the retry is refused and they stay
-withheld, while the first half's papers are classified.  In the second
+are, and asked again in the run's one retry.  In the first test, the
+probe of issue~\#514, the first paper's verdict is unusable and the
+second half fails with a refused connection.  The retry asks about those
+four, one of them a paper the provider will not judge: it is halved down
+to that paper, which is refused and recorded as such, and the other three
+are classified.  In the second a half of the retry fails too, and its
+papers alone are withheld.  In the third
 the first half's answer holds no JSON; the retry mends it.
 
 <<classifier refusal test methods>>=
 def test_a_failure_after_a_refusal_keeps_the_answers(self, monkeypatch):
   pytest.importorskip("llm_anthropic")
-  model = TitleAnsweringModel({}, refuse={"Gamma Queues"},
-                              fail_on=(3,)).install(monkeypatch)
+  fine = {"decision": "kept", "tags": ["t"], "confidence": 0.8,
+          "reasoning": "Fine."}
+  model = TitleAnsweringModel(
+    {"Alpha Loops": [TestRetryOnlyTheUnusable.MAYBE, fine]},
+    refuse={"Gamma Queues"}, fail_on=(3,)).install(monkeypatch)
   session = TestRetryOnlyTheUnusable()._session()
   result = classify_papers_with_llm(
     session, model_id="stub-model", enrich_missing=False,
     require_examples=False,
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   alpha, beta, gamma, delta, epsilon = self.TITLES
-  assert model.shown == [list(self.TITLES), [alpha, beta],
-                         [gamma, delta, epsilon]]
+  assert model.shown == [
+    list(self.TITLES), [alpha, beta], [alpha, gamma, delta, epsilon],
+    [alpha, gamma], [alpha], [gamma], [delta, epsilon]]
   assert [d.paper_id for d in result.decisions] == [
-    self._id(session, alpha), self._id(session, beta)]
-  failed = "request failed: connection failed (ConnectionError)"
-  assert [(d.paper_id, d.problem) for d in result.withheld] == [
-    (self._id(session, title),
-     f"{failed}; retry request failed: ClaudeRefusal")
-    for title in (gamma, delta, epsilon)
-  ]
-  assert "SECRET" not in result.withheld[0].problem
+    self._id(session, title) for title in (alpha, beta, delta, epsilon)]
+  assert result.withheld == []
+  assert result.refused == [
+    RefusedPaper(self._id(session, gamma), "cyber")]
+  assert (result.requests, result.refusals) == (8, 4)
   assert run_cost_line(result).startswith(
     "Requests: 1 batch split into 3 requests after 1 refusal + 1 retry "
-    "of 3 papers; left pending: 3; ")
+    "of 4 papers split into 5 requests after 3 refusals; left pending: 0; "
+    "refused, not judged by the model: 1; ")
+  alone = [prompt for prompt in model.prompts
+           if "Title: Alpha" in prompt and "Title: Gamma" not in prompt][-1]
+  assert "invalid decision 'maybe'" in alone
+  assert "request failed" not in alone
+
+def test_a_failed_part_of_a_refused_retry_withholds_only_its_papers(
+  self, monkeypatch
+):
+  pytest.importorskip("llm_anthropic")
+  TitleAnsweringModel({}, refuse={"Gamma Queues"},
+                      fail_on=(3, 6)).install(monkeypatch)
+  session = TestRetryOnlyTheUnusable()._session()
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
+  failed = "request failed: connection failed (ConnectionError)"
+  assert [(d.paper_id, d.problem) for d in result.withheld] == [
+    (self._id(session, title), f"{failed}; retry {failed}")
+    for title in ("Delta Heaps", "Epsilon Trees")]
+  assert [paper.paper_id for paper in result.refused] == [
+    self._id(session, "Gamma Queues")]
+  assert len(result.decisions) == 2
+  assert "SECRET" not in result.withheld[0].problem
 
 def test_an_unreadable_part_is_asked_again(self, monkeypatch):
   fine = {"decision": "kept", "tags": ["t"], "confidence": 0.8,
@@ -8852,23 +8991,25 @@ def test_an_unreadable_part_is_asked_again(self, monkeypatch):
 @
 
 The withheld papers keep the batch's order whichever way their part
-failed: here the first half's answer is unreadable and the second
-half's request fails, and the retry, which shows the refused paper
-again, is refused, so all five are listed, in the order of the batch.
+failed: here the first half's answer is unreadable, also when asked
+again, and the second half's request fails, as does its part of the
+halved retry, so all but the refused paper are listed, in the order of
+the batch.
 
 <<classifier refusal test methods>>=
 def test_withheld_parts_keep_the_batch_order(self, monkeypatch):
   pytest.importorskip("llm_anthropic")
   TitleAnsweringModel({"Alpha Loops": ["No JSON here."]},
                       refuse={"Gamma Queues"},
-                      fail_on=(3,)).install(monkeypatch)
+                      fail_on=(3, 8)).install(monkeypatch)
   session = TestRetryOnlyTheUnusable()._session()
   result = classify_papers_with_llm(
     session, model_id="stub-model", enrich_missing=False,
     require_examples=False,
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   assert [d.paper_id for d in result.withheld] == [
-    self._id(session, title) for title in self.TITLES]
+    self._id(session, title) for title in self.TITLES
+    if title != "Gamma Queues"]
   assert result.withheld[0].problem.startswith("answer unreadable: ")
   assert result.withheld[2].problem.startswith("request failed: ")
 @
@@ -8951,20 +9092,22 @@ def keep_withheld_answers(
     retry_text: str | None,
     failure: str = "",
     unreadable: str = "",
+    refused: Sequence[LLMDecision] = (),
 ) -> Path | None:
-    """Keep the raw answers of a run that withheld papers (or whose
-    first answer could not be read: `unreadable` is the parser's error)
+    """Keep the raw answers of a run that withheld papers, whose answers
+    on the papers `refused` afterwards were unusable, or whose
+    first answer could not be read (`unreadable` is the parser's error)
     in a private file in the cache directory; return its path, or `None`
     when it could not be written. The text may quote abstracts: it is
     never printed. Nothing it does raises into the run."""
     try:
         path = _write_kept_answers(
             session, model_id, withheld, first_text, retry_text, failure,
-            unreadable,
+            unreadable, refused,
         )
     except Exception as error:
         logger.warning(
-            "Could not keep the raw answers of the withheld papers: %s",
+            "Could not keep the raw answers of the run: %s",
             error,
         )
         return None
@@ -8977,17 +9120,21 @@ def keep_withheld_answers(
 
 def _write_kept_answers(
     session, model_id, withheld, first_text, retry_text, failure,
-    unreadable,
+    unreadable, refused=(),
 ) -> Path:
     now = datetime.now(timezone.utc)
     lines = [
-        "Raw answers of a classifier run that withheld papers.",
+        "Raw answers of a classifier run that could not use some of them.",
         f"session: {session.name or '(unnamed)'}",
         f"model: {model_id}",
         f"time: {now.isoformat(timespec='seconds')}",
         f"withheld: {len(withheld)}",
     ]
     lines += [f"  {d.paper_id}: {d.problem}" for d in withheld]
+    if refused:
+        lines.append(
+            f"refused after an unusable answer: {len(refused)}")
+        lines += [f"  {d.paper_id}: {d.problem}" for d in refused]
     if unreadable:
         lines.append(f"the first answer could not be read: {unreadable}")
     lines += ["", "=== first answer ===", first_text, ""]
@@ -9048,8 +9195,10 @@ def kept_answers_line(batch: LLMBatchResult) -> str:
     """Name the file with the raw answers of a run, or return `""`."""
     if not batch.answers_file:
         return ""
+    what = "of the withheld papers" if batch.withheld \
+        else "of the papers refused after an unusable answer"
     return (
-        f"Raw answers of the withheld papers kept in {batch.answers_file} "
+        f"Raw answers {what} kept in {batch.answers_file} "
         "(local only; they may quote abstracts)"
     )
 @
@@ -12774,6 +12923,10 @@ paper; so does a namesake decided meanwhile under the same hash id,
 though it is another work.  The paper then stays pending, and the next
 run pays for its answer again.  An answer that is not left is applied
 only to the copies that were shown (\cref{sec:decision-application}).
+The question, which decisions of a paper were made since, is
+[[decided_since]]'s in the review module, since the merge of a save that
+lets a person's verdict stand asks it of a paper's copies too
+(\cref{sec:hands-on-copies} there).
 
 When the lock cannot be taken, the answers are applied without the
 check and the save is refused as [[save_session]] refuses one
@@ -12789,83 +12942,20 @@ screenings of both, so a hand verdict and another screener's verdict
 saved during its model call both stay (tested below).
 
 <<llm review decision application>>=
-def decided_states(session: ReviewSession) -> dict[str, Counter]:
-    """The states (`decision_state`, as text: a reset's record holds
-    lists) of the decided decisions of `session`, counted under each
-    paper id."""
-    states: dict[str, Counter] = {}
-    for decision in session.decisions:
-        if decision.is_decided:
-            states.setdefault(
-                get_paper_id(decision.paper), Counter()
-            )[repr(decision_state(decision))] += 1
-    return states
-
-
-def paper_id_chain(session: ReviewSession, paper_id: str) -> list[str]:
-    """`paper_id` and the ids its fold tombstones (`folded`) and renames
-    (`renamed`) lead to, in order, whether `session` holds them or not."""
-    chain = [paper_id]
-    while True:
-        following = (session.folded.get(chain[-1])
-                     or session.renamed.get(chain[-1]))
-        if following is None or following in chain:
-            return chain
-        chain.append(following)
-
-
-def moves_of(session: ReviewSession) -> set[tuple[str, str]]:
-    """The folds and renames of `session`, as (old id, new id) pairs."""
-    return {*session.folded.items(), *session.renamed.items()}
-
-
 def decided_meanwhile(
     session: ReviewSession,
     batch_result: LLMBatchResult,
     decided_before: dict[str, Counter],
     moves_before: set[tuple[str, str]],
 ) -> set[str]:
-    """The ids of the answered papers to leave as they are.
-
-    `decided_before` and `moves_before` hold `decided_states(session)`
-    and `moves_of(session)` as they were before the session took in what
-    other processes saved during the run. Each answer's id is followed
-    along its folds and renames (`paper_id_chain`); the paper is left
-    when, under an id of the chain, the session holds a decided
-    decision in a state that was not there before (counted over the ids
-    whose chains pass there), or, under an id a fold or rename made
-    meanwhile led it to, a decision made or confirmed by a human
-    (`decided_by_hand`).
-    """
-    seen: dict[str, Counter] = {}
-    for paper_id, states in decided_before.items():
-        for on_chain in paper_id_chain(session, paper_id):
-            seen.setdefault(on_chain, Counter()).update(states)
-    decided: dict[str, list[ReviewDecision]] = {}
-    for decision in session.decisions:
-        if decision.is_decided:
-            decided.setdefault(get_paper_id(decision.paper), []).append(
-                decision
-            )
-    left = set()
-    for answer in batch_result.decisions:
-        chain = paper_id_chain(session, answer.paper_id)
-        moved = False
-        for previous, paper_id in zip([None, *chain], chain):
-            moved = moved or (
-                previous is not None
-                and (previous, paper_id) not in moves_before
-            )
-            here = decided.get(paper_id, [])
-            states = Counter(
-                repr(decision_state(decision)) for decision in here
-            )
-            before = seen.get(paper_id, Counter())
-            if any(count > before[state] for state, count in states.items()) \
-                    or (moved and any(decided_by_hand(d) for d in here)):
-                left.add(answer.paper_id)
-                break
-    return left
+    """The ids of the answered papers to leave as they are: those decided
+    since `decided_before` and `moves_before`, which hold
+    `decided_states(session)` and `moves_of(session)` as they were before
+    the session took in what other processes saved during the run
+    (`decided_since`)."""
+    decided = decided_since(session, decided_before, moves_before)
+    return {answer.paper_id for answer in batch_result.decisions
+            if decided(answer.paper_id)}
 
 
 def save_llm_decisions(
@@ -12919,7 +13009,8 @@ from collections import Counter
 from contextlib import ExitStack
 
 from scholar.review import (
-    decision_state, refused_save, session_file_path, session_lock,
+    decided_since, decided_states, moves_of, paper_id_chain, refused_save,
+    session_file_path, session_lock,
 )
 from scholar.utils import LockNotTaken
 @
@@ -13196,8 +13287,12 @@ holds the session without the answers, since they are applied after
 that save.  So the answers are applied unchecked, as when the lock is
 refused, the session is kept again with them, and the first kept file,
 which they would make stale, is removed: the run leaves one kept file,
-the one with every answer.  A file of a newer format is met the same
-way.  Nor is a file rotated twice when the first save writes something
+the one with every answer.  A file that a newer version wrote meanwhile is
+met the same way, and so is every other refusal, since each has the error
+it was made for as its cause ([[refused_save]] in the review module); until
+the review of \url{https://github.com/dbosk/scholarcli/issues/490} that of
+a newer format had none, and the answers, paid for, were in no file.
+Nor is a file rotated twice when the first save writes something
 new, a change this process made before the model was asked: after the
 run the [[.bak]] is the file as the run found it.
 
@@ -13205,12 +13300,10 @@ run the [[.bak]] is the file as the run found it.
 try:
     save_session(session)
 except SessionNotSaved as refusal:
-    if refusal.__cause__ is None:
-        raise
     apply_llm_decisions(session, batch_result)
     if refusal.unsaved is not None:
         refusal.unsaved.unlink(missing_ok=True)
-    raise refused_save(session, path, refusal.__cause__) from refusal.__cause__
+    raise refused_save(session, path, refusal.__cause__)
 @
 
 <<hand verdict meanwhile test methods>>=
@@ -13224,17 +13317,40 @@ def test_a_paper_outside_the_batch_is_not_counted(self, tmp_path,
   assert stored[("once", "openalex")][:2] == ("discarded", "llm")
   assert (len(updated), left) == (3, set())
 
-def test_an_unreadable_file_loses_no_answer(self, tmp_path, monkeypatch):
-  from scholar.review import SessionNotSaved, unsaved_session_files
+@pytest.mark.parametrize("damage, told", [
+  (lambda text: "{ not json", "cannot be read"),
+  (lambda text: text.replace('"format": 2', '"format": 99'), "format 99"),
+])
+def test_a_file_it_cannot_save_loses_no_answer(self, tmp_path, monkeypatch,
+                                               damage, told):
+  from scholar.review import SessionNotSaved
 
-  with pytest.raises(SessionNotSaved, match="cannot be read") as raised:
+  with pytest.raises(SessionNotSaved, match=told) as raised:
     self._run(tmp_path, monkeypatch,
-              lambda path: path.write_text("{ not json"))
-  assert raised.value.path.read_text() == "{ not json"
-  kept = raised.value.unsaved
-  assert unsaved_session_files() == [kept]
-  assert {state[:2] for state in self._stored(kept).values()} \
+              lambda path: path.write_text(damage(path.read_text())))
+  self._check_kept(raised.value)
+  text = raised.value.path.read_text()
+  assert damage(text) == text
+
+def _check_kept(self, refusal):
+  """The one kept file holds every answer of the run."""
+  from scholar.review import unsaved_session_files
+
+  assert unsaved_session_files() == [refusal.unsaved]
+  assert {state[:2] for state in self._stored(refusal.unsaved).values()} \
     == {("discarded", "llm")}
+
+def test_a_failed_merge_loses_no_answer(self, tmp_path, monkeypatch):
+  import scholar.review as review
+
+  def fails(*args):
+    raise AssertionError("two papers of different ids")
+
+  with pytest.raises(review.SessionNotSaved, match="different ids") as raised:
+    self._run(tmp_path, monkeypatch, lambda path: monkeypatch.setattr(
+      review, "merge_concurrent_changes", fails))
+  assert isinstance(raised.value.__cause__, review.SessionMergeFailed)
+  self._check_kept(raised.value)
 
 def test_the_backup_is_the_file_the_run_found(self, tmp_path,
                                               monkeypatch):
@@ -14433,10 +14549,10 @@ def sample_population(
             if rescreened and not rescreen_changed(decision):
                 continue
             if no_confidence:
-                if decision.llm_confidence is not None:
+                if machine_confidence(decision) is not None:
                     continue
             elif not confidence_in_bounds(
-                decision.llm_confidence, min_confidence, max_confidence
+                machine_confidence(decision), min_confidence, max_confidence
             ):
                 continue
             pool.setdefault((name, get_paper_id(decision.paper)), decision)
@@ -14623,7 +14739,8 @@ for index, stratum in enumerate(strata):
             size=len(stratum.drawn),
             papers=[
                 {"paper_id": pid, "status": d.status.value,
-                 "source": source_value(d), "confidence": d.llm_confidence}
+                 "source": source_value(d),
+                 "confidence": machine_confidence(d)}
                 for name, pid, d in stratum.drawn
                 if name == session_label(session)
             ],
@@ -15720,6 +15837,279 @@ class TestDrawnDecisionReplaced:
     assert replaced_since_draw(decision, self.DRAWN)
 @
 
+\paragraph{The copy that was drawn.}
+\label{sec:drawn-copy}
+A session can hold several records under one paper id, the copies of a
+work that two searches returned, and they can be decided apart: a later
+search adds a pending copy beside a classified one.  A sample names the
+paper by its id, so what it drew has to be found among the copies.
+Until \url{https://github.com/dbosk/scholarcli/issues/577} every reader
+of a sample took the last one.  With a pending copy after the drawn
+decision the machine's verdict left the queue of the blind review, and
+was shown there, unreviewed; and the report counted a drawn decision
+that a human had reviewed as not reviewed yet.  So the readers of a
+sample, the queue, the report and the agreement over a sample, ask one
+function, [[drawn_copy]].
+
+The entry of a sample does not name the decision, only the paper and the
+machine's call: its status, its source and its confidence.  The draw
+takes the first eligible copy of a paper ([[sample_population]]), so of
+copies that fit equally well the first is taken.  How well a copy fits
+is a rank, the first that holds:
+\begin{enumerate}
+\item it holds a human's review, made at or after the draw, of a call like
+  the entry's that stood at the draw: this is what the sample was drawn for.  It goes before
+  an unreviewed copy with the same call, since the classifier gives all
+  pending copies of a paper one verdict (\cref{sec:decision-application})
+  and a reviewer who has judged the paper is not asked again for its
+  copy;
+\item it holds the call of the entry, unreviewed;
+\item it holds another unreviewed machine call that may have stood at
+  the draw (a call relabelled since, or an entry that an earlier version
+  wrote);
+\item a human reviewed a machine's call on it, at no known time or
+  before the draw, or a call made after the draw;
+\item it is decided otherwise;
+\item it held a decision that was reset or replaced since the draw;
+\item any other, such as a pending copy.
+\end{enumerate}
+A machine's call whose recorded time is after the draw was not drawn, so
+it takes the last rank: a paper reset since the draw and classified
+again, with a copy that was pending beside it, would otherwise be queued
+for the copy's new call.  A paper with one record is that record,
+whatever its rank, so nothing changes for it.
+
+<<llm review sampling>>=
+def copies_under_ids(
+    session: ReviewSession,
+) -> dict[str, list[ReviewDecision]]:
+    """The decisions of `session` under each paper id, in its order."""
+    from scholar.notes import get_paper_id
+
+    held: dict[str, list[ReviewDecision]] = {}
+    for decision in session.decisions:
+        held.setdefault(get_paper_id(decision.paper), []).append(decision)
+    return held
+
+
+def drawn_copy(copies: list[ReviewDecision], entry: dict,
+               drawn_at: str) -> ReviewDecision | None:
+    """The one of `copies`, the decisions under the paper id of the
+    sample's `entry`, that holds what the sample drew at `drawn_at`, or
+    what became of it; None when there is no copy."""
+    return min(copies, default=None,
+               key=lambda copy: _drawn_rank(copy, entry, drawn_at))
+
+
+def _drawn_rank(decision: ReviewDecision, entry: dict,
+                drawn_at: str) -> int:
+    """How well `decision` fits the call that `entry` says was drawn, 0
+    the best."""
+    from scholar.review import MACHINE_OF_SOURCE, cleared_decision
+
+    def same_call(source, confidence) -> bool:
+        return (MACHINE_OF_SOURCE.get(ReviewSource(str(source)))
+                == MACHINE_OF_SOURCE.get(ReviewSource(
+                    str(entry.get("source"))))
+                and confidence == entry.get("confidence"))
+
+    def stood_at_the_draw(held) -> bool:
+        called_at = {"agent": held.agent_decided_at,
+                     "llm": held.llm_decided_at}.get(
+                         MACHINE_OF_SOURCE.get(held.source))
+        return not called_at or _at_or_after(drawn_at, called_at)
+
+    alike = same_call(source_value(decision), machine_confidence(decision))
+    kept = drawn_review_kept(decision, drawn_at)
+    if kept is not None:
+        held = cleared_decision(decision, kept)
+        return 0 if stood_at_the_draw(held) and same_call(
+            kept.get("source"), machine_confidence(held)) else 3
+    if reset_since_draw(decision, drawn_at):
+        return 5
+    if is_unreviewed_machine(decision):
+        if not stood_at_the_draw(decision):
+            return 6
+        return (1 if alike and decision.status.value == entry.get("status")
+                else 2)
+    if not decision.is_decided:
+        return 6
+    if not decision.source.is_machine:
+        return 4
+    reviewed_since = decision.human_decided_at is not None \
+        and _at_or_after(decision.human_decided_at, drawn_at)
+    return (0 if alike and reviewed_since and stood_at_the_draw(decision)
+            else 3)
+@
+
+Let's check the ranks on two copies of one paper in both orders: the
+drawn call beside a pending copy, beside a human's own decision and
+beside a call of another confidence; the drawn call once reviewed,
+beside its unreviewed twin and beside a pending copy; and a paper reset
+since the draw whose copy was classified after it.  The queue and the
+report agree on each: a call that waits is queued and counted as
+unreviewed, a reviewed one is counted as reviewed, and the last is
+counted as reset and is not queued.
+
+<<test functions>>=
+class TestDrawnCopy:
+  """What a sample drew is found among a paper's copies (#577)."""
+
+  DRAWN = "2026-12-01T10:00:00+00:00"
+
+  <<drawn copy test methods>>
+<<drawn copy test methods>>=
+def _copy(self, status="pending", source="human", **fields):
+  return ReviewDecision(
+    paper=Paper(title="Drawn", authors=["A"], doi="10.5555/drawn-copy"),
+    provider=fields.pop("provider", "s2"), status=DecisionStatus(status),
+    tags=["t"] if status != "pending" else [],
+    source=ReviewSource(source), **fields)
+
+def _drawn(self, **fields):
+  return self._copy(**{
+    "status": "discarded", "source": "llm", "llm_model": "m-1",
+    "llm_confidence": 0.9, "llm_decided_at": "2026-11-30T10:00:00+00:00",
+    "provider": "openalex", **fields})
+
+def _reviewed(self, at="2026-12-02T10:00:00+00:00"):
+  return self._drawn(status="kept", source="llm_reviewed", is_example=True,
+                     human_decided_at=at, human_by="alice")
+
+def _reset_and_kept(self):
+  from scholar.review import reset_decision
+
+  decision = self._drawn()
+  reset_decision(decision, "2026-12-02T10:00:00+00:00")
+  decision.status, decision.source = DecisionStatus.KEPT, \
+    ReviewSource.LLM_UNREVIEWED
+  decision.llm_decided_at = "2026-12-03T10:00:00+00:00"
+  return decision
+
+def _session(self, *decisions):
+  from scholar.review import LLMSample
+
+  session = ReviewSession(query="d", providers=["p"], name="d",
+                          timestamp=datetime(2026, 12, 1),
+                          decisions=list(decisions))
+  session.llm_samples = [LLMSample(
+    sample_id="s-1", seed=1, drawn_at=self.DRAWN,
+    criteria={"statuses": ["discarded"], "population_sources": ["llm"]},
+    sessions=["d"], population=10, population_digest="d", size=1,
+    papers=[{"paper_id": "doi:10.5555/drawn-copy", "status": "discarded",
+             "source": "llm", "confidence": 0.9}])]
+  return session
+
+@pytest.mark.parametrize("drawn_last", [False, True])
+@pytest.mark.parametrize("drawn, other, outcome", [
+  ("_drawn", {}, "unreviewed"),
+  ("_drawn", {"status": "kept"}, "unreviewed"),
+  ("_drawn", {"status": "kept", "source": "llm", "llm_confidence": 0.6},
+   "unreviewed"),
+  ("_reviewed", {}, "reviewed"),
+  ("_reviewed", {"status": "discarded", "source": "llm",
+                 "llm_confidence": 0.9}, "reviewed"),
+  ("_reset_and_kept", {"status": "kept", "source": "llm",
+                       "llm_confidence": 0.9,
+                       "llm_decided_at": "2026-12-03T10:00:00+00:00"},
+   "reset"),
+])
+def test_in_both_orders(self, drawn, other, outcome, drawn_last):
+  decision, copy = getattr(self, drawn)(), self._copy(**other)
+  session = self._session(
+    *((copy, decision) if drawn_last else (decision, copy)))
+  [sample] = session.llm_samples
+  assert drawn_copy(session.decisions, sample.papers[0], self.DRAWN) \
+    is decision
+  waits = outcome == "unreviewed"
+  assert [id(d) for d in sampled_for_review(session)] \
+    == [id(decision)] * waits
+  [report] = sample_reports([session])
+  assert (len(report.unreviewed), report.reviewed, report.changed,
+          report.reset_since_draw) == {
+    "unreviewed": (1, 0, 0, 0), "reviewed": (0, 1, 1, 0),
+    "reset": (0, 0, 0, 1)}[outcome]
+
+def test_a_review_before_the_draw_is_not_the_drawn_calls(self):
+  before = self._reviewed("2026-11-30T12:00:00+00:00")
+  drawn = self._drawn()
+  for decisions in ((before, drawn), (drawn, before)):
+    [queued] = sampled_for_review(self._session(*decisions))
+    assert queued is drawn
+
+def test_an_agents_confidence_is_drawn_not_the_kept_classifiers(self):
+  """#579: a draw by confidence reads how sure the decider was."""
+  agent = self._drawn(source="agent", llm_confidence=0.9,
+                      classifier_confidence=0.4)
+  copy = self._copy("discarded", "agent", llm_confidence=0.4)
+  session = ReviewSession(query="d", providers=["p"], name="d",
+                          timestamp=datetime(2026, 12, 1),
+                          decisions=[agent])
+  draw_llm_sample([session], statuses={"discarded"}, seed=1, size=1,
+                  min_confidence=0.8,
+                  now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+  [sample] = session.llm_samples
+  assert sample.papers[0]["confidence"] == 0.9
+  session.decisions.insert(0, copy)
+  assert sampled_for_review(session) == [agent]
+
+def test_a_review_of_a_later_call_is_not_the_drawn_calls(self):
+  """The copy was pending at the draw, and classified and reviewed since."""
+  from scholar.review import keep_replaced_verdict, replaced_verdict
+
+  drawn, later = self._drawn(), self._reviewed()
+  later.llm_decided_at = "2026-12-01T12:00:00+00:00"
+  forced = self._reviewed()
+  forced.llm_decided_at = later.llm_decided_at
+  replaced = replaced_verdict(forced, "2026-12-03T10:00:00+00:00", by="c")
+  forced.source, forced.agent_by = ReviewSource.AGENT_UNREVIEWED, "c"
+  assert keep_replaced_verdict(forced, replaced)
+  assert drawn_review_kept(forced, self.DRAWN) is not None
+  for other in (later, forced):
+    for decisions in ((other, drawn), (drawn, other)):
+      session = self._session(*decisions)
+      [queued] = sampled_for_review(session)
+      assert queued is drawn
+      [report] = sample_reports([session])
+      assert (len(report.unreviewed), report.reviewed) == (1, 0)
+
+def test_of_two_equal_calls_the_first_is_the_drawn_one(self):
+  first, second = self._drawn(), self._drawn(provider="s2")
+  session = self._session(first, second)
+  [queued] = sampled_for_review(session)
+  assert queued is first
+
+def test_the_second_screen_counts_a_paper_once_when_its_call_is_gone(self):
+  """A reset copy beside the drawn call was counted as a paper no longer
+  drawn, though the drawn call was screened."""
+  from scholar.review import reset_decision
+
+  def reset_copy():
+    copy = self._drawn(provider="s2")
+    reset_decision(copy, "2026-12-02T10:00:00+00:00")
+    return copy
+
+  drawn = self._drawn()
+  for decisions in ((drawn, reset_copy()), (reset_copy(), drawn)):
+    selection = second_screen_candidates(self._session(*decisions),
+                                         sample="s-1")
+    assert (selection.decisions, selection.reset_since_draw) == ([drawn], 0)
+  selection = second_screen_candidates(
+    self._session(reset_copy(), reset_copy()), sample="s-1")
+  assert (selection.decisions, selection.reset_since_draw,
+          selection.not_in_session) == ([], 1, 0)
+  later = self._drawn(provider="s2",
+                      llm_decided_at="2026-12-03T10:00:00+00:00")
+  for decisions in ((self._reset_and_kept(), later),
+                    (later, self._reset_and_kept())):
+    selection = second_screen_candidates(self._session(*decisions),
+                                         sample="s-1")
+    assert (selection.decisions, selection.reset_since_draw) == ([], 1)
+
+def test_no_copy_is_not_found(self):
+  assert drawn_copy([], {"paper_id": "doi:10.5555/gone"}, self.DRAWN) is None
+@
+
 <<llm review sampling>>=
 @dataclass
 class SampleReport:
@@ -15763,14 +16153,12 @@ class SampleReport:
 
 def sample_reports(sessions: list[ReviewSession]) -> list[SampleReport]:
     """Report every sample stored in `sessions`, oldest first."""
-    from scholar.notes import get_paper_id
-
     from scholar.review import session_argument
 
     reports: dict[str, SampleReport] = {}
     for session in sessions:
         name = session_argument(session)
-        current = {get_paper_id(d.paper): d for d in session.decisions}
+        held = copies_under_ids(session)
         counted_here: set[str] = set()
         for sample in session.llm_samples:
             if sample.sample_id in counted_here:
@@ -15794,7 +16182,8 @@ def sample_reports(sessions: list[ReviewSession]) -> list[SampleReport]:
 @
 
 <<count one sampled decision>>=
-decision = current.get(entry["paper_id"])
+decision = drawn_copy(held.get(entry["paper_id"], []), entry,
+                      sample.drawn_at)
 if decision is None:
     report.not_found += 1
 elif (kept := drawn_review_kept(decision, sample.drawn_at)) is not None:
@@ -15900,19 +16289,21 @@ The TUI queues a sample for review through [[sampled_for_review]]:
 the session's sampled decisions that still wait for a human, in the
 order they were drawn, each once even when two samples drew it.  A
 paper reset since a sample's draw is not queued for that sample: its
-new call was never drawn.
+new call was never drawn.  Of a paper's copies the one that was drawn
+is queued ([[drawn_copy]], \cref{sec:drawn-copy}), so that blind review
+hides the machine's verdict of a sampled paper whichever copy comes
+last.
 
 <<llm review sampling>>=
 def sampled_for_review(session: ReviewSession) -> list[ReviewDecision]:
     """Return the sampled decisions of `session` not yet reviewed."""
-    from scholar.notes import get_paper_id
-
-    current = {get_paper_id(d.paper): d for d in session.decisions}
+    held = copies_under_ids(session)
     queue: list[ReviewDecision] = []
     queued: set[str] = set()
     for sample in session.llm_samples:
         for entry in sample.papers:
-            decision = current.get(entry["paper_id"])
+            decision = drawn_copy(held.get(entry["paper_id"], []), entry,
+                                  sample.drawn_at)
             if (
                 decision is not None
                 and is_unreviewed_machine(decision)
@@ -20860,7 +21251,10 @@ A pending paper
 is never selected: it has no first verdict to check, and the ordinary
 [[llm classify]] is there for it.  Of a sample, a paper reset to
 pending or replaced since the draw ([[drawn_decision_gone]]) is
-skipped and counted, the replaced ones also on their own, since the
+skipped and counted, the replaced ones also on their own, both told of the
+copy that was drawn ([[drawn_copy]], \cref{sec:drawn-copy}) and so once a
+paper: a copy reset beside the drawn call, which still stands, makes no
+paper gone.  It is skipped since the
 decision that was drawn is gone, as [[sampled_for_review]] skips it; a
 drawn call a human reviewed before a forced decision replaced the
 review is still the sample's paper, and is selected (\enquote{A drawn
@@ -20912,7 +21306,7 @@ class SecondScreenSelection:
 
     `sample_of` maps `id(decision)` to the id of the sample the paper was
     drawn in (with a sample); `reset_since_draw` counts the sampled
-    decisions reset to pending or replaced since their draw
+    papers whose drawn decision was reset to pending or replaced since their draw
     (`drawn_decision_gone`), `replaced_since_draw` those of them that
     were replaced, and `not_in_session` the sampled papers the session
     no longer holds.
@@ -20962,25 +21356,30 @@ def second_screen_candidates(
                if sample in (s.sample_id, sample_group(s))]
     if not samples:
         raise ValueError(f"no review sample {sample!r} in this session")
-    drawn: dict[str, Any] = {}
+    drawn: dict[str, tuple] = {}
     for held in samples:
         for entry in held.papers:
-            drawn.setdefault(entry.get("paper_id"), held)
+            drawn.setdefault(entry.get("paper_id"), (held, entry))
     selection = SecondScreenSelection([])
-    found: set[str] = set()
-    for decision in session.decisions:
-        held = drawn.get(get_paper_id(decision.paper))
-        if held is None:
-            continue
-        found.add(get_paper_id(decision.paper))
-        if drawn_decision_gone(decision, held.drawn_at):
+    copies = copies_under_ids(session)
+    gone: set[str] = set()
+    for paper_id, (held, entry) in drawn.items():
+        copy = drawn_copy(copies.get(paper_id, []), entry, held.drawn_at)
+        if copy is not None and drawn_decision_gone(copy, held.drawn_at):
+            gone.add(paper_id)
             selection.reset_since_draw += 1
-            if replaced_since_draw(decision, held.drawn_at):
+            if replaced_since_draw(copy, held.drawn_at):
                 selection.replaced_since_draw += 1
-        elif decision.is_decided:
+    for decision in session.decisions:
+        paper_id = get_paper_id(decision.paper)
+        if paper_id not in drawn or paper_id in gone:
+            continue
+        held, _ = drawn[paper_id]
+        if decision.is_decided \
+                and not drawn_decision_gone(decision, held.drawn_at):
             selection.decisions.append(decision)
             selection.sample_of[id(decision)] = held.sample_id
-    selection.not_in_session = len(set(drawn) - found)
+    selection.not_in_session = len(set(drawn) - set(copies))
     return selection
 
 
@@ -20991,6 +21390,44 @@ def has_second_screen_by(decision: ReviewDecision, model_id: str) -> bool:
     return any(
         screener_identity(record) == ("llm", model_id, True)
         for record in counted_screenings(decision)
+    )
+@
+
+\paragraph{A paper the model would not screen.}
+The provider may refuse a paper in a second screen as in the first
+(\cref{sec:classify-refusals}).  Until
+\url{https://github.com/dbosk/scholarcli/issues/511} nothing was kept of
+it, so the paper stayed in the selection, every run sent it again and paid
+for the refusal again, and a loop of runs until nothing is left to screen
+never ended: what the record of a refusal had mended for the ordinary run.
+Now the paper's decision keeps the refusal, apart from the first
+screening's ([[screen_refusals]], \cref{sec:screen-refusals} in the review
+module), and a run leaves the paper out unless it is told to send it again,
+by the option of the ordinary run ([[retry_refused]], [[llm classify
+--retry-refused]]).
+
+The rule is told per model, since the run knows its model when it selects,
+unlike the ordinary run, and another model is another screener.  A
+screening by the model at or after its refusal ends it, as a verdict of the
+classifier ends the first screening's ([[refused_by_classifier]]): the
+paper is then skipped as screened, and [[rescreen]] takes it again.  The
+time compared is the batch's in both records.
+
+<<llm review second screen>>=
+def refused_second_screen(decision: ReviewDecision, model_id: str) -> bool:
+    """Whether the provider of `model_id` refused to screen `decision`'s
+    paper again, and the model has not screened it since."""
+    refusal = next((r for r in decision.screen_refusals
+                    if r.get("model") == model_id), None)
+    if refusal is None:
+        return False
+    from scholar.review import screener_identity
+
+    at = str(refusal.get("at") or "")
+    return not any(
+        screener_identity(record) == ("llm", model_id, True)
+        and str(record.get("at") or "") >= at
+        for record in decision.screenings
     )
 @
 
@@ -21035,7 +21472,10 @@ class SecondScreen:
     screening; `same_model` lists those whose decision is an unreviewed
     call of the screening model itself; `snapshots` counts the decision
     snapshots taken. `already_screened` counts the selected decisions
-    skipped because the model had screened them, and `remaining` the
+    skipped because the model had screened them, `refused_before` the
+    papers left out because its provider refused them in an earlier run,
+    `refusals` the decisions given the record of a refusal in this one,
+    and `remaining` the
     papers of the selection still to screen after this run that the
     model can read; `unreadable` those it cannot, having no abstract
     and no completed lookup. The papers of the run passed over for that
@@ -21051,6 +21491,8 @@ class SecondScreen:
     same_model: list[ReviewDecision] = field(default_factory=list)
     snapshots: int = 0
     already_screened: int = 0
+    refused_before: int = 0
+    refusals: list[ReviewDecision] = field(default_factory=list)
     remaining: int = 0
     unreadable: int = 0
     set_apart: int = 0
@@ -21065,6 +21507,7 @@ def second_screen_with_llm(
     sample: str | None = None,
     ids: list[str] | None = None,
     rescreen: bool = False,
+    retry_refused: bool = False,
     dry_run: bool = False,
     enrich_missing: bool = True,
     require_examples: bool = True,
@@ -21091,6 +21534,9 @@ def second_screen_with_llm(
     `rescreen`, classifies the next `count` with a prompt that holds no
     verdict of theirs and stores each usable answer as a screening
     (`kind` llm, `via` classify). The decisions are not changed.
+    Papers that the model's provider refused in an earlier second screen
+    are left out unless `retry_refused` (`refused_second_screen`); one it
+    refuses now keeps the record (`record_screen_refusal`).
     Papers with no abstract and no completed lookup are not screened
     unless `without_abstract`; the ids of those passed over are appended
     to `unread`. `title_lookup_max`, `title_lookups` and `after_lookups`
@@ -21119,13 +21565,18 @@ def second_screen_with_llm(
         if rescreen or not has_second_screen_by(decision, name)
     ]
     already = len(selection.decisions) - len(to_screen)
+    <<leave out what the model refused to screen before>>
     copies = copies_by_paper_id(to_screen, session.decisions)
     if not copies:
-        raise ValueError(
-            f"No decided papers left to screen with {name}"
-            + (f": {already} already screened by it since their last "
-               "reset (--rescreen screens them again)" if already else "")
-        )
+        why = []
+        if already:
+            why.append(f"{already} already screened by it since their last "
+                       "reset (--rescreen screens them again)")
+        if refused_before:
+            why.append(f"{refused_before} its provider refused before "
+                       "(--retry-refused sends them again)")
+        raise ValueError(f"No decided papers left to screen with {name}"
+                         + (f": {'; '.join(why)}" if why else ""))
     shown = before_lookups(copies)
 
     def save_after_sharing(looked_up: int) -> None:
@@ -21133,7 +21584,8 @@ def second_screen_with_llm(
         after_lookups(looked_up)
 
     result = SecondScreen(batch=None, selection=selection,
-                          already_screened=already)
+                          already_screened=already,
+                          refused_before=refused_before)
     <<record each paper's screening as it comes>>
     batch = classify_papers_with_llm(
         session, count=count, model_id=name, enrich_missing=enrich_missing,
@@ -21156,6 +21608,18 @@ def second_screen_with_llm(
     if reading is None:
         record_answers(batch)
     return result
+@
+
+What was refused before is counted by paper, as the ordinary run counts it.
+
+<<leave out what the model refused to screen before>>=
+refused_before = 0
+if not retry_refused:
+    refused_ids = {d.paper.id for d in to_screen
+                   if refused_second_screen(d, name)}
+    refused_before = len(refused_ids)
+    to_screen = [d for d in to_screen
+                 if not refused_second_screen(d, name)]
 @
 
 The model is resolved before the selection is cut to a batch, because
@@ -21208,7 +21672,9 @@ selection's, not only those the run passed over: a count that held
 them said \enquote{1} before a run that then sent nothing and ended
 with status~1.  Those counted apart need a lookup first, which the
 command names.  A paper answered in the run is not left, whether its
-screening was stored or withheld, as before.  A decision of another
+screening was stored or withheld, as before, and neither is one the
+provider refused: it is counted and listed as refused, and the next run
+leaves it out.  A decision of another
 work under an id the run showed, which [[copies_by_paper_id]] leaves
 out (\cref{sec:classify-copies}), is left too: the run did not screen
 it, and the next one shows it on its own, since the work shown is then
@@ -21223,7 +21689,8 @@ the next [[--rescreen]] run would show the first work again and count
 the namesake as left again.
 
 <<count the papers left to screen>>=
-answered = {answer.paper_id for answer in batch.decisions}
+answered = {answer.paper_id for answer in batch.decisions} \
+    | {paper.paper_id for paper in batch.refused}
 grouped = {id(d) for held in copies.values() for d in held}
 left = [held[0] for paper_id, held in under_current_ids(copies).items()
         if paper_id not in answered]
@@ -21307,11 +21774,19 @@ the screenings of sampled papers unlinked.
 
 <<record the answers as screenings>>=
 def record_answers(batch: LLMBatchResult) -> None:
-    from scholar.review import record_new_screening, verdict_by
+    from scholar.review import (
+        record_new_screening, record_screen_refusal, verdict_by,
+    )
     from scholar.utils import utc_now_iso
 
     recorded_at = utc_now_iso()
     shown_now = under_current_ids(copies)
+    for paper in batch.refused:
+        for decision in shown_now.get(paper.paper_id, []):
+            record_screen_refusal(decision, {
+                "at": batch.timestamp, "model": batch.model_id,
+                "category": paper.category})
+            result.refusals.append(decision)
     for answer in batch.decisions:
         for decision in shown_now.get(answer.paper_id, []):
             if verdict_by(decision, batch.model_id, screenings=False,
@@ -21518,6 +21993,61 @@ def test_the_decisions_stay_and_the_answers_are_screenings(
   assert kept.screenings == dropped.screenings == pending.screenings == []
   assert (result.same_model, result.snapshots, result.remaining) \
     == ([], 2, 2)
+@
+
+A paper refused in the second screen is recorded on its decision, apart
+from the first screening's refusal and from the screenings, changes
+nothing else of it, and is not left to screen.  The model's next run does
+not send it; another model's does, since it was not refused that one.
+Sent again on request and answered, it is screened like any other, and
+[[rescreen]] takes it from then on.
+
+<<second screen test methods>>=
+def test_a_refused_paper_is_sent_again_only_when_asked(self, monkeypatch):
+  from scholar.review import decision_state, record_screen_refusal
+
+  pytest.importorskip("llm_anthropic")
+  session = self._session()
+  machine = session.decisions[0]
+  before = [decision_state(d) for d in session.decisions]
+  title = machine.paper.title
+  answer = {"decision": "kept", "tags": ["qualifies-claim"],
+            "confidence": 0.6, "reasoning": "Background only."}
+
+  def screen(refuse=(), model_id="model-b", **options):
+    model = TitleAnsweringModel(
+      {d.paper.title: [answer] for d in session.decisions}, refuse=refuse)
+    model.model_id = model_id
+    model.install(monkeypatch)
+    try:
+      result = second_screen_with_llm(
+        session, over="all", count=10, enrich_missing=False, **options)
+    except ValueError as error:
+      result = str(error)
+    return [t for shown in model.shown for t in shown], result
+
+  _, first = screen({title})
+  assert (first.refusals, first.remaining) == ([machine], 0)
+  assert machine.screen_refusals == [{
+    "at": first.batch.timestamp, "model": "model-b", "category": "cyber"}]
+  assert machine.llm_refusal is None and machine.screenings == []
+  assert [decision_state(d) for d in session.decisions] == before
+  sent, ended = screen({title})
+  assert sent == [] and "1 its provider refused before" in ended
+  sent, again = screen(rescreen=True)
+  assert title not in sent and again.refused_before == 1
+  sent, _ = screen(model_id="model-c")
+  assert title in sent
+  sent, retried = screen(retry_refused=True)
+  assert sent == [title]
+  assert [d for d, _ in retried.screened] == [machine]
+  assert not refused_second_screen(machine, "model-b")
+  sent, _ = screen(rescreen=True)
+  assert title in sent
+  record_screen_refusal(machine, {"at": "2999-01-01T00:00:00+00:00",
+                                  "model": "model-b", "category": None})
+  assert refused_second_screen(machine, "model-b")
+  assert not refused_second_screen(machine, "model-c")
 @
 
 The prompt holds no verdict of a screened paper: neither its tags nor

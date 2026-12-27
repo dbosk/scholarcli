@@ -208,7 +208,7 @@ from scholar.review import (
     create_review_session, former_paper_ids, record_human_decision,
     save_session,
     escape_latex, filter_decisions,
-    generate_csv_report, generate_latex_report,
+    generate_csv_report, generate_latex_report, machine_confidence,
 )
 from scholar.pdf import (
     get_pdf_cache_dir, get_cached_pdf_path, download_pdf, get_pdf, open_pdf,
@@ -355,7 +355,7 @@ class PaperListItem(ListItem):
         )
         if source.is_unreviewed:
             # Show confidence if available
-            conf = self.decision.llm_confidence
+            conf = machine_confidence(self.decision)
             if conf is not None:
                 conf_pct = int(conf * 100)
                 llm_indicator = f"[magenta]{symbol}{conf_pct}%[/magenta] "
@@ -8125,7 +8125,8 @@ def test_the_batch_is_stored_once(self, tmp_path, monkeypatch):
   saves = []
   real = tui.save_session
   monkeypatch.setattr(tui, "save_session",
-                      lambda s: (saves.append(s.name), real(s)))
+                      lambda s, **options: (saves.append(s.name),
+                                            real(s, **options)))
   line = TestDecideInTheTUI.line
   app = TestTheLimit.run(["P", line("~t ^[PA]"), "semicolon",
                           self.on(ChoiceModal, "T"),
@@ -14839,8 +14840,9 @@ def revealed_verdict(decision: ReviewDecision) -> str:
     text = f"{decision.status.value} by {machine}"
     if name:
         text += f" {name}"
-    if decision.llm_confidence is not None and decision.source.is_machine:
-        text += f" ({int(decision.llm_confidence * 100)}%)"
+    confidence = machine_confidence(decision)
+    if confidence is not None and decision.source.is_machine:
+        text += f" ({int(confidence * 100)}%)"
     if decision.tags:
         text += f": {', '.join(decision.tags)}"
     return text
@@ -14975,6 +14977,12 @@ class TestBlindReviewHelpers:
   def test_revealed_verdict(self):
     assert revealed_verdict(self.llm_call()) \
       == "discarded by LLM m-1 (90%): off-topic"
+    agent = self.llm_call()
+    agent.source = ReviewSource.AGENT_UNREVIEWED
+    agent.agent_by, agent.llm_confidence = "a-1", 0.6
+    agent.classifier_confidence = 0.9
+    assert revealed_verdict(agent) \
+      == "discarded by agent a-1 (60%): off-topic"
 
   @staticmethod
   def sample(sample_id, drawn_at, criteria=None):
@@ -16736,6 +16744,7 @@ self.fetch = fetch
 self.chats: dict[int, PaperChat] = {}
 self.unblinded: dict[int, PaperChat] = {}
 self.noted_seen: set[int] = set()
+self.model_answers: list[ReviewDecision] = []
 self.cut_off: list[CutOffTurn] = []
 self.typed_withheld: dict[str, str | None] = {}
 @
@@ -18098,13 +18107,16 @@ def model_classifies(self, decision: ReviewDecision) -> None:
 @
 
 The answer is stored as the classifier's decision, unreviewed
-([[apply_llm_decisions]], which gives it to the paper's copies that are
-still pending, and passes by a paper decided meanwhile), in the
+([[apply_llm_decisions]], which gives it to
+the paper's copies that are still pending), in the
 application's session, which the TUI saves when the review ends, as it
-saves every other decision.  [[decide -i]] saves at once with
-[[save_llm_decisions]], since it saves after every paper; the TUI saves
+saves every other decision; the TUI saves
 nothing during a run, and a save here would merge other processes'
-changes into a session the screens are showing.  The decision is then
+changes into a session the screens are showing.  The mode of [[decide
+-i]] saves at once, since it saves after every change.  In both, the
+answer is noted as the model's ([[model_answers]]), so that the save can
+tell when a verdict that a person gave meanwhile, in another process,
+stands over it (\cref{sec:tui-hands-stand}).  The decision is then
 shown as blind mode shows a revealed one ([[revealed_verdict]]), with
 its reason, and the detail screen below the pane is drawn again with
 it, for the reviewer to confirm ([[C]]) or change ([[s]], [[T]],
@@ -18137,6 +18149,7 @@ def take_classification(self, chat: PaperChat, result) -> None:
                  f"answer is not stored ({refusal}).", "yellow")
         return
     updated = apply_llm_decisions(self.session, result)
+    self.model_answers += updated
     self.session._invalidate_cache()
     if not updated:
         chat.add("The model's answer could not be used; nothing is "
@@ -18152,13 +18165,7 @@ def take_classification(self, chat: PaperChat, result) -> None:
     if not self.note_seen(chat.decision, "classified"):
         chat.add("Not noted as seen: the TUI has no reviewer name "
                  "(--by).", "dim")
-    changed = {id(d) for d in updated}
-    for screen in self.screen_stack:
-        if id(getattr(screen, "decision", None)) in changed:
-            screen.refresh(recompose=True)
-    if len(self.screen_stack) == 1:
-        self._refresh_list()
-        self._update_status()
+    self.redraw_decisions(updated)
 @
 
 \subsection{Which tools the model has: [[ctrl+t]]}
@@ -18844,6 +18851,7 @@ def store_proposal(self, chat: PaperChat, proposal):
     else:
         updated = apply_llm_decisions(
             self.session, chat.conversation.proposal_batch(proposal))
+        self.model_answers += updated
         self.session._invalidate_cache()
         why = "the paper changed meanwhile"
     if not updated:
@@ -21781,35 +21789,57 @@ tell the verdict on the paper, and a question about it may draw one.
 So [[m]] on the copy is refused as on the hidden record, and [[?]] on
 it asks first and, after a yes, ends the hidden record's blind
 screening.  The copy is opened by pushing its screen, since blind mode
-lists the sample only.  It comes first in the session: the sample
-filter ([[sampled_for_review]]) takes the last decision of a paper id,
-and the sampled record must be that one to be hidden.
+lists the sample only.  It comes before or after the sampled record in
+the session: until \url{https://github.com/dbosk/scholarcli/issues/577}
+the sample filter took the last decision of a paper id, and with the
+copy after it the sampled record was neither listed nor hidden.
 
 <<model in the TUI test methods>>=
 @staticmethod
-def with_pending_copy():
+def with_pending_copy(copy_last=False):
   session = TestBlindReview.session()
-  session.decisions.insert(0, ReviewDecision(
+  session.decisions.insert(1 if copy_last else 0, ReviewDecision(
     paper=Paper(title="Paper 0", authors=["Ada Lovelace"],
                 doi="10.5555/blind-0", abstract="Abstract 0, a copy.",
                 year=2020),
     provider="dblp"))
   return session
 
+@pytest.mark.parametrize("copy_last", [False, True])
+def test_a_sampled_verdict_is_hidden_beside_a_pending_copy(self, copy_last):
+  seen = {}
+
+  async def script(pilot, app):
+    [listed] = app.get_filtered_decisions()
+    seen["listed"] = (listed.provider, app.blind_state(listed))
+    seen["list"] = TestBlindReview.row(TestBlindReview.text(app))
+    await pilot.press("enter")
+    await pilot.pause()
+    seen["paper"] = TestBlindReview.text(app)
+
+  self.run(script, session=self.with_pending_copy(copy_last), blind=True)
+  assert seen["listed"] == ("openalex", "hidden")
+  assert "90%" not in seen["list"]
+  assert "off-topic" not in seen["paper"]
+
+@pytest.mark.parametrize("copy_last", [False, True])
 def test_blind_m_on_a_pending_copy_of_a_hidden_paper_is_refused(
-  self, monkeypatch
+  self, monkeypatch, copy_last
 ):
   model = self.model(monkeypatch, [self.classified()])
 
   async def script(pilot, app):
-    app.push_screen(AbstractScreen(app.session.decisions[0], app.session))
+    app.push_screen(AbstractScreen(app.session.decisions[int(copy_last)],
+                                   app.session))
     await pilot.pause()
     await pilot.press("m")
     await pilot.pause()
 
-  app, session = self.run(script, session=self.with_pending_copy(),
+  app, session = self.run(script, session=self.with_pending_copy(copy_last),
                           blind=True)
   copy, sampled = session.decisions[:2]
+  if copy_last:
+    copy, sampled = sampled, copy
   assert model.prompts == []
   assert any(HIDDEN_VERDICT_WORDS in n for n in app.notices)
   assert sampled.seen_by == copy.seen_by == []
@@ -24135,7 +24165,8 @@ def load(self):
     return open_session_argument(self.session_name)
 
 def persist(self) -> None:
-    """Save the session now, merged with what others saved; inside
+    """Save the session now, merged with what others saved, a person's
+    verdict of theirs standing over an answer of the model; inside
     `saves_together` once at its end; after a refusal into the kept
     file instead (`keep_after_refusal`)."""
     from scholar.review import save_session
@@ -24146,7 +24177,21 @@ def persist(self) -> None:
     if self.refused_save is not None:
         self.keep_after_refusal()
         return
-    save_session(self.session)
+    for decision, words in save_letting_hands_stand(
+            save_session, self.session, self.model_answers):
+        self.tell_yielded(decision, words)
+
+def tell_yielded(self, decision: ReviewDecision, words: str) -> None:
+    """Say that a person's verdict stands over the model's answer on
+    `decision` or another copy of its paper (`words`), in the paper's
+    conversation and a notice, and draw the paper again."""
+    for chat in self.chats.values():
+        if chat.decision.paper.id == decision.paper.id:
+            chat.add(f"This paper: {words}.", "yellow")
+    self.notify(f"'{(decision.paper.title or '')[:30]}': {words}.",
+                severity="warning", markup=False,
+                timeout=RULE_NOTICE_TIMEOUT)
+    self.redraw_decisions([decision])
 
 @contextmanager
 def saves_together(self):
@@ -24304,6 +24349,159 @@ def classified(self, updated) -> None:
     """The model's decision is shown: reveal it, and save it."""
     self.revealed.update(d.paper.id for d in updated)
     self.persist()
+@
+
+\paragraph{A paper decided meanwhile.}  A classification takes as long as
+the model does, and the mode's session last met the file before it.
+Stored in memory and then saved, the model's verdict replaced one that a
+person had saved in that time, in another terminal: the race of [[llm
+classify]] (\cref{sec:classify-decided-meanwhile} in the LLM review
+module), found in this mode with that of [[rq]]
+(\url{https://github.com/dbosk/scholarcli/issues/490}).  The save that
+ends the turn settles it (\cref{sec:tui-hands-stand}), and [[persist]]
+tells the reviewer.  A first version stored the answer through
+[[save_llm_decisions]], as the commands do.  That took two saves more in
+every turn, on the application's thread, and on an invented session of
+10\,000 decisions a save took over two seconds.
+
+A model's proposal ([[store_proposal]]) is stored as before: it is
+recorded only with the reviewer's answer to it, in one save, and that
+answer is a person's verdict, for which the save's merge has its rule.
+
+Let's have another load of the file decide the paper by hand while the
+model classifies it: the hand verdict stands in the file with the model's
+beside it, the pane says so, and the turn makes one save.  A file that
+cannot be read when the answer is saved, or that a newer scholar has
+written, ends the run with one kept
+file, which holds the answer and the note the model wrote.
+
+<<decide mode test methods>>=
+@staticmethod
+def _deciding(answer, meanwhile):
+  """A model's step that answers `answer` after `meanwhile()`."""
+
+  def step(prompt):
+    meanwhile()
+    return answer
+  return step
+
+def test_a_verdict_given_meanwhile_stands_over_the_models(
+  self, tmp_path, monkeypatch
+):
+  from scholar import review
+  from scholar.review import (
+    load_session, read_session_file, record_human_decision, save_session,
+    session_file_path,
+  )
+
+  self.session(tmp_path, monkeypatch)
+  path = session_file_path(load_session("inter"))
+
+  def decide_by_hand():
+    other = read_session_file(path, use_registry=False)
+    [one] = [d for d in other.decisions if d.paper.doi == "10.5555/i-one"]
+    one.status, one.tags = DecisionStatus.DISCARDED, ["wrong-field"]
+    one.source = ReviewSource.HUMAN
+    record_human_decision(one, "decide", by="someone else")
+    save_session(other)
+
+  TestModelInTheTUI.model(monkeypatch, [self._deciding(
+    self.classified(), decide_by_hand)])
+  saves = []
+  real = review.save_session
+  monkeypatch.setattr(review, "save_session", lambda session, **options: (
+    saves.append(options), real(session, **options))[1])
+  app = self.run(["enter", "m", self.turn_ends, "escape", "J"],
+                 keys=("one",))
+  assert saves == [{"hands_stand": True}]
+  assert app.return_code in (0, None)
+  one = self.decision("one")
+  assert (one.status, one.source, one.tags, one.human_by) == (
+    DecisionStatus.DISCARDED, ReviewSource.HUMAN, ["wrong-field"],
+    "someone else")
+  assert one.llm_model is None
+  assert [(s["name"], s["how"]) for s in one.seen_by] \
+    == [("Tester", "classified")]
+  [beside] = [s for s in one.screenings if s["kind"] == "llm"]
+  assert (beside["status"], beside["reason"]) \
+    == ("kept", "It studies novices.")
+  assert ("This paper: another process saved a person's verdict on it "
+          "meanwhile, which stands; the model's answer is kept beside it.") \
+    in self.chat_text(app)
+
+@pytest.mark.parametrize("hand", [None, "openalex", "s2"])
+def test_a_verdict_on_one_copy_is_the_papers(self, tmp_path, monkeypatch,
+                                             hand):
+  """And a turn that nobody disturbs says nothing of a verdict."""
+  from scholar.llm_review import check_synthesis_inputs
+  from scholar.review import (
+    load_session, read_session_file, record_human_decision, save_session,
+    session_file_path,
+  )
+  from scholar.tui import YIELDED_WORDS
+
+  self.session(tmp_path, monkeypatch)
+  session = load_session("inter")
+  [one] = [d for d in session.decisions if d.paper.doi == "10.5555/i-one"]
+  session.decisions.append(ReviewDecision(paper=one.paper, provider="s2"))
+  save_session(session)
+  path = session_file_path(session)
+
+  def decide_one_copy():
+    other = read_session_file(path, use_registry=False)
+    for decision in other.decisions:
+      if (decision.paper.doi, decision.provider) == ("10.5555/i-one", hand):
+        decision.status, decision.tags = DecisionStatus.DISCARDED, ["x"]
+        decision.source = ReviewSource.HUMAN
+        record_human_decision(decision, "decide", by="someone else")
+    save_session(other)
+
+  TestModelInTheTUI.model(monkeypatch, [self._deciding(
+    self.classified(), decide_one_copy)])
+  app = self.run(["enter", "m", self.turn_ends, "escape", "J"],
+                 keys=("one",))
+  copies = [d for d in load_session("inter").decisions
+            if d.paper.doi == "10.5555/i-one"]
+  assert [d.status.value for d in copies] == [
+    "kept" if hand is None else "discarded" if d.provider == hand
+    else "pending" for d in copies]
+  pane = self.chat_text(app)
+  if hand is None:
+    assert YIELDED_WORDS not in pane
+    assert not [n for n in app.notices if YIELDED_WORDS in str(n)]
+    return
+  assert YIELDED_WORDS + "it meanwhile" in pane
+  assert YIELDED_WORDS + "another copy of this paper meanwhile" in pane
+  assert "10.5555/i-one" not in {
+    d.paper.doi for d in check_synthesis_inputs(load_session("inter"))}
+
+@pytest.mark.parametrize("damage", [
+  lambda text: "{ not json",
+  lambda text: text.replace('"format": 2', '"format": 99')])
+def test_a_file_it_cannot_save_keeps_the_classification_once(
+  self, tmp_path, monkeypatch, damage
+):
+  from test_llmtools import call
+  from scholar.review import (
+    load_session, read_session_file, session_file_path,
+    unsaved_session_files,
+  )
+
+  self.session(tmp_path, monkeypatch)
+  path = session_file_path(load_session("inter"))
+  TestModelInTheTUI.model(monkeypatch, [
+    [call("add_note", about="review", text="Noted.")],
+    self._deciding(self.classified(), lambda: path.write_text(damaged))])
+  damaged = damage(path.read_text())
+  assert damaged != path.read_text()
+  app = self.run(["enter", "m", self.turn_ends], keys=("one",))
+  assert app.return_code == 1
+  assert path.read_text() == damaged
+  [kept] = unsaved_session_files()
+  held = read_session_file(kept, use_registry=False)
+  [one] = [d for d in held.decisions if d.paper.doi == "10.5555/i-one"]
+  assert one.source == ReviewSource.LLM_UNREVIEWED
+  assert [n["text"] for n in held.model_notes.values()] == ["Noted."]
 @
 
 \paragraph{A model's proposal.}  The answers of the dialog on leaving
@@ -29558,6 +29756,7 @@ def keep_after_save_number(monkeypatch, number):
   """The `number`th save keeps the session and raises, as a save on a
   held lock does (the others are real)."""
   from scholar import review
+  from scholar.utils import LockNotTaken, lock_path
 
   real = review.save_session
   saves = []
@@ -29567,8 +29766,9 @@ def keep_after_save_number(monkeypatch, number):
     if len(saves) != number:
       return real(session, *args, **options)
     path = review._get_sessions_dir() / "inter.json"
-    raise review.SessionNotSaved(
-      path, review.keep_unsaved_session(session, path), "its lock is held")
+    error = LockNotTaken(path, "its lock is held", held=True,
+                         lock_file=lock_path(path))
+    raise review.refused_save(session, path, error) from error
 
   monkeypatch.setattr(review, "save_session", counted)
 
@@ -33396,7 +33596,7 @@ def test_run_review_saves_session_only(monkeypatch):
 
     class FakeApp:
         return_code = 0
-        cut_off = []
+        cut_off = model_answers = ()
 
         def __init__(self, *args, **kwargs):
             pass
@@ -33425,7 +33625,7 @@ def test_run_review_hands_the_opt_out_to_the_app(monkeypatch):
 
     class FakeApp:
         return_code = 0
-        cut_off = []
+        cut_off = model_answers = ()
 
         def __init__(self, *args, **kwargs):
             handed.append(kwargs["with_decision"])
@@ -33455,7 +33655,7 @@ def test_run_review_hands_the_fetch_to_the_app(monkeypatch):
 
     class FakeApp:
         return_code = 0
-        cut_off = []
+        cut_off = model_answers = ()
 
         def __init__(self, session, **kwargs):
             handed.append((session, kwargs["fetch"]))
@@ -33504,7 +33704,7 @@ def test_a_refused_save_on_exit_keeps_the_review(tmp_path, monkeypatch):
 
     class FakeApp:
         return_code = 0
-        cut_off = []
+        cut_off = model_answers = ()
 
         def __init__(self, session, *args, **kwargs):
             self.session = session
@@ -33560,6 +33760,68 @@ status, not the error, is the test: [[App.return_code]] is [[None]]
 until the application exits and 0 after a quit, and any other value is
 an end the run did not choose, whether or not an error was kept.
 
+\paragraph{A person's verdict saved meanwhile.}
+\label{sec:tui-hands-stand}
+The review saves what may be hours old, and a paper that the model
+classified here ([[m]]) may have been decided by a person in another
+terminal since.  The save's merge keeps the saving process's verdict of
+two, which is right between two reviewers, but the model's answer then
+replaced the person's verdict, with only the log to say so.  So both
+applications save with [[hands_stand]], the merge's rule for an agent's
+verdicts that no person has seen (\cref{sec:merge-lost-verdicts} in the
+review module): the person's verdict stands, and the model's answer is
+kept beside it, on every copy of the paper, whichever of them the person
+decided (\cref{sec:hands-on-copies} there).  It is one rule, for a model's
+answer and an agent's, and
+it concerns no verdict that the reviewer gave or confirmed in the run,
+since those are a person's.  The commands that classify a batch
+([[decided_meanwhile]] in the LLM review
+module) also leave an answer when another machine decided the paper.  Here
+the merge settles that as it settles any two verdicts.
+
+[[save_letting_hands_stand]] tells which of the model's answers yielded:
+those of no person before the save that are another verdict after it, or
+none, since the merge changes the decision object it was given.  What is
+said of each is what became of it ([[yielded_words]]): the person's verdict
+stands on the copy they decided, and another copy has the model's answer
+no more, or was joined with that one meanwhile.  The review's end prints a
+line for each, after its save, as for the turns cut off (below).
+
+<<tui entry point>>=
+YIELDED_WORDS = "another process saved a person's verdict on "
+
+
+def yielded_words(decision: ReviewDecision, held: bool = True) -> str:
+    """What became of `decision`, on which the model's answer yielded to a
+    person's verdict on it or on another copy of its paper; `held` says
+    whether the session has it still, or it was folded into that copy."""
+    from scholar.review import decided_by_hand
+
+    if decided_by_hand(decision):
+        return (YIELDED_WORDS + "it meanwhile, which stands; the model's "
+                "answer is kept beside it")
+    now = (f"this copy (from {decision.provider}) is now "
+           f"{decision.status.value}, with" if held
+           else "this copy was joined with it,")
+    return (YIELDED_WORDS + "another copy of this paper meanwhile, which "
+            f"stands; {now} the model's answer beside it")
+
+
+def save_letting_hands_stand(
+    save, session: ReviewSession, answers
+) -> list[tuple[ReviewDecision, str]]:
+    """Save `session` with `save` (`save_session`), a verdict that a
+    person saved meanwhile standing over a machine's; those of the
+    model's `answers`, decisions of the session, that yielded to one, each
+    with what became of it (`yielded_words`)."""
+    from scholar.review import decided_by_hand, decision_verdict
+
+    waiting = [(d, decision_verdict(d)[:3]) for d in answers
+               if d.is_decided and not decided_by_hand(d)]
+    save(session, hands_stand=True)
+    held = {id(d) for d in session.decisions}
+    return [(d, yielded_words(d, id(d) in held)) for d, given in waiting
+            if decision_verdict(d)[:3] != given]
 <<tui entry point>>=
 def end_review(app: "PaperReviewApp", session: ReviewSession) -> None:
     """Save the review TUI's session after its run; after a run that
@@ -33586,7 +33848,11 @@ def save_or_keep_review(app: "PaperReviewApp",
     )
 
     if app.return_code in (0, None):
-        save_session(session)
+        for decision, words in save_letting_hands_stand(
+                save_session, session, app.model_answers):
+            Console().print(Text(
+                f"{decision.paper.id} ({decision.paper.title or 'no title'})"
+                f": {words}.", style="yellow"), soft_wrap=True)
         return
     error = app.failure()
     reason = (fault_text(error) if error is not None
@@ -33596,6 +33862,182 @@ def save_or_keep_review(app: "PaperReviewApp",
         raise SessionNotSaved(path, None, reason, cause="fault")
     assign_decision_ids(session)
     raise refused_save(session, path, RunStoppedOnError(reason))
+@
+
+Let's have the model classify two papers in the review TUI, the reviewer
+confirm the second, and another load of the file decide both by hand
+before the review is saved.  The person's verdict stands over the model's
+answer, which is kept beside it, and the end says so; the one the reviewer
+confirmed is a person's too, and stays as the save has always settled it.
+
+<<test functions>>=
+def test_the_reviews_save_lets_a_persons_verdict_stand(tmp_path, monkeypatch,
+                                                       capsys):
+  import scholar.tui as tui
+  from scholar.review import (
+    load_session, read_session_file, record_human_decision, save_session,
+    session_file_path,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  session = TestModelInTheTUI.session()
+  session.name = "hands"
+  dois = ["10.5555/hands-0", "10.5555/hands-1"]
+  session.decisions += [ReviewDecision(
+    paper=Paper(title=f"Waiting {doi}", authors=["Ada Lovelace"], doi=doi,
+                abstract="Students traced recursive calls by hand."),
+    provider="openalex") for doi in dois]
+  save_session(session)
+  session = load_session("hands")
+  path = session_file_path(session)
+  TestModelInTheTUI.model(monkeypatch, [TestModelInTheTUI.classified()] * 2)
+  ours = [next(d for d in session.decisions if d.paper.doi == doi)
+          for doi in dois]
+
+  async def script(pilot, app):
+    for decision in ours:
+      app.push_screen(AbstractScreen(decision, app.session))
+      await pilot.pause()
+      await pilot.press("m")
+      await TestModelInTheTUI.settle(pilot, app)
+      await pilot.press("escape")
+      if decision is ours[1]:
+        await pilot.press("C")
+      await pilot.press("escape")
+      await pilot.pause()
+
+  app, _ = TestModelInTheTUI.run(script, session=session)
+  assert [d.source for d in ours] == [ReviewSource.LLM_UNREVIEWED,
+                                      ReviewSource.LLM_REVIEWED]
+  other = read_session_file(path, use_registry=False)
+  for decision in other.decisions:
+    if decision.paper.doi in dois:
+      decision.status, decision.tags = DecisionStatus.DISCARDED, ["by-hand"]
+      decision.source = ReviewSource.HUMAN
+      record_human_decision(decision, "decide", by="another person")
+  save_session(other)
+  tui.end_review(app, session)
+  saved = {d.paper.doi: d for d in read_session_file(
+    path, use_registry=False).decisions}
+  yielded, confirmed = (saved[doi] for doi in dois)
+  assert (yielded.status, yielded.source, yielded.human_by) == (
+    DecisionStatus.DISCARDED, ReviewSource.HUMAN, "another person")
+  assert [s["status"] for s in yielded.screenings if s["kind"] == "llm"] \
+    == ["kept"]
+  assert confirmed.source == ReviewSource.LLM_REVIEWED
+  told = [line for line in capsys.readouterr().out.splitlines()
+          if tui.YIELDED_WORDS in line]
+  assert len(told) == 1 and told[0].startswith(f"doi:{dois[0]} (")
+  assert told[0].endswith("verdict on it meanwhile, which stands; the "
+                          "model's answer is kept beside it.")
+@
+
+Of a paper that the session holds twice, the model's answer goes to both
+copies and the person decides one.  The other is pending again, and the
+line for each says what became of it.  A review that nobody disturbed says
+nothing of the sort, and the model's answer stands.
+
+<<test functions>>=
+@pytest.mark.parametrize("hand", [None, "openalex", "s2"])
+def test_the_reviews_save_takes_the_answer_off_every_copy(
+  tmp_path, monkeypatch, capsys, hand
+):
+  import scholar.tui as tui
+  from scholar.review import (
+    load_session, read_session_file, record_human_decision, save_session,
+    session_file_path,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  session = TestModelInTheTUI.session()
+  session.name = "copies"
+  doi = "10.5555/copies-0"
+  session.decisions += [ReviewDecision(
+    paper=Paper(title="Found twice", authors=["Ada Lovelace"], doi=doi,
+                abstract="Students traced recursive calls by hand."),
+    provider=provider) for provider in ("openalex", "s2")]
+  save_session(session)
+  session = load_session("copies")
+  path = session_file_path(session)
+  TestModelInTheTUI.model(monkeypatch, [TestModelInTheTUI.classified()])
+
+  async def script(pilot, app):
+    copy = next(d for d in app.session.decisions if d.paper.doi == doi)
+    app.push_screen(AbstractScreen(copy, app.session))
+    await pilot.pause()
+    await pilot.press("m")
+    await TestModelInTheTUI.settle(pilot, app)
+    await pilot.press("escape", "escape")
+
+  app, _ = TestModelInTheTUI.run(script, session=session)
+  assert len(app.model_answers) == 2
+  other = read_session_file(path, use_registry=False)
+  for decision in other.decisions:
+    if (decision.paper.doi, decision.provider) == (doi, hand):
+      decision.status, decision.tags = DecisionStatus.DISCARDED, ["by-hand"]
+      decision.source = ReviewSource.HUMAN
+      record_human_decision(decision, "decide", by="another person")
+  other.research_context = "Saved meanwhile."
+  save_session(other)
+  tui.end_review(app, session)
+  copies = {d.provider: d for d in read_session_file(
+    path, use_registry=False).decisions if d.paper.doi == doi}
+  assert {p: d.status.value for p, d in copies.items()} == {
+    p: "kept" if hand is None else "discarded" if p == hand else "pending"
+    for p in copies}
+  told = [line for line in capsys.readouterr().out.splitlines()
+          if tui.YIELDED_WORDS in line]
+  if hand is None:
+    assert told == []
+    return
+  assert len(told) == 2
+  [of_copy] = [line for line in told if "another copy of this" in line]
+  [waiting] = {"openalex", "s2"} - {hand}
+  assert of_copy.endswith(
+    f"this copy (from {waiting}) is now pending, with the model's answer "
+    "beside it.")
+  for decision in copies.values():
+    assert [s["kind"] for s in decision.screenings] == ["llm"]
+@
+
+A copy that the other process folded into the one that a person decided is
+no copy any more, and its line says so.
+
+<<test functions>>=
+def test_a_yielded_copy_that_was_folded_is_told_as_joined(tmp_path,
+                                                          monkeypatch):
+  import scholar.tui as tui
+  from scholar.review import (
+    read_session_file, reconcile_copies, record_human_decision,
+    save_session,
+  )
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  bare, with_doi = (ReviewDecision(
+    paper=Paper(title="How Often a Work Is Found", authors=["Ada Lovelace"],
+                year=2021, doi=doi, abstract="A study."), provider=provider)
+    for doi, provider in ((None, "dblp"), ("10.5555/joined", "openalex")))
+  path = save_session(ReviewSession(
+    query="q", providers=["openalex"], name="joined",
+    timestamp=datetime(2026, 12, 27), decisions=[bare, with_doi]))
+  ours, theirs = (read_session_file(path, use_registry=False)
+                  for _ in range(2))
+  answer = ours.decisions[0]
+  answer.status, answer.tags = DecisionStatus.KEPT, ["recursion"]
+  answer.source, answer.llm_model = ReviewSource.LLM_UNREVIEWED, "m-1"
+  assert reconcile_copies(theirs) != []
+  [joined] = theirs.decisions
+  joined.status, joined.tags = DecisionStatus.DISCARDED, ["x"]
+  record_human_decision(joined, "decide", by="Kim")
+  save_session(theirs)
+  [(decision, words)] = tui.save_letting_hands_stand(
+    save_session, ours, [answer])
+  assert decision is answer
+  assert words == (tui.YIELDED_WORDS + "another copy of this paper "
+                   "meanwhile, which stands; this copy was joined with it, "
+                   "the model's answer beside it")
+  [stored] = read_session_file(path, use_registry=False).decisions
+  assert [s["name"] for s in stored.screenings] == ["m-1"]
 @
 
 A model turn still running when the application ended is cut off

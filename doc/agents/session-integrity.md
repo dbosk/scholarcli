@@ -328,7 +328,21 @@ context (#107). `review.save_session` now:
   dropped unsaid by a scholar of fc2477e or older that saves the session. Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
-  recovery and `scholar mcp`; it replaced `yield_to_hand_verdicts`, which
+  recovery, `scholar mcp` and both TUIs, for the model's answers to `m`).
+  With `hands_stand` the rule is the paper's (review.nw
+  `sec:hands-on-copies`, `yield_to_hands_on_copies`, called once after the
+  decisions' loop of `merge_concurrent_changes`): a machine's verdict this
+  process gave since its baseline yields also when a person decided another
+  copy in the file meanwhile. The copy takes back the file's version of it
+  (`take_verdict_of`; `clear_verdict` when the file has none), the verdict
+  goes beside it (`keep_lost_verdict(..., beside=True)`), one WARNING each.
+  "Meanwhile" is `decided_since(session, decided_before, moves_before)`,
+  which `decided_meanwhile` (classify, rq) asks too: a decided state not
+  there before (counted per id chain), or a person's under an id that a
+  fold or rename made since leads to. Never yields: a person's verdict, or
+  a machine's that was in the baseline. The states are only computed when
+  there is such a verdict (0.2 s on 10,000 decisions). (`hands_stand`
+  replaced `yield_to_hand_verdicts`, which
   read the file a second time). A paper both added and decided is settled
   the same way. Tests `TestTheVerdictThatLoses` (a second process, every
   pair, both orders). "Changed here" is judged
@@ -725,7 +739,10 @@ context (#107). `review.save_session` now:
   `ReviewSession._file_format` (not persisted). Re-read format >
   `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a
   newer scholar (format N), which this version cannot save ...; upgrade
-  scholar, then merge it in with: ..."). Reading loads warn once per
+  scholar, then merge it in with: ..."). A field a version before drops on its save raises no format as long
+  as what is left is not wrong (`label_kinds`, #579's
+  `classifier_confidence`: the decider's number stays in
+  `llm_confidence`). Reading loads warn once per
   file and process (`warn_about_newer_format`, only with
   `record_baseline`; kept `.unsaved-` files never warn: recover reports
   them itself); `sessions recover` into such a file is refused (kept
