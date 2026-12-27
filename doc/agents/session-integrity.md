@@ -247,8 +247,13 @@ context (#107). `review.save_session` now:
   preprint's DOI for none, unless `pdf_url` is as loaded, since `_adopt` needs
   a PDF and `find_preprint` looks for one only without, or the loaded venue and
   URL are): then the `VERSION_FIELDS` (scholar.nw `sec:version-merge`, all but
-  `SHARED_FIELDS`; year, title and authors too) are those of the side whose id
-  stands, and the rest is merged. No
+  `SHARED_FIELDS`; year, title, authors and affiliations too) are those of the
+  side whose id
+  stands, and the rest is merged. A record loaded without venue and URL that
+  got a preprint's DOI and a PDF at once may be either (`may_be_the_record`;
+  one sure sign: an adoption clears `preprint_versions`): the DOI side keeps
+  only the version fields it changed, the rest goes three ways, so an adoption
+  of a bare record takes a venue that another process filled in meanwhile. No
   baseline paper (a
   decision new here, whose file copy another process renamed) → the
   version merge, DOI over hash, else ours; before, the latter crashed
