@@ -39,9 +39,17 @@ text is extracted whatever `--extract`. Otherwise only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
 the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
 `write_jats_text` (#526).
-Part B (recording the run in the session, a `sessions decide`
-exclusion label such as `names-absent-fulltext`, tagging) is not built;
-`--json` carries what it needs.
+The search itself stays read-only. A verdict that rests on it is recorded with
+it by the command that gives the verdict (#542; decision-checks.md "A verdict
+on the full text"):
+
+    scholar sessions grep S 'opus OR gpt*' --json --no-fetch > search.jsonl
+    scholar sessions decide S --source agent --by screener-1 \
+        --verdicts-file verdicts.tsv --searched search.jsonl
+
+`read_searched` (cli.nw) reads `begin.session`, `.query`, `.groups[].kind/text`
+(regex), `.near`, `.fields` and per `record` `id`, `verdict`,
+`fulltext.usable/.sha256/.version`: a change of these keys changes it.
 `GrepPassage.start` (#564) is the offset in the field's text where a
 passage begins; the tools of `llmtools.nw` give it to the model so that
 it can read on from there. It is not in `as_dict`, so `--json` is

@@ -622,6 +622,35 @@ call on the paper itself, `quote` with `words` >= `QUOTE_SHOWS_READING` = 5.
   the full text; 2 judged on a search of the full text" in the warning line,
   `sessions show` and the report; JSON keys `full_text_read`,
   `full_text_searched` only when non-zero. No enrich hint for them.
+- *A verdict by a search* (cli.nw `sec:searched-verdicts`): nothing of the
+  text can be quoted when the point is that a word is not in it, so the
+  screener names the search, its output as it is:
+
+      scholar sessions grep S 'opus OR gpt*' --json --no-fetch > search.jsonl
+      scholar sessions decide S --source agent --by screener-1 \
+          --verdicts-file verdicts.tsv --searched search.jsonl
+
+  (`--searched` also on `sessions screen`, with `--dry-run` and `--strict`.)
+  `verdict_grounds` -> `read_searched(lines, session, decisions)` ->
+  `SearchedTexts(query, grounds, unsearched, changed, absent)`. A record is a
+  ground when its verdict is `matched`/`absent`, its `fulltext` was `usable`
+  and a text with its `sha256` is cached for the paper now
+  (`cached_text_with_sha256`); ids through `drawn_decisions` (folds, renames).
+  `NotASearch` (exit 2): not the JSON lines, empty, `begin.session` another
+  session's name, `fields` without `fulltext`. Kept for EVERY verdict the file
+  covers, also with an abstract: `{"kind": "grep", "query", "sha256",
+  "matched"}` + `patterns` (-E), `near`, `fields` (when not all three),
+  `version`, only when there; groups and terms are left out (thousands of
+  verdicts may share one query). `"matched" in evidence` tells it from a
+  classifier's text search (`searched_mark`, `text_search_line`). Told on
+  stderr (`searched_lines`), never refused, also not by `--strict`: how many of
+  the verdicts it is no ground of and why; discards that matched and keeps
+  that did not (often another search's file). A human: a note, no effect.
+  Report and `sessions show`: `searched_verdicts_sentence` names each query
+  with its counts; per paper "(full text searched: matched|no match)".
+  Rejected: a column in the verdicts file (a claim nothing can check), a
+  search made again at decide time, grep writing to the session (it is
+  read-only by design).
 - `llm classify`'s own rule (`unread_paper_ids`) gives no evidence, so it is
   unchanged. Tests: `test_a_quote_of_the_full_text_shows_that_it_was_read`
   (every way of decide and screen),
@@ -652,7 +681,8 @@ command after the other refusals, before the quote check:
 kind, without_abstract)`. Output on stdout like the other refusals:
 "K of the N records given a verdict have no abstract and no completed
 lookup: ids" (first `NO_COMPLETED_LOOKUP_SHOWN` = 10, then "…and k
-more"), a line naming `--without-abstract`, then the remedy alone on a
+more"), a line naming a quote, `--searched` and `--without-abstract`, then the
+remedy alone on a
 line, with every id: `enrich_lookup_command(session_argument(session),
 ids)` → `scholar enrich S --fields abstract --paper-id ID1 --paper-id
 ID2 ...` (one `--paper-id` per paper, shlex-joined; #373's form, the one
