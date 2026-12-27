@@ -5950,8 +5950,8 @@ if withheld:
     )
 if withheld or answered_unusably:
     answers_file = keep_withheld_answers(
-        session, model.model_id, withheld + answered_unusably, first_text,
-        retry_text, failure,
+        session, model.model_id, withheld, first_text, retry_text, failure,
+        refused=answered_unusably,
     )
 else:
     answers_file = None
@@ -8723,7 +8723,13 @@ def test_a_paper_refused_alone_in_the_retry_is_refused(self, monkeypatch):
     self._id(session, "Beta Stacks"), "cyber", "invalid decision 'maybe'")]
   assert (result.withheld, result.refusals, len(result.decisions)) \
     == ([], 1, 4)
-  assert '"decision": "maybe"' in result.answers_file.read_text()
+  text = result.answers_file.read_text()
+  assert '"decision": "maybe"' in text
+  assert (f"withheld: 0\nrefused after an unusable answer: 1\n"
+          f"  {self._id(session, 'Beta Stacks')}: invalid decision 'maybe'"
+          "\n") in text
+  assert kept_answers_line(result).startswith(
+    "Raw answers of the papers refused after an unusable answer kept in ")
   assert run_cost_line(result).startswith(
     "Requests: 1 batch + 1 retry of 1 paper, refused; left pending: 0; "
     "refused, not judged by the model: 1; tokens: ")
@@ -8911,20 +8917,22 @@ def keep_withheld_answers(
     retry_text: str | None,
     failure: str = "",
     unreadable: str = "",
+    refused: Sequence[LLMDecision] = (),
 ) -> Path | None:
-    """Keep the raw answers of a run that withheld papers (or whose
-    first answer could not be read: `unreadable` is the parser's error)
+    """Keep the raw answers of a run that withheld papers, whose answers
+    on the papers `refused` afterwards were unusable, or whose
+    first answer could not be read (`unreadable` is the parser's error)
     in a private file in the cache directory; return its path, or `None`
     when it could not be written. The text may quote abstracts: it is
     never printed. Nothing it does raises into the run."""
     try:
         path = _write_kept_answers(
             session, model_id, withheld, first_text, retry_text, failure,
-            unreadable,
+            unreadable, refused,
         )
     except Exception as error:
         logger.warning(
-            "Could not keep the raw answers of the withheld papers: %s",
+            "Could not keep the raw answers of the run: %s",
             error,
         )
         return None
@@ -8937,17 +8945,21 @@ def keep_withheld_answers(
 
 def _write_kept_answers(
     session, model_id, withheld, first_text, retry_text, failure,
-    unreadable,
+    unreadable, refused=(),
 ) -> Path:
     now = datetime.now(timezone.utc)
     lines = [
-        "Raw answers of a classifier run that withheld papers.",
+        "Raw answers of a classifier run that could not use some of them.",
         f"session: {session.name or '(unnamed)'}",
         f"model: {model_id}",
         f"time: {now.isoformat(timespec='seconds')}",
         f"withheld: {len(withheld)}",
     ]
     lines += [f"  {d.paper_id}: {d.problem}" for d in withheld]
+    if refused:
+        lines.append(
+            f"refused after an unusable answer: {len(refused)}")
+        lines += [f"  {d.paper_id}: {d.problem}" for d in refused]
     if unreadable:
         lines.append(f"the first answer could not be read: {unreadable}")
     lines += ["", "=== first answer ===", first_text, ""]
@@ -9008,8 +9020,10 @@ def kept_answers_line(batch: LLMBatchResult) -> str:
     """Name the file with the raw answers of a run, or return `""`."""
     if not batch.answers_file:
         return ""
+    what = "of the withheld papers" if batch.withheld \
+        else "of the papers refused after an unusable answer"
     return (
-        f"Raw answers of the withheld papers kept in {batch.answers_file} "
+        f"Raw answers {what} kept in {batch.answers_file} "
         "(local only; they may quote abstracts)"
     )
 @
@@ -12705,6 +12719,10 @@ paper; so does a namesake decided meanwhile under the same hash id,
 though it is another work.  The paper then stays pending, and the next
 run pays for its answer again.  An answer that is not left is applied
 only to the copies that were shown (\cref{sec:decision-application}).
+The question, which decisions of a paper were made since, is
+[[decided_since]]'s in the review module, since the merge of a save that
+lets a person's verdict stand asks it of a paper's copies too
+(\cref{sec:hands-on-copies} there).
 
 When the lock cannot be taken, the answers are applied without the
 check and the save is refused as [[save_session]] refuses one
@@ -12720,83 +12738,20 @@ screenings of both, so a hand verdict and another screener's verdict
 saved during its model call both stay (tested below).
 
 <<llm review decision application>>=
-def decided_states(session: ReviewSession) -> dict[str, Counter]:
-    """The states (`decision_state`, as text: a reset's record holds
-    lists) of the decided decisions of `session`, counted under each
-    paper id."""
-    states: dict[str, Counter] = {}
-    for decision in session.decisions:
-        if decision.is_decided:
-            states.setdefault(
-                get_paper_id(decision.paper), Counter()
-            )[repr(decision_state(decision))] += 1
-    return states
-
-
-def paper_id_chain(session: ReviewSession, paper_id: str) -> list[str]:
-    """`paper_id` and the ids its fold tombstones (`folded`) and renames
-    (`renamed`) lead to, in order, whether `session` holds them or not."""
-    chain = [paper_id]
-    while True:
-        following = (session.folded.get(chain[-1])
-                     or session.renamed.get(chain[-1]))
-        if following is None or following in chain:
-            return chain
-        chain.append(following)
-
-
-def moves_of(session: ReviewSession) -> set[tuple[str, str]]:
-    """The folds and renames of `session`, as (old id, new id) pairs."""
-    return {*session.folded.items(), *session.renamed.items()}
-
-
 def decided_meanwhile(
     session: ReviewSession,
     batch_result: LLMBatchResult,
     decided_before: dict[str, Counter],
     moves_before: set[tuple[str, str]],
 ) -> set[str]:
-    """The ids of the answered papers to leave as they are.
-
-    `decided_before` and `moves_before` hold `decided_states(session)`
-    and `moves_of(session)` as they were before the session took in what
-    other processes saved during the run. Each answer's id is followed
-    along its folds and renames (`paper_id_chain`); the paper is left
-    when, under an id of the chain, the session holds a decided
-    decision in a state that was not there before (counted over the ids
-    whose chains pass there), or, under an id a fold or rename made
-    meanwhile led it to, a decision made or confirmed by a human
-    (`decided_by_hand`).
-    """
-    seen: dict[str, Counter] = {}
-    for paper_id, states in decided_before.items():
-        for on_chain in paper_id_chain(session, paper_id):
-            seen.setdefault(on_chain, Counter()).update(states)
-    decided: dict[str, list[ReviewDecision]] = {}
-    for decision in session.decisions:
-        if decision.is_decided:
-            decided.setdefault(get_paper_id(decision.paper), []).append(
-                decision
-            )
-    left = set()
-    for answer in batch_result.decisions:
-        chain = paper_id_chain(session, answer.paper_id)
-        moved = False
-        for previous, paper_id in zip([None, *chain], chain):
-            moved = moved or (
-                previous is not None
-                and (previous, paper_id) not in moves_before
-            )
-            here = decided.get(paper_id, [])
-            states = Counter(
-                repr(decision_state(decision)) for decision in here
-            )
-            before = seen.get(paper_id, Counter())
-            if any(count > before[state] for state, count in states.items()) \
-                    or (moved and any(decided_by_hand(d) for d in here)):
-                left.add(answer.paper_id)
-                break
-    return left
+    """The ids of the answered papers to leave as they are: those decided
+    since `decided_before` and `moves_before`, which hold
+    `decided_states(session)` and `moves_of(session)` as they were before
+    the session took in what other processes saved during the run
+    (`decided_since`)."""
+    decided = decided_since(session, decided_before, moves_before)
+    return {answer.paper_id for answer in batch_result.decisions
+            if decided(answer.paper_id)}
 
 
 def save_llm_decisions(
@@ -12850,7 +12805,8 @@ from collections import Counter
 from contextlib import ExitStack
 
 from scholar.review import (
-    decision_state, refused_save, session_file_path, session_lock,
+    decided_since, decided_states, moves_of, paper_id_chain, refused_save,
+    session_file_path, session_lock,
 )
 from scholar.utils import LockNotTaken
 @
