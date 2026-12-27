@@ -72,9 +72,15 @@ reconcile does with a kept pair: notes under both ids → it folds
 nothing (`reconcile_copies` skips such pairs), both stay in view; a
 note only under the copy's id → fold, then `move_stranded_notes`; a
 note under a joined copy's legacy hash or version DOI that the survivor
-does not read → the fold records that key as a rename to the survivor's id
-(#502; only where a note lies under it, no decision holds it and nobody
-keeps it apart), and `move_stranded_notes` takes it along. `store_record_of` also reads version-link DOIs (no session:
+does not read (#502; `reconcile_copies(..., strays=)`, `lead_stray_notes`; only
+where a note lies under it, no other decision here holds or reads it, and nobody
+keeps it apart): a hash is recorded as a rename (with its year) and
+`move_stranded_notes` takes the note along; a version's DOI is another record's
+id, so no rename and no version link is recorded (a later search must find
+that record as its own), and the note alone is moved after the save
+(`notes.move_note_of_version`; its search-decision records stay). Killed between
+the writes, or the notes lock refused: the version's note stays where it was and
+no later reconcile finds it. `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
@@ -380,14 +386,15 @@ copies, and `pair_renamed_file_copies` pairs only renames, not folds:
 #535, see session-integrity.md), and only then moves notes: `move_stranded_notes`
 moves (or joins, `migrate_paper_id`) every `stranded_notes` entry to the
 new id, except action "shared": another saved session holds the old id
-as a decision's paper id (`ids_held_elsewhere`), and then the note AND
+(`ids_held_elsewhere`: for a decision's paper id, or among the `paper_keys` it
+reads notes under, unless it reads the new id too), and then the note AND
 the search-decision records stay under the old id (outcome
 `NoteMove.SHARED`). Copying instead (f2fefcd) was unsound and removed
 (no `keep_old_note`): `get_note`/`has_note`/`delete_note` fall back to a
 DOI paper's legacy hash id (= the old id in the usual fold), so a
 deleted note came back from the copy and was then moved on read; an
 edit made the old note listed and re-joined on every reconcile; `notes
-list` showed two entries. `ids_held_elsewhere(session, ids)`: one pass
+list` showed two entries. `ids_held_elsewhere(session, {old: new})`: one pass
 over the other `*.json` session files (own file skipped); when all ids
 are DOI ids, a file whose bytes contain no `_mention_needles` text is
 not parsed; a hash id parses every file (`read_session_file(...,
