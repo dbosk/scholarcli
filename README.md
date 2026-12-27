@@ -414,7 +414,8 @@ review sample is not reviewed. Nor is it given with `--second-screen` and
 papers. (Examples of a label come with `read`, as before: a few papers, never
 one whose verdict is hidden.) If you ask for `review` all the
 same the command refuses; a setting that gives it is left aside, with a line
-that says so. In the same way `llm ask --read-only` is `llm ask` without
+that says so; where verdicts are hidden from you, both say how many and what
+ends it. In the same way `llm ask --read-only` is `llm ask` without
 `propose` and `search-add`. A setting never lets the agents of `scholar mcp`
 record decisions: that takes `--decide`, or `decide` in `--tool-groups`, each
 time. Nor does one let them, or `llm ask`, add searches.
@@ -502,6 +503,15 @@ From sheets it costs less: in one small trial on titles and abstracts, 0.009
 dollars a paper against 0.020 over the server. Agents of Claude Code
 did not connect again in that trial when the server had been stopped and
 started, so start them anew after a restart.
+
+Wait for the line that begins with `Serving` before you start the agents:
+until then, and when the start ended with an error, nobody listens at the
+address. In one screening the agents of a server that had ended answered
+politely that they had no tools, and their client ended with status 0. So
+treat an agent's client that is refused at the address of the setup line as
+an error of its run, whatever its status, and look at the server's terminal.
+An id in `--ids` that a paper had before `scholar enrich` or `sessions
+reconcile` changed it still leads to the paper, and the server says so.
 
 Agents with `propose` suggest labels that the review lacks, themes unless you
 allow criteria too with `--propose-criteria`, and leave you notes where the

@@ -9,12 +9,19 @@ SCHOLAR_CACHE_DIR set to scratch directories:
     measure.py add                loads it, then adds a search with 2,000 new
                                   papers to its file, as an agent of `scholar
                                   mcp` does while the session is in memory
+    measure.py again              loads it, loads it twice more while the first
+                                  is held, the second time after a change in
+                                  each paper, and saves the last (#958)
+    measure.py held               what Python's objects take (tracemalloc)
+                                  while one reading is held and another is
+                                  made, dropped, made again and saved (#958)
 
-`run` and `add` print, for each step, its time, the highest resident memory of the
+`run`, `add` and `again` print, for each step, its time, the highest resident memory of the
 process during the step (VmHWM, reset before it), that memory's growth
 since the start in multiples of the file's size, and the memory held after
 it. To compare two versions, run both on the same data directory.
 """
+import gc
 import os
 import random
 import sys
@@ -69,7 +76,7 @@ def status(field):
                     for line in lines if line.startswith(field))
 
 
-def run(add=False):
+def run(add=False, again=False):
     path = review._get_sessions_dir() / "syn.json"
     size = os.path.getsize(path) / 2**20
     start = status("VmRSS")
@@ -103,13 +110,46 @@ def run(add=False):
         print(f"it takes {(status('VmHWM') - before) / size:.1f} x file more; "
               f"{len(saved.new)} new")
         return
+    if again:
+        other = step("load again", lambda: review.load_session("syn"))
+        for decision in other.decisions:
+            decision.paper.oa_status = "gold"
+        last = step("load after changes", lambda: review.load_session("syn"))
+        del other
+        step("save the last", lambda: review.save_session(last))
+        return
     step("save, nothing changed", lambda: review.save_session(session))
     session.decisions[7].status = review.DecisionStatus.KEPT
     session.decisions[7].tags = ["changed"]
     step("save, one decision changed", lambda: review.save_session(session))
 
 
-if sys.argv[1] == "make":
+def held():
+    import tracemalloc
+
+    def say(what):
+        gc.collect()
+        print(f"{what:28}"
+              f"{tracemalloc.get_traced_memory()[0] / 2**20:5.0f} MB")
+
+    tracemalloc.start()
+    first = review.load_session("syn")
+    say("one reading")
+    other = review.load_session("syn")
+    say("two readings")
+    del other
+    say("the second dropped")
+    other = review.load_session("syn")
+    review.save_session(other)
+    say("a third made and saved")
+    del other
+    say("the third dropped")
+    assert first.decisions
+
+
+if sys.argv[1] == "held":
+    held()
+elif sys.argv[1] == "make":
     make(int(sys.argv[2]), "--emoji" in sys.argv)
 else:
-    run(add=sys.argv[1] == "add")
+    run(add=sys.argv[1] == "add", again=sys.argv[1] == "again")

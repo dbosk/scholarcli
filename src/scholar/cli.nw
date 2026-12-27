@@ -1368,7 +1368,7 @@ from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers, expand_provider_names, listening_for_totals,
 )
-from scholar.searching import run_search
+from scholar.searching import QueryWithoutWords, run_search
 import sys
 
 # Determine which providers will be used. Group aliases (e.g.
@@ -1412,13 +1412,16 @@ if name or review:
     <<refuse an append the save would refuse>>
 
 with listening_for_totals(large_total_notices() if limit is None else None):
-    merged_results = run_search(
-        query,
-        None if provider is None else provider_names,
-        limit=effective_limit,
-        filters=filters,
-        dedup=dedup,
-    )
+    try:
+        merged_results = run_search(
+            query,
+            None if provider is None else provider_names,
+            limit=effective_limit,
+            filters=filters,
+            dedup=dedup,
+        )
+    except QueryWithoutWords as error:
+        exit_on_query_without_words(error)
 
 # Optionally enrich papers with missing abstracts
 <<enrich papers if requested>>
@@ -1457,6 +1460,22 @@ display_results(
     spreadsheet_safe=(SPREADSHEET_SAFE_DEFAULT if spreadsheet_safe is None
                       else spreadsheet_safe),
 )
+@
+
+A query without words is refused by [[run_search]] before any provider is
+asked (\cref{sec:run-search}).  That is a malformed command line, so the
+command ends with status~2, and a script that lost its variable does not go
+on as if it had searched.  [[rq]] and [[sessions check]] end in the same way.
+
+<<session error helpers>>=
+def exit_on_query_without_words(error) -> NoReturn:
+    """Say on stderr that a query has no words, and exit with status 2."""
+    Console(stderr=True).print(
+        f"[red]{escape(str(error))}.[/red] No provider was asked and "
+        "nothing was saved.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(2)
 @
 
 Let's verify the default and the notice
@@ -2974,11 +2993,11 @@ import re
 from scholar import SearchFilters
 from scholar.providers import (
     get_default_providers,
-    get_provider,
     expand_provider_names,
     listening_for_totals,
 )
-from scholar.scholar import SearchResult, search_provider
+from scholar.scholar import SearchResult
+from scholar.searching import QueryWithoutWords, run_search
 from scholar.review import create_review_session, session_file_path
 from scholar.llm_review import (
     classify_papers_with_llm,
@@ -3091,27 +3110,26 @@ except (ValueError, ImportError) as e:
     raise typer.Exit(1)
 @
 
-[[rq]] runs each provider's own query through [[search_provider]], the
-function behind [[Search.execute]] (\cref{sec:skipped-providers} in
-the [[scholar]] module), so a provider whose quota is spent is recorded
-as skipped, with its reason, exactly as in [[search]]
-(\url{https://github.com/dbosk/scholar/issues/165}); before, [[rq]]
-called the provider directly and never looked at the limiter first.
+[[rq]] runs each provider's own query through [[run_search]]
+(\cref{sec:run-search}), as [[search]] runs its one query, so a provider
+whose quota is spent is recorded as skipped, with its reason
+(\url{https://github.com/dbosk/scholar/issues/165}).  The answers are kept
+apart, one a provider, since each has a query of its own.
+
+Every one of these queries has words, so [[run_search]] refuses none of them:
+the question was looked at before the model was asked
+(\cref{sec:rq-editor}), and [[generate_provider_queries]] puts a line of it
+in the place of a query without words.
 
 <<execute rq provider searches>>=
 results: list[SearchResult] = []
-timestamp = datetime.now().isoformat()
 notices = large_total_notices() if limit is None else None
 for pname in provider_names:
-    p = get_provider(pname)
-    if p is None:
-        continue
-
-    q = provider_queries.get(pname, rq_text)
     with listening_for_totals(notices):
-        results.append(search_provider(
-            p, q, effective_limit, filters, timestamp=timestamp,
-        ))
+        results += run_search(
+            provider_queries[pname], [pname], limit=effective_limit,
+            filters=filters, dedup=False,
+        )
 
 if not results:
     console.print("[yellow]No results returned[/yellow]")
@@ -3296,9 +3314,31 @@ if research_question is None:
 else:
     rq_text = research_question.strip()
 
-if not rq_text:
+if not rq_text and research_question is None:
     console.print("[red]Research question cannot be empty[/red]")
     raise typer.Exit(1)
+if not first_line_with_words(rq_text):
+    exit_on_query_without_words(QueryWithoutWords(rq_text))
+@
+
+An editor left without a question is a change of mind and ends with status~1.
+A question without words (\cref{sec:query-without-words}) that was given is
+the mistake that [[search]] refuses, and ends as it does.  The refusal must
+come before the model is asked, which is paid for.  So it looks at what would
+be searched for if the model wrote no query: the first line of the question
+that has words, at most [[RQ_QUERY_MAX]] characters of it.
+
+<<rq command>>=
+RQ_QUERY_MAX = 200  # characters of the question that are sent as a query
+
+
+def first_line_with_words(question: str) -> str:
+    """The first line of `question` that has words, cut to `RQ_QUERY_MAX`
+    characters; "" for none."""
+    from scholar.query import has_words
+
+    lines = (line.strip()[:RQ_QUERY_MAX] for line in question.splitlines())
+    return next(filter(has_words, lines), "")
 @
 
 The tests stand in for [[click.edit]] as those of the notes do
@@ -3315,7 +3355,7 @@ is asked.
 class TestRQAsksInTheEditor:
   """rq without a question asks for it in the editor (#759)."""
 
-  def question_run(self, tmp_path, monkeypatch, edited):
+  def question_run(self, tmp_path, monkeypatch, edited, written="q"):
     import json
     import sys
     import types
@@ -3355,7 +3395,7 @@ class TestRQAsksInTheEditor:
             "paper_index": 0, "decision": "kept", "tags": ["theme"],
             "confidence": 0.9, "reasoning": "Relevant.",
           }]})
-        return Reply({"queries": [{"provider": "mock", "query": "q"}]})
+        return Reply({"queries": [{"provider": "mock", "query": written}]})
 
     llm_mod = types.ModuleType("llm")
     llm_mod.get_model = lambda model_id=None: Model()
@@ -3393,6 +3433,47 @@ class TestRQAsksInTheEditor:
     provider.search.assert_not_called()
 @
 
+A query without words that the model wrote is no query, and the first line of
+the question that has words is searched for instead.  A question of which no
+line has words is refused before the model is asked, also one whose only
+\enquote{words} are what its lines are to each other: here a phrase over two
+lines, each of which holds a quote and an operator.
+
+<<test functions>>=
+class TestRQWithoutWords:
+  """A provider's query without words is not sent (#956)."""
+
+  question_run = TestRQAsksInTheEditor.question_run
+
+  def test_the_model_writes_no_words(self, tmp_path, monkeypatch):
+    question = "Do novices misread recursion?"
+    result, provider, _, _ = self.question_run(
+      tmp_path, monkeypatch, question, written='("" OR "")')
+    assert result.exit_code == 0, result.output
+    [call] = provider.search.call_args_list
+    assert call.args == (question,)
+
+  def test_the_first_line_with_words_is_searched(self, tmp_path,
+                                                 monkeypatch):
+    result, provider, _, _ = self.question_run(
+      tmp_path, monkeypatch, '""\n  Do novices misread it?\nAnd why?',
+      written="AND")
+    assert result.exit_code == 0, result.output
+    [call] = provider.search.call_args_list
+    assert call.args == ("Do novices misread it?",)
+
+  @pytest.mark.parametrize("question", ['""\nAND', '"AND\nOR"'])
+  def test_a_question_without_words_costs_no_model(self, tmp_path,
+                                                   monkeypatch, question):
+    result, provider, _, prompts = self.question_run(
+      tmp_path, monkeypatch, question)
+    assert result.exit_code == 2, result.output
+    assert "has no words to search for" in result.stderr
+    assert prompts == []
+    provider.search.assert_not_called()
+    assert not list(tmp_path.glob("review_sessions/*.json"))
+@
+
 \subsection{Generating provider queries}
 
 We ask the LLM to generate one query per provider.
@@ -3412,6 +3493,7 @@ def generate_provider_queries(
             "Install it with: pip install llm"
         )
 
+    from scholar.query import has_words
     from scholar.utils import resolve_llm_model
 
     model_obj = resolve_llm_model(llm, model_id)
@@ -3507,18 +3589,18 @@ def generate_provider_queries(
         for item in data["queries"]:
             pname = str(item.get("provider", "")).strip()
             q = str(item.get("query", "")).strip()
-            if pname and q:
+            if pname and has_words(q):
                 queries[pname] = q
     elif isinstance(data, dict):
         # Allow mapping form: {"openalex": "...", ...}
         for pname, q in data.items():
-            if isinstance(q, str) and q.strip():
+            if isinstance(q, str) and has_words(q):
                 queries[str(pname)] = q.strip()
 
     # Fill missing providers with a simple fallback query
     for pname in provider_names:
         if pname not in queries:
-            queries[pname] = rq_text.splitlines()[0][:200]
+            queries[pname] = first_line_with_words(rq_text)
 
     return queries
 @
@@ -4286,9 +4368,9 @@ for one of the two commands can be copied into the other.
 A name that matches no paper is an error, all of them listed at once,
 as there, and the run stops with status~1 before a single request: a
 typo would otherwise enrich nothing and say nothing.
-[[decisions_named]] does the matching; [[sessions decide]] keeps its
-own copy of the loop, since it looks up the lines of a reasons file in
-the same tables.
+[[decisions_named]] does the matching, for the commands that name papers
+by these two options alone, by the look-up of [[sessions decide]]
+([[select_decisions]], \cref{sec:sessions-decide}).
 
 \paragraph{Together.}
 Each selection narrows [[selected]], so they combine by intersection,
@@ -4365,39 +4447,25 @@ for option, value in (("--top", tier_top),
         raise typer.Exit(2)
 <<enrich command>>=
 def decisions_named(
-    decisions: list, dois: list[str] | None, paper_ids: list[str] | None
+    session, dois: list[str] | None, paper_ids: list[str] | None
 ) -> tuple[list, list[str]]:
-    """The decisions that `dois` and `paper_ids` name, and the names
-    that name none ("DOI ..." or "paper id ...").
+    """The decisions of `session` that `dois` and `paper_ids` name, and the
+    names that name none ("DOI ..." or "paper id ...").
 
     A DOI matches without regard to case, an id exactly, and each
-    selects every decision under it, as `sessions decide` selects.
+    selects every decision under it, as `sessions decide` selects; a name
+    that a paper had before leads to it, and that is said.
     """
-    by_doi: dict[str, list] = {}
-    by_id: dict[str, list] = {}
-    for decision in decisions:
-        if decision.paper.doi:
-            by_doi.setdefault(
-                decision.paper.doi.strip().lower(), []).append(decision)
-        by_id.setdefault(decision.paper.id, []).append(decision)
-    chosen: dict[int, object] = {}
-    missing: list[str] = []
-    for value in dois or []:
-        found = by_doi.get(value.strip().lower(), [])
-        if not found:
-            missing.append(f"DOI {value}")
-        chosen.update((id(d), d) for d in found)
-    for value in paper_ids or []:
-        found = by_id.get(value, [])
-        if not found:
-            missing.append(f"paper id {value}")
-        chosen.update((id(d), d) for d in found)
-    return list(chosen.values()), missing
+    by_doi, by_id = decisions_by_doi_and_id(session)
+    selected, missing = select_decisions(
+        by_doi, by_id, dois or [], paper_ids or [])
+    tell_former_names([*(dois or []), *(paper_ids or [])], by_doi, by_id)
+    return list(selected.values()), missing
 <<keep only the papers named by [[--doi]] and [[--paper-id]]>>=
 scope_narrowed = bool(named_dois or named_ids)
 if scope_narrowed:
     named_decisions, unknown_names = decisions_named(
-        session_data.decisions, named_dois, named_ids)
+        session_data, named_dois, named_ids)
     for entry in unknown_names:
         console.print(f"[red]Not in session: {escape(entry)}[/red]",
                       soft_wrap=True)
@@ -14746,6 +14814,255 @@ class TestNewerSessionIsRefusedFirst:
     assert path.read_bytes() == before
 @
 
+\paragraph{Commands that open the session more than once.}
+Some commands open the session, do something that takes minutes, and open it
+again for the save, so that the save starts from the file as it is then.
+Until \url{https://github.com/dbosk/scholarcli/issues/958} that did the
+opposite for the papers: the second reading gave those of the first, and the
+save wrote them over what another process had saved in between.  The mend is
+in the reading itself (\cref{sec:session-read-again} in the review chapter,
+with the list of these commands), so no command does anything about it.  Each
+of them is run here with a second, real process, which saves an abstract
+between two of the readings.  The command must save afterwards (else the test
+would prove nothing), and the abstract must still be in the file.
+[[sessions labels --untag]] saves the answer to the label before it reads the
+session again under the lock, and that save takes up what was saved until
+then; so there the other process saves after it, just before the lock.  The
+stand-ins are those of each command's own tests: scripted models, a scripted
+provider, and Textual's Pilot for the terminal.
+
+<<test functions>>=
+class TestCommandsThatReadTwice:
+  """What another process saves between two readings of a command stays
+  (#958)."""
+
+  FOUND = "Found meanwhile."
+  OLD = "An older abstract."
+
+  def _retry(self, tmp_path, monkeypatch):
+    """Two failed searches; the changed paper is of a third."""
+    helper = TestSessionsRetry()
+    held = Paper(title="Held", authors=["A"], doi="10.5555/held",
+                 abstract=self.OLD)
+    helper._install(tmp_path, monkeypatch, ScriptedProvider(
+      "flaky", [held], "HTTP 503", "HTTP 503", helper.PAPERS[:1],
+      helper.PAPERS[1:]))
+    for query in ("held", "q", "r"):
+      helper._search(query, "flaky")
+    return "retry", held.doi, ["sessions", "retry", "retry"], None
+
+  def _themes(self, tmp_path, monkeypatch):
+    from test_llmtools import call, section
+    TestLLMThemes._setup(tmp_path, monkeypatch, [
+      [call("propose_grouping", sections=[
+        section("Reading code", ["tracing"], 1)])], "One section."])
+    TestLLMThemes.driven(monkeypatch, "ctrl+y", "y", "escape")
+    return "grouping", "10.5555/loops", ["llm", "themes", "grouping"], None
+
+  def _forget(self, tmp_path, monkeypatch):
+    from scholar.review import SynthesisSection, load_session, save_session
+    TestLLMThemes._setup(tmp_path, monkeypatch, [])
+    session = load_session("grouping")
+    session.synthesis_sections = [SynthesisSection("Old", ("tracing",))]
+    save_session(session)
+    return ("grouping", "10.5555/loops",
+            ["llm", "themes", "grouping", "--forget"], "y\n")
+
+  def _synthesize(self, tmp_path, monkeypatch):
+    """The conversation first, then the checklist: three readings."""
+    import questionary
+    from types import SimpleNamespace
+    from test_llmtools import call, section
+    TestSuggestGroups._models(tmp_path, monkeypatch, [
+      [call("propose_grouping", sections=[
+        section("Reading code", ["tracing", "loops"], 1)])], "One section."])
+    TestLLMThemes.driven(monkeypatch, "ctrl+y", "y", "escape")
+    monkeypatch.setattr(questionary, "checkbox", lambda message, choices:
+                        SimpleNamespace(ask=lambda: [choices[0].value]))
+    return "grouping", "10.5555/loops", [
+      *TestSuggestGroups.RUN, "-i", "-o", str(tmp_path / "s.md")], None
+
+  def _ask(self, tmp_path, monkeypatch):
+    from test_llmtools import call
+    _, decision = TestLLMToolsCommands._setup(tmp_path, monkeypatch, [
+      [call("add_note", about="review", text="The context is silent.")],
+      "It winds by hand."])
+    return "tools", decision.paper.doi, [
+      "llm", "ask", "tools", "--paper-id", decision.paper.id, "How?"], None
+
+  def _decide(self, tmp_path, monkeypatch):
+    from test_tui import TestDecideInTheTUI as tui
+    helper = TestDecideInteractively()
+    helper._session(tmp_path, monkeypatch)
+    helper.driven(monkeypatch, [
+      "enter", "s", *tui().keep(), "y", "s", *tui().keep(), "y"])
+    return "inter", "10.5555/i-kept", [
+      "sessions", "decide", "inter", "--doi", "10.5555/i-one", "--doi",
+      "10.5555/i-two", "-i", "--by", "Tester"], None
+
+  def _locked(self, *command):
+    """A command that reads the session again under its lock."""
+    def setup(tmp_path, monkeypatch):
+      from scholar.review import (
+        DecisionStatus, ReviewDecision, ReviewSession, save_session,
+      )
+      from scholar.scholar import isolated_registry
+      monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+      work = dict(title="A Work on Loops", authors=["A. Lovelace"], year=2021)
+      with isolated_registry():
+        save_session(ReviewSession(
+          query="q", providers=["p"], timestamp=datetime(2026, 12, 25),
+          name="locked", decisions=[
+            ReviewDecision(paper=Paper(**work), provider="p"),
+            ReviewDecision(paper=Paper(**work, doi="10.5555/w1"),
+                           provider="p"),
+            ReviewDecision(paper=Paper(
+              title="Another work", authors=["A. Lovelace"], year=2021,
+              doi="10.5555/w2", abstract=self.OLD), provider="p",
+              status=DecisionStatus.KEPT,
+              tags=["supports-claim", "computable-data"])]))
+      return "locked", "10.5555/w2", list(command), None
+    return setup
+
+  @pytest.mark.parametrize("command, after", [
+    ("retry", 1), ("retry", 2), ("retry", 3), ("themes", 1), ("forget", 1),
+    ("synthesize", 1), ("synthesize", 2), ("ask", 1), ("decide", 1),
+    ("decide", 2), ("reconcile", 1), ("keep apart", 1),
+    ("take off", "lock")])
+  def test_the_abstract_stays(self, command, after, tmp_path, monkeypatch):
+    import scholar.review as review
+    from test_review import TestASessionReadAgain
+    setup = {
+      "retry": self._retry, "themes": self._themes, "forget": self._forget,
+      "synthesize": self._synthesize, "ask": self._ask,
+      "decide": self._decide,
+      "reconcile": self._locked("sessions", "reconcile", "locked"),
+      "keep apart": self._locked(
+        "sessions", "reconcile", "locked", "--keep-apart", "10.5555/w1",
+        "10.5555/w2"),
+      "take off": self._locked("sessions", "labels", "locked", "drop",
+                               "computable-data", "--untag"),
+    }[command]
+    name, doi, arguments, typed = setup(tmp_path, monkeypatch)
+    old = TestASessionReadAgain.stored(name)[doi]["abstract"]
+    read, readings, saved = review.read_session_file, [], []
+
+    def read_then_wait(path, **options):
+      session = read(path, **options)
+      if options.get("use_registry", True):
+        readings.append(path)
+        if len(readings) == after:
+          TestASessionReadAgain.elsewhere({doi: {"abstract": self.FOUND}},
+                                          name)
+          saved.append(readings[0].read_bytes())
+      return session
+
+    lock = review.locked_session
+
+    def wait_for_the_lock(session):
+      if after == "lock":
+        TestASessionReadAgain.elsewhere({doi: {"abstract": self.FOUND}}, name)
+        saved.append(readings[0].read_bytes())
+      return lock(session)
+
+    monkeypatch.setattr(review, "read_session_file", read_then_wait)
+    monkeypatch.setattr(review, "locked_session", wait_for_the_lock)
+    result = runner.invoke(app, arguments, input=typed)
+    assert result.exit_code == 0, result.output
+    assert saved and len(readings) > (1 if after == "lock" else after)
+    assert old and old != self.FOUND
+    assert [readings[0].read_bytes()] != saved
+    assert TestASessionReadAgain.stored(name)[doi]["abstract"] == self.FOUND
+@
+
+A reading that saves nothing shows the old value for as long as the screen is
+open.  [[sessions decide -i]] opens the session again for each paper, so that
+the reviewer sees what others saved meanwhile, and that holds for the paper's
+abstract too.
+
+<<test functions>>=
+def test_decide_i_shows_an_abstract_saved_meanwhile(tmp_path, monkeypatch):
+  from test_review import TestASessionReadAgain
+  helper = TestDecideInteractively()
+  helper._session(tmp_path, monkeypatch)
+  shown = []
+
+  def look(screen, pilot):
+    shown.append(screen.find("doi:10.5555/i-two").paper.abstract)
+    if len(shown) == 1:
+      TestASessionReadAgain.elsewhere(
+        {"10.5555/i-two": {"abstract": "Found meanwhile."}}, "inter")
+
+  helper.driven(monkeypatch, ["enter", look, "J", look, "J"])
+  result = runner.invoke(app, [
+    "sessions", "decide", "inter", "--doi", "10.5555/i-one", "--doi",
+    "10.5555/i-two", "-i", "--by", "Tester"])
+  assert result.exit_code == 0, result.output
+  assert shown[0] != shown[1] == "Found meanwhile."
+@
+
+One command was enough where it saves several sessions.  [[llm sample]] draws
+from all that it is given and records the draw in each; a paper that two of
+them hold was, in the second, the first one's, and the draw wrote its abstract
+there.  Two processes are not needed to show it.
+
+<<test functions>>=
+def test_a_sample_of_two_sessions_changes_no_paper(tmp_path, monkeypatch):
+  from scholar.review import (
+    DecisionStatus, ReviewDecision, ReviewSession, ReviewSource, save_session,
+  )
+  from scholar.scholar import isolated_registry
+  from test_review import TestASessionReadAgain
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  for name in ("one", "two"):
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["p"], timestamp=datetime(2026, 12, 25),
+        name=name, decisions=[ReviewDecision(
+          paper=Paper(title="Shared", authors=["A. Lovelace"], year=2021,
+                      doi="10.5555/shared", abstract=f"As in {name}."),
+          provider="p", status=DecisionStatus.KEPT,
+          tags=["supports-claim"], source=ReviewSource.LLM_UNREVIEWED,
+          llm_confidence=0.9)]))
+  drawn = runner.invoke(app, ["llm", "sample", "one", "two", "--kept",
+                              "-n", "1", "--seed", "1"])
+  assert drawn.exit_code == 0, drawn.output
+  for name in ("one", "two"):
+    assert "llm_samples" in json.loads(
+      (tmp_path / "review_sessions" / f"{name}.json").read_text())
+    assert TestASessionReadAgain.stored(name)["10.5555/shared"][
+      "abstract"] == f"As in {name}."
+@
+
+A process that stays up reads the session many times: [[scholar mcp]] and the
+review TUI hold it, and each search or work that a model adds is saved
+through a reading of its own.  What another process saved since the start must
+survive the addition, and later the save of the session held, which is the
+oldest reading of all.
+
+<<test functions>>=
+def test_an_addition_beside_a_session_held_undoes_nothing(databases):
+  from scholar.review import save_session
+  from test_review import TestASessionReadAgain
+  from test_searching import desk_of, review as reviewed
+  session = reviewed(papers=[1, 2])
+  desk = desk_of(session)
+  databases.knows(7, "A Meta-Analysis of Ten Learning Techniques")
+  databases.holds("q", [8])
+  for value, plan in (
+    ("Found first.", lambda: desk.plan_work("10.5555/7", "A gap", "agent-1")),
+    ("Found later.", lambda: desk.plan("q", ["openalex"], "a gap", "a")),
+  ):
+    TestASessionReadAgain.elsewhere({"10.5555/1": {"abstract": value}}, "s")
+    desk.carry_out(plan())
+    stored = TestASessionReadAgain.stored("s")
+    assert stored["10.5555/1"]["abstract"] == value
+  assert set(stored) == {f"10.5555/{n}" for n in (1, 2, 7, 8)}
+  TestASessionReadAgain.elsewhere({"10.5555/1": {"abstract": "Last."}}, "s")
+  save_session(session)
+  assert TestASessionReadAgain.stored("s")["10.5555/1"]["abstract"] == "Last."
+@
+
 The lists that tell the user which session to act on next---[[sessions
 list]] (its JSON carries [[argument]]), the papers [[llm sample]] drew
 and the ones its [[--report]] finds not yet reviewed---give the
@@ -16284,8 +16601,9 @@ def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
     if earlier:
         notes.append((f"({earlier_trace_mark(decision)})", "dim"))
     if decision.llm_evidence:
-        notes.append((f"({evidence_mark(decision.llm_evidence, earlier)})",
-                      "dim"))
+        notes += [(f"({mark})", "dim") for mark in (
+            evidence_mark(decision.llm_evidence, earlier),
+            *tools_marks(decision.llm_evidence, earlier))]
     notes += [(f"({mark})", "yellow") for mark in dict.fromkeys(
         lost.mark() for lost in lost_signs_read(decision).values())]
     if unmatched_quotes:
@@ -16397,6 +16715,49 @@ def test_the_evidence_mark_names_what_the_classifier_read():
     == "llm evidence of kind vectors"
   assert evidence_mark({"kind": "vectors"}, earlier=True) \
     == "earlier llm evidence of kind vectors"
+@
+
+Two more things say how a decision came about, each a note of its own beside
+the mark ([[tools_marks]]): which groups of tools the model was given, when
+they were others than a reader of one paper has by itself, and which other
+papers of the review it read or looked up.  A proposal always had the group
+[[decide]], or it could not have been made, so that group is no news.  A few
+papers are named by the keys that the model had for them, and the rest are
+counted, since the line holds a title too; [[--format json]] has them all.
+
+<<sessions command>>=
+OTHER_PAPERS_NAMED = 3
+
+
+def tools_marks(evidence: dict, earlier: bool = False) -> list[str]:
+    """What an `llm_evidence` holds of the tools beyond the paper: the groups
+    given, when not the default, and the other papers read; `earlier` when
+    the trace is an earlier call's."""
+    before, marks = "earlier llm " if earlier else "", []
+    given = evidence.get("groups")
+    if given and tuple(g for g in given if g != "decide") \
+            != TOOL_PLACES["classify"].default:
+        marks.append(f"{before}tools given: {', '.join(given)}")
+    others = list(evidence.get("other_papers") or {})
+    if others:
+        more = len(others) - OTHER_PAPERS_NAMED
+        marks.append(f"{before}also read of other papers: "
+                     + ", ".join(others[:OTHER_PAPERS_NAMED])
+                     + (f" and {more} more" if more > 0 else ""))
+    return marks
+<<test functions>>=
+def test_the_marks_of_the_tools_beyond_the_paper():
+  assert tools_marks({"kind": "tools"}) == []
+  assert tools_marks({"groups": ["read", "propose", "decide"]}) == []
+  assert tools_marks({"groups": ["read"]}) == ["tools given: read"]
+  read = {name: {"paper_id": name} for name in "abcde"}
+  assert tools_marks({"groups": ["read", "review", "decide"],
+                      "other_papers": read}, earlier=True) == [
+    "earlier llm tools given: read, review, decide",
+    "earlier llm also read of other papers: a, b, c and 2 more"]
+  del read["d"], read["e"]
+  assert tools_marks({"other_papers": read}) == [
+    "also read of other papers: a, b, c"]
 @
 
 That the text read had lost the signs before its numbers is a note of its own,
@@ -20439,13 +20800,16 @@ from scholar.toolgroups import (
 
 Both commands give the same recipe for the papers of one theme, from
 one constant, anchored: [[~Y]] takes a regular expression, so a bare
-label would select every label that contains it.
+label would select every label that contains it.  To a regular expression the
+parentheses of a label are a group and match nothing, so the recipe for such a
+label is mutt's [[=]], which takes the words as text (\cref{sec:limit-case}).
 
 <<constants>>=
 LIMIT_THEME_HELP = (
     "'~s kept ~Y ^THEME$' for the kept papers of one theme (^ and $ make "
     "THEME the whole label; without them ~Y also selects every label "
-    "that contains it)"
+    "that contains it), and '=Y \"self-efficacy (SE)\"' for a label with "
+    "a space or parentheses (= takes the words as text)"
 )
 @
 
@@ -26508,9 +26872,10 @@ def undeclared_kept_lines(decisions, verdict_of, untag, session,
             f"{'a keep turns' if one else 'keeps turn'} from discarded: "
             f"if {label} is declared an exclusion label, "
             f"{'the keep' if one else 'the keeps'} would break the rule "
-            "that a keep carries none. Declare its kind (scholar sessions "
-            f"labels {name} kind {label} KIND) or remove it "
-            f"(--untag {label}).")
+            "that a keep carries none. Declare its kind ("
+            + label_command(f"scholar sessions labels {name}", "kind", label,
+                            "KIND") + ") or remove it "
+            f"(--untag {shlex.quote(label)}).")
     return lines
 <<constants>>=
 MAX_PAPERS_NAMED = 3  # a warning names this many papers, else counts them
@@ -29083,6 +29448,8 @@ selectors are gathered rather than failing fast so one run reports
 by_doi, by_id = decisions_by_doi_and_id(session)
 selected, missing = select_decisions(by_doi, by_id, doi or [], paper_id or [])
 <<select decisions named in the reasons file>>
+tell_former_names([*(doi or []), *(paper_id or []),
+                   *(entry.paper for entry in reason_lines)], by_doi, by_id)
 refuse_unselected(console, missing, clashes)
 @
 
@@ -29095,6 +29462,12 @@ written, and a search may have given one its DOI since
 found under the ids the session held it under before too, a DOI among
 them ([[former_paper_ids]]).  An id that a decision holds now is that
 decision's alone.
+
+Whoever gave the old name is told the new one ([[tell_former_names]]), on
+standard error: the sheet, the log or the note that has the old one is still
+in their hands, and a fold has put two records into one, which may be news.
+The first [[FORMER_NAMES_SHOWN]] are named and the rest counted, since a
+sheet has hundreds of lines and an enrichment gives many papers their DOI.
 
 <<sessions command>>=
 def decisions_by_doi_and_id(session) -> tuple[dict, dict]:
@@ -29117,6 +29490,42 @@ def decisions_by_doi_and_id(session) -> tuple[dict, dict]:
     return by_doi, by_id
 
 
+FORMER_NAMES_SHOWN = 10
+
+
+def former_name_lines(names, by_doi: dict, by_id: dict) -> list[str]:
+    """For each of `names`, ids and DOIs that were given, under which the
+    session held a paper before and holds none now: what its id is now."""
+    lines = []
+    for name in dict.fromkeys(name.strip() for name in names):
+        found = decisions_named_by(name, by_id, by_doi)
+        doi = name.lower().removeprefix("doi:")
+        if found and not any(
+            name == d.paper.id or doi == (d.paper.doi or "").strip().lower()
+            for d in found
+        ):
+            lines.append(
+                f"{name} is now {found[0].paper.id}: {found[0].paper.title}")
+    return lines
+
+
+def tell_former_names(names, by_doi: dict, by_id: dict) -> None:
+    """Say on standard error which of `names` a paper had before."""
+    from scholar.utils import printable
+
+    lines = former_name_lines(names, by_doi, by_id)
+    if not lines:
+        return
+    more = len(lines) - FORMER_NAMES_SHOWN
+    told = ("One id given is one that a paper had before:" if len(lines) == 1
+            else f"{len(lines)} of the ids given are ones that papers had "
+                 "before:")
+    Console(stderr=True).print(Text("\n".join([
+        told, *(f"  {printable(line)}" for line in lines[:FORMER_NAMES_SHOWN]),
+        *([f"  and {more} more"] if more > 0 else [])]), style="yellow"),
+        soft_wrap=True, highlight=False)
+
+
 def select_decisions(by_doi, by_id, dois, ids) -> tuple[dict, list[str]]:
     """The decisions that `dois` and `ids` name, keyed by the decision
     object, in order, and the selectors that name none."""
@@ -29135,6 +29544,108 @@ def select_decisions(by_doi, by_id, dois, ids) -> tuple[dict, list[str]]:
         for decision in matches or []:
             selected[id(decision)] = decision
     return selected, missing
+@
+
+Each command that takes ids is asked with the id that a paper had before an
+enrichment, and with the one of a copy that a reconcile folded into it: by
+option, on a line of a file, and as the DOI of the copy.  The commands take
+the paper, and say what it is called now, once.
+
+<<test functions>>=
+class TestFormerNames:
+  """An id that a paper had before leads to it, and that is said (#943)."""
+
+  BEFORE, COPY = "hash:before", "doi:10.5555/copy"
+
+  @staticmethod
+  def _session(tmp_path, monkeypatch):
+    from scholar.review import (
+      DecisionStatus, ReviewDecision, ReviewSession, ReviewSource,
+      record_rename, save_session,
+    )
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path / "data"))
+    session = ReviewSession(
+      query="q", providers=["p"], timestamp=datetime(2026, 12, 25),
+      name="former", label_kinds=dict(TEST_LABEL_KINDS), decisions=[
+        ReviewDecision(
+          paper=Paper(title=f"Paper {n}", authors=["A. Author"],
+                      doi=f"10.5555/{n}", abstract="Loops."),
+          provider="p", status=DecisionStatus.KEPT, tags=["ml"],
+          source=ReviewSource.HUMAN, human_by="bob") for n in ("now", "two")])
+    record_rename(session, TestFormerNames.BEFORE, "doi:10.5555/now")
+    session.folded[TestFormerNames.COPY] = "doi:10.5555/now"
+    save_session(session)
+
+  @pytest.mark.parametrize("name", [BEFORE, COPY, "10.5555/COPY"])
+  @pytest.mark.parametrize("command", [
+    ["sessions", "decide", "former", "--keep", "--tag", "ml", "--source",
+     "human", "--by", "bob"],
+    ["sessions", "decide", "former", "--source", "agent", "--by", "a",
+     "--force", "--verdicts-file", "FILE"],
+    ["sessions", "screen", "former", "--as", "human", "--by", "eve", "--keep",
+     "--tag", "ml"],
+    ["sessions", "screen", "former", "--as", "agent", "--by", "eve",
+     "--verdicts-file", "FILE"],
+    ["sessions", "withdraw-decision", "former", "--by", "bob"],
+    ["sessions", "set-abstract", "former", "--from", "The publisher's page",
+     "--replace", "--file", "TEXT"],
+    ["llm", "ask", "former", "Which loops?", "--no-fetch"],
+    ["enrich", "former", "--pending-only"],
+    ["sessions", "chain", "former", "--direction", "both",
+     "-p", "openalex", "--dry-run"],
+  ], ids=lambda command: "-".join(command[1:2] + command[-1:]))
+  def test_a_command_takes_the_paper_and_says_so(
+    self, command, name, tmp_path, monkeypatch
+  ):
+    import scholar.llm_review as llm_review
+    from types import SimpleNamespace
+    from test_llmtools import ScriptedModel
+    self._session(tmp_path, monkeypatch)
+    monkeypatch.setattr(llm_review, "llm", SimpleNamespace(
+      get_model=lambda *_: ScriptedModel(["While loops."])), raising=False)
+    listed = tmp_path / "verdicts.tsv"
+    listed.write_text(f"{name}\tkept\tml\tIt is about loops.\t0.8\n")
+    text = tmp_path / "abstract.txt"
+    text.write_text("How novices trace loops by hand, in three courses.")
+    if "FILE" not in command:
+      command = [*command, "--paper-id" if ":" in name else "--doi", name]
+    command = [{"FILE": str(listed), "TEXT": str(text)}.get(word, word)
+               for word in command]
+    result = runner.invoke(app, command)
+    said = " ".join(result.stderr.split())
+    # bob has nothing to withdraw, which is said of the paper found
+    assert result.exit_code == ("withdraw-decision" in command), result.output
+    assert "Not in session" not in result.output
+    assert ("One id given is one that a paper had before: "
+            f"{name} is now doi:10.5555/now: Paper now") in said, result.output
+    assert said.count("is now") == 1
+
+  def test_a_name_that_a_paper_has_is_not_told(self, tmp_path, monkeypatch):
+    from scholar.review import load_session
+    self._session(tmp_path, monkeypatch)
+    session = load_session("former")
+    by_doi, by_id = decisions_by_doi_and_id(session)
+    assert former_name_lines(
+      ["doi:10.5555/now", "10.5555/NOW", "DOI:10.5555/Two", "hash:nobody"],
+      by_doi, by_id) == []
+    bare = session.decisions[0]
+    bare.paper = Paper(title="Without a DOI", authors=["A. Author"])
+    assert former_name_lines([bare.paper.id], {}, {bare.paper.id: [bare]}) == []
+    found, missing = decisions_named(
+      load_session("former"), ["10.5555/two", "10.5555/none"],
+      [self.BEFORE, "hash:nobody"])
+    assert [d.paper.title for d in found] == ["Paper two", "Paper now"]
+    assert missing == ["DOI 10.5555/none", "paper id hash:nobody"]
+
+  def test_many_are_counted(self, capsys):
+    from scholar.review import ReviewDecision
+    paper = Paper(title="A\x1b[2J", authors=["A"], doi="10.5555/now")
+    by_id = {f"hash:{n}": [ReviewDecision(paper, "p")] for n in range(12)}
+    tell_former_names(list(by_id), {}, by_id)
+    said = capsys.readouterr().err
+    assert "12 of the ids given are ones that papers had before:" in said
+    assert said.count("is now") == 10 and "  and 2 more" in said
+    assert "\x1b" not in said
 @
 
 Selecting every copy raises the question what a decision does to two
@@ -36953,6 +37464,8 @@ from scholar.review import (
     DEFAULT_LABELS, dropped_default, label_meaning, outside_label_kinds,
 )
 
+import shlex
+
 refused: list[str] = []
 for changed, changed_kind in kind_changes.items():
     if outside_label_kinds(changed):
@@ -36963,22 +37476,27 @@ for changed, changed_kind in kind_changes.items():
     elif action in ("drop", "restore") and changed not in DEFAULT_LABELS:
         refused.append(
             f"{changed} is not a default label "
-            f"({', '.join(DEFAULT_LABELS)}); `undefine {changed}` "
+            f"({', '.join(DEFAULT_LABELS)}); "
+            f"`{label_command('', 'undefine', changed)}` "
             "removes a label of this review's.")
     elif clear and changed not in {label_key(held)
                                    for held in session.label_kinds}:
         refused.append(f"{changed} has no kind of this review's to clear.")
     elif (action == "drop" and dropped_default(session, changed)
           and not untag):
-        refused.append(f"{changed} is dropped already; `restore "
-                       f"{changed}` brings it back.")
+        refused.append(f"{changed} is dropped already; "
+                       f"`{label_command('', 'restore', changed)}` "
+                       "brings it back.")
     elif action == "restore" and not dropped_default(session, changed):
-        refused.append(f"{changed} is not dropped; `kind {changed} KIND` "
+        refused.append(f"{changed} is not dropped; "
+                       f"`{label_command('', 'kind', changed, 'KIND')}` "
                        "changes its kind.")
     elif (action == "kind" and not clear
           and label_meaning(session, changed) is None):
-        refused.append(f"{changed} has no meaning: `define {changed} "
-                       f"MEANING --kind {changed_kind}` gives it both.")
+        command = label_command("", "define", changed, "MEANING",
+                                options=[f"--kind {changed_kind}"])
+        refused.append(f"{changed} has no meaning: `{command}` gives it "
+                       "both.")
 for problem in refused:
     console.print(Text(f"{problem} No changes saved.", style="red"),
                   soft_wrap=True)
@@ -37007,8 +37525,6 @@ change that resolves it, or any other, must not fail on the conflict
 it is there to end.
 
 <<refuse a change that takes the last label of a kind>>=
-import shlex
-
 from scholar.review import changed_label_kinds, without_label_conflicts
 
 kinds_after = changed_label_kinds(session.label_kinds, kind_changes)
@@ -37286,22 +37802,31 @@ label's entries in every case ([[set_label_entry]]), so any one of
 them ends the conflict of what it sets.
 
 <<sessions command>>=
+def label_command(start: str, action: str, label: str, *rest,
+                  options=()) -> str:
+    """The command `start` `action` for `label`, as a person types it, with
+    the words `rest` after it and `options`; before a label that begins with
+    a hyphen stands `--`, and the options before that."""
+    behind = [shlex.quote(label), *rest]
+    words = [*options, "--", *behind] if label.startswith("-") else [
+        *behind, *options]
+    return " ".join([*([start] if start else []), action, *words])
+
+
 def conflict_lines(entry: dict, name: str) -> list[Text]:
     """A label in conflict, with the commands that resolve it."""
-    import shlex
-
     command = f"scholar sessions labels {shlex.quote(name)}"
-    label = shlex.quote(entry["label"])
     lines = [Text(f"  {entry['label']}: its entries in other cases "
                   "disagree; keep one with a command below.",
                   style="red")]
     for written, meaning in entry["conflict"]["meanings"].items():
         lines.append(Text(
-            f"    {written}: {meaning}\n      {command} define {label} "
-            f"{shlex.quote(meaning)}"))
+            f"    {written}: {meaning}\n      " + label_command(
+                command, "define", entry["label"], shlex.quote(meaning))))
     for written, kind in entry["conflict"]["kinds"].items():
-        lines.append(Text(f"    {written} (kind {kind})\n      {command} "
-                          f"kind {label} {shlex.quote(kind)}"))
+        lines.append(Text(
+            f"    {written} (kind {kind})\n      " + label_command(
+                command, "kind", entry["label"], shlex.quote(kind))))
     return lines
 
 
@@ -37623,7 +38148,8 @@ def answer_model_writing(session, verb: str, key: str) -> str | None:
     defined = defined_label(session, key)
     if defined is not None:
         return (f"The glossary defines {defined} already; "
-                + f"`define {defined} MEANING` rewords it.")
+                + f"`{label_command('', 'define', defined, 'MEANING')}` "
+                "rewords it.")
     held = label_proposal(session, key)
     if held is None or held[1].get("status") != "proposed":
         return (f"{key} has no open proposal"
@@ -37731,9 +38257,10 @@ def tell_or_take_off(console, session, name: str, verb: str, label: str, *,
         if carrying:
             console.print(Text(
                 f"{carrying} paper(s) carry it and keep it, as no theme. "
-                "This takes it off them, and changes no verdict: scholar "
-                f"sessions labels {argument} {verb} {shlex.quote(label)} "
-                "--untag --by NAME"), soft_wrap=True)
+                "This takes it off them, and changes no verdict: "
+                + label_command(
+                    f"scholar sessions labels {argument}", verb, label,
+                    options=["--untag", "--by NAME"])), soft_wrap=True)
         return
     with locked_session(session) as stored:
         taken, left = take_label_off(
@@ -37863,7 +38390,87 @@ class TestSessionsLabels:
   """sessions labels lists and edits the glossary (#561)."""
 
   <<sessions labels test methods>>
+@
+
+A label may begin with a hyphen, which a command takes for an option unless
+[[--]] stands before it, and behind that there are no options
+([[label_command]]).  A command that scholar tells is run here as it is
+printed.
+
 <<sessions labels test methods>>=
+def test_the_command_told_for_a_label_with_a_hyphen(self, tmp_path,
+                                                    monkeypatch):
+  import re, shlex
+  from scholar.review import load_session
+  self._session(tmp_path, monkeypatch)
+  told = self._labels("kind", "--", "-x (y)", "theme")
+  assert told.exit_code == 1
+  [command] = re.findall("`(define[^`]*)`", " ".join(told.output.split()))
+  assert command == "define --kind theme -- '-x (y)' MEANING"
+  result = self._labels(*shlex.split(command))
+  assert result.exit_code == 0, result.output
+  session = load_session("labels")
+  assert session.label_meanings["-x (y)"] == "MEANING"
+  assert session.label_kinds["-x (y)"] == "theme"
+  for args, words in (
+    (("s", "reject", "-x", "--untag", "--by NAME"), "s reject --untag --by NAME -- -x"),
+    (("", "kind", "-x", "KIND"), "kind -- -x KIND"),
+    (("", "kind", "a (b)", "KIND"), "kind 'a (b)' KIND")):
+    options = [a for a in args[3:] if a.startswith("--")]
+    rest = [a for a in args[3:] if not a.startswith("--")]
+    assert label_command(*args[:3], *rest, options=options) == words
+
+@
+
+A name may hold a colon and parentheses, since agents may propose such names
+(\cref{sec:llmtools-writes} in the chapter on the tools).  Every place that
+takes a label takes it, quoted for the shell; in a pattern of the limit, whose
+[[~Y]] is a regular expression, it is written with [[=Y]].
+
+<<sessions labels test methods>>=
+@pytest.mark.parametrize("label", ["Self-Efficacy (SE)", "RQ1: tools",
+                                   "loops (theme). meaning: keep"])
+def test_a_name_with_signs_is_taken_everywhere(self, label, tmp_path,
+                                               monkeypatch):
+  from scholar.review import load_session
+  self._session(tmp_path, monkeypatch)
+  monkeypatch.chdir(tmp_path)
+  held = label.casefold()
+  def run(*args):
+    result = runner.invoke(app, ["sessions", args[0], "labels", *args[1:]])
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+  def carrying():
+    return [d for d in load_session("labels").decisions if held in d.tags]
+  doi = load_session("labels").kept_papers()[0].paper.doi
+  who = ("--source", "human", "--by", "Ada", "--same-person", "--keep",
+         "--doi", doi)
+  run("labels", "define", label, "What it means.", "--kind", "theme")
+  run("decide", *who, "--tag", label, "--tag", "supports-claim")
+  assert len(carrying()) == 1
+  run("decide", *who, "--untag", label)
+  assert carrying() == []
+  (tmp_path / "v.tsv").write_text(
+    f"{doi}\tkept\tsupports-claim,{label}\tIt fits.\t0.8\n")
+  run("decide", "--source", "agent", "--by", "eve", "--force",
+      "--without-abstract", "--verdicts-file", "v.tsv")
+  assert len(carrying()) == 1
+  run("screen", "--as", "agent", "--by", "bob", "--without-abstract",
+      "--verdicts-file", "v.tsv")
+  pattern = f'=Y "{held}"'
+  assert "selects 1 of" in run("export", "-f", "all", "-o", "out", "--limit",
+                               pattern)
+  assert held in (tmp_path / "out.csv").read_text()
+  assert held in (tmp_path / "out.tex").read_text()
+  word = carrying()[0].paper.title.split()[0]
+  assert "selects 1 of" in run("grep", word, "--no-fetch", "--in", "title",
+                               "--limit", pattern)
+  run("labels", "undefine", label)
+  assert held not in load_session("labels").label_meanings
+  (tmp_path / "m.txt").write_text(f"{label}\tFrom a file.\n")
+  run("labels", "--from", "m.txt")
+  assert load_session("labels").label_meanings[held] == "From a file."
+
 def _session(self, tmp_path, monkeypatch):
   monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
   from scholar.review import (
@@ -38330,6 +38937,13 @@ def test_refusals_of_kinds(self, tmp_path, monkeypatch):
     (["kind", "detection-only", "exclusion"], 1,
      "detection-only has no meaning: `define detection-only MEANING "
      "--kind exclusion` gives it both. No changes saved."),
+    (["kind", "self-efficacy (SE)", "theme"], 1,
+     "self-efficacy (se) has no meaning: `define 'self-efficacy (se)' "
+     "MEANING --kind theme` gives it both."),
+    (["drop", "RQ1: tools"], 1, "`undefine 'rq1: tools'` removes a label"),
+    (["drop", "--", "-x"], 1, "`undefine -- -x` removes a label"),
+    (["kind", "--", "-x", "theme"], 1,
+     "`define --kind theme -- -x MEANING` gives it both."),
     (["drop", "loops"], 1,
      "loops is not a default label (supports-claim, qualifies-claim,"),
     (["drop", "qualifies-claim"], 1,
@@ -43012,6 +43626,7 @@ if doi or paper_id:
     by_doi, by_id = decisions_by_doi_and_id(session)
     selected, missing = select_decisions(by_doi, by_id, doi or [],
                                          paper_id or [])
+    tell_former_names([*(doi or []), *(paper_id or [])], by_doi, by_id)
     if missing:
         for entry in missing:
             console.print(f"[red]Not in session: {escape(entry)}[/red]")
@@ -49150,6 +49765,11 @@ be, and are named with the reason instead of being run:
   provider, recorded under keys of their own: the merged record would
   stay beside them, as failed as before.  Its searches are better run
   one provider at a time, and the merged record retired.
+\item[A query without words] It is no search
+  (\cref{sec:query-without-words}), and [[search]] refuses it.  Sessions
+  hold such records from before it did
+  (\url{https://github.com/dbosk/scholarcli/issues/956}); [[sessions
+  retire-search]] takes one out of what the report counts.
 \item[A ranked search] The semantic search ([[is_ranked_provider]]) is
   a check on the keyword searches rather than one of them, and it is
   run by hand.
@@ -49200,12 +49820,16 @@ call would come too late to keep the file as it was.
 def retry_record_problem(record) -> str | None:
     """Why `record`'s search is not run again, or None to run it."""
     from scholar.providers import DBLP_CAP_WORDS, get_provider
+    from scholar.query import has_words
     from scholar.ratelimit import format_retry, limiter_for
 
     if record.is_merged:
         return ("a merged record from before searches were recorded per "
                 "provider; run its searches one provider at a time and "
                 "retire it")
+    if not has_words(record.query):
+        return ("its query has no words to search for; scholar sessions "
+                "retire-search takes it out of the current searches")
     if is_ranked_provider(record.provider):
         return "a ranked search, the semantic check; run it by hand"
     provider = get_provider(record.provider)
@@ -50025,6 +50649,42 @@ def test_what_cannot_be_run_is_named(self, tmp_path, monkeypatch):
     assert f"would not be run: {reason}" in flat
   assert "0 of 5 searches would be run again" in flat
   assert path.read_bytes() == stored
+@
+
+A record without words is named with the way to take it out, which works for
+it by its id and by its empty query, and can be undone.
+
+<<sessions retry test methods>>=
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_a_query_without_words_is_not_run_and_can_be_retired(
+    self, tmp_path, monkeypatch, dry):
+  """A record from before such a query was refused (#956)."""
+  from scholar.review import (
+    ReviewSession, SearchRecord, load_session, save_session,
+  )
+  fake = ScriptedProvider("flaky")
+  self._install(tmp_path, monkeypatch, fake)
+  path = save_session(ReviewSession(
+    query="q", providers=["flaky"], timestamp=datetime(2026, 12, 24),
+    name="retry", search_records=[
+      SearchRecord("", "flaky", limit=0, hits=0, error="HTTP 400")]))
+  before = path.read_bytes()
+  result, flat = self._retry(*dry)
+  assert result.exit_code == 0, result.output
+  assert "its query has no words to search for; scholar sessions " \
+    "retire-search takes it out of the current searches" in flat
+  assert fake.calls == [] and path.read_bytes() == before
+  [record] = load_session("retry").search_records
+  for way in (["--record", record.record_id], ["--query", ""]):
+    retired = runner.invoke(
+      app, ["sessions", "retire-search", "retry", *way])
+    assert retired.exit_code == 0, retired.output
+    [kept] = load_session("retry").search_records
+    assert kept.retired is not None
+    assert "nothing to run again" in self._retry()[1]
+    undone = runner.invoke(
+      app, ["sessions", "retire-search", "retry", *way, "--undo"])
+    assert undone.exit_code == 0, undone.output
 @
 
 A search whose provider has spent its quota is not run either, for the
@@ -53283,6 +53943,8 @@ decisions holding it and the line that gives its abstract.
 
 <<find the papers to give abstracts>>=
 by_doi, by_id = decisions_by_doi_and_id(session)
+tell_former_names([entry.paper if entry.line else paper_id or doi
+                   for entry in entries], by_doi, by_id)
 targets: dict[str, tuple[list, AbstractLine]] = {}
 missing: list[str] = []
 clashes: list[str] = []
@@ -54704,7 +55366,7 @@ Then the sources with a DOI are kept, once per DOI.
 
 <<choose the records to chain from>>=
 if paper_id or doi:
-    chosen, missing = _records_named(session, doi or [], paper_id or [])
+    chosen, missing = decisions_named(session, doi, paper_id)
     if missing:
         for entry in missing:
             console.print(f"[red]Not in session: {escape(entry)}[/red]")
@@ -54720,27 +55382,6 @@ for record in chosen:
     elif source_doi not in chained_dois:
         chained_dois.add(source_doi)
         chain_from.append(record)
-<<sessions command>>=
-def _records_named(
-    session, dois: list[str], paper_ids: list[str],
-) -> tuple[list, list[str]]:
-    """The records named by DOI (case-insensitive) or paper id, every
-    record under a name, and the names the session does not hold."""
-    chosen: dict[int, object] = {}
-    missing: list[str] = []
-    for value in dois:
-        wanted = value.strip().lower()
-        matches = [d for d in session.decisions
-                   if (d.paper.doi or "").strip().lower() == wanted]
-        if not matches:
-            missing.append(f"DOI {value}")
-        chosen.update((id(d), d) for d in matches)
-    for value in paper_ids:
-        matches = [d for d in session.decisions if d.paper.id == value]
-        if not matches:
-            missing.append(f"paper id {value}")
-        chosen.update((id(d), d) for d in matches)
-    return list(chosen.values()), missing
 @
 
 Before asking, the command says what it will ask: the sources, those
@@ -56038,6 +56679,8 @@ selected, missing = select_decisions(by_doi, by_id, doi or [],
                                      paper_id or [])
 named = select_lines(verdict_lines, by_doi, by_id,
                      file_option="verdicts-file", differing="verdicts")
+tell_former_names([*(doi or []), *(paper_id or []),
+                   *(entry.paper for entry in verdict_lines)], by_doi, by_id)
 selected.update(named.selected)
 missing += named.missing
 trace_of: dict[int, VerdictLine] = named.trace_of
@@ -59894,21 +60537,23 @@ def agent_verdict_problems(
     `rejected` may not."""
     from scholar.review import (
         DecisionStatus, decided_by_hand, label_key, session_argument,
-        verdict_by,
+        shown_name, verdict_by,
     )
 
     own = verdict_by(decision, by) and not decided_by_hand(decision)
     if blind and not second_screen and decision.is_decided and not own:
         return ["this paper is not open for a decision of yours; go on "
                 "with another"]
-    unfit = [tag for tag in line.tags if line.status == "kept" and proposed and
+    unfit = [shown_name(tag) for tag in line.tags
+             if line.status == "kept" and proposed and
              (held := proposed.get(label_key(tag))) is not None
              and held["kind"] == "exclusion"]
     turned_down = [
         f"proposed as exclusion labels, which a kept paper does not carry: "
         f"{', '.join(unfit)}"] if unfit else []
     turned_down += [
-        f"the review's author rejected the label(s) {', '.join(rejected)}; "
+        "the review's author rejected the label(s) "
+        f"{', '.join(map(shown_name, rejected))}; "
         "decide without"] if rejected else []
     if hidden:
         return [*turned_down, undefined_labels_problem(hidden)]
@@ -59958,8 +60603,10 @@ def agent_verdict_problems(
 
 def undefined_labels_problem(labels) -> str:
     """What an agent is told of `labels` that it may not use."""
-    return (f"the review does not define the label(s) {', '.join(labels)}; "
-            "use those of list_labels")
+    from scholar.review import shown_name
+
+    return ("the review does not define the label(s) "
+            f"{', '.join(map(shown_name, labels))}; use those of list_labels")
 @
 
 A blind agent is shown no label that the review declares as a theme
@@ -61413,6 +62060,13 @@ elif backend == "openalex":
 if usage_error:
     err.print(f"[red]{escape(usage_error)}[/red]")
     raise typer.Exit(2)
+from scholar.searching import QueryWithoutWords, require_words
+
+try:
+    for question in semantic:
+        require_words(question)
+except QueryWithoutWords as error:
+    exit_on_query_without_words(error)
 @
 
 Loading is strict, so an unreadable file is an error and not a missing
@@ -64728,7 +65382,7 @@ def tools_watcher(console):
 @
 
 \paragraph{The paper named.}  Both commands take a paper by its id or
-its DOI, as [[sessions screen]] does ([[_records_named]]).  A DOI may
+its DOI, as [[sessions screen]] does ([[decisions_named]]).  A DOI may
 name several records, copies of one paper; they are one paper to read,
 so the first record of each paper id is taken.
 
@@ -64738,7 +65392,7 @@ def papers_named_for_tools(console, session, paper_ids, dois) -> list:
 
     Ends the command (status 1) when a name is not in the session.
     """
-    records, missing = _records_named(session, dois or [], paper_ids or [])
+    records, missing = decisions_named(session, dois, paper_ids)
     if missing:
         console.print(
             f"[red]Not in the session: {escape(', '.join(missing))}[/red]",
@@ -65097,6 +65751,20 @@ def test_what_was_typed_is_never_dropped_in_silence(self, tmp_path,
                            "--tool-groups", "propose")
   assert result.exit_code == 2 and model.prompts == []
 
+def test_ask_can_look_up_the_labels(self, tmp_path, monkeypatch):
+  """Its prompt has none; the classifier's has, and lists them to nobody."""
+  from test_llmtools import call
+  result, model = self.run("ask", tmp_path, monkeypatch, steps=[
+    [call("list_labels", kind="theme")]])
+  assert result.exit_code == 0, result.output
+  [listed] = [r.output for r in model.prompts[1].tool_results]
+  assert "- tracing (theme). 2 decided paper(s). Meaning: Studies of" in listed
+  assert "tracing" not in model.prompts[0].prompt
+  assert "list_labels(kind='theme')" in result.output
+  result, model = self.run("classify", tmp_path, monkeypatch)
+  assert result.exit_code == 0 and "list_labels" not in self.given(model)
+  assert "tracing" in model.prompts[0].prompt
+
 def test_ask_may_search_and_add(self, tmp_path, monkeypatch, databases):
   """The group on the command line is the consent: the search is made at
   once, and the user is told of it and of the bounds."""
@@ -65178,26 +65846,59 @@ def test_a_verdict_hidden_from_the_asker_keeps_the_review_away(
   self, tmp_path, monkeypatch
 ):
   """--by NAME: a machine decided a paper that NAME has not screened; a
-  reason elsewhere could tell it."""
+  reason elsewhere could tell it. The refusal says how many verdicts there
+  are and what ends it."""
   from scholar.review import ReviewSource
   import test_llmtools
   whole = test_llmtools.kept_session
   def decided_by_a_model(*args):
     session = whole(*args)
-    session.decisions[1].source = ReviewSource.LLM_UNREVIEWED
+    for decision in session.decisions[:decided]:
+      decision.source = ReviewSource.LLM_UNREVIEWED
     return session
   result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
                            "--tool-groups", "review")
   assert result.exit_code == 0 and "read_note" in self.given(model)
   monkeypatch.setattr(test_llmtools, "kept_session", decided_by_a_model)
-  result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
-                           "--tool-groups", "review")
-  assert result.exit_code == 2 and model.prompts == []
-  assert "may tell a verdict that is still hidden from Anna" in " ".join(
-    result.output.split())
+  for decided, verdicts, them in (
+      (1, "the one verdict that is", "it"),
+      (3, "one of the 3 verdicts that are", "them all")):
+    result, model = self.run("ask", tmp_path, monkeypatch, "--by", "Anna",
+                             "--tool-groups", "review")
+    assert result.exit_code == 2 and model.prompts == []
+    assert (f"may tell {verdicts} still hidden from Anna; the group comes "
+            f"when Anna has seen or decided {them}, as in scholar sessions "
+            "decide -i --by Anna.") in " ".join(result.output.split())
   result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
                            "review")
   assert result.exit_code == 0 and "read_note" in self.given(model)
+
+@pytest.mark.parametrize("name", ["Ann {Lee}", "{}", "%s", "[bold]Ann[/bold]",
+                                  "[/red]"])
+def test_a_name_is_no_template_and_no_markup(self, name, tmp_path,
+                                             monkeypatch):
+  import shlex
+  from scholar.review import ReviewSource
+  import test_llmtools
+  import typerconf
+  whole = test_llmtools.kept_session
+  def decided_by_a_model(*args):
+    session = whole(*args)
+    session.decisions[0].source = ReviewSource.LLM_UNREVIEWED
+    return session
+  monkeypatch.setattr(test_llmtools, "kept_session", decided_by_a_model)
+  result, model = self.run("ask", tmp_path, monkeypatch, "--by", name,
+                           "--tool-groups", "review")
+  said = " ".join(result.output.split())
+  assert result.exit_code == 2 and model.prompts == [], result.output
+  assert (f"still hidden from {name}; the group comes when {name} has seen or "
+          f"decided it, as in scholar sessions decide -i --by "
+          f"{shlex.quote(name)}.") in said
+  typerconf.set("tools.ask", "review,propose")
+  result, model = self.run("ask", tmp_path, monkeypatch, "--by", name)
+  assert result.exit_code == 0, result.output
+  assert f"when {name} has seen or decided it" in " ".join(
+    result.output.split())
 
 @pytest.mark.parametrize("sampled", [1, -1])
 def test_a_review_sample_keeps_the_review_away(self, tmp_path, monkeypatch,
@@ -65222,7 +65923,9 @@ def test_a_review_sample_keeps_the_review_away(self, tmp_path, monkeypatch,
   result, model = self.run("ask", tmp_path, monkeypatch, "--tool-groups",
                            "review")
   assert result.exit_code == 2 and model.prompts == [], result.output
-  assert "hidden from whoever is to review the sample" in " ".join(
+  assert ("may tell the one verdict that is still hidden from whoever is to "
+          "review the sample; the group comes when the sample is reviewed, "
+          "as in scholar sessions resume --blind.") in " ".join(
     result.output.split())
 
 def test_what_a_classification_keeps_of_its_groups(self, tmp_path,
@@ -65240,6 +65943,15 @@ def test_what_a_classification_keeps_of_its_groups(self, tmp_path,
   assert stored.llm_evidence["groups"] == ["read", "review"]
   assert stored.llm_evidence["other_papers"] == {
     "tolvansdotter2025": {"paper_id": "doi:10.5555/loops"}}
+  shown = " ".join(runner.invoke(
+    app, ["sessions", "show", "groups"]).output.split())
+  assert "(tools given: read, review)" in shown
+  assert "(also read of other papers: tolvansdotter2025)" in shown
+  self.run("classify", tmp_path, monkeypatch)
+  shown = " ".join(runner.invoke(
+    app, ["sessions", "show", "groups"]).output.split())
+  assert "read with tools: " in shown
+  assert "tools given" not in shown and "of other papers" not in shown
 
 def test_the_dry_run_tells_the_groups_too(self, tmp_path, monkeypatch):
   for groups, told in (("review", True), ("propose", False)):
@@ -65272,12 +65984,38 @@ def test_a_synthesis_leaves_notes_when_it_may(self, tmp_path, monkeypatch,
   assert "proposed 1 label and left 1 note for the review's author" in \
     " ".join(result.output.split())
 
+def test_a_failed_section_saves_what_waits(self, tmp_path, monkeypatch):
+  """The disk was full when the note was to be saved, and is not when the
+  run ends without its section."""
+  import errno
+  import scholar.review as reviewing
+  from scholar.review import load_session
+  from test_llmtools import call
+  write, for_now = os.fsync, reviewing.save_for_now
+  def full(fd):
+    raise OSError(errno.ENOSPC, "No space left on device")
+  def while_full(session, **options):
+    monkeypatch.setattr(os, "fsync", full)
+    try:
+      return for_now(session, **options)
+    finally:
+      monkeypatch.setattr(os, "fsync", write)
+  monkeypatch.setattr(reviewing, "save_for_now", while_full)
+  result, _ = self.run(
+    "synthesize", tmp_path, monkeypatch, "--tool-groups", "propose",
+    steps=[[call("add_note", text="Two themes are one.")], *["No."] * 3])
+  assert result.exit_code == 1, result.output
+  assert "Not saved yet (No space left on device)" in " ".join(
+    result.output.split())
+  assert [n["text"] for n in load_session("groups").model_notes.values()] == [
+    "Two themes are one."]
+
 @pytest.mark.parametrize("room_again", [True, False])
 def test_a_full_disk_costs_no_section(self, tmp_path, monkeypatch,
                                       room_again):
   """The note could not be saved with its section: the section is kept and
   the synthesis goes on, and the save at the end takes the note along, or
-  says that it could not."""
+  says that it could not; the synthesis is printed all the same."""
   import errno
   from scholar.llm_review import SYNTHESIS_THEME_CACHE
   from scholar.review import SessionNotSaved, load_session
@@ -65304,8 +66042,42 @@ def test_a_full_disk_costs_no_section(self, tmp_path, monkeypatch,
   assert len(SYNTHESIS_THEME_CACHE) == 1 and len(model.prompts) == 4
   notes = [n["text"] for n in load_session("groups").model_notes.values()]
   assert notes == (["Two themes are one."] if room_again else [])
-  assert (result.exit_code == 0) == room_again
-  assert isinstance(result.exception, SessionNotSaved) != room_again
+  assert result.exit_code == (0 if room_again else 1)
+  assert not isinstance(result.exception, SessionNotSaved)
+  assert ("so its changes are lost" in output) != room_again
+  assert "## Synthesis" in result.stdout
+
+def test_a_run_that_fails_after_its_last_save_saves_no_more(
+    self, tmp_path, monkeypatch):
+  """Another process holds the session to the end, and the synthesis cannot
+  be written: one wait for the note, one for the last save, one kept file."""
+  import scholar.review as review
+  from test_llmtools import call
+  holders, refusals = [], []
+  refused = review.refused_save
+
+  def counted(*args):
+    refusals.append(refused(*args))
+    return refusals[-1]
+
+  def hold(prompt):
+    holders.append(TestRefusedSaveCommands._hold("groups"))
+    TestRefusedSaveCommands._short_wait(monkeypatch)
+    monkeypatch.setattr(review, "refused_save", counted)
+    return [call("add_note", text="Two themes are one.")]
+
+  try:
+    result, _ = self.run("synthesize", tmp_path, monkeypatch, "-o",
+                         str(tmp_path), "--tool-groups", "propose",
+                         steps=[hold])
+  finally:
+    for holder in holders:
+      holder.communicate("go\n", timeout=60)
+  assert isinstance(result.exception, IsADirectoryError), result.output
+  assert len(refusals) == 2
+  [kept] = review.unsaved_session_files()
+  assert f"scholar sessions recover {kept}" in " ".join(
+    result.output.split())
 <<llm command helpers>>=
 MaxNewRecordsOption = Annotated[
     int | None,
@@ -65497,7 +66269,8 @@ def llm_ask(
 
     The model can search the paper's cached full text (`scholar pdf
     fetch --text`), read passages and sections, see an outline, and
-    see examples of a label from the session's decided papers (those a
+    see the review's labels, with what each means, and
+    examples of a label from the session's decided papers (those a
     human decided or confirmed first, a machine's marked). If it takes
     images it can look at pages of the PDF, for a figure, a table or a
     sign that the text has lost: at most 8 a turn, each some 1,600 tokens
@@ -65600,11 +66373,15 @@ def llm_ask(
     )[:1]
     hidden = hidden_from_model(session, machine_hidden_from_asker(session,
                                                                   by))
+    shown = machine_shown_to_asker(session, by)
     if hidden:
-        chosen = blind_tool_groups(console, chosen, OTHERS_MAY_TELL.format(
-            "a verdict that is still hidden from "
-            + (by.strip() if by is not None else
-               "whoever is to review the sample")))
+        whom = by.strip() if by is not None else None
+        chosen = blind_tool_groups(console, chosen, hidden_verdicts_words(
+            session, hidden, whom or "whoever is to review the sample",
+            (lambda them: f"when {whom} has seen or decided {them}, as in "
+             f"scholar sessions decide -i --by {shlex.quote(whom)}") if whom
+            else lambda them: "when the sample is reviewed, as in scholar "
+            "sessions resume --blind"))
     try:
         limits = tool_limits(max_tool_calls, max_read, setting=True,
                              groups=chosen.groups)
@@ -65635,6 +66412,7 @@ def llm_ask(
         with_decision=not without_decision,
         writes=WriteBudget(writable=not read_only),
         machine_hidden=lambda other: id(other) in hidden,
+        call_hidden=lambda other: not shown(other),
         fetch=reader_fetch(no_fetch),
         blind=bool(hidden),
         searches=searches,
@@ -65644,7 +66422,7 @@ def llm_ask(
         f"{decision.paper.title}",
         markup=False, highlight=False, soft_wrap=True,
     )
-    machine_shown = machine_shown_to_asker(session, decision, by)
+    machine_shown = shown(decision)
     told = conversation.stored_decision(machine_shown) is not None
     try:
         answer = conversation.ask(question, machine_shown=machine_shown)
@@ -65845,14 +66623,16 @@ checked first, inside the conversation, so it leaves the decision out
 with [[--by]] or without.
 
 <<llm command helpers>>=
-def machine_shown_to_asker(session, decision, by) -> bool:
-    """Whether `llm ask` tells the machine's verdicts on `decision`: as
+def machine_shown_to_asker(session, by):
+    """The rule of `llm ask` for the paper at hand, a function of a
+    decision: whether the machine's verdicts on it are told, as
     `decide -i --by` shows them to `by`, or, without a name, unless the
     paper or a copy of its work is in a review sample (hidden by the
     TUI's blind mode)."""
     if by is not None:
-        return machine_shown_to(decision, by.strip())
-    return not machine_hidden_from_asker(session, by)(decision)
+        return lambda decision: machine_shown_to(decision, by.strip())
+    hidden = machine_hidden_from_asker(session, by)
+    return lambda decision: not hidden(decision)
 @
 
 The same rule decides which machine decisions are examples of a label
@@ -65889,18 +66669,62 @@ on a paper that is shown may speak of one that is hidden, which no rule on
 papers finds.  [[decide -i]] once left out only the papers of its run, so
 that its model could tell the verdicts of all others.
 
-A record under a human's decision is not among them: [[decide -i]] hides from
-the asker which machine proposed what a human then decided, on the paper at
-hand, but the decision itself is the human's and is shown everywhere.
+A copy of a hidden verdict's paper goes with it ([[same_work_as_any]]), for
+every asker.  The two rules of a named screener do without the test for the
+paper at hand, since they hide each copy's verdict until the screener has seen
+that copy; but one who has seen the preprint's verdict and not the published
+paper's would be told of the first as an example, which is as good as the
+second.
+
+A human's decision is not among them: the decision is the human's and is
+shown everywhere.  Which machine proposed what the human then confirmed or
+changed is another matter.  [[decide -i]] hides it with the paper at hand,
+and so do the tools of other papers: what the asker's rule for the paper at
+hand does not show ([[machine_shown_to_asker]], the TUI's [[told_shown]]) is
+no more told of another ([[call_hidden]],
+\cref{sec:llmtools-label-examples}).
+
+Since every unreviewed verdict of the session counts, one run of the
+classifier takes [[review]] away from a named person until the last of its
+verdicts is seen.  Without a word on that the group looks broken, so the
+refusal says how many verdicts are hidden and what ends it, in the same words
+for every asker ([[hidden_verdicts_words]]).
 
 <<llm command helpers>>=
 def hidden_from_model(session, rule) -> set[int]:
     """The decisions of `session` that a model may tell its asker nothing
     of, by `id`: all those that `rule`, a function of a decision, hides from
-    the asker. While there is one, the asker is blind, and the model gets no
-    group of tools that shows what was decided."""
-    return {id(decision) for decision in session.decisions if rule(decision)}
+    the asker, and the copies of their works. While there is one, the asker
+    is blind, and the model gets no group of tools that shows what was
+    decided."""
+    from scholar.llm_review import same_work_as_any
+
+    hidden = [decision for decision in session.decisions if rule(decision)]
+    if not hidden:
+        return set()
+    copy = same_work_as_any(hidden)
+    return {id(decision) for decision in hidden} | {
+        id(decision) for decision in session.decisions if copy(decision)}
+
+
+def hidden_verdicts_words(session, hidden, whom: str, ends) -> str:
+    """Why a model gets no group that shows the other papers' decisions,
+    while those of `hidden` (`hidden_from_model`) are hidden from `whom`: how
+    many machines' verdicts they hold, and what ends it, in the words of
+    `ends`, a function of "it" or "them all"."""
+    from scholar.llm_review import is_unreviewed_machine
+
+    count = sum(id(decision) in hidden and is_unreviewed_machine(decision)
+                for decision in session.decisions)
+    verdicts = "the one verdict that is" if count == 1 else (
+        f"one of the {count:,} verdicts that are")
+    return (OTHERS_MAY_TELL.format(f"{verdicts} still hidden from {whom}")
+            + "; the group comes "
+            + ends("it" if count == 1 else "them all"))
 @
+
+[[ends]] is a function and no template to fill: its words hold a name that
+the user typed, or a key, and a brace in either would be read as a field.
 
 The answer comes first, then what may make it doubtful: that it was cut
 short or stopped, and the quotes not found.  The cost line ends it, as
@@ -68399,7 +69223,7 @@ def discuss_grouping(console, session_name, session, model_id, *,
         console.print(line, markup=False, highlight=False, soft_wrap=True)
     console.print(conversation.cost_line(), markup=False, highlight=False,
                   soft_wrap=True)
-    if themes_app.gone or themes_app.failure() is not None:
+    if themes_app.save_failed or themes_app.failure() is not None:
         raise typer.Exit(1)
 @
 
@@ -69637,6 +70461,7 @@ def llm_synthesize(
     title_lookups = TitleLookupTally()
     <<save the lookups before the model is asked>>
     <<prepare the reading with tools>>
+    not_saved = None
     try:
         result = generate_literature_synthesis(
             session=session,
@@ -69662,7 +70487,9 @@ def llm_synthesize(
 
         # Persist any automatic enrichment (abstracts) to disk so later
         # sessions resume already has the enriched data.
-        review.save_session(session)
+        if reading is not None:
+            unsaved_writes.clear()  # this save, or its kept file, has them
+        not_saved = review.save_for_now(session, keep=True)
         lookups_saved.clear()
 
         # Output the synthesis
@@ -69726,6 +70553,12 @@ def llm_synthesize(
         if reading is not None:
             save_what_waits()
         raise
+    finally:
+        if not_saved is not None:
+            Console(stderr=True).print(f"[red]{escape(not_saved)}.[/red]",
+                                       soft_wrap=True)
+    if not_saved is not None:
+        raise typer.Exit(1)
 @
 
 \paragraph{The conversation first.}  [[--suggest-groups]] holds the
@@ -70713,6 +71546,17 @@ its lookups there too, and its own save, after a screening was
 recorded, follows as before
 (\cref{sec:second-screen-lookups-first}).
 
+The last save of [[llm synthesize]] must not cost the synthesis, which
+is written by then: when it is refused, the synthesis is still written
+or printed, and then the refusal is said, with the file that keeps the
+session ([[save_for_now]], \cref{sec:session-lock} in the review
+module), and the command ends with status~1
+(\url{https://github.com/dbosk/scholarcli/issues/932}).  What a model wrote
+and an earlier save did not take goes with this one, or into its kept file; so
+a run that fails after it does not save once more
+([[save_what_waits]]), which could wait for the lock again and keep a second
+file.
+
 <<refuse the reading's options without tools>>=
 if no_tools and (max_read or max_tool_calls or context_window or no_fetch
                  or prices is not None):
@@ -71231,6 +72075,39 @@ def test_classify(self, tmp_path, monkeypatch):
                        "classify", "--no-tools", "unread", "--no-examples")
   assert answered.exit_code == 0, answered.output
   assert "were saved to the session" not in answered.output
+
+def test_a_refused_last_save_costs_no_synthesis(self, tmp_path,
+                                                monkeypatch):
+  """Another process takes the session while the model writes (#932)."""
+  from types import SimpleNamespace
+  from scholar.review import DecisionStatus, unsaved_session_files
+
+  TestClassifyLeavesUnreadRecords._save(
+    None, tmp_path, monkeypatch, status=DecisionStatus.KEPT,
+    records=[("gap", None, None)])
+  holders = []
+
+  def prompt(text):
+    if not holders:
+      holders.append(TestRefusedSaveCommands._hold("unread"))
+      TestRefusedSaveCommands._short_wait(monkeypatch)
+    return SimpleNamespace(text=lambda: "What the model wrote.")
+
+  model = SimpleNamespace(model_id="stub-model", prompt=prompt)
+  output = tmp_path / "synthesis.md"
+  try:
+    result = self._run(monkeypatch, model, "synthesize", "unread",
+                       "--no-tools", "-o", str(output))
+  finally:
+    for holder in holders:
+      holder.communicate("go\n", timeout=60)
+  assert result.exit_code == 1, result.output
+  assert "What the model wrote." in output.read_text()
+  [kept] = unsaved_session_files()
+  said = " ".join(result.output.split())
+  assert said.count("nothing was written to it") == 1
+  assert f"scholar sessions recover {kept}" in said
+  assert self.NOTE not in said
 
 def test_synthesize(self, tmp_path, monkeypatch):
   from scholar.review import DecisionStatus
@@ -77506,7 +78383,6 @@ def session_to_serve(name: str, writes: bool, errors: Console):
     in what a killed server left. Exits when it cannot be opened."""
     from scholar.agentjournal import waiting_verdicts
     from scholar.review import SessionFileError, session_file_path
-    from scholar.scholar import get_registry
 
     print("Reading the session.", file=sys.stderr, flush=True)
     try:
@@ -77523,7 +78399,6 @@ def session_to_serve(name: str, writes: bool, errors: Console):
                     f"Putting {count} in the session, from a scholar "
                     "mcp that ended without saving.", highlight=False)
                 recover_agents_verdicts(str(path), console=errors)
-            get_registry().clear()
             session = open_session_argument(name, strict=True)
     except SessionFileError as error:
         exit_on_unreadable_session(error)
@@ -77532,9 +78407,9 @@ def session_to_serve(name: str, writes: bool, errors: Console):
 
 A large session takes its time to read, a minute for the largest under
 load, and longer when verdicts are put in, which saves it and reads it
-again.  So each step is said before it begins.  The papers of the first
-reading are let go before the last one: the registry would hand them out
-again, as they were a minute ago, and the server would later save them so.
+again.  So each step is said before it begins.  Another process may save in
+the meantime, and the last reading gives what it saved
+(\cref{sec:session-read-again} in the review chapter).
 
 A server that was killed left its agents' verdicts in a journal
 (\cref{sec:mcp-journal}).  The next server that may write records them
@@ -77544,7 +78419,9 @@ ones left; one that only reads names them, as every command does
 
 An id that is not in the session ends the command, as it does for
 [[sessions decide]]: a scope that silently lacks a paper is one that the
-agents never read.
+agents never read.  An id that a paper had when the sheet was written leads
+to the paper, and the user is told
+(\url{https://github.com/dbosk/scholarcli/issues/943}).
 
 <<choose the papers to serve>>=
 chosen = None
@@ -77552,6 +78429,7 @@ if ids_file is not None:
     by_doi, by_id = decisions_by_doi_and_id(session)
     found = {paper: decisions_named_by(paper, by_id, by_doi)
              for paper in wanted}
+    tell_former_names(wanted, by_doi, by_id)
     refuse_unselected(errors, [paper for paper, named in found.items()
                                if not named], [])
     chosen = list({id(decision): decision for named in found.values()
