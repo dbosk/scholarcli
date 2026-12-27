@@ -997,10 +997,25 @@ so an off-campus enrichment run costs Scopus a single request.
 
 Scopus writes names surname first (`Fares E.`), which made
 `legacy_hash_paper_id` hash the initial. `scopus_authors()` uses
-COMPLETE's `given-name`/`surname`, else `utils.given_name_first()`
-(moves trailing initials to the front, nothing else). Sessions that
+COMPLETE's `given-name`/`surname`, else `utils.given_name_first(name,
+trailing_initials=True)`. Sessions that
 stored the old form are reconciled at append in `review.py`
 (`given_name_first_id()` + `record_rename`), keeping decisions.
+
+**One reading of a name** (#497, #949; utils.nw `sec:utils-surname-first`):
+`given_name_first(name)` turns "Lewis, Ashley" and "Bosk, D." round, puts a
+suffix last ("Smith, John, Jr." and "Smith, Jr., John" -> "John Smith Jr."),
+drops a comma at the end, and leaves bodies and what it cannot read as
+written. `clean_paper_text` applies it to every author of every provider at
+ingest (Web of Science writes nearly all names so, OpenAlex some). Initials at
+the end of a name without a comma are moved only with `trailing_initials`
+(Scopus, `given_name_first_id`, textsearch's `compared_name`): for other
+providers "John A." cannot be told from "Smith J.". The formula of `Paper.id`
+is unchanged, so no stored id moves at a load. Known limits: a suffix is hashed
+as the surname ("jr."), and a surname of several words loses its beginning
+("García López, Ana" -> "Ana García López"), so ids, cite keys and the .bib
+take "López". `split_name_suffix` splits the suffix off (`author_surname`,
+`bibtex_names`).
 
 ## Contact Email
 
@@ -1040,7 +1055,11 @@ unsets it too.
 
 `utils.clean_metadata_text` / `clean_paper_text` decode HTML entities,
 strip inline tags (`<i>`, `<sup>`, …) and repair cp1252/Latin-1 mojibake
-by a checked round trip. Applied at ingest in `Search.execute`,
+by a checked round trip; `clean_paper_text` also reads the authors' names
+(`given_name_first`). It never changes the paper given: it returns a cleaned
+copy, whose id is computed anew, or the paper itself when it is clean, so use
+what it returns. Applied at ingest in `search_provider`, `add_found_work`
+(before the session is asked for the work),
 `ReviewSession.add_papers_from_snowball` and at the end of
 `enrich_paper` (except an abstract an abstract service supplied in
 that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, for sessions recorded

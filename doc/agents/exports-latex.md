@@ -447,9 +447,17 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   space as included kept papers (original order), then remaining kept,
   then discarded, deduplicated by paper id; suffixes are assigned in
   iteration order, so kept keys never change.
+- **Names in the .bib**: `bibtex_names` writes the author field in both
+  writers (`format_bibtex_entry`, `BibTeXFormatter`): "John Smith Jr." as
+  `Smith, Jr., John`, the only form in which BibTeX reads a suffix, every
+  other name as stored. `_split_bib_authors` reads it back with
+  `given_name_first`.
 - **One key scheme** (#85, `review.py`): `cite_key_base` = surname
   (`author_surname`: before the comma in `Smith, John`, else the last
-  word) lower-cased and reduced to letters/digits (biber-safe; `O'Brien`
+  word, without a suffix: `John Smith Jr.` is `smith2020`, `jr2020` until
+  #497; the synthesis cache's fingerprint has the surnames of such papers, so
+  that no cached prose cites an old key) lower-cased and reduced to
+  letters/digits (biber-safe; `O'Brien`
   → `obrien`, `Smith-Jones` → `smithjones`, `Müller` kept) + year or
   `nd`; `unknown` without author. `assign_cite_keys` suffixes clashes in
   list order from `a` (`smith2024`, `smith2024a`, …, `z`, `aa`), so a

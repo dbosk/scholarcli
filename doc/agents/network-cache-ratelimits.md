@@ -182,8 +182,8 @@ only, never retried; `changed` is true until no
 write is pending. `save_cache(name, plain_dict)` writes the dict in one
 transaction. A value changed in place after assignment is seen by the
 process (memo) but not stored: the store keeps answers as the service
-gave them (`clean_paper_text` and enrichment mutate returned papers;
-audited, none needs persisting). Reassign to persist (the synthesis
+gave them (enrichment may fill fields of returned papers; audited, none
+needs persisting; `clean_paper_text` copies). Reassign to persist (the synthesis
 does).
 
 **Keys** (`encode_key`): compact JSON (`ensure_ascii`, no spaces) of
