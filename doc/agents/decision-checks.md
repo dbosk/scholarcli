@@ -591,12 +591,49 @@ shell-quoted). `sessions show`: `decided_without_abstract_sentence`
 line (also the report's sentence, after the hand-abstract count), JSON
 `abstract_lookup` per decision and top-level
 `decided_without_abstract` (both only when present).
+**A verdict on the full text (#542, review.nw
+`sec:verdict-on-full-text`, `sec:quote-shows-reading`; decided by the
+maintainer 2026-12-27).** A cached full text counts as a text to decide on
+when it was searched or read for the verdict, never because it is cached.
+`reads_full_text(evidence)` asks the evidence: `pages_seen`; else a `sha256`
+without `unknown` and, by `kind`, `grep`/`full-text` always, `tools` with
+`read`, `searched`, `searches` (MCP: searches of this paper's own text, also
+without a match; a search over every paper does not count) or a `search_text`
+call on the paper itself, `quote` with `words` >= `QUOTE_SHOWS_READING` = 5.
+`standing_evidence(decision)` is the evidence of the decider (by the source).
+- *Where a decide run's evidence comes from*: `check_verdicts` fills
+  `VerdictChecks.grounds` (`id(decision)` -> evidence), which
+  `record_verdicts(evidence_of=)` stores in `agent_evidence`/`llm_evidence`
+  (with or without a reason) and `sessions screen` as the screening's
+  `evidence`. `full_text_quoted(reason, paper, session, unreachable)`: when the
+  record lacks a quote of a machine's reason, the cached text that
+  `cached_full_text` trusts is looked at (no request); found -> no miss
+  (3+ words) and `{"kind": "quote", "sha256", "words": longest found quote}`.
+  Only from 5 words on does it let the verdict through: "in this paper"
+  stands in most texts (test: a phrase of 3 or 4 words does not). A PDF cache
+  that cannot be reached: the misses are listed, and a line says that the
+  full texts were not searched (`VerdictChecks.unreachable`). A human's
+  reason is compared with the record alone, as before.
+- *Over MCP*: `text_evidence(text, looked_at, tools.paper_record(id))` keeps
+  `read`, `searched`, `searches` when non-empty; an agent that never opened
+  the text is refused, hash or not, and told that it may read or search it.
+- *Said by*: `AbstractGap.full_text_read`/`full_text_searched` (counted before
+  the lookups' classes; `abstract_gap(decisions, evidence_of=)`): "1 judged on
+  the full text; 2 judged on a search of the full text" in the warning line,
+  `sessions show` and the report; JSON keys `full_text_read`,
+  `full_text_searched` only when non-zero. No enrich hint for them.
+- `llm classify`'s own rule (`unread_paper_ids`) gives no evidence, so it is
+  unchanged. Tests: `test_a_quote_of_the_full_text_shows_that_it_was_read`
+  (every way of decide and screen),
+  `test_an_agent_that_opened_the_text_needs_no_abstract`.
+
 **Verdicts on records without a completed lookup (#374, cli.nw
 `sec:verdicts-need-a-lookup`).** `sessions decide --source agent|llm`
 (ids, `--reasons-file`, `--verdicts-file`, with or without `--sheet`)
 and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
 unsaved, also on `--dry-run`, when a selected paper has no abstract
-(`has_abstract`) and no completed lookup: no copy of it holds a
+(`has_abstract`), no full text read or searched for the verdict (above) and
+no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
 (review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
 names per line; the one place to sort new outcomes; an outcome not
