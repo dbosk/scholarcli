@@ -198,9 +198,19 @@ sessions, made in memory, not by the merge.
   without a time (before 2026-11-18) cannot be told.
 - Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
   `former_paper_ids`, DOIs included.
-- A paper of a session in the registry is never lent to a namesake: the
+- The registry never lends a paper to a namesake: `register` (and so
+  `get_or_create`, `Paper.from_dict`) gives the paper back as it is,
+  unregistered, when it is another work than the one held (#513), and the
   load takes anything of the held object only if `may_be_copies`
   (`paper_as_read`, session-integrity.md "a session read again").
+- **One question under one id**: `same_work_under_one_id` (scholar.nw
+  `sec:one-id`) says whether two records with one `Paper.id` are one work:
+  a DOI yes, a hash `plausibly_same_work`. Asked by the registry,
+  `deduplicate_papers`, `may_be_copies` (`copy_unions`, the load) and
+  `is_same_id_namesake`. `HeldWorks.holder` and `WorkMatcher` still ask
+  `plausibly_same_work` themselves. `Paper.id` calls
+  `legacy_hash_paper_id`, whose formula must not change
+  (`test_stored_ids_do_not_move`).
 
 **What a reconcile shows** (#952, review.nw `sec:judging-folds`, cli.nw
 `sec:sessions-reconcile`; `TestWhatAFoldJoins`, `TestReconcileToBeJudged`):
