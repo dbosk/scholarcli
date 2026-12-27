@@ -118,9 +118,11 @@ both kinds of reader have them. They only tell; a `SearchDesk` (searching.nw
 application) does it, and `tools.searcher` is who asks.
 - *One path*: `run_search` and `save_search` (searching.nw) are what `scholar
   search -n` (so `sessions retry` too) and `add_search` go through; a test
-  compares the two files. `rq` and `search --review` still save by themselves
+  compares the two files. `rq` asks through `run_search` too, once per
+  provider (#956); it and `search --review` still save by themselves
   (a query per provider; the review comes between). `check_search` and
-  `sessions check` both ask by `search_provider`.
+  `sessions check` both ask by `search_provider`. A query without words is
+  refused at all of them (search-records.md, "A query without words").
 - *What the review has* (`SearchDesk.holders`): `WorkMatcher(decisions,
   session)`, as the append asks, so a paper that a person keeps apart from the
   record that links it is new to a try too (#952).

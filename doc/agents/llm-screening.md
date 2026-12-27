@@ -2768,8 +2768,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   `reader_fetch(no_fetch)`, `reload` (re-reads the session) and
   `failure_words=turn_failure_text`; after the TUI it prints
   `ThemesApp.closing` (saves, "Not saved.", "No grouping was proposed;
-  nothing is saved.") and the cost line, plain; exit 1 when the
-  session was gone at a save (`gone`) or a fault ended the TUI.
+  nothing is saved.") and the cost line, plain; exit 1 when the proposal
+  it ends with could not be saved (`save_failed`) or a fault ended the TUI.
   **No terminal** (stdin or stdout not a TTY, `terminal_attached`):
   exit 2 before the model is looked up, "llm themes holds its
   conversation with the model in a terminal screen, and no terminal is
@@ -2803,8 +2803,16 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   `UNREADABLE_SESSION` (`OSError`, `SessionFileError`,
   `SessionArgumentError`) is said in the log and the closing lines
   ("The session S could not be read again (Type: words), so the
-  grouping was not saved.") and sets `gone` (exit 1), instead of ending
-  the TUI as a fault in a callback. A proposal newer than the one the
+  grouping was not saved."), instead of ending the TUI as a fault in a
+  callback. **A save that fails** (#932: session gone or unreadable, lock
+  held, disk full, directory read-only; `review.save_for_now`, no kept
+  file) goes through `ThemesApp.not_stored`: red log line and closing
+  line, `unstored` = the proposal (reset by a save that succeeds, or by "no"
+  to replacing another process's grouping; still set at the end, its
+  `grouping_lines` are among the closing lines), and the pane stays
+  with the conversation and the proposal, also after `s` on leaving;
+  `ctrl+y` or `s` tries again, `l` leaves it. Meanwhile the save waits for
+  the lock on the app's thread, as every save of a TUI does. A proposal newer than the one the
   leave dialog showed (a turn ended behind it) is not saved by `s`/`l`
   and the closing lines say so ("A newer proposal came while the
   question was open; it was not saved.").

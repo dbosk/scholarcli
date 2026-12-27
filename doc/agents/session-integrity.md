@@ -532,8 +532,10 @@ context (#107). `review.save_session` now:
   cause="fault")`, "Nothing was changed; ...", still exit 1. The
   `sessions list` warning says kept files hold "a session that was not
   written to its session file" (no save was tried for `fault`); a
-  refused `search -n` / `llm synthesize` prints nothing of its work
-  (both save first; results in the kept file and the caches).
+  refused `search -n` prints nothing of its work (it saves first;
+  results in the kept file and the caches); `llm synthesize` whose last
+  save is refused still writes or prints the synthesis, then says the
+  refusal with the kept file, exit 1 (#932, `save_for_now(keep=True)`).
   `sessions list` warns about kept files (`unsaved_session_files`;
   hidden names are left out since #633: kept-file locks and
   `atomic_write_text`'s `.<name>.<random>.tmp`, once listed and then
