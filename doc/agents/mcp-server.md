@@ -13,7 +13,11 @@ defines no tool of its own: a missing one goes into llmtools.nw.
 (llmtools.nw `sec:llmtools-groups`) has a `ToolRow` for each tool of scholar's
 own models and of the agents: group, `writes`, `network`, what it does for a
 blind reader (`BLIND_OFFERED`, `BLIND_IN_PART` with `hides`, `BLIND_WITHHELD`),
-and why a kind of reader differs (`not_at`, `also_at`, `only_with`).
+and why a kind of reader differs (`not_at`, `also_at`, `only_with`). The reason
+`IN_THE_PROMPT` holds only for a prompt that has the matter: whoever makes a
+turn names the tools whose matter its prompt lacks (`not_in_prompt`), and those
+are offered (`list_labels` to a question, not to a classification, whose
+versions stand).
 `offered_names(owner, limits,
 groups, blind)` makes every list from it; there is no other list. **To add a
 tool**: a method marked `@model_tool` on `PaperTools`, `SessionTools` or
@@ -58,7 +62,10 @@ that is not offered is told and logged like any. Reading changes nothing in the 
 
 **Scope**: the kept papers; `--limit PATTERN` (`command_limit`), `--ids
 FILE` (`parse_screen_sheet`: a sheet or a list), both: the pattern selects
-among the listed. There is no `--pending`: `--limit '~s pending'`.
+among the listed. An id that a paper had before leads to it, for `--ids`, the
+other commands that take ids (`decisions_by_doi_and_id`, said by
+`tell_former_names`) and the tools (`SessionTools.former_names`, said by
+`told_name`, #943). There is no `--pending`: `--limit '~s pending'`.
 
 **Blind** (`--blind`, needs a scope; `--themes` lists the review's themes,
 left out otherwise, `blind_themes`): in the tool classes, see
@@ -120,12 +127,20 @@ told; journal first).
   `add_note`.
 - *Shown before it is taken* (`show_first`): the first call answers with labels
   of nearly that name and with proposals of others that this agent has not seen
-  (`unseen`, by agent), and records nothing; the same call again records. An
+  (`unseen`, by agent), and records nothing; the same call again records. A
+  name is put off `PUT_OFF_MOST` 2 times at most; what came after that is told
+  with the answer that records it (`news`). An
   answer, no error (`NextStep`; also for a label that is there).
 - *The one proposed first stays* is told with every list (times, `proposed_line`).
 - *Agents' words are set apart* in one function, `proposed_line` (`set_apart`:
-  a JSON string; `PLAIN_NAME` for proposed labels). Anything new that shows an
-  agent's words to another uses it. `label_name_problem` (review.nw) refuses
+  a JSON string; `shown_name`, review.nw: a label's or an agent's name that is
+  no `PLAIN_NAME`, one with a colon or parentheses, say, which `PROPOSED_NAME`
+  allows). Anything new that shows an agent's words to another uses it;
+  `test_no_name_passes_for_scholars_words` asks every reading tool. A name that
+  comes back in those marks is read by one rule (`name_as_meant`), for every
+  argument that names something (`NAMES_SOMETHING` in test_llmtools.py; a new
+  argument must be put there or in `NAMES_NOTHING`). The
+  classifier's and the synthesis's own prompts print names as they are. `label_name_problem` (review.nw) refuses
   what is not printable, for every way of defining and for verdict lines.
 - *Near names* (`near_labels`, review.nw `sec:near-labels`: the same words in
   any order, a plural's s and what divides words aside, or the same written

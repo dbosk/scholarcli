@@ -1010,7 +1010,9 @@ shown)" / "(grep evidence: full text unknown)"; a tools record "(read
 with tools: N tool call(s))", ", full text unknown" appended when the
 record has `unknown` (N = len(calls); calls refused for the budget are
 not kept); an unknown kind "(llm evidence of kind K)", never another
-kind's mark. "earlier llm " is prefixed ("(earlier llm grep
+kind's mark. Beside it `tools_marks` (#929): "(tools given: read, review)" when
+the groups are not the default (`decide` aside), "(also read of other papers:
+KEY, KEY, KEY and N more)". "earlier llm " is prefixed ("(earlier llm grep
 evidence: ...)", "(earlier llm read with tools: ...)", "(earlier llm
 evidence of kind K)") when `earlier_classifier_trace`, i.e. after an
 agent's `--keep-trace` correction. `--format json` has
@@ -1248,7 +1250,8 @@ each marked (`example_decider`: "a human", "a human, who
 confirmed|changed the verdict of the classifier (scholar llm
 classify), model M, prompt version V", "the classifier (...), model M,
 prompt version V, not reviewed by a human", "an agent (NAME), not
-reviewed by a human"; none of the unreviewed ones with
+reviewed by a human"; only "a human" where the caller hides the machine's
+call, `call_hidden`, #935; none of the unreviewed ones with
 `confirmed_examples_only`, #593; no decided paper at all with
 `no_examples`, #605: the answer is then `Label "X". <meaning> This run
 classifies without examples, so no decided paper is shown.`, glossary
@@ -1895,7 +1898,7 @@ decision's machine record only with `--show-machine` or `revealed`,
 else `not is_hidden(d)`; both call the module functions `machine_shown_to`/`machine_hidden_from(d, by,
 show_machine=, revealed=, noted_seen=)` in cli.nw `<<sessions
 command>>`), TUI `not paper_hidden(d)` (read on the app thread in
-`start_turn`), `llm ask` `machine_shown_to_asker(session, d, by)`:
+`start_turn`), `llm ask` `machine_shown_to_asker(session, by)(d)`:
 with `--by NAME` decide -i's rule for NAME (`machine_shown_to`,
 nothing revealed or noted; needs no copy test, since it hides every
 unreviewed machine verdict until NAME screened or saw that record),
@@ -2402,8 +2405,12 @@ llmtools.nw `sec:llmtools-page-image`; the drawing is pdf.nw
 what is about labels and not about a paper (`examples_of_label`,
 `meaning_withheld`, `told_meaning`, `proposal_shown`, and `own_works()`,
 the works never shown); `PaperTools` and `SessionTools` are both one.
-`SessionTools.list_labels(kind, offset)` lists `cli.kind_listing` (the
-list of `sessions labels`), `label_examples(label, n)` is the paper's
+`list_labels(kind, offset)` lists `cli.kind_listing` (the
+list of `sessions labels`) for both (#929); a question about a paper has it
+until its conversation has told the labels (`not_in_prompt`,
+`labels_told`, `NOT_IN_A_QUESTION`; mcp-server.md, "Which tools"), blind when
+the asker is, without a label whose meaning is withheld (`told_entry`).
+`label_examples(label, n)` of a session's tools is the paper's
 tool without a paper. `SessionTools(blind=True)`: no themes, no examples,
 `note_of` None, `search_notes` nothing, `paper_info` only the paper's own
 details, `list_labels` without counts, by the alphabet, with the criteria,
