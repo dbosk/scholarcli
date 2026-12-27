@@ -189,8 +189,18 @@ in `sessions show -f json` when set.
 **The text a tools reason is checked against (#670, review.nw "The
 checks of a decision and their counts", textsearch.nw "The text a
 verdict was made on")**: `reason_extra_texts(decision, kind,
-full_texts)` -> list or None. Only for an `llm` reason with `kind:
-tools` evidence: `unknown` in it -> [] (the model read no full text;
+full_texts)` -> list or None. For a reason whose evidence is of the kind
+`tools`, and since #567 `grep` (`llm classify --grep`; also without a
+`kind`) and `full-text` (`--full-text`): the passages shown are not stored
+(`passages` is their number), the hash names the text that holds them, so a
+quote from a page not shown passes; without `sha256` (a search of title and
+abstract, no passage shown) -> []. Each text comes in the forms its readers
+show (`pdf.quotable_texts`: a word broken at a line end with a hyphen, and
+joined), which `PaperTools.texts()` uses too, so the run and the later check
+agree. `sessions check-batches` checks no quotes. A `--full-text` decision
+made before #567 has no evidence and cannot be told from one made on the
+abstract: its passage quotes still read as not found. `unknown` in the
+evidence -> [] (the model read no full text;
 before #670 the text cached now was used, a false pass); `sha256` ->
 `textsearch.cached_text_with_sha256(paper, sha256, session)` (hashes the text
 files at every `cached_pdf_candidates` path and Europe PMC XML of
@@ -251,8 +261,7 @@ check), `quote_check_tally` (per kind: reasons, checked, unmatched
 counted in reasons; `short_quotes` in quotes), `unmatched_quotes_of`.
 Nothing stored; computed when shown. Limits: an abstract replaced
 since (enrich) no longer matches; the classifier saw only
-`MAX_ABSTRACT_CHARS`; `--full-text` passages are not stored (only the
-run checks them); a found quote is the record's words, not a right
+`MAX_ABSTRACT_CHARS`; a found quote is the record's words, not a right
 decision. `decide --reason/--reasons-file` checks each reason against
 its own record after the ids resolve, before saving: stderr
 `line N, ID: "quote"` (or `ID: "quote"` for `--reason`;
