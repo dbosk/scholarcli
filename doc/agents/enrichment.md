@@ -1004,6 +1004,11 @@ over a later record, nor over any record when nothing was asked
 (`no-doi`); idempotent. References that `G` fetched carry their lookups
 in `LookupOutcome.links` (kept in `app.link_lookups`); references read
 from a session file or the enrichment cache of an earlier run have none.
+That cache (enrich.nw `sec:enrichment-cache`, references and citations) keeps
+what the services returned: a list is written when it was fetched, the other
+one stays as the text it is (`_cached_enrichment_data`), never read through the
+registry and written again (#973: a session's abstract got in). Caches written
+before are kept.
 The Crossref check is NOT part of it (another question, one request per
 DOI): only `scholar enrich` and `scholar verify` make it.
 **Ids change over the call**, so hold decisions, not ids:

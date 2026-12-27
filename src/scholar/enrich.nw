@@ -103,6 +103,7 @@ from scholar.enrich import *
 from scholar.enrich import (
     _save_cached_enrichment,
     _load_cached_enrichment,
+    _enrichment_cache_file,
     _fetch_refs_cites,
     _get_enrichment_cache_dir,
     _safe_cache_filename,
@@ -3250,6 +3251,23 @@ The [[Paper]] class provides [[to_dict()]] and [[from_dict()]] methods for
 serialization. We use [[to_dict(include_refs_cites=False)]] to avoid storing
 nested refs/cites, keeping cache files small and avoiding infinite recursion.
 
+The cache says what the services returned.  A paper that is read from it goes
+through the registry, as every stored paper does, and the registry gives the
+paper that this process holds, which can be a session's, with an abstract
+that a person typed or that another file has.  When only one of the two lists
+was missing, the other was read that way and written again, and the cache then
+claimed a session's abstract for a service, from where it could get into
+another session (\url{https://github.com/dbosk/scholarcli/issues/973}).  So a
+list is written once, when it has been fetched, and a list that is in the file
+already stays as the text that it is: [[_cached_enrichment_data]] is what the
+file holds, and only [[_load_cached_enrichment]] makes papers of it.
+
+Caches written before are read as they are.  Such a value got in only when one
+list was fetched in another run than the other, while a session held one of
+its papers, and nothing in the file tells it from a service's.  To drop all
+those files would cost every paper's references and citations again, a request
+for each list and each paper in it.
+
 Paper IDs derived from DOIs contain characters that are invalid in filenames on
 most filesystems. DOIs use forward slashes (e.g., [[10.1234/example]]) and our
 ID format uses colons. We sanitize these to underscores for safe filenames.
@@ -3258,6 +3276,26 @@ ID format uses colons. We sanitize these to underscores for safe filenames.
 def _safe_cache_filename(paper_id: str) -> str:
     """Convert a paper ID to a safe filename."""
     return paper_id.replace(":", "_").replace("/", "_")
+
+
+def _enrichment_cache_file(paper: Paper) -> Path:
+    """The file for the references and citations of `paper`."""
+    name = _safe_cache_filename(get_paper_id(paper))
+    return _get_enrichment_cache_dir() / f"{name}.json"
+
+
+def _cached_enrichment_data(paper: Paper) -> dict:
+    """What the cache holds for `paper`, as stored; empty when nothing can
+    be read."""
+    try:
+        with open(_enrichment_cache_file(paper), encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as e:
+        logger.debug(f"Failed to load cached enrichment: {e}")
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _load_cached_enrichment(
@@ -3272,29 +3310,17 @@ def _load_cached_enrichment(
     Returns:
         Tuple of (references, citations), each may be None if not cached.
     """
-    paper_id = get_paper_id(paper)
-    cache_file = _get_enrichment_cache_dir() / f"{_safe_cache_filename(paper_id)}.json"
-    
-    if not cache_file.exists():
-        return None, None
-    
+    data = _cached_enrichment_data(paper)
     try:
-        with open(cache_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        
-        refs = None
-        if "references" in data and data["references"] is not None:
-            refs = [Paper.from_dict(p) for p in data["references"]]
-        
-        cites = None
-        if "citations" in data and data["citations"] is not None:
-            cites = [Paper.from_dict(p) for p in data["citations"]]
-        
-        logger.debug(f"Loaded cached enrichment for {paper.title_preview()}")
-        return refs, cites
-    except (json.JSONDecodeError, OSError, KeyError) as e:
+        refs, cites = (
+            None if data.get(name) is None
+            else [Paper.from_dict(p) for p in data[name]]
+            for name in ("references", "citations")
+        )
+    except (KeyError, TypeError, AttributeError) as e:
         logger.debug(f"Failed to load cached enrichment: {e}")
         return None, None
+    return refs, cites
 
 
 def _save_cached_enrichment(
@@ -3303,18 +3329,17 @@ def _save_cached_enrichment(
     citations: list[Paper] | None,
 ) -> None:
     """
-    Save references and citations to the global cache.
-    
+    Save references and citations, just fetched, to the global cache.
+
     Args:
         paper: The paper these refs/cites belong to.
-        references: List of reference papers, or None.
-        citations: List of citing papers, or None.
+        references: List of reference papers, or None to leave what the
+            cache holds.
+        citations: List of citing papers, or None likewise.
     """
-    paper_id = get_paper_id(paper)
-    cache_file = _get_enrichment_cache_dir() / f"{_safe_cache_filename(paper_id)}.json"
-    
     data = {
-        "paper_id": paper_id,
+        **_cached_enrichment_data(paper),
+        "paper_id": get_paper_id(paper),
         "title": paper.title,  # For debugging/inspection
         "doi": paper.doi,
     }
@@ -3326,7 +3351,7 @@ def _save_cached_enrichment(
         data["citations"] = [p.to_dict() for p in citations]
     
     try:
-        with open(cache_file, "w", encoding="utf-8") as f:
+        with open(_enrichment_cache_file(paper), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
         logger.debug(f"Saved enrichment cache for {paper.title_preview()}")
     except OSError as e:
@@ -3492,6 +3517,60 @@ class TestEnrichmentCache:
         assert loaded_refs is not None
         assert len(loaded_refs) == 1
         assert loaded_cites is None
+
+    @pytest.mark.parametrize("text", ["[1, 2]", "{", '{"references": [3]}'])
+    def test_a_damaged_file_is_no_cache(self, tmp_path, monkeypatch, text):
+        """Neither read nor in the way of the next fetch."""
+        monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+        paper = Paper(title="Damaged", authors=["A"], doi="10.1234/damaged")
+        _enrichment_cache_file(paper).write_text(text)
+        assert _load_cached_enrichment(paper) == (None, None)
+        refs = [Paper(title="Fetched", authors=[], doi="10.1/fetched")]
+        _save_cached_enrichment(paper, refs, None)
+        assert _load_cached_enrichment(paper)[0][0].title == "Fetched"
+@
+
+The references of a paper are in the cache, one of them without an abstract,
+and a session holds that work with the abstract that its reviewer gave it.
+The citations are fetched later, in a process that has read the session, before
+or after the references.  The cache must still say that no service gave an
+abstract, and another session's reader must get none from it.
+
+<<test functions>>=
+@pytest.mark.parametrize("session_first", [True, False])
+def test_the_cache_keeps_what_the_services_said(
+    tmp_path, monkeypatch, session_first
+):
+    """No session's value gets into the cache of references (#973)."""
+    import json
+    from datetime import datetime
+    from scholar import isolated_registry
+    from scholar.review import (
+        ReviewDecision, ReviewSession, load_session, save_session)
+
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    work = dict(title="A Cited Work", authors=["A"], year=2020,
+                doi="10.5555/cited")
+    citing = Paper(title="Citing", authors=["B"], doi="10.5555/citing")
+    with isolated_registry():
+        save_session(ReviewSession(
+            query="q", providers=["dblp"], name="cited",
+            timestamp=datetime(2026, 12, 27), decisions=[ReviewDecision(
+                paper=Paper(**work, abstract="The reviewer's."),
+                provider="dblp")]))
+        _save_cached_enrichment(citing, [Paper(**work)], None)
+    [cached] = _get_enrichment_cache_dir().glob("*citing.json")
+    before = json.loads(cached.read_text())["references"]
+    with isolated_registry(), \
+         patch("scholar.providers.fetch_citations", return_value=[]):
+        if not session_first:
+            _load_cached_enrichment(citing)
+        session = load_session("cited")
+        result = _fetch_refs_cites(citing)
+        assert result.references[0] is session.decisions[0].paper
+    data = json.loads(cached.read_text())
+    assert (data["references"], data["citations"]) == (before, [])
+    assert before[0]["abstract"] is None
 @
 
 \subsection{Fetching references and citations}
@@ -3514,8 +3593,9 @@ They are not looked up by title either: a reference list can hold many
 works without a DOI, and nobody has yet asked for any of them.
 
 Before fetching from the API, we check the global cache. If refs/cites are
-cached, we use them directly. After fetching from the API, we save to the cache
-so future requests for the same paper are instant.
+cached, we use them directly. After fetching from the API, we save each list to
+the cache at once (\cref{sec:enrichment-cache}), so future requests for the
+same paper are instant.
 
 Since [[Paper]] is a dataclass, we use [[replace()]] from the [[dataclasses]]
 module to create updated copies. This avoids reconstructing the entire object
@@ -3556,10 +3636,6 @@ def _fetch_refs_cites(
     
     # Check global cache first
     cached_refs, cached_cites = _load_cached_enrichment(paper)
-    
-    # Track what we fetched (for saving to cache)
-    fetched_refs = None
-    fetched_cites = None
 
     # Use cached refs if available, otherwise fetch
     if result.references is None:
@@ -3572,7 +3648,7 @@ def _fetch_refs_cites(
                 refs = fetch_references(doi)
                 # Enrich the references too (metadata only, no recursive refs/cites)
                 refs = looked_up(refs)
-                fetched_refs = refs  # Track for caching
+                _save_cached_enrichment(paper, refs, None)
                 result = replace(result, references=refs)
                 logger.info(f"Found {len(refs)} references")
             except Exception as e:
@@ -3589,19 +3665,11 @@ def _fetch_refs_cites(
                 cites = fetch_citations(doi)
                 # Enrich the citations too (metadata only, no recursive refs/cites)
                 cites = looked_up(cites)
-                fetched_cites = cites  # Track for caching
+                _save_cached_enrichment(paper, None, cites)
                 result = replace(result, citations=cites)
                 logger.info(f"Found {len(cites)} citations")
             except Exception as e:
                 logger.warning(f"Failed to fetch citations: {e}")
-
-    # Save newly fetched data to cache
-    if fetched_refs is not None or fetched_cites is not None:
-        # Load existing cache to merge (in case we only fetched one of refs/cites)
-        existing_refs, existing_cites = _load_cached_enrichment(paper)
-        save_refs = fetched_refs if fetched_refs is not None else existing_refs
-        save_cites = fetched_cites if fetched_cites is not None else existing_cites
-        _save_cached_enrichment(paper, save_refs, save_cites)
 
     return result
 @
