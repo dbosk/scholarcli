@@ -328,7 +328,8 @@ context (#107). `review.save_session` now:
   dropped unsaid by a scholar of fc2477e or older that saves the session. Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
-  recovery and `scholar mcp`; it replaced `yield_to_hand_verdicts`, which
+  recovery, `scholar mcp` and both TUIs, for the model's answers to `m`;
+  it replaced `yield_to_hand_verdicts`, which
   read the file a second time). A paper both added and decided is settled
   the same way. Tests `TestTheVerdictThatLoses` (a second process, every
   pair, both orders). "Changed here" is judged

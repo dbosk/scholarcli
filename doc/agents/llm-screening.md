@@ -131,9 +131,10 @@ function (#514, `sec:retry-halved`; `keep_failures=True`: a failure that
 is no refusal is returned, not raised, also of the first request;
 `PDFCacheUnreachable` is always raised), each half with its own papers'
 reasons (`retry_prompt_of`). A paper refused alone there is `refused`
-(and recorded) when the first request never answered it (its part had
-failed), else withheld: "<first problem>; retry request refused
-(cyber)". `retry_requests`/`retry_refusals` count the retry's share of
+and recorded; one the first request had answered unusably has the
+problem in `RefusedPaper.unusable` (listed as "refused (cyber), after an
+unusable answer: ...", its raw answer kept as a withheld paper's).
+`retry_requests`/`retry_refusals` count the retry's share of
 `requests`/`refusals`; the tally says "+ 1 retry of 4 papers split into
 5 requests after 3 refusals" (`refused_split`, used for the batch too).
 `ask_halving_refusals(..., 0)` sends no request, and `llm classify -n`
@@ -189,7 +190,8 @@ unless --retry-refused:" then "  Title (id: refused (cyber))"; a paper
 whose record is not the run's (decided meanwhile, so no record, or a
 newer refusal elsewhere won the merge) adds "; no record kept here
 (decided or refused meanwhile by another process)"; `recorded_refusals(session,
-batch)` = ids whose record has the batch's time), and "Left of the
+batch)` = ids whose record has the batch's time, with tools that of the
+paper's own batch, `RefusedPaper.at`, set by `merged_batch`), and "Left of the
 list" excludes them. `rq` prints the same left-out line and list,
 naming `scholar llm classify --retry-refused` (`RQ_RETRY_REFUSED`; rq
 has no such option). The second screen records its refusals apart
@@ -725,7 +727,8 @@ before `paper_id`, #544): empty when unset,
   `sample_id` (that band) or a banded draw's group id (`sample_group`,
   all bands; each screening stores its band's id); sampled papers
   `drawn_decision_gone` are skipped and counted (`reset_since_draw`, of
-  them `replaced_since_draw`); a review of the drawn call a forced
+  them `replaced_since_draw`), once a paper, by its `drawn_copy`: a
+  reset copy beside the standing drawn call counts nothing; a review of the drawn call a forced
   decision replaced (`drawn_review_kept`) is selected. Session order, `-n` per
   run (one batch request + at most one retry request, as classify);
   decisions with a
@@ -797,8 +800,8 @@ before `paper_id`, #544): empty when unset,
   readers of a sample (`sampled_for_review` = the TUI's blind queue,
   `sample_reports`, agreement's `sample_bands`) ask
   `drawn_copy(copies_under_ids(session)[id], entry, drawn_at)`: a
-  human's review of the entry's call (machine kind and confidence) made
-  since the draw, else the entry's call unreviewed, else another
+  human's review, since the draw, of the entry's call (machine kind and
+  confidence; dated before the draw or undated), else the entry's call unreviewed, else another
   unreviewed call, else a review, a decision, a reset one, a pending
   one; a call dated after the draw ranks last; the first of equals, as
   the draw takes it. Before, the last copy of the id: a pending copy
@@ -1200,15 +1203,23 @@ judged by the session in memory.
   run found it and is what the catch-up's warnings name. `save_session`
   is looked up in `scholar.review` at call time (tests patch it there;
   patches must accept `**options`). The merge rule is unchanged.
-  Every run that applies a model's answers and saves goes through it:
-  `llm classify` (plain; with tools, per paper), `rq` (#490) and the
-  mode of `decide -i` for `m` (`DecisionApp.store_classification`,
-  #490; a refused save drops the turn's own save, so one kept file).
-  `print_decided_meanwhile(console, left, not_applied)` (cli.nw) says
-  the two lines for classify and rq; decide -i says it in the pane. Not
-  through it: the review TUI's `m` (in memory, saved with the review at
-  its end by the plain merge), and a model's proposal, stored with the
-  reviewer's own answer.
+  The commands go through it: `llm classify` (plain; with tools, per
+  paper) and `rq` (#490); `print_decided_meanwhile(console, left,
+  not_applied)` (cli.nw) says the two lines for both. The TUIs' `m`
+  (review TUI, `decide -i`) does not: the answer goes into the
+  application's session, and its save (`save_letting_hands_stand(save,
+  session, app.model_answers)`, tui.nw `sec:tui-hands-stand`; at the
+  review's end, or at the end of `decide -i`'s turn: one save, not
+  three) passes `hands_stand=True`, the merge's rule: a person's verdict
+  saved meanwhile stands, the model's is kept beside it, and the ones
+  that yielded are told (`YIELDED_WORDS`: a line after the review, the
+  pane and a notice in `decide -i`). That rule is per decision: unlike
+  `decided_meanwhile` it leaves no answer for another machine's verdict
+  or for a person's verdict on another copy of the paper.
+  Refusals: `refused_save` sets the error as the refusal's `__cause__`
+  itself, for every kind (newer format and failed merge included), and
+  `save_llm_decisions` keeps the session again with the answers for that
+  error; before, a newer format's had no cause and the answers were lost.
 - **decided_meanwhile**: each answer's id is followed along
   `paper_id_chain` (also past an id still held). Left when, under an id
   of the chain, a decided state is NEW (count above the pre-catch-up
@@ -1259,7 +1270,7 @@ judged by the session in memory.
   is retired; a changed one stays beside its survivor).
 - `--second-screen` keeps its plain save: it changes no decision and
   screenings are united, so a concurrent hand verdict and screening
-  both survive (tested). `rq` is unchanged (plain apply + save).
+  both survive (tested).
 
 Tests: `TestAnswersAfterAHandVerdict`, `TestClassifyTakesCopiesTogether`
 (held back, by work) in llm_review.nw; `TestClassifyDecidedMeanwhile` in
@@ -1888,9 +1899,8 @@ via="tui")` on every copy, `noted_seen` keeps it hidden this run),
 none → blind again; a failure after a model call counts as sent (decide
 -i follows the same rule since PR #574). `record_blind_verdict` then records `blind` False,
 no ground, `evidence = consulted(d)` (record + model). Classification:
-`apply_llm_decisions` into the app's session (`store_classification`;
-saved with the TUI's normal save on exit, not `save_llm_decisions`,
-which decide -i's override uses), `excluded_tags =
+`apply_llm_decisions` into the app's session (saved with the TUI's
+save on exit, `hands_stand`, not `save_llm_decisions`), `excluded_tags =
 app.hidden_labels()`, `enrich_missing=False` (decide -i fills
 abstracts; here the lookups would change the session from the turn's
 thread, and `G` enriches; no abstract nor readable text →
