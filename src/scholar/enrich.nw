@@ -3268,6 +3268,16 @@ its papers, and nothing in the file tells it from a service's.  To drop all
 those files would cost every paper's references and citations again, a request
 for each list and each paper in it.
 
+One file holds both lists, so a list is added by reading the file and writing
+it again.  Two processes that look up one paper, one its references and the
+other its citations, take turns ([[file_lock]], one lock for the directory,
+held for a moment), or the later write would drop the list that the other had
+just added.  A reader takes no lock.  The file is replaced whole
+([[atomic_write_text]]), so that no reader meets half of it, takes the cache
+for empty and asks the services again.  A lock that cannot be had stops
+nothing here: the list is written all the same, and what can be lost is asked
+for again.
+
 Paper IDs derived from DOIs contain characters that are invalid in filenames on
 most filesystems. DOIs use forward slashes (e.g., [[10.1234/example]]) and our
 ID format uses colons. We sanitize these to underscores for safe filenames.
@@ -3337,25 +3347,31 @@ def _save_cached_enrichment(
             cache holds.
         citations: List of citing papers, or None likewise.
     """
-    data = {
-        **_cached_enrichment_data(paper),
-        "paper_id": get_paper_id(paper),
-        "title": paper.title,  # For debugging/inspection
-        "doi": paper.doi,
+    fetched = {
+        name: [p.to_dict() for p in papers]
+        for name, papers in (("references", references),
+                             ("citations", citations))
+        if papers is not None
     }
-    
-    if references is not None:
-        data["references"] = [p.to_dict() for p in references]
-    
-    if citations is not None:
-        data["citations"] = [p.to_dict() for p in citations]
-    
-    try:
-        with open(_enrichment_cache_file(paper), "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        logger.debug(f"Saved enrichment cache for {paper.title_preview()}")
-    except OSError as e:
-        logger.warning(f"Failed to save enrichment cache: {e}")
+    with file_lock(_get_enrichment_cache_dir() / ENRICHMENT_CACHE_LOCK_NAME):
+        data = {
+            **_cached_enrichment_data(paper),
+            "paper_id": get_paper_id(paper),
+            "title": paper.title,  # For debugging/inspection
+            "doi": paper.doi,
+            **fetched,
+        }
+        try:
+            atomic_write_text(
+                _enrichment_cache_file(paper),
+                json.dumps(data, indent=2, ensure_ascii=False))
+            logger.debug(f"Saved enrichment cache for {paper.title_preview()}")
+        except OSError as e:
+            logger.warning(f"Failed to save enrichment cache: {e}")
+<<constants>>=
+ENRICHMENT_CACHE_LOCK_NAME = "fetched"
+<<enrichment cache imports>>=
+from scholar.utils import atomic_write_text, file_lock
 @
 
 \subsection{Testing the enrichment cache}
@@ -3528,6 +3544,67 @@ class TestEnrichmentCache:
         refs = [Paper(title="Fetched", authors=[], doi="10.1/fetched")]
         _save_cached_enrichment(paper, refs, None)
         assert _load_cached_enrichment(paper)[0][0].title == "Fetched"
+@
+
+A real second process adds the citations while this one, which has read the
+file, is about to add the references.  It has to wait, and both lists are in
+the file then.  And a reader that has opened the file keeps the text it has
+opened, whole.
+
+<<test functions>>=
+def test_two_processes_add_a_list_each(tmp_path, monkeypatch):
+    """Neither write drops the other's list (#973)."""
+    import select
+    import subprocess
+    import sys
+
+    import scholar.enrich as enrich
+
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    paper = Paper(title="Twice", authors=["A"], doi="10.5555/twice")
+    other = subprocess.Popen(
+        [sys.executable, "-c", "\n".join([
+            "from scholar.enrich import Paper, _save_cached_enrichment",
+            "print('ready', flush=True)",
+            "input()",
+            "paper = Paper(title='Twice', authors=['A'], doi='10.5555/twice')",
+            "_save_cached_enrichment(paper, None, [paper])",
+            "print('saved', flush=True)"])],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    read = enrich._cached_enrichment_data
+
+    def read_then_let_the_other_try(paper):
+        data = read(paper)
+        monkeypatch.setattr(enrich, "_cached_enrichment_data", read)
+        other.stdin.write("go\n")
+        other.stdin.flush()
+        saved, _, _ = select.select([other.stdout], [], [], 1.5)
+        assert not saved, "the other process did not wait"
+        return data
+
+    try:
+        assert other.stdout.readline() == "ready\n"
+        monkeypatch.setattr(
+            enrich, "_cached_enrichment_data", read_then_let_the_other_try)
+        _save_cached_enrichment(paper, [paper], None)
+        assert other.communicate(timeout=60)[0] == "saved\n"
+    finally:
+        if other.poll() is None:
+            other.kill()
+    refs, cites = _load_cached_enrichment(paper)
+    assert (len(refs), len(cites)) == (1, 1)
+
+
+def test_a_reader_of_the_cache_never_meets_half_a_file(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    paper = Paper(title="Read", authors=["A"], doi="10.5555/read")
+    _save_cached_enrichment(paper, [paper], None)
+    with open(_enrichment_cache_file(paper), encoding="utf-8") as reader:
+        _save_cached_enrichment(paper, None, [paper])
+        assert "citations" not in json.load(reader)
+    assert _load_cached_enrichment(paper)[1] is not None
 @
 
 The references of a paper are in the cache, one of them without an abstract,

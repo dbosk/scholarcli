@@ -1007,7 +1007,9 @@ from a session file or the enrichment cache of an earlier run have none.
 That cache (enrich.nw `sec:enrichment-cache`, references and citations) keeps
 what the services returned: a list is written when it was fetched, the other
 one stays as the text it is (`_cached_enrichment_data`), never read through the
-registry and written again (#973: a session's abstract got in). Caches written
+registry and written again (#973: a session's abstract got in). The read and
+write of a file run under one lock for the directory, and the file is replaced
+whole. Caches written
 before are kept.
 The Crossref check is NOT part of it (another question, one request per
 DOI): only `scholar enrich` and `scholar verify` make it.
