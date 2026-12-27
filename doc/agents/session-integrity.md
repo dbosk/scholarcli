@@ -382,9 +382,11 @@ context (#107). `review.save_session` now:
   `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
   CLI `test_reconcile_of_an_older_file_keeps_the_verdict`.
   `ACCUMULATED_PAPER_FIELDS` are never judged three ways as a whole: sources,
-  keywords, tags united, without the entries that the baseline has and one
+  keywords, tags united; keywords and tags without the entries that the
+  baseline has and one
   side's list lacks (#972, `without_removed_terms`: a removal by either side
-  stays; a None list removes nothing; no baseline, only a union), and
+  stays; a None list removes nothing; no baseline, only a union); `sources` is
+  provenance and never reduced; and
   `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
   `united_version_links` (ours first, links whole, matched by
