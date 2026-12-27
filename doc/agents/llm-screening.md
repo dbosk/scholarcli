@@ -774,6 +774,18 @@ before `paper_id`, #544): empty when unset,
   x* = 2 for n <= 50 else 3), because plain Wilson coverage dips near
   p = 0, where disagreement rates live. The sentence says the rate
   covers only the reviewed part while some is unreviewed.
+  **Which copy was drawn** (#577, llm_review.nw `sec:drawn-copy`): an
+  entry names a paper id, which copies decided apart can share, so the
+  readers of a sample (`sampled_for_review` = the TUI's blind queue,
+  `sample_reports`, agreement's `sample_bands`) ask
+  `drawn_copy(copies_under_ids(session)[id], entry, drawn_at)`: a
+  human's review of the entry's call (machine kind and confidence) made
+  since the draw, else the entry's call unreviewed, else another
+  unreviewed call, else a review, a decision, a reset one, a pending
+  one; a call dated after the draw ranks last; the first of equals, as
+  the draw takes it. Before, the last copy of the id: a pending copy
+  added later took the drawn decision out of the blind queue, which
+  then showed the machine's verdict.
   A sampled paper renamed after the draw (homonym number, surname
   first, preprint adopted at an append, by `enrich` or in the TUI) is
   found: its stored id is repointed through `ReviewSession.renamed`
