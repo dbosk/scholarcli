@@ -113,6 +113,7 @@ import unicodedata
 from cachetools import cachedmethod
 
 from scholar.scholar import Paper, SearchFilters, merge_version_of
+from scholar.scholar import VERSION_FIELDS
 from scholar.scholar import filters_key, filter_flags
 from scholar.scholar import hits_label, result_outcome, result_via
 from scholar.scholar import search_hits_label, hits_shortfall, stopped_short
@@ -8195,8 +8196,8 @@ holding a changed record, put the old pending decision back over the
 human's in its save.  It is saved only when set, loaded as [[None]] from
 a file without it, copied with the decision on an append, and in a
 concurrent save the newer of the two records wins
-([[later_abstract_lookup]]), since both describe the same paper and
-the later attempt replaces the earlier.  Sessions written before it
+([[later_abstract_lookup]]), since both describe the same paper (one under
+the same id, below) and the later attempt replaces the earlier.  Sessions written before it
 existed have no record: that says nothing about whether a lookup was
 made, and the counts below call it \enquote{no record of a lookup},
 never \enquote{never looked up}.
@@ -8221,9 +8222,38 @@ def later_abstract_lookup(
     return ours
 @
 
-A fold of two copies (\cref{sec:session-copies}) keeps the DOI copy's
-record: the survivor takes the DOI copy's paper, and the DOI-less
-copy's record can only say [[no-doi]], which is no longer true of it.
+Two copies of a work become one decision in several ways: a fold joins them
+(\cref{sec:session-copies}), a save drops a stale copy beside the decision
+it was joined with, and a save merges a paper with its copy under the id it
+had before a rename (\cref{sec:renamed-pair}).  One rule says which record
+the decision keeps ([[lookup_that_stands]]), since the later of the two is
+not always true of it.  A record says what the services answered for one
+paper: asked by its DOI, the answer for that DOI, and without one that
+nothing could be asked, or what its title led to.  So a decision whose paper
+has a DOI keeps the later of the records made under that DOI, and none of a
+copy without one: its [[no-doi]] is false of the paper now, and nobody has
+asked the services about the DOI.  A decision whose paper has no DOI keeps the
+later of the records made without one, of whatever hash: a title and an
+author spelled another way are the same question.  Until
+\url{https://github.com/dbosk/scholarcli/issues/534} the fold kept that rule,
+while a save united the records by their time alone, or left out the dropped
+copy's, by the kind of copy it dropped.
+
+<<review data structures>>=
+def lookup_that_stands(
+    kept_id: str, *copies: tuple[str, dict | None]
+) -> dict | None:
+    """The abstract lookup record that a decision keeps, of those of the
+    `copies` that became it, given as `(paper id, record)`: the latest one
+    made for `kept_id`, the id of its paper, or, when that is no DOI, made
+    without a DOI."""
+    has_doi = kept_id.startswith("doi:")
+    record = None
+    for paper_id, lookup in copies:
+        if paper_id == kept_id or not (has_doi or paper_id.startswith("doi:")):
+            record = later_abstract_lookup(record, lookup)
+    return record
+@
 
 \paragraph{Counting decisions made without an abstract.}
 The counts are made over a set of decisions, one per paper: the
@@ -8589,6 +8619,111 @@ class TestAbstractLookupFold:
     assert survivor.status == DecisionStatus.KEPT
     assert survivor.paper.doi == "10.5555/lookup-fold"
     assert survivor.abstract_lookup["outcome"] == "none-found"
+@
+
+A save that drops a stale copy keeps the same rule, whatever kind of copy it
+is (\url{https://github.com/dbosk/scholarcli/issues/534}).  A process that
+loaded the two copies before a reconcile looks up the one without a DOI, or
+the one with it, and saves after the reconcile.  Its later [[no-doi]] is not
+said of the paper with the DOI, whether the reconcile's fold or the tombstone
+alone (a file without identities) tells what the copy was; its later answer
+for the DOI is.
+
+<<test functions>>=
+class TestAbstractLookupOfADroppedCopy:
+  WORK = dict(title="A Dropped Lookup", authors=["Ada Lovelace"], year=2021)
+  DOI = "10.5555/dropped-534"
+  NO_DOI = {"at": "2026-12-27T12:00:00+00:00", "outcome": "no-doi"}
+  FAILED = {"at": "2026-12-01T12:00:00+00:00", "outcome": "failed"}
+  FOUND_NONE = {"at": "2026-12-27T12:00:00+00:00", "outcome": "none-found"}
+
+  @staticmethod
+  def _load():
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      return load_session("dropped-534")
+
+  @pytest.mark.parametrize("identities", [True, False])
+  @pytest.mark.parametrize("looked_up, record, expected", [
+    ("bare", NO_DOI, FAILED), ("doi", FOUND_NONE, FOUND_NONE)])
+  def test_a_stale_save_after_a_reconcile(
+    self, tmp_path, monkeypatch, looked_up, record, expected, identities
+  ):
+    import json
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="dropped-534",
+        timestamp=datetime(2026, 12, 27), decisions=[
+          ReviewDecision(paper=Paper(**self.WORK), provider="dblp"),
+          ReviewDecision(paper=Paper(**self.WORK, doi=self.DOI),
+                         provider="openalex", abstract_lookup=self.FAILED)]))
+    stale = self._load()
+    with isolated_registry():
+      assert len(reconcile_session("dropped-534")) == 1
+    if not identities:
+      data = json.loads(path.read_text())
+      data["format"] = 1
+      for key in ("decision_ids_issued", "retired_decisions"):
+        data.pop(key, None)
+      del data["decisions"][0]["decision_id"]
+      path.write_text(json.dumps(data))
+    for decision in stale.decisions:
+      if (looked_up == "doi") == bool(decision.paper.doi):
+        decision.abstract_lookup = record
+    with isolated_registry():
+      save_session(stale)
+    [decision] = self._load().decisions
+    assert (decision.paper.doi, decision.abstract_lookup) == (
+      self.DOI, expected)
+
+  def test_a_paper_given_its_doi_meanwhile(self, tmp_path, monkeypatch):
+    """The decision was renamed, not folded: the file's copy of it is asked
+    about under the DOI, ours still said that there was none."""
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["dblp"], name="dropped-534",
+        timestamp=datetime(2026, 12, 27), decisions=[
+          ReviewDecision(paper=Paper(**self.WORK), provider="dblp")]))
+    stale, renaming = self._load(), self._load()
+    [work] = renaming.decisions
+    old_id = work.paper.id
+    work.paper = replace(work.paper, doi=self.DOI)
+    record_rename(renaming, old_id, work.paper.id)
+    work.abstract_lookup = self.FAILED
+    with isolated_registry():
+      save_session(renaming)
+    stale.decisions[0].abstract_lookup = self.NO_DOI
+    with isolated_registry():
+      save_session(stale)
+    [decision] = self._load().decisions
+    assert (decision.paper.doi, decision.abstract_lookup) == (
+      self.DOI, self.FAILED)
+
+  @pytest.mark.parametrize("target, copy, comes_along", [
+    ({}, {"authors": ["Lovelace Ada"]}, True), ({"doi": DOI}, {}, False),
+    ({"doi": DOI}, {"doi": DOI}, True)], ids=["hashes", "doi", "one doi"])
+  def test_a_dropped_copy(self, target, copy, comes_along):
+    target, copy = [
+      ReviewDecision(paper=Paper(**{**self.WORK, **values}), provider="dblp",
+                     abstract_lookup=record)
+      for values, record in ((target, self.FAILED), (copy, self.FOUND_NONE))]
+    unite_dropped_copy(target, copy)
+    assert target.abstract_lookup == (
+      self.FOUND_NONE if comes_along else self.FAILED)
+
+  def test_the_rule(self):
+    bare, doi, other = "hash:a", "doi:10.5555/a", "doi:10.5555/b"
+    early, late = self.FAILED, self.FOUND_NONE
+    assert lookup_that_stands(doi, (doi, early), (bare, late)) is early
+    assert lookup_that_stands(doi, (doi, None), (bare, late)) is None
+    assert lookup_that_stands(doi, (doi, early), (other, late)) is early
+    assert lookup_that_stands(doi, (doi, early), (doi, late)) is late
+    assert lookup_that_stands(bare, (bare, early), (doi, late)) is early
+    assert lookup_that_stands(bare, (bare, early), ("hash:b", late)) is late
 @
 
 \paragraph{A completed lookup.}
@@ -16417,6 +16552,9 @@ class ReviewSession:
     folded: dict[str, str] = field(default_factory=dict)
     # Renamed papers: old id -> the id the session now holds it under
     renamed: dict[str, str] = field(default_factory=dict)
+    # Of a renamed id that is a hash: the year of the paper that had it
+    # (sec:session-renames)
+    renamed_years: dict[str, int | None] = field(default_factory=dict)
     # Pairs of papers that a person keeps apart: key -> record
     # (sec:kept-apart)
     kept_apart: dict[str, dict] = field(default_factory=dict)
@@ -18317,6 +18455,7 @@ def create_review_session(
             session._file_digest = previous_session._file_digest
         session.folded = dict(previous_session.folded)
         session.renamed = dict(previous_session.renamed)
+        session.renamed_years = dict(previous_session.renamed_years)
         session.kept_apart = {
             key: dict(record)
             for key, record in previous_session.kept_apart.items()}
@@ -20327,7 +20466,7 @@ two versions of the work, a DBLP record of the conference paper and an
 arXiv preprint, say, and giving the stored copy the returned DOI would
 make an arXiv DOI with the conference's venue and year.  So one of the
 two keeps its identity and version-specific fields and gains the other's
-abstract, keywords, affiliations and sources: the published version
+abstract, keywords, tags and sources: the published version
 where the two are known to be different versions, with the preprint as a
 link, else the copy with the DOI ([[one_entry_of]],
 \cref{sec:one-entry-of-two} in the scholar module).  The stored abstract
@@ -21023,7 +21162,7 @@ def change_paper(
     decision.paper = paper
     old_id, new_id = get_paper_id(old), get_paper_id(paper)
     if old_id != new_id:
-        record_rename(session, old_id, new_id)
+        record_rename(session, old_id, new_id, old)
         session._renamed_here.append(PaperRename(
             old_id, new_id, old.year, paper.year, paper.title))
 
@@ -22881,6 +23020,7 @@ def _renamed_pairs_apart(
 def reconcile_copies(
     session: ReviewSession, *, trial: bool = False,
     made: "list[CopyFold] | None" = None,
+    strays: "dict[str, tuple[Paper, str]] | None" = None,
 ) -> list[tuple[str, str]]:
     """Fold the foldable copy pairs of `session`, in memory.
 
@@ -22889,7 +23029,10 @@ def reconcile_copies(
     Returns the `(old id, new id)` of each fold. With `trial` (a dry
     run, whose folds are never written) a warning says what a fold
     would do, not what it did. `made`, when given, gets what each fold
-    joined (`CopyFold`), in the same order. Two decisions that a person
+    joined (`CopyFold`), in the same order. `strays`, when given, gets the
+    notes that a fold leaves under a key that no decision reads any more: by
+    the key, the joined paper that read it and the id of the one that stays
+    (`lead_stray_notes`). Two decisions that a person
     keeps apart (`kept_apart`) are not folded, nor both into a third.
     """
     pairs = tied_copies(session)
@@ -22913,6 +23056,7 @@ def reconcile_copies(
             continue
         survivor, absorbed = _fold_direction(bare, with_doi)
         sides = [FoldedCopy.of(bare), FoldedCopy.of(with_doi)]
+        joined = [bare.paper, with_doi.paper]
         <<fold [[absorbed]] into [[survivor]]>>
         new_id = get_paper_id(survivor.paper)
         old_id = bare_id if new_id == doi_id else doi_id
@@ -22925,14 +23069,19 @@ def reconcile_copies(
         if made is not None:
             made.append(CopyFold(
                 *(sides if new_id == doi_id else reversed(sides)), tie))
-        if old_id in noted:
-            noted.add(new_id)
         removed.add(id(absorbed))
+        <<find the notes under other keys of the [[joined]] papers>>
+        if strays is not None:
+            strays.update(
+                (key, (paper, new_id)) for key, paper in stray.items())
+        if old_id in noted or stray:
+            noted.add(new_id)
     session.decisions = [d for d in session.decisions if id(d) not in removed]
     repoint_paper_ids(session)
     session._invalidate_cache()
     if folds:
-        folds += reconcile_copies(session, trial=trial, made=made)
+        folds += reconcile_copies(
+            session, trial=trial, made=made, strays=strays)
     return folds
 @
 
@@ -22943,6 +23092,82 @@ holds any more to the one that stays: the DOI-less id to the DOI, or a
 preprint's DOI to the id of the published record.  Two copies under one
 id leave no tombstone, only the retirement of the absorbed decision's
 identity (\cref{sec:retired-decisions}).
+
+A tombstone leads the note of the id that goes to the paper that stays.  A
+paper can have a note under another key too: the hash of its title and first
+author, from when it had no DOI, or the DOI of a version it links
+([[paper_keys]]).  The paper that stays reads such keys of its own, and when
+the other copy had another title or other links, nobody read its note any
+more (\url{https://github.com/dbosk/scholarcli/issues/502}).  So a fold
+finds these notes.  A key that another decision of the session holds, or
+reads its notes under, is that decision's; one that the session leads
+elsewhere stays, and so does the note of a paper that a person keeps apart.
+
+<<find the notes under other keys of the [[joined]] papers>>=
+stray = {
+    key: paper for paper in joined for key in paper_keys(paper)[1:]
+    if key in noted and key not in session.folded
+    and key not in session.renamed and key not in paper_keys(survivor.paper)
+}
+if stray:
+    read = {key for d in session.decisions
+            if d is not survivor and id(d) not in removed
+            for key in paper_keys(d.paper)}
+    stray = {key: paper for key, paper in stray.items() if key not in read
+             and not keeps_apart(session, key, new_id)}
+@
+
+What becomes of such a note depends on the key ([[lead_stray_notes]]).
+\begin{description}
+\item[A legacy hash] is an id that this work had, of this title, first author
+  and year.  The session records it as what it is, a rename with the year
+  (\cref{sec:session-renames}), before it is saved, and the note is found,
+  listed and moved like any other under an old id ([[stranded_notes]]).  It is
+  recorded only where there is a note, and a namesake of another year that a
+  search returns later is told by the year.
+\item[A version's DOI] is no old id of the paper but the id of another
+  record, with a title, a year and a venue of its own.  A rename from it would
+  say that the two are one record: a search that returned the version after the
+  fold had its record taken into the paper, and nobody ever screened it.
+  Nor does the paper that stays get the link: a link to a published version
+  says that the paper is a preprint adopted for it, which is not so here.
+  So nothing is recorded, and the note itself is moved when the session has
+  been saved ([[move_note_of_version]]).  A process that ends between the two
+  writes, and a refused notes lock, leave the note where it was, whole, but
+  no later reconcile finds it: the fold is made and nothing names the key any
+  more.  [[scholar notes]] lists it under the version's DOI.
+\end{description}
+In both cases the note stays, and nothing is recorded, when another session
+reads it under that key ([[ids_held_elsewhere]]); the reconcile then says that
+it is shared.
+
+<<review session functions>>=
+def lead_stray_notes(
+    session: ReviewSession, strays: "dict[str, tuple[Paper, str]]"
+) -> list[tuple[str, str, bool]]:
+    """Record the keys of the `strays` that `reconcile_copies` found as
+    renames where they are ids that the work had, for `move_stranded_notes`.
+
+    Returns `(key, id of the paper that stays, shared)` for the others:
+    `shared` when another session reads the note under the key, so that it
+    is to stay, else the DOI of a version whose note is to be moved once
+    `session` is saved (`move_note_of_version`).
+    """
+    leads = {key: current_paper_id(session, paper_id)
+             for key, (_, paper_id) in strays.items()}
+    if not leads:
+        return []
+    shared = ids_held_elsewhere(session, leads)
+    left = []
+    for key, (paper, _) in strays.items():
+        if key in shared or key.startswith("doi:"):
+            left.append((key, leads[key], key in shared))
+        else:
+            record_rename(session, key, leads[key], replace(paper, doi=None))
+    return left
+<<review imports>>=
+from scholar.notes import move_note_of_version
+@
 
 A fold can make the next one possible: of three copies, two pending and
 one decided, the first fold joins two.  So the pairs are looked for again
@@ -22975,9 +23200,10 @@ else:
 if read:
     survivor.paper = replace(survivor.paper, abstract=read)
 survivor.abstract_set = abstract_records_after_fold(survivor.paper, before_fold)
-survivor.abstract_lookup = (
-    bare if get_paper_id(survivor.paper) == bare_id else with_doi
-).abstract_lookup
+survivor.abstract_lookup = lookup_that_stands(
+    get_paper_id(survivor.paper),
+    (bare_id, bare.abstract_lookup), (doi_id, with_doi.abstract_lookup),
+)
 unite_refusal(survivor, absorbed)
 for record in absorbed.abstract_fetched:
     survivor.add_fetched_abstract(record)
@@ -23012,8 +23238,8 @@ abstract stood in every case.
 
 The survivor keeps the later of the two copies' refusal records, as
 every place that unites two copies does (\cref{sec:refusal-at-a-fold}),
-and unlike the abstract lookup, which is the DOI copy's
-(\cref{sec:abstract-lookup}).
+and unlike the abstract lookup, which has to be one made for the id that
+stays (\cref{sec:abstract-lookup}).
 
 Copies fold when their verdicts are equal ([[decision_verdict]]), so
 two copies a human decided alike can carry two records of the review.
@@ -23142,9 +23368,16 @@ the old note and joined it back.  And [[scholar notes list]] showed the
 work twice.  So the reconcile moves a note, or joins it into the new
 id's note as [[migrate_paper_id]] does, and it leaves the note alone
 only when another session holds the old id ([[ids_held_elsewhere]]).
-Then nothing is moved or copied, not even the records of the searches'
-decisions under that id ([[migrate_paper_id]] moves those with the
-note), which are the other session's as much as this one's.
+Holding it means more than having it for the paper's id: a paper reads its
+notes under several keys ([[paper_keys]] in the notes chapter), and a note that
+another session's paper reads under the old id, as its legacy hash or the DOI
+of a version it links, would be gone from that session after a move just the
+same (\url{https://github.com/dbosk/scholarcli/issues/502}, review).  Only a
+paper that reads the new id too, one that was renamed there in the same way,
+say, loses nothing.
+When another session holds the id, nothing is moved or copied, not even the
+records of the searches' decisions under that id ([[migrate_paper_id]] moves
+those with the note), which are the other session's as much as this one's.
 [[sessions show]] used to list such a note on a line of its own, with
 the advice to join the two notes by hand; following it took the note
 from the other session, the harm of
@@ -23220,7 +23453,8 @@ def stranded_notes(
         <<decide what the reconcile does with the note of [[old_id]]>>
         found.append((old_id, new_id, action))
     if found:
-        elsewhere = ids_held_elsewhere(session, {old for old, _, _ in found})
+        elsewhere = ids_held_elsewhere(
+            session, {old: new for old, new, _ in found})
         found = [(old, new, "shared" if old in elsewhere else action)
                  for old, new, action in found]
     return found
@@ -23285,7 +23519,8 @@ def reconcile_session(
     """Fold the foldable copies of the saved session `name`.
 
     Runs under the session file's lock: loads the file, folds, saves,
-    and then moves the notes left under old ids to their new ids,
+    and then moves the notes left under old ids to their new ids, and those
+    left under the DOIs of versions (`lead_stray_notes`),
     except those another session holds (`move_stranded_notes`), whose
     outcomes are added to `note_moves`
     when it is given. With `dry_run`, lists the folds without writing
@@ -23304,10 +23539,17 @@ def reconcile_session(
     if dry_run:
         return reconcile_copies(session, trial=True, made=made)
     with locked_session(session) as session:
-        folds = reconcile_copies(session, made=made)
+        strays = {}
+        folds = reconcile_copies(session, made=made, strays=strays)
+        others = lead_stray_notes(session, strays)
         if folds:
             save_session(session)
     moves = move_stranded_notes(session)
+    moves += [
+        (key, paper_id, NoteMove.SHARED if shared
+         else move_note_of_version(key, paper_id))
+        for key, paper_id, shared in others
+    ]
     if note_moves is not None:
         note_moves.extend(moves)
     return folds
@@ -23355,16 +23597,21 @@ session edited after the DOI note was made from it has another
 [[updated_at]] and is joined as before.
 
 <<review session functions>>=
-def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
-    """The ids of `ids` that a decision of another saved session holds.
+def ids_held_elsewhere(
+    session: ReviewSession, leads: dict[str, str]
+) -> set[str]:
+    """The ids whose notes another saved session would miss if they were
+    moved, each to the id it has in `leads`.
 
-    Reads the other session files once. When every id is a DOI id, a
+    That is an id that a decision there has for its paper, or reads the
+    paper's notes under (`paper_keys`) without reading them under the new id
+    as well. Reads the other session files once. When every id is a DOI id, a
     file whose text mentions none of them is not parsed. A file that
     cannot be read is named in a warning, and then every id counts as
     held, since that file may hold it.
     """
     needles: set[bytes] | None = set()
-    for paper_id in ids:
+    for paper_id in leads:
         mentions = (_mention_needles(paper_id)
                     if paper_id.startswith("doi:") else None)
         if mentions is None:
@@ -23389,8 +23636,14 @@ def ids_held_elsewhere(session: ReviewSession, ids: set[str]) -> set[str]:
                 "are, since that session may hold them.",
                 error, session.name or session.query,
             )
-            return set(ids)
-        held |= ids & {get_paper_id(d.paper) for d in other.decisions}
+            return set(leads)
+        former = former_paper_ids(other)
+        held_there = {get_paper_id(d.paper) for d in other.decisions}
+        for decision in other.decisions:
+            keys = paper_keys(decision.paper, former=former, held=held_there)
+            held.update(
+                old_id for old_id in leads.keys() & set(keys)
+                if old_id == keys[0] or leads[old_id] not in keys)
     return held
 @
 
@@ -23628,6 +23881,202 @@ def test_a_deleted_note_stays_deleted(self):
   assert not has_note(self.WITH_DOI)
   assert get_note(self.WITH_DOI) is None
   assert self._noted() == {}
+
+PREPRINT = Paper(title="A Folded Work (preprint)",
+                 authors=["Ada Lovelace"], year=2021,
+                 doi="10.48550/arXiv.2101.00502",
+                 published_versions=[{"doi": "10.5555/early"}])
+LINKING = replace(WITH_DOI, preprint_versions=[
+  {"doi": "10.48550/arXiv.2101.00502"}])
+OTHER_KEYS = [replace(PREPRINT, doi=None).id, "doi:10.5555/early"]
+
+def _other_note(self, key, holder=None):
+  """LINKING and PREPRINT, which it links, stand beside each other, and a
+  note lies under `key`, another key of PREPRINT than its id; with
+  `holder` it is that of a third decision, of another work, or read by a
+  paper that links the version."""
+  from scholar.notes import save_note
+  from scholar.scholar import isolated_registry
+
+  held = Paper(title=self.PREPRINT.title, authors=self.PREPRINT.authors,
+               year=2008) if key.startswith("hash:") else Paper(
+                 title="Early", authors=["A"], doi=key.removeprefix("doi:"))
+  assert held.id == key
+  save_note(held, self.TEXT)
+  if holder == "links":
+    held = Paper(title="A Book Of It", authors=["C D"], doi="10.5555/book",
+                 published_versions=[{"doi": "10.5555/early"}])
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], timestamp=datetime(2026, 12, 27),
+      name=self.NAME, decisions=[
+        ReviewDecision(paper=paper, provider="dblp")
+        for paper in (self.LINKING, self.PREPRINT,
+                      *([held] if holder else ()))]))
+  return held
+
+@pytest.mark.parametrize("key", OTHER_KEYS, ids=["hash", "version"])
+@pytest.mark.parametrize("own", [None, "Read the journal's."])
+def test_a_note_under_another_key_follows_the_fold(self, key, own):
+  from scholar.notes import get_note, save_note
+
+  self._other_note(key)
+  if own:
+    save_note(self.LINKING, own)
+  moves = []
+  assert reconcile_session(self.NAME, note_moves=moves) \
+    == [(self.PREPRINT.id, self.LINKING.id)]
+  assert moves == [(key, self.LINKING.id,
+                    NoteMove.JOINED if own else NoteMove.MOVED)]
+  noted = self._noted()
+  assert set(noted) == {self.LINKING.id}
+  assert self.TEXT in get_note(self.LINKING).note
+  assert own is None or own in noted[self.LINKING.id]
+  saved = load_session(self.NAME)
+  led = key.startswith("hash:")
+  assert saved.renamed == ({key: self.LINKING.id} if led else {})
+  assert saved.renamed_years == ({key: 2021} if led else {})
+  assert not saved.decisions[0].paper.published_versions
+
+@pytest.mark.parametrize("key, holder", [
+  (OTHER_KEYS[0], "itself"), (OTHER_KEYS[1], "itself"),
+  (OTHER_KEYS[1], "links")])
+def test_a_note_of_another_record_stays(self, key, holder):
+  """The key is the id of another decision, a namesake or the early version,
+  or that of a version which another decision links."""
+  self._other_note(key, holder=holder)
+  reconcile_session(self.NAME)
+  assert self._noted() == {key: self.TEXT}
+  assert load_session(self.NAME).renamed == {}
+
+@pytest.mark.parametrize("key, elsewhere", [
+  (OTHER_KEYS[0], PREPRINT), (OTHER_KEYS[1], PREPRINT),
+  (OTHER_KEYS[1], Paper(title="Early", authors=["A"], doi="10.5555/early"))],
+  ids=["reads the hash", "reads the version", "holds the version"])
+def test_a_note_that_another_session_reads_stays(self, key, elsewhere):
+  from scholar.notes import get_note
+  from scholar.scholar import isolated_registry
+
+  self._other_note(key)
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], timestamp=datetime(2026, 12, 27),
+      name="elsewhere", decisions=[
+        ReviewDecision(paper=elsewhere, provider="dblp")]))
+  moves = []
+  assert reconcile_session(self.NAME, note_moves=moves)
+  assert moves == [(key, self.LINKING.id, NoteMove.SHARED)]
+  assert self._noted() == {key: self.TEXT}
+  assert load_session(self.NAME).renamed == {}
+  other = load_session("elsewhere")
+  assert get_note(other.decisions[0].paper, other).note == self.TEXT
+
+@pytest.mark.parametrize("reads_new_too", [False, True])
+def test_a_note_read_elsewhere_under_an_old_id(self, reads_new_too):
+  """Any note is left that another session's paper reads only under the old
+  id, here as its legacy hash; not one that it finds under the new too."""
+  from scholar.notes import get_note
+  from scholar.scholar import isolated_registry
+
+  self._folded_note()
+  other = replace(self.WITH_DOI) if reads_new_too else replace(
+    self.WITH_DOI, doi="10.5555/another-doi")
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], timestamp=datetime(2026, 12, 27),
+      name="elsewhere", decisions=[
+        ReviewDecision(paper=other, provider="dblp")]))
+  moves = []
+  reconcile_session(self.NAME, note_moves=moves)
+  assert [move for _, _, move in moves] == [
+    NoteMove.MOVED if reads_new_too else NoteMove.SHARED]
+  self._noted()
+  assert get_note(other).note == self.TEXT
+
+@pytest.mark.parametrize("key, found, stands", [
+  (OTHER_KEYS[1], dict(title="Early Conference Version", year=2020,
+                       doi="10.5555/early", venue="Conf"), True),
+  (OTHER_KEYS[0], dict(title=PREPRINT.title, year=2008, venue="Other"), True),
+  (OTHER_KEYS[0], dict(title=PREPRINT.title, year=2021, venue="Other"),
+   False)], ids=["the version", "a namesake", "the paper"])
+def test_a_record_found_after_the_fold(self, key, found, stands):
+  """A later search returns the record whose id the note was under."""
+  from scholar import SearchResult
+  from scholar.scholar import isolated_registry
+
+  self._other_note(key)
+  with isolated_registry():
+    assert reconcile_session(self.NAME)
+  record = Paper(authors=["Ada Lovelace"], **found)
+  assert record.id == key
+  with isolated_registry():
+    save_session(create_review_session([SearchResult(
+      query="q", provider="hal", timestamp="t", papers=[record])],
+      "q", self.NAME))
+  papers = [d.paper for d in load_session(self.NAME).decisions]
+  assert [p.id for p in papers] == [self.LINKING.id] + [key] * stands
+  if stands:
+    assert (papers[1].title, papers[1].year, papers[1].venue) == (
+      record.title, record.year, record.venue)
+
+def test_a_versions_search_decisions_stay_with_it(self):
+  from scholar.notes import (
+    ReviewDecisionRecord, load_search_decisions, save_search_decisions)
+
+  key = self.OTHER_KEYS[1]
+  self._other_note(key)
+  save_search_decisions("q", {key: ReviewDecisionRecord(
+    title="Early", status="kept", provider="dblp")})
+  reconcile_session(self.NAME)
+  assert self._noted() == {self.LINKING.id: self.TEXT}
+  assert set(load_search_decisions("q").decisions) == {key}
+
+@pytest.mark.parametrize("key, moved", [
+  (OTHER_KEYS[0], True), (OTHER_KEYS[1], False)], ids=["hash", "version"])
+def test_a_process_that_ends_after_the_session_is_saved(
+  self, monkeypatch, key, moved
+):
+  """The next reconcile finds what the session records, a hash; the note of
+  a version is where it was."""
+  import scholar.review as review
+  self._other_note(key)
+
+  def killed(session):
+    raise KeyboardInterrupt
+
+  with monkeypatch.context() as patched:
+    patched.setattr(review, "move_stranded_notes", killed)
+    with pytest.raises(KeyboardInterrupt):
+      reconcile_session(self.NAME)
+  assert len(load_session(self.NAME).decisions) == 1
+  assert self._noted() == {key: self.TEXT}
+  reconcile_session(self.NAME)
+  assert self._noted() == {self.LINKING.id if moved else key: self.TEXT}
+
+def test_a_key_kept_apart_leads_nowhere(self):
+  key = self.OTHER_KEYS[1]
+  self._other_note(key)
+  session = load_session(self.NAME)
+  session.kept_apart = {"k": {"papers": [key, self.LINKING.id]}}
+  save_session(session)
+  moves = []
+  reconcile_session(self.NAME, note_moves=moves)
+  assert (moves, self._noted()) == ([], {key: self.TEXT})
+
+def test_a_note_that_the_survivor_reads_needs_no_rename(self):
+  """BARE's hash is the key of the paper that stays, too."""
+  from scholar.notes import save_note
+  from scholar.scholar import isolated_registry
+
+  save_note(self.BARE, self.TEXT)
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], timestamp=datetime(2026, 12, 27),
+      name=self.NAME, decisions=[
+        ReviewDecision(paper=paper, provider="dblp")
+        for paper in (self.LINKING, self.PREPRINT)]))
+    reconcile_session(self.NAME)
+    assert load_session(self.NAME).renamed == {}
 
 def test_an_edited_note_is_not_listed_again(self):
   from scholar.notes import save_note
@@ -23868,9 +24317,11 @@ drops what this process did not touch:
   file (\cref{sec:copies-in-the-merge}), since the file can still hold
   the other copies of that id.  Nobody has screened it, so
   it holds no decision to lose.  It is dropped, and its search links,
-  other-work notes, provider and metadata go to the target, the
-  metadata filling gaps only ([[merge_version_of]]) as in a fold, so an
-  abstract a stale process added to its copy is not lost.
+  other-work notes, provider and metadata go to the target.  The
+  metadata fill gaps, as in a fold, so an abstract that a stale process
+  added to its copy is not lost, and a value that this process changed goes
+  where the target still has the one it was loaded with
+  ([[with_changes_of]], \cref{sec:renamed-pair}).
 \item[Touched] This process decided it, tagged it, had an LLM classify
   it, or gave it a note that its target would not show; or the copy was
   decided already when this
@@ -24142,10 +24593,7 @@ def apply_tombstones(
                     and not one_work_for_sure(
                         decision.paper, target.paper, known_id=True))):
             continue
-        <<unite the links of [[decision]] into [[target]]>>
-        if kind in ("renamed", "retired"):
-            <<unite the screenings and lookup of [[decision]] into [[target]]>>
-        unite_refusal(target, decision)
+        unite_dropped_copy(target, decision, base_paper_state(decision, base))
         retire_decision(session, decision, target)
         dropped.add(id(decision))
     if dropped:
@@ -24372,10 +24820,9 @@ When the copy's id and the target's id both have a note, it leaves
 the pair as it is ([[reconcile_copies]] folds no pair with a note under
 both ids), and both notes stay in view, each with its paper.  When only
 the copy's id has one, it folds the pair and then moves or joins the
-note to the target's id ([[move_stranded_notes]]).  A note under the
-copy's legacy hash or a version's DOI is not settled: the fold leaves
-it where it is, and no lookup from the folded paper reads it any more
-(\url{https://github.com/dbosk/scholarcli/issues/502}).
+note to the target's id ([[move_stranded_notes]]), and so it does with a
+note under the copy's legacy hash or a version's DOI
+([[lead_stray_notes]], \cref{sec:session-copies}).
 
 <<review session functions>>=
 def copy_note_lost_on_drop(
@@ -24427,7 +24874,10 @@ before_fold = [
     (get_paper_id(d.paper), d.paper.abstract, d.abstract_set)
     for d in (target, decision)
 ]
-target.paper = merge_version_of(target.paper, decision.paper)
+target.paper = (
+    merge_version_of(target.paper, decision.paper) if loaded is None
+    else with_changes_of(target.paper, decision.paper, loaded)
+)
 target.abstract_set = abstract_records_after_fold(target.paper, before_fold)
 for record in decision.abstract_fetched:
     target.add_fetched_abstract(record)
@@ -25738,6 +26188,19 @@ leads to another is just that, a copy for a person or the next reconcile to
 look at ([[renamed_copy_pairs]], \cref{sec:stale-renamed-copies}, with its
 guard of the year).  An entry that is there already stands.
 
+It is the one way in which a save undoes a fold.  A model of two processes
+that change, decide, reconcile and save at random
+(\url{https://github.com/dbosk/scholarcli/issues/972}) found copies back in
+the file after a save of a session read before the fold.  In 200 runs it
+never happened but where the saving process had given the copy another
+verdict since it read the session.  The next reconcile
+joins the two again, under that verdict when nobody had given the other one,
+and lists them as conflicting otherwise.  The save could give such a verdict
+to the decision that the copy went into, as it does for a paper that was
+renamed meanwhile (\cref{sec:renamed-pair}).  It does not, since a rename is
+one decision under another id, while a fold is a judgement that two were one,
+which the verdict of somebody who did not know of it may speak against.
+
 <<review session functions>>=
 def unfold_held_records(session: ReviewSession) -> None:
     """Drop the tombstones of ids that a decision of `session` holds, and
@@ -25755,6 +26218,52 @@ def unfold_held_records(session: ReviewSession) -> None:
         **{old_id: target for old_id, target in targets.items()
            if target != old_id and target in held},
         **session.renamed}
+@
+
+Let's verify what brings a folded copy back: a verdict that the stale process
+gives it, but no change of its paper and no other work of that process, and
+that the next reconcile joins the two under the verdict.
+
+<<test functions>>=
+@pytest.mark.parametrize("change, comes_back", [
+  ("nothing", False), ("abstract", False), ("other paper", False),
+  ("verdict", True)])
+def test_only_a_verdict_brings_a_folded_copy_back(
+  tmp_path, monkeypatch, change, comes_back
+):
+  from scholar.scholar import isolated_registry
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def load():
+    with isolated_registry():
+      return load_session("back-972")
+
+  work = Paper(title="A Folded Copy Comes Back", authors=["Ada Lovelace"],
+               year=2021)
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], name="back-972",
+      timestamp=datetime(2026, 12, 27), decisions=[
+        ReviewDecision(paper=paper, provider="dblp") for paper in (
+          work, replace(work, doi="10.5555/back-972"),
+          Paper(title="Another Work Altogether", authors=["B"], year=2020))]))
+  stale = load()
+  with isolated_registry():
+    assert len(reconcile_session("back-972")) == 1
+  copy, _, other = stale.decisions
+  if change == "abstract":
+    copy.paper = replace(copy.paper, abstract="Found since.")
+  elif change == "other paper":
+    other.status, other.tags = DecisionStatus.KEPT, ["ml"]
+  elif change == "verdict":
+    copy.status, copy.tags = DecisionStatus.KEPT, ["ml"]
+  with isolated_registry():
+    save_session(stale)
+  assert len(load().decisions) == 2 + comes_back
+  with isolated_registry():
+    assert len(reconcile_session("back-972")) == comes_back
+  joined = next(d for d in load().decisions if d.paper.doi)
+  assert joined.status.value == ("kept" if comes_back else "pending")
 @
 
 \paragraph{Renames.}
@@ -25855,6 +26364,19 @@ and drops the other; if a decision holds both ids or neither, the pair
 stays, and [[current_paper_id]]'s guard ends the walk.  Longer cycles
 cannot arise from renames, which always lead to the id just given.
 
+A rename leads from an id, and a hash id is no proof of a work: a namesake
+of another year has it too.  So the session keeps, beside the map, the year
+that the paper had under a hash that it was renamed from
+([[renamed_years]]).  With the title and the first author, which are in the
+hash, that is what [[plausibly_same_work]] knows of a paper without a DOI,
+and it settles what the renamed paper cannot, when that is a preprint of
+another year (\cref{sec:identities-agree}).  Whoever renames gives the
+paper as it was ([[was]]); a rename recorded without it proves no more than
+before.  The field is saved only when there is one.  A scholar from before
+it drops it at a save and keeps the rename, and the check then says what it
+said until \url{https://github.com/dbosk/scholarcli/issues/518}, so the
+format is not raised for it.
+
 [[repoint_paper_ids]] builds new lists, and new entries for the
 outcomes of rounds and the papers of samples, rather than changing an
 entry where it is, since the save repoints inside its merge, and a
@@ -25890,6 +26412,20 @@ def current_paper_id(
     return paper_id
 
 
+def united_rename_years(
+    session: ReviewSession, on_disk: ReviewSession,
+    renamed: dict[str, str],
+) -> dict[str, int | None]:
+    """The `renamed_years` of the two for the united map `renamed`: of an
+    old id, that of the side whose entry stands, ours first."""
+    return {
+        old_id: side.renamed_years[old_id]
+        for side in (on_disk, session) for old_id, new_id in renamed.items()
+        if side.renamed.get(old_id) == new_id
+        and old_id in side.renamed_years
+    }
+
+
 def settle_rename_cycles(session: ReviewSession) -> None:
     """Drop the entry of a rename pair `a -> b`, `b -> a` that leads away
     from the id a decision of `session` holds."""
@@ -25899,11 +26435,17 @@ def settle_rename_cycles(session: ReviewSession) -> None:
             continue
         if old_id in held and new_id not in held:
             del session.renamed[old_id]
+            session.renamed_years.pop(old_id, None)
 
 
-def record_rename(session: ReviewSession, old_id: str, new_id: str) -> None:
+def record_rename(
+    session: ReviewSession, old_id: str, new_id: str,
+    was: Paper | None = None,
+) -> None:
     """Record that `session` now holds the paper `old_id` as `new_id`.
 
+    `was` is the paper as it was under `old_id`; its year tells it from
+    another work under the same hash (`renamed_years`).
     Repoints the paper ids stored in the session (`repoint_paper_ids`).
     An earlier rename of `old_id` that leads to another work stands; the
     pairs kept apart follow this one all the same (`move_kept_apart`).
@@ -25920,8 +26462,42 @@ def record_rename(session: ReviewSession, old_id: str, new_id: str) -> None:
             return
     if session.renamed.get(new_id) == old_id:
         del session.renamed[new_id]
+        session.renamed_years.pop(new_id, None)
     session.renamed[old_id] = new_id
+    session.renamed_years.pop(old_id, None)
+    if was is not None and not old_id.startswith("doi:"):
+        session.renamed_years[old_id] = was.year
     repoint_paper_ids(session)
+
+
+def is_the_work_renamed(session: ReviewSession, paper: Paper) -> bool:
+    """Whether `paper` is the work that `session` renamed from the id it
+    has: its year is the one recorded (`renamed_years`), but for
+    `SAME_WORK_YEAR_SLACK`."""
+    paper_id = get_paper_id(paper)
+    if paper_id not in session.renamed_years:
+        return False
+    return same_year(session.renamed_years[paper_id], paper.year)
+
+
+def same_year(one: int | None, other: int | None) -> bool:
+    """Whether two years are one but for `SAME_WORK_YEAR_SLACK`; a missing
+    year is only like another missing one."""
+    if one is None or other is None:
+        return one is other
+    return abs(int(one) - int(other)) <= SAME_WORK_YEAR_SLACK
+
+
+def stored_rename_years(data: dict) -> dict[str, int | None]:
+    """The `renamed_years` of a session file's `data`; what is none is
+    left out."""
+    years = data.get("renamed_years")
+    if not isinstance(years, dict):
+        return {}
+    return {
+        old_id: year for old_id, year in years.items()
+        if year is None or type(year) is int
+    }
 
 
 def repoint_paper_ids(session: ReviewSession) -> None:
@@ -26093,11 +26669,6 @@ untouched = untouched and decision.baseline_key == key \
     and key in base_states and (
     is_unscreened(decision)
     or decision_state(decision) == decision_state(target)
-)
-<<unite the screenings and lookup of [[decision]] into [[target]]>>=
-unite_screenings(target, decision.screenings)
-target.abstract_lookup = later_abstract_lookup(
-    target.abstract_lookup, decision.abstract_lookup
 )
 @
 
@@ -26390,13 +26961,10 @@ would be gone.  It is not lost from view: a DOI-less
 decision that shares its work key with a DOI decision is counted among
 the possible copies (\cref{sec:session-copies}).  The price is that a
 stale copy dated more than a year from the version [[g]] was adopted
-as is counted there too, rather than folded, and that costs more than a
-look.  After an adoption from a hash id to a preprint dated two or
-more years from it, a concurrent save by another process leaves two
-decisions, the hash copy and the preprint; [[sessions reconcile]] does
-not fold them ([[possible_copies]] lists them), and the duplicate may
-be screened again.  That is a regression against the code before
-identities, and it is open (\url{https://github.com/dbosk/scholarcli/issues/518}).
+as is counted there too, rather than folded.  A concurrent save no longer
+leaves such a copy where the decisions have identities and the rename its
+year (\cref{sec:identities-agree}); one that is in a file already, or that an
+older version's save leaves, is there to be joined by hand.
 
 <<review session functions>>=
 def folded_then_renamed_pairs(
@@ -26620,6 +27188,17 @@ def test_a_held_id_is_its_own(self):
   session = self._session("old", "new")
   session.renamed = {"doi:10.5555/old": "doi:10.5555/new"}
   assert current_paper_id(session, "doi:10.5555/old") == "doi:10.5555/old"
+
+def test_a_cycle_settled_takes_the_year_along(self):
+  held = Paper(title="Back", authors=["Wei Wang"], year=2021)
+  session = ReviewSession(
+    query="q", providers=["dblp"], timestamp=datetime(2026, 12, 27),
+    decisions=[ReviewDecision(paper=held, provider="dblp")],
+    renamed={held.id: "hash:b", "hash:b": held.id},
+    renamed_years={held.id: 2021, "hash:b": 2020})
+  settle_rename_cycles(session)
+  assert (session.renamed, session.renamed_years) == (
+    {"hash:b": held.id}, {"hash:b": 2020})
 
 def test_a_rename_back_leaves_no_cycle(self):
   session = self._session()
@@ -30232,6 +30811,7 @@ def read_session_file(
         <<load the saved grouping>>
         session.folded = dict(data.get("folded") or {})
         session.renamed = dict(data.get("renamed") or {})
+        session.renamed_years = stored_rename_years(data)
         session.kept_apart = stored_kept_apart(data)
 
         stored: dict[int, tuple] = {}
@@ -30804,8 +31384,25 @@ follows at its save.  Our own renames are seen to when they are saved
 another saves it.  The paper and its state are one entry of the registry, read
 once.  Between that and registering the outcome the save may have put another
 entry there; what we made from the older one would then replace the saved
-paper, with a change counted as unsaved that the file has by now.  So the entry
-is looked at again just before, and if it is another, the reading starts over.
+paper, with a change counted as unsaved that the file has by now.  So the
+registry takes the outcome only while it still has the entry that it was made
+from ([[PaperRegistry.register_stored]] with [[seen]], one step under a lock),
+and if it does not, the reading starts over.  Until
+\url{https://github.com/dbosk/scholarcli/issues/972} the entry was looked at
+just before, which left a gap of a few instructions.
+
+\subparagraph{What this gives up.}
+Two effects follow from the rule and are meant.  A reading asks the registry,
+and the registry holds one entry for a paper: that of the latest reading or
+save.  So a change that an older reading in this process has made and not
+saved is no longer seen by a new one once another reading of the paper has
+been saved.  The older reading still has it and saves it, and no command drops
+a session that it has changed.  And a save writes what its session was given
+when it was read, which includes changes that this process had made elsewhere
+and not saved: [[sessions reconcile]], or any reading and save in a process
+that lives long, saves those along with its own work.  They are this process's
+changes to that very paper, and the next save of whoever made them would
+write them too.
 
 <<review session functions>>=
 def paper_as_read(
@@ -30826,8 +31423,10 @@ def paper_as_read(
     state = None
     while True:
         held_id, entry = stored.id, registry.entry(stored.id)
+        seen = {held_id: entry}
         if entry is None and stored is not as_stored:
             held_id, entry = as_stored.id, registry.entry(as_stored.id)
+            seen[held_id] = entry
         if entry is not None and entry[0] is stored:
             return entry
         state = state or paper_state(stored)
@@ -30841,8 +31440,7 @@ def paper_as_read(
             else:
                 state = share_values(stored, state, since)
                 paper = with_changes_since(held, since, stored, state)
-        if registry.entry(held_id) is entry:
-            registry.register_stored(paper, state)
+        if registry.register_stored(paper, state, seen):
             return paper, state
 
 
@@ -31739,6 +32337,37 @@ def test_a_save_in_the_middle_of_a_reading(self, monkeypatch):
   assert load_session("again").decisions[0].paper.abstract == "Theirs."
 @
 
+The save can also come at the last moment, when the reading has its paper and
+is about to register it.  The paper may have got its DOI at this reading, from
+an arXiv address that another process added; the entry it was made from is
+then under its hash.
+
+<<second reading test methods>>=
+@pytest.mark.parametrize("arxiv", [False, True])
+def test_a_save_just_before_the_registration(self, monkeypatch, arxiv):
+  from scholar import scholar as core
+  self.first_save(self.paper(abstract="Old text.",
+                             **({"doi": None} if arxiv else {})))
+  first = load_session("again")
+  first.decisions[0].paper.abstract = "Ours."
+  if arxiv:
+    self.elsewhere({"Work 0": {"url": "https://arxiv.org/abs/2101.00001"}})
+  registry, saves = core.get_registry(), []
+  register = registry.register_stored
+
+  def save_before(*args):
+    if not saves:
+      saves.append(None)
+      save_session(first)
+    return register(*args)
+
+  monkeypatch.setattr(registry, "register_stored", save_before)
+  read = load_session("again").decisions[0].paper
+  assert saves
+  self.elsewhere({read.doi: {"abstract": "Theirs."}})
+  assert load_session("again").decisions[0].paper.abstract == "Theirs."
+@
+
 \paragraph{Readings, changes and saves at random.}
 The cases above are those we thought of.  Here two processes, each with a
 registry of its own, open one session or another, change a paper's field, in
@@ -32552,6 +33181,8 @@ data = {
     <<serialise the saved grouping>>
     **({"folded": session.folded} if session.folded else {}),
     **({"renamed": session.renamed} if session.renamed else {}),
+    **({"renamed_years": session.renamed_years}
+       if session.renamed_years else {}),
     **({"kept_apart": session.kept_apart} if session.kept_apart else {}),
     **({"retired_decisions": session.retired_decisions}
        if session.retired_decisions else {}),
@@ -34001,17 +34632,13 @@ def merge_concurrent_changes(
                         if r not in theirs.abstract_set]
             their_new = [r for r in theirs.abstract_set
                          if r not in decision.abstract_set]
-            base_paper = base_paper_state(decision, base)
-            if moved_key is None:
-                decision.paper = paper_of_a_pair(
-                    decision.paper, theirs.paper, base_paper,
-                    base.decision_ids.get(base_key_of(decision, base))
-                    if base else None,
-                )
-            else:
-                decision.paper = merge_version_of(
-                    decision.paper, theirs.paper
-                )
+            base_paper = base_paper_state(decision, base, moved_key)
+            decision.paper = paper_of_a_pair(
+                decision.paper, theirs.paper, base_paper,
+                base.decision_ids.get(
+                    moved_key or base_key_of(decision, base))
+                if base else None,
+            )
             <<settle the abstract against the file's hand records>>
             for link in theirs.found_by:
                 decision.record_link(replaced.get(link, link))
@@ -34028,8 +34655,10 @@ def merge_concurrent_changes(
                 decision.add_reset(record)
             for record in theirs.abstract_set:
                 decision.add_abstract_record(record)
-            decision.abstract_lookup = later_abstract_lookup(
-                decision.abstract_lookup, theirs.abstract_lookup
+            decision.abstract_lookup = lookup_that_stands(
+                get_paper_id(decision.paper),
+                (paper_id, decision.abstract_lookup),
+                (get_paper_id(theirs.paper), theirs.abstract_lookup),
             )
             unite_refusal(decision, theirs)
             for record in theirs.abstract_fetched:
@@ -34058,10 +34687,12 @@ def merge_concurrent_changes(
         theirs.paper, _ = paper_as_read(theirs.paper, in_place=False)
         session.decisions.append(theirs)
     session.folded = {**on_disk.folded, **session.folded}
-    session.renamed = unite_renames(
+    renamed = unite_renames(
         on_disk.renamed, session.renamed,
         {get_paper_id(d.paper): d.paper for d in session.decisions},
     )
+    session.renamed_years = united_rename_years(session, on_disk, renamed)
+    session.renamed = renamed
     session.retired_decisions = {
         **({} if ours_kept else on_disk.retired_decisions),
         **session.retired_decisions,
@@ -35652,17 +36283,21 @@ of one year but for [[SAME_WORK_YEAR_SLACK]]; or one work
 ([[plausibly_same_work]]).  One hash id is no agreement, and neither is
 a rename from one alone: the hash of a title and a first author names
 namesakes too, which the year tells apart, and a rewrite by an older version can give a
-namesake the identity the work had (\cref{sec:session-format}).  A pair
+namesake the identity the work had (\cref{sec:session-format}).  A rename
+from a hash id is one when the record of it says that the paper had the year
+of the one we compare ([[is_the_work_renamed]], \cref{sec:session-renames}).
+A pair
 that fails the check is paired on neither side.  Each decision goes to
 the passes by paper id below, ours with its baseline key, so that a
 rename made here still meets its file copy
 ([[pair_renamed_file_copies]]), and a debug line names the identity.
-What the check gives up: a decision adopted from a hash id to a
-preprint dated two or more years from it agrees with the file's copy
-under the hash id by none of the rules, so after a concurrent save by
-another process the two stay two decisions, which
-[[sessions reconcile]] does not fold and which may be screened again
-(\url{https://github.com/dbosk/scholarcli/issues/518}, \cref{sec:fold-then-rename}).  Two gaps are known in theory,
+The year of the record is there for a decision that adopted a preprint
+dated two or more years from the paper without a DOI that it had been.  It
+agrees with the file's copy under the hash id by no other rule, and until
+\url{https://github.com/dbosk/scholarcli/issues/518} the two became two
+decisions at any concurrent save, which [[sessions reconcile]] did not fold
+and of which one was screened again.  A rename that was recorded without a
+year, by an older version, still gives that.  Two gaps are known in theory,
 neither seen in a run: the last rule, [[plausibly_same_work]], judges
 only DOIs and years and so relies on one identity implying one title
 and first author, which a rename to another title breaks; and the rule
@@ -35692,23 +36327,31 @@ def identities_agree(
     ours: ReviewDecision, theirs: ReviewDecision,
 ) -> bool:
     """Whether the papers of two decisions of one identity agree that
-    they are one decision: one DOI, a rename from the DOI of one to the
-    other in either side's records, two renames of one paper id to
-    papers of one year but for the slack, or one work."""
+    they are one decision: one DOI, a rename from the DOI of one, or from
+    the work of one under a hash (`is_the_work_renamed`), to the other in
+    either side's records, two renames of one paper id to
+    papers of one year but for the slack, or of one work, or one work."""
     our_id, their_id = get_paper_id(ours.paper), get_paper_id(theirs.paper)
     if our_id == their_id and our_id.startswith("doi:"):
         return True
     if plausibly_same_work(ours.paper, theirs.paper):
         return True
-    maps = (session.renamed, on_disk.renamed)
-    for renamed in maps:
-        for start, end in ((our_id, their_id), (their_id, our_id)):
-            if start.startswith("doi:") and end in rename_chain(renamed, start):
+    sides = (session, on_disk)
+    for side in sides:
+        for start, end in ((ours.paper, their_id), (theirs.paper, our_id)):
+            if end in rename_chain(side.renamed, start_id := get_paper_id(
+                    start)) and (start_id.startswith("doi:")
+                                 or is_the_work_renamed(side, start)):
                 return True
-    return years_agree(ours.paper, theirs.paper) and any(
-        our_id in rename_chain(ours_map, start)
-        and their_id in rename_chain(theirs_map, start)
-        for ours_map in maps for theirs_map in maps
+    one_year = years_agree(ours.paper, theirs.paper)
+    return any(
+        our_id in rename_chain(one.renamed, start)
+        and their_id in rename_chain(other.renamed, start)
+        and (one_year or (
+            start in one.renamed_years and start in other.renamed_years
+            and same_year(one.renamed_years[start],
+                          other.renamed_years[start])))
+        for one in sides for other in sides
         for start in set(session.renamed) | set(on_disk.renamed)
     )
 
@@ -36583,13 +37226,11 @@ naming the old id as well as the new.  A rename changes no field of
 the verdict, so the usual case of a change is the second.  The
 histories are united as for any pair, whatever the verdict rule
 decided: search links, screenings, relabels, resets, abstract records
-and origins.  The paper alone is not merged three ways.  The file's
-copy is the paper under its old identity, and an adoption gives the
-decision another version of the work; the paper fields that the other
-process changed, a Crossref notice or an open-access link of the
-published version, would be wrong on the preprint.  So the file's copy
-fills only the content gaps ([[merge_version_of]]), as a dropped stale
-copy of a renamed paper does (\cref{sec:stale-renamed-copies}).
+and origins.  The paper is merged as that of any pair of which one side was
+renamed ([[paper_of_a_pair]], \cref{sec:renamed-pair}), from the state that
+the gone key's paper was loaded in: what the other process changed is
+taken, but for the fields of another version when the rename was an
+adoption.
 
 A decision can be paired with one file copy only.  When the renamed
 decision already has one under its new id (another process renamed the
@@ -36657,18 +37298,29 @@ paired[id(decision)] = theirs
 moved[id(decision)] = key
 @
 
-[[unite_dropped_copy]] is what [[apply_tombstones]] does when it drops
-a copy into its target, as a function, since two places need it.
+[[unite_dropped_copy]] is also what [[apply_tombstones]] does with every
+copy it drops into its target.  It used to leave out the screenings and the
+record of the abstract lookup for a copy under a folded id.  Such a copy is
+unscreened, so there is no screening to lose, and which lookup record
+stands is one rule for all (\cref{sec:abstract-lookup}).
 
 <<review session functions>>=
 def unite_dropped_copy(
-    target: ReviewDecision, decision: ReviewDecision
+    target: ReviewDecision, decision: ReviewDecision,
+    loaded: tuple | None = None,
 ) -> None:
     """Give `target` what `decision`, a copy dropped beside it, holds
-    besides its verdict: links, provider, metadata, abstract records,
-    screenings, the last abstract lookup and the later refusal record."""
+    besides its verdict: links, provider, metadata (also what it changed
+    since its paper was loaded in the state `loaded`), abstract records,
+    screenings, the abstract lookup where it stands (`lookup_that_stands`)
+    and the later refusal record."""
     <<unite the links of [[decision]] into [[target]]>>
-    <<unite the screenings and lookup of [[decision]] into [[target]]>>
+    unite_screenings(target, decision.screenings)
+    target.abstract_lookup = lookup_that_stands(
+        get_paper_id(target.paper),
+        (before_fold[0][0], target.abstract_lookup),
+        (before_fold[1][0], decision.abstract_lookup),
+    )
     unite_refusal(target, decision)
 @
 
@@ -36684,7 +37336,7 @@ decision of the same work.  Every place that unites two copies
 therefore gives the decision that stays the later of the two records,
 by [[at]] ([[unite_refusal]], below), as the save's merge does for two
 copies of one decision (\cref{sec:llm-refusal}): [[unite_dropped_copy]]
-here; [[apply_tombstones]] for every kind of stale copy it drops
+here, also for every kind of stale copy that [[apply_tombstones]] drops
 (\cref{sec:session-copies}); [[pair_renamed_file_copies]], for a copy
 as loaded that it drops beside a renamed decision and for the copy of
 a decision that this process folded and another process changed
@@ -36712,8 +37364,8 @@ sends it again for the user who wants to try.  Of two records the
 later is kept, for the reason the save keeps it: both describe the
 same paper, and the later request replaces the earlier, as with the
 abstract lookup ([[later_abstract_lookup]], \cref{sec:abstract-lookup}).
-The fold keeps the DOI copy's lookup rather than the later one, since a
-DOI-less copy's lookup can only say that it had no DOI; a refusal says
+A lookup record has to be about the id that stays, since a
+DOI-less copy's lookup says that it had no DOI; a refusal says
 nothing of the kind, so the later one is kept whichever copy it came
 from.
 
@@ -38760,10 +39412,8 @@ class TestIdentitiesAtRandom:
       bare = [d for d in session.decisions if not d.paper.doi]
       if bare:
         decision = rng.choice(bare)
-        old_id = decision.paper.id
-        decision.paper = replace(
-          decision.paper, doi=self._doi(self._work(decision)))
-        record_rename(session, old_id, decision.paper.id)
+        change_paper(session, decision, replace(
+          decision.paper, doi=self._doi(self._work(decision))))
         return f"doi {self._work(decision)}"
     return None
 
@@ -39085,10 +39735,8 @@ class TestOlderRewritesBetweenSaves:
           held[0].status, held[0].tags = DecisionStatus(rest[2]), [rest[3]]
         else:
           decision = held[0]
-          old_id = decision.paper.id
-          decision.paper = replace(
-            decision.paper, doi=f"10.5555/{work[0][-1].lower()}-{work[1]}")
-          record_rename(session, old_id, decision.paper.id)
+          change_paper(session, decision, replace(
+            decision.paper, doi=f"10.5555/{work[0][-1].lower()}-{work[1]}"))
     stored = json.loads(path.read_text())["decisions"]
     identities = [d["decision_id"] for d in stored]
     assert len(set(identities)) == len(identities)
@@ -40057,13 +40705,16 @@ decision:
 \item[Neither, or both to one id] The three-way merge of the fields
   ([[paper_merged_from]], \cref{sec:paper-three-way}).  Its rules
   for a paper without a baseline (fill the gaps, ours first) are for
-  copies of one id: [[Paper.merge_with]] refuses two ids.
-\item[Ours] The file's copy is the paper under its old identity, and an
-  adoption gives the decision another version of the work: the fields
-  the other process changed, a Crossref notice or an open-access link
-  of the published version, would be wrong on the preprint.  So the
-  file's copy fills only the content gaps ([[merge_version_of]]), as
-  for a renamed copy paired before identities.
+  copies of one id: [[Paper.merge_with]] refuses two ids.  Two papers of
+  one DOI are one work, whatever year either process corrected.
+\item[Ours] The three-way merge again: a DOI that a lookup by title found,
+  or a surname put first, is a change of ours like any other, and the paper
+  is the same record.  A field that only the other process changed takes
+  its value.  Until \url{https://github.com/dbosk/scholarcli/issues/971} the
+  file's copy only filled gaps here, so that an abstract, a venue or an
+  address that another process had replaced and saved was written over with
+  the one we had loaded, and nothing was said.
+
 \item[Theirs] Ours still has the identity fields as loaded, so the
   three-way merge takes the file's title, authors and DOI, and with
   them the rename, while every field we changed keeps ours.  The two
@@ -40072,8 +40723,11 @@ decision:
   may be dated years before its published version.
 \item[Both, to two ids] The rename records of the two sides name two
   targets for one old id, and [[unite_renames]] keeps one: a DOI over a
-  hash id, else ours.  The paper follows the same choice, the other
-  copy filling the content gaps.
+  hash id, else ours.  The paper follows the same choice, by the same
+  merge: a DOI that either gave is a change, ours when both did.  Of two
+  hash ids ours brings its title and its authors both, since the id is made of
+  them: of a title corrected on one side and a surname put first on the other,
+  the last saver's stands.
 \item[A decision new here, under another id] A decision this process
   added and never saved has no paper in the baseline (a session that
   [[create_review_session]] built holds the decision's state and paper
@@ -40092,22 +40746,141 @@ decision:
   phase 2).
 \end{description}
 
+An adoption is the exception to all of these, whichever side made it.  It
+gives the decision another version of the work, while the other side still has
+the version that was there, or another one: a published record beside a
+preprint, when one process looked up the title's DOI and the other adopted.
+What is said of one version is wrong on the other, its year, title and
+authors no less than its venue, its addresses, a Crossref notice or an
+open-access link.  So the paper keeps the fields of a version
+([[VERSION_FIELDS]], \cref{sec:version-merge} in the scholar module) of the
+side whose id stands, and what the versions share is merged as above: an
+abstract that was replaced meanwhile replaces the one that the preprint took
+from the published record, and where both replaced it, ours stands
+([[merged_under_one_id]]).
+
+The file does not say which of the two a rename was
+([[is_still_the_record]]).  A DOI in place of another is an adoption.  A DOI
+where there was none is one when it is a preprint's, but for two signs of the
+record that was loaded.  Its PDF is one: an adoption is made for the PDF, for
+a paper that has none and never without the preprint's ([[find_preprint]],
+\cref{preprint-module}), so a paper with the [[pdf_url]] that it was loaded
+with, or still without one, has adopted nothing.  The venue and the address are
+the other: an adoption puts the preprint's in their place, so that a paper that
+was loaded with some, and has them still, is the same record, whatever PDF was
+found for it since.
+
+What is left is a record that was loaded without a venue and an address and has
+got a preprint's DOI and a PDF at once.  An adoption leaves one sure sign on
+it: a paper that had a link to its preprint has lost it, since [[_adopt]]
+clears the links and a look-up never does.  Otherwise nothing tells a look-up
+from an adoption that a search by title made ([[may_be_the_record]]).  To
+take it for an adoption would throw away every correction of the record that
+the other process saved, its year, its authors and its venue, whoever saves
+last.  So the side with the DOI keeps the fields that it has changed since the
+load, an adoption's as well as a look-up's, and the others are merged three
+ways as those of one record.  The price is that an adopted preprint without a
+venue gets the one that another process has found for the bare record
+meanwhile.
+
+The same question comes up when a save drops a stale copy into the decision
+it was folded into (\cref{sec:session-copies}).  The copy can have a value
+that this process gave it since the load, which until then was lost where
+the decision had one: now it goes where the value that the copy was loaded
+with stood, and nowhere else ([[with_changes_of]]).  A decision that took the
+other copy's abstract at the fold keeps that.
+
 <<review session functions>>=
+def is_still_the_record(paper: Paper, base_state: tuple) -> bool:
+    """Whether `paper` is the record that was loaded in the state
+    `base_state`, perhaps given a DOI since, and not another version of
+    the work adopted in its place."""
+    base = dict(zip(PAPER_STATE_FIELDS, base_state))
+    if base["doi"]:
+        return paper.doi is not None and (
+            Paper._normalize_doi(paper.doi)
+            == Paper._normalize_doi(base["doi"]))
+    if not paper.doi or not is_preprint_paper(paper.doi, None):
+        return True
+    if paper.pdf_url == base["pdf_url"]:
+        return True
+    loaded = [name for name in ("venue", "url") if base[name]]
+    return bool(loaded) and all(
+        getattr(paper, name) == base[name] for name in loaded)
+
+
+def may_be_the_record(paper: Paper, base_state: tuple) -> bool:
+    """Whether `paper`, which is not known to be the record loaded in the
+    state `base_state` (`is_still_the_record`), may yet be: nothing that was
+    loaded tells an adoption from a DOI and a PDF found for the record."""
+    base = dict(zip(PAPER_STATE_FIELDS, base_state))
+    unlinked = base["preprint_versions"] and not paper.preprint_versions
+    return not (base["doi"] or base["venue"] or base["url"] or unlinked)
+
+
+def merged_under_one_id(
+    ours: Paper, theirs: Paper, base_state: tuple, standing: Paper
+) -> Paper:
+    """`ours` and `theirs`, two copies of a paper that was loaded in the state
+    `base_state`, merged three ways (`paper_merged_from`) under the id of
+    `standing`, one of the two.
+
+    When either is another version than the one loaded, the `VERSION_FIELDS`
+    are those of `standing`; when only `standing` may be one and may as well
+    be the record (`may_be_the_record`), those of them that it changed.
+    Neither paper is modified.
+    """
+    other = theirs if standing is ours else ours
+    if is_still_the_record(other, base_state) and is_still_the_record(
+            standing, base_state):
+        names = ("doi",) if standing.doi else ("doi", "title", "authors")
+    elif is_still_the_record(other, base_state) and may_be_the_record(
+            standing, base_state):
+        base = dict(zip(PAPER_STATE_FIELDS, base_state))
+        names = [name for name in VERSION_FIELDS
+                 if frozen_value(getattr(standing, name)) != base.get(name)]
+    else:
+        names = VERSION_FIELDS
+    values = {name: getattr(standing, name) for name in names}
+    return paper_merged_from(
+        replace(ours, **values), replace(theirs, **values), base_state,
+        one_work=True)
+
+
+def with_changes_of(kept: Paper, other: Paper, base_state: tuple) -> Paper:
+    """`kept` with what `other`, a copy of the same work that was loaded in
+    the state `base_state`, has changed since, where `kept` still has what
+    was loaded, and gaps in the `SHARED_FIELDS` filled.
+
+    `kept` keeps its id (`merged_under_one_id`). Neither paper is modified.
+    """
+    base = dict(zip(PAPER_STATE_FIELDS, base_state))
+    unchanged = {
+        name: getattr(kept, name) for name in VERSION_FIELDS
+        if frozen_value(getattr(other, name)) == base.get(name)
+    }
+    return merged_under_one_id(
+        kept, replace(other, **unchanged), base_state, kept)
+
+
 def base_paper_state(
-    decision: ReviewDecision, base: "SessionBaseline | None"
+    decision: ReviewDecision, base: "SessionBaseline | None",
+    moved_key: str | None = None,
 ) -> tuple | None:
     """The paper state `base` holds for `decision`, or None.
 
-    Under the decision's key (`base_key_of`); a baseline kept before
-    decision ids keyed its papers by paper id, which is read for a
-    decision keyed by its paper id.
+    Under the decision's key (`base_key_of`), or under `moved_key`, that of
+    the paper it was renamed from (`pair_renamed_file_copies`); a baseline
+    kept before decision ids keyed its papers by paper id, which is read for
+    a decision keyed by its paper id.
     """
     if base is None:
         return None
-    key = base_key_of(decision, base)
+    key = moved_key or base_key_of(decision, base)
     if key in base.papers or is_decision_id(key):
         return base.papers.get(key)
-    return base.papers.get(get_paper_id(decision.paper))
+    return base.papers.get(
+        base.decision_ids.get(key) or get_paper_id(decision.paper))
 
 
 def paper_of_a_pair(
@@ -40116,21 +40889,28 @@ def paper_of_a_pair(
 ) -> Paper:
     """The paper of a decision paired with the file's copy `theirs`.
 
-    `base_id` is the paper id the baseline holds for the decision; a
-    side whose paper id differs from it renamed the paper. Two ids
-    and no `base_state` (a decision new here) are two versions of the
-    work: the one with a DOI is kept, else ours.
+    `base_id` and `base_state` are the paper id and the paper's state that
+    the baseline holds for the decision; a side whose paper id differs from
+    it renamed the paper. Two ids and no `base_state` (a decision new here)
+    are two versions of the work: the one with a DOI is kept, else ours. With
+    a `base_state` a DOI stands over none, else the id of the side that
+    renamed, and ours when both did.
     """
     our_id, their_id = get_paper_id(ours), get_paper_id(theirs)
     if our_id == their_id:
-        return paper_merged_from(ours, theirs, base_state)
-    if base_id is not None and their_id == base_id:
+        return paper_merged_from(ours, theirs, base_state,
+                                 one_work=our_id.startswith("doi:"))
+    if base_state is None:
+        if (their_id != base_id and their_id.startswith("doi:")
+                and not our_id.startswith("doi:")):
+            return merge_version_of(theirs, ours)
         return merge_version_of(ours, theirs)
-    if base_state is not None and our_id == base_id:
-        return paper_merged_from(ours, theirs, base_state, one_work=True)
-    if their_id.startswith("doi:") and not our_id.startswith("doi:"):
-        return merge_version_of(theirs, ours)
-    return merge_version_of(ours, theirs)
+    if bool(ours.doi) == bool(theirs.doi):
+        theirs_stands = our_id == base_id
+    else:
+        theirs_stands = bool(theirs.doi)
+    return merged_under_one_id(
+        ours, theirs, base_state, theirs if theirs_stands else ours)
 
 
 def renamed_paper_label(
@@ -40150,6 +40930,490 @@ def renamed_paper_label(
     if base_id != paper_id:
         return f"{paper_id} (renamed here from {base_id})"
     return f"{now} (renamed by another process from {base_id})"
+<<review imports>>=
+from scholar.utils import is_preprint_paper
+@
+
+Let's verify first that a paper which adopted a preprint of another year
+stays one decision when another process saves
+(\url{https://github.com/dbosk/scholarcli/issues/518}).  The work has no DOI
+and is of 2022, the preprint of 2020; either process may save last, and the
+other may have decided the paper, or have been an append that found it
+again.  Both may have adopted a version, each its own.  A session written
+before the year was recorded shows the contrast: two decisions.
+
+<<test functions>>=
+class TestAnAdoptionYearsApart:
+  """A preprint years from the paper it was adopted for is one decision
+  with it (#518)."""
+
+  WORK = Paper(title="A Work Of Two Years", authors=["Ada Lovelace"],
+               year=2022)
+  PREPRINT = replace(WORK, doi="10.48550/arXiv.2001.00518", year=2020,
+                     pdf_url="https://arxiv.org/pdf/2001.00518")
+
+  @pytest.fixture(autouse=True)
+  def _seed(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      self.path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="years-518",
+        timestamp=datetime(2026, 12, 27), decisions=[
+          ReviewDecision(paper=replace(self.WORK), provider="dblp")]))
+
+  @staticmethod
+  def _load():
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      return load_session("years-518")
+
+  def _save(self, *sessions):
+    """Save each in turn; the file's (id, status, tags) then."""
+    from scholar.scholar import isolated_registry
+    for session in sessions:
+      with isolated_registry():
+        save_session(session)
+    return [(d.paper.id, d.status.value, d.tags)
+            for d in self._load().decisions]
+
+  @staticmethod
+  def _adopt(session, preprint):
+    change_paper(session, session.decisions[0], replace(preprint))
+
+  @pytest.mark.parametrize("adopter_last", [True, False])
+  @pytest.mark.parametrize("decided", [True, False])
+  def test_one_decision_is_left(self, adopter_last, decided):
+    adopter, other = self._load(), self._load()
+    self._adopt(adopter, self.PREPRINT)
+    other.research_context = "Changed meanwhile."
+    if decided:
+      other.decisions[0].status = DecisionStatus.KEPT
+      other.decisions[0].tags = ["ml"]
+    saved = self._save(*((other, adopter) if adopter_last
+                         else (adopter, other)))
+    assert saved == [(self.PREPRINT.id, *(
+      ("kept", ["ml"]) if decided else ("pending", [])))]
+
+  def test_an_append_meanwhile(self):
+    from scholar import SearchResult
+    from scholar.scholar import isolated_registry
+    adopter = self._load()
+    self._adopt(adopter, self.PREPRINT)
+    with isolated_registry():
+      appended = create_review_session([SearchResult(
+        query="q", provider="hal", timestamp="t",
+        papers=[replace(self.WORK)])], "q", "years-518")
+    assert self._save(adopter, appended) == [(
+      self.PREPRINT.id, "pending", [])]
+
+  @pytest.mark.parametrize("append", [False, True])
+  def test_the_year_outlives_the_saves_between(self, append):
+    """A process that loaded before the adoption saves after another has,
+    a stale one or an append, which must hand on the year."""
+    from scholar import SearchResult
+    from scholar.scholar import isolated_registry
+    adopter, between, last = self._load(), self._load(), self._load()
+    self._adopt(adopter, self.PREPRINT)
+    self._save(adopter)
+    if append:
+      with isolated_registry():
+        between = create_review_session([SearchResult(
+          query="q", provider="hal", timestamp="t", papers=[Paper(
+            title="Another Work Altogether", authors=["B"], year=2020)])],
+          "q", "years-518")
+      assert between.renamed_years == {self.WORK.id: 2022}
+    self._save(between)
+    assert self._save(last)[0] == (self.PREPRINT.id, "pending", [])
+    assert len(self._load().decisions) == 1 + append
+
+  def test_both_adopt_a_version(self):
+    first, second = self._load(), self._load()
+    self._adopt(first, self.PREPRINT)
+    self._adopt(second, replace(self.WORK, doi="10.5555/published-518"))
+    assert self._save(first, second) == [(
+      "doi:10.5555/published-518", "pending", [])]
+
+  def test_a_rename_without_its_year_proves_nothing(self):
+    import json
+    adopter, other = self._load(), self._load()
+    self._adopt(adopter, self.PREPRINT)
+    self._save(adopter)
+    data = json.loads(self.path.read_text())
+    assert data.pop("renamed_years") == {self.WORK.id: 2022}
+    self.path.write_text(json.dumps(data))
+    assert len(self._save(other)) == 2
+
+  @pytest.mark.parametrize("recorded, year, expected", [
+    (2022, 2022, True), (2022, 2021, True), (2022, 2008, False),
+    (2022, None, False), (None, 2022, False), (None, None, True)])
+  def test_the_year_tells_a_namesake(self, recorded, year, expected):
+    session = ReviewSession(query="q", providers=["dblp"],
+                            timestamp=datetime(2026, 12, 27))
+    record_rename(session, self.WORK.id, self.PREPRINT.id,
+                  replace(self.WORK, year=recorded))
+    assert is_the_work_renamed(
+      session, replace(self.WORK, year=year)) is expected
+    record_rename(session, self.PREPRINT.id, self.WORK.id, self.PREPRINT)
+    assert (session.renamed, session.renamed_years) == (
+      {self.PREPRINT.id: self.WORK.id}, {})
+
+  def test_a_damaged_field_is_left_out(self):
+    assert stored_rename_years({"renamed_years": ["x"]}) == {}
+    assert stored_rename_years(
+      {"renamed_years": {"a": 2020, "b": "x", "c": None, "d": True}}) == {
+        "a": 2020, "c": None}
+@
+
+Next, that a rename costs no value that another process saved
+(\url{https://github.com/dbosk/scholarcli/issues/971}).  Two processes
+load a work.  One gives it another id: a lookup by title gives it a DOI,
+or its first author gets the surname first, which changes the hash.  The
+other replaces a value and saves.  Whoever saves last, the file must have
+the new id and the new value, also in a field that was empty, and a second
+rename before the save (a chain) must change nothing.  The other process
+may have renamed the paper too: to the same DOI, or to another id, where
+the DOI stands and with it the value of either side.  In the last case
+nobody has the identities to join by, since an older version rewrote the
+file: the pairing then finds the renamed paper's copy another way
+(\cref{sec:renamed-copy-in-the-merge}).
+
+<<test functions>>=
+class TestARenameKeepsWhatWasSaved:
+  """A rename and a value saved meanwhile both reach the file (#971)."""
+
+  WORK = Paper(title="A Work Renamed Meanwhile", authors=["Ada Lovelace"],
+               year=2019, abstract="Loaded text.", venue="Loaded venue",
+               url="https://example.org/loaded", citation_count=5)
+  DOI = "10.5555/renamed-971"
+  VALUES = {"abstract": "Newer text.", "venue": "Newer venue",
+            "url": "https://example.org/newer",
+            "pdf_url": "https://example.org/newer.pdf",
+            "oa_status": "green", "year": 2020, "citation_count": 9}
+
+  @pytest.fixture(autouse=True)
+  def _seed(self, tmp_path, monkeypatch):
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      self.path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="renamed-971",
+        timestamp=datetime(2026, 12, 27), decisions=[
+          ReviewDecision(paper=replace(self.WORK), provider="dblp")]))
+
+  @staticmethod
+  def _load():
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      return load_session("renamed-971")
+
+  @staticmethod
+  def _save(*sessions):
+    from scholar.scholar import isolated_registry
+    for session in sessions:
+      with isolated_registry():
+        save_session(session)
+
+  @staticmethod
+  def _change(session, **values):
+    """Give the work `values`; record another id as a rename."""
+    [decision] = session.decisions
+    change_paper(session, decision, replace(decision.paper, **values))
+
+  def _stored(self, *names):
+    import json
+    [decision] = json.loads(self.path.read_text())["decisions"]
+    return tuple(decision["paper"].get(name) for name in names)
+
+  @pytest.mark.parametrize("renamer_last", [True, False])
+  @pytest.mark.parametrize("renames", [
+    [{"doi": DOI}], [{"authors": ["Lovelace Ada"]}],
+    [{"doi": "10.5555/first-971"}, {"doi": DOI}],
+    [{"authors": ["Lovelace Ada"]}, {"doi": DOI}]],
+    ids=["doi", "surname", "two dois", "surname, doi"])
+  def test_one_renames_and_one_changes(self, renames, renamer_last):
+    renamer, changer = self._load(), self._load()
+    for values in renames:
+      self._change(renamer, **values)
+    self._change(changer, **self.VALUES)
+    self._save(*((changer, renamer) if renamer_last else (renamer, changer)))
+    assert self._stored(*self.VALUES) == tuple(self.VALUES.values())
+    now = {"doi": None, "authors": ["Ada Lovelace"]}
+    for values in renames:
+      now.update(values)
+    assert self._stored("doi", "authors") == (now["doi"], now["authors"])
+
+  @pytest.mark.parametrize("theirs", [
+    {"doi": DOI}, {"authors": ["Lovelace Ada"]}], ids=["same doi", "surname"])
+  @pytest.mark.parametrize("changer_first", [True, False])
+  def test_both_rename_and_one_changes(self, theirs, changer_first):
+    renamer, changer = self._load(), self._load()
+    self._change(renamer, doi=self.DOI)
+    self._change(changer, **theirs, **self.VALUES)
+    self._save(*((changer, renamer) if changer_first else (renamer, changer)))
+    assert self._stored("doi", *self.VALUES) == (
+      self.DOI, *self.VALUES.values())
+
+  @pytest.mark.parametrize("renamer_last", [True, False])
+  def test_what_both_changed_is_the_savers(self, renamer_last):
+    renamer, changer = self._load(), self._load()
+    self._change(renamer, doi=self.DOI, abstract="The renamer's text.")
+    self._change(changer, abstract="The other text.")
+    self._save(*((changer, renamer) if renamer_last else (renamer, changer)))
+    assert self._stored("doi", "abstract") == (
+      self.DOI, "The renamer's text." if renamer_last else "The other text.")
+
+  def test_a_file_that_an_older_version_rewrote(self):
+    import json
+    renamer, changer = self._load(), self._load()
+    self._change(renamer, doi=self.DOI)
+    self._change(changer, **self.VALUES)
+    self._save(changer)
+    data = json.loads(self.path.read_text())
+    data["format"] = 1
+    for key in ("decision_ids_issued", "retired_decisions"):
+      data.pop(key, None)
+    del data["decisions"][0]["decision_id"]
+    self.path.write_text(json.dumps(data))
+    self._save(renamer)
+    assert self._stored("doi", *self.VALUES) == (
+      self.DOI, *self.VALUES.values())
+@
+
+An adoption gives the decision another version of the work.  The preprint
+has a year, a title, a venue, addresses and an open-access state of its own,
+and none of the published version's may stand on it, however new; the abstract
+that another process replaced is the work's, and is taken as above.  A venue
+that the preprint's record lacks stays empty.  It makes no difference who saves
+last, but that the saver's abstract stands when both have a new one.  When the
+other process looked up the published version's DOI, the version of the last
+saver stands, and stands whole.  A record that a lookup finds under a
+preprint's DOI is the same record still, also one that has nothing but a title,
+its authors and a year.
+
+<<test functions>>=
+  PREPRINT = {"doi": "10.48550/arXiv.2001.00971", "venue": None,
+              "title": "A Work Renamed Meanwhile (Preprint)", "year": 2016,
+              "authors": ["Ada Lovelace", "Charles Babbage"],
+              "url": "https://arxiv.org/abs/2001.00971",
+              "pdf_url": "https://arxiv.org/pdf/2001.00971",
+              "citation_count": 2, "oa_status": None}
+
+  @pytest.mark.parametrize("adopter_last", [True, False])
+  @pytest.mark.parametrize("published", [None, "10.5555/published-971"])
+  def test_an_adoption_takes_the_abstract_and_no_address(
+    self, published, adopter_last
+  ):
+    if published:
+      first = self._load()
+      self._change(first, doi=published)
+      self._save(first)
+    adopting, changing = self._load(), self._load()
+    self._change(adopting, **self.PREPRINT)
+    self._change(changing, **self.VALUES)
+    self._save(*((changing, adopting) if adopter_last
+                 else (adopting, changing)))
+    assert self._stored("abstract", *self.PREPRINT) == (
+      "Newer text.", *self.PREPRINT.values())
+
+  @pytest.mark.parametrize("adopter_last", [True, False])
+  def test_a_published_record_and_a_preprint(self, adopter_last):
+    looking_up, adopting = self._load(), self._load()
+    self._change(looking_up, doi=self.DOI, abstract="The looker-up's text.")
+    self._change(adopting, **self.PREPRINT, abstract="The adopter's text.")
+    self._save(*((looking_up, adopting) if adopter_last
+                 else (adopting, looking_up)))
+    record = {name: getattr(self.WORK, name) for name in self.PREPRINT}
+    assert self._stored("abstract", *self.PREPRINT) == (
+      ("The adopter's text.", *self.PREPRINT.values()) if adopter_last
+      else ("The looker-up's text.",
+            *{**record, "doi": self.DOI}.values()))
+
+  @pytest.mark.parametrize("adopter_last", [True, False])
+  def test_the_savers_abstract_on_an_adoption(self, adopter_last):
+    adopting, changing = self._load(), self._load()
+    self._change(adopting, **self.PREPRINT, abstract="The adopter's text.")
+    self._change(changing, abstract="The other text.")
+    self._save(*((changing, adopting) if adopter_last
+                 else (adopting, changing)))
+    assert self._stored("doi", "abstract") == (
+      self.PREPRINT["doi"],
+      "The adopter's text." if adopter_last else "The other text.")
+
+  def test_a_year_corrected_under_one_doi(self):
+    first = self._load()
+    self._change(first, doi=self.DOI)
+    self._save(first)
+    stale, correcting = self._load(), self._load()
+    stale.decisions[0].tags = ["ml"]
+    self._change(correcting, year=2014)
+    self._save(correcting, stale)
+    assert self._stored("doi", "year") == (self.DOI, 2014)
+
+  BARE = {"venue": None, "url": None}
+  A_PDF = {"pdf_url": "https://example.org/found.pdf"}
+
+  @pytest.mark.parametrize("renamer_last", [True, False])
+  @pytest.mark.parametrize("record, found", [
+    ({}, {}), (BARE, {}), ({}, A_PDF), (BARE, A_PDF)],
+    ids=["whole", "bare", "whole, a pdf found", "bare, a pdf found"])
+  def test_a_record_found_under_a_preprints_doi_is_the_same(
+    self, record, found, renamer_last
+  ):
+    if record:
+      first = self._load()
+      self._change(first, **record)
+      self._save(first)
+    renamer, changer = self._load(), self._load()
+    self._change(renamer, doi=self.PREPRINT["doi"], **found)
+    values = {name: value for name, value in self.VALUES.items()
+              if name not in found}
+    values["authors"] = ["Ada Lovelace", "Charles Babbage"]
+    self._change(changer, **values)
+    self._save(*((changer, renamer) if renamer_last else (renamer, changer)))
+    assert self._stored("doi", *values, *found) == (
+      self.PREPRINT["doi"], *values.values(), *found.values())
+@
+
+An adoption for a record that had neither venue nor address looks like such a
+find.  The papers below are made by the real preprint fallback
+([[find_preprint]]), whose services are stood in for.  Where the record linked
+its preprint, the link is gone after the adoption, and the preprint keeps all
+its fields.  Where a search by title found it, the preprint keeps what is its
+own, and takes the venue that it lacks: the price named above.
+
+<<test functions>>=
+  @pytest.mark.parametrize("adopter_last", [True, False])
+  @pytest.mark.parametrize("linked", [True, False])
+  def test_an_adoption_for_a_bare_record(
+    self, monkeypatch, linked, adopter_last
+  ):
+    import scholar.preprint as preprint
+    link = {"doi": self.PREPRINT["doi"], "pdf_url": self.PREPRINT["pdf_url"]}
+    first = self._load()
+    self._change(first, **self.BARE, abstract=None,
+                 preprint_versions=[link] if linked else None)
+    self._save(first)
+    adopting, changing = self._load(), self._load()
+    found = replace(self.WORK, sources=["arxiv"], citation_count=None,
+                    venue=None, **{name: self.PREPRINT[name] for name in (
+                      "doi", "year", "url", "pdf_url")})
+    monkeypatch.setattr(preprint, "_paper_from_openalex",
+                        lambda doi, failed=None: found)
+    monkeypatch.setattr(preprint, "_from_title_search",
+                        lambda paper, failed=None: preprint._adopt(
+                          paper, found))
+    adopted = preprint.find_preprint(
+      adopting.decisions[0].paper, search=not linked)
+    change_paper(adopting, adopting.decisions[0], adopted)
+    self._change(changing, **self.VALUES)
+    self._save(*((changing, adopting) if adopter_last
+                 else (adopting, changing)))
+    own = ("doi", "year", "url", "pdf_url")
+    assert self._stored(*own) == tuple(self.PREPRINT[name] for name in own)
+    assert self._stored("venue") == (
+      (None,) if linked else (self.VALUES["venue"],))
+
+  @pytest.mark.parametrize("lacks", ["venue", "url"])
+  def test_one_of_the_two_tells_an_adoption(self, lacks):
+    """A record with a venue or an address, now the preprint's or gone."""
+    first = self._load()
+    self._change(first, **{lacks: None})
+    self._save(first)
+    adopting, changing = self._load(), self._load()
+    self._change(adopting, **self.PREPRINT)
+    self._change(changing, **self.VALUES)
+    self._save(adopting, changing)
+    assert self._stored(*self.PREPRINT) == tuple(self.PREPRINT.values())
+
+  def test_two_preprints_of_a_bare_record(self):
+    """Two processes adopt one each: the last saver's stands whole."""
+    first = self._load()
+    self._change(first, **self.BARE)
+    self._save(first)
+    one, other = self._load(), self._load()
+    self._change(one, **self.PREPRINT)
+    self._change(other, **{
+      **self.PREPRINT, "doi": "10.1101/2020.01.01.000971", "venue": "bioRxiv",
+      "oa_status": "green"})
+    self._save(other, one)
+    assert self._stored(*self.PREPRINT) == tuple(self.PREPRINT.values())
+@
+
+A fold on top of all this: the copy that this process holds, and has given
+a newer abstract, was joined with the work's other copy meanwhile.  The
+save drops the copy (\cref{sec:session-copies}), and its new abstract goes
+where the old one stood.  An abstract that the other copy had of its own
+stands.
+
+<<test functions>>=
+class TestAFoldKeepsWhatTheStaleCopyChanged:
+  """A value given to a copy that was folded meanwhile (#971)."""
+
+  @pytest.mark.parametrize("kept, expected", [
+    (None, "Newer text."), ("The other copy's.", "The other copy's.")])
+  @pytest.mark.parametrize("renamed", [False, True])
+  def test_the_new_abstract_replaces_the_old_one(
+    self, tmp_path, monkeypatch, kept, expected, renamed
+  ):
+    import json
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    bare = Paper(title="A Work Folded Meanwhile", authors=["Ada Lovelace"],
+                 year=2021, abstract="Loaded text.")
+    with isolated_registry():
+      path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="folded-971",
+        timestamp=datetime(2026, 12, 27), decisions=[
+          ReviewDecision(paper=bare, provider="dblp"),
+          ReviewDecision(paper=replace(
+            bare, doi="10.5555/folded-971", abstract=kept),
+            provider="openalex")]))
+    with isolated_registry():
+      stale = load_session("folded-971")
+    with isolated_registry():
+      assert len(reconcile_session("folded-971")) == 1
+    if renamed:
+      with isolated_registry():
+        other = load_session("folded-971")
+        [work] = other.decisions
+        old_id = work.paper.id
+        work.paper = replace(work.paper, doi="10.5555/later-971")
+        record_rename(other, old_id, work.paper.id)
+        save_session(other)
+    copy = next(d for d in stale.decisions if not d.paper.doi)
+    copy.paper = replace(copy.paper, abstract="Newer text.")
+    with isolated_registry():
+      save_session(stale)
+    [saved] = json.loads(path.read_text())["decisions"]
+    assert (saved["paper"]["doi"], saved["paper"]["abstract"]) == (
+      "10.5555/later-971" if renamed else "10.5555/folded-971", expected)
+
+  def test_the_decision_keeps_its_id(self):
+    """A DOI that the stale process gave the copy may be another decision's
+    by now, so a decision without one does not take it."""
+    loaded = Paper(title="A Work Folded Meanwhile", authors=["Ada Lovelace"],
+                   year=2021, abstract="Loaded text.")
+    target = ReviewDecision(
+      paper=replace(loaded, authors=["Lovelace Ada"]), provider="dblp")
+    held = target.paper.id
+    unite_dropped_copy(target, ReviewDecision(
+      paper=replace(loaded, doi="10.5555/x", abstract="Newer text."),
+      provider="dblp"), paper_state(loaded))
+    assert (target.paper.id, target.paper.abstract) == (held, "Newer text.")
+
+  def test_the_copys_venue_fills_no_gap(self):
+    """What the copy was loaded with stays with it, as in a fold; what this
+    process gave it since is taken, as a change of the record."""
+    loaded = Paper(title="A Work Folded Meanwhile", authors=["Ada Lovelace"],
+                   year=2021, venue="Loaded venue")
+    target = ReviewDecision(paper=replace(
+      loaded, doi="10.5555/x", venue=None), provider="dblp")
+    unite_dropped_copy(target, ReviewDecision(
+      paper=replace(loaded, url="https://example.org/newer"),
+      provider="dblp"), paper_state(loaded))
+    assert (target.paper.venue, target.paper.url) == (
+      None, "https://example.org/newer")
 @
 
 Let's check the decision new here in both ways it is added: by an
@@ -44166,9 +45430,25 @@ Six fields are not judged this way but accumulate.  [[sources]],
 kept, as [[merge_with]] always merges them: each provider that returns
 or enriches a paper adds its name, its terms and its count, and every
 other merge of two copies (deduplication, a re-run, the fill above)
-unites them.  Judging them three ways would let the process that saved
+unites them.  Judging such a field whole would let the process that saved
 last drop what the other had added, and a lower count from another
-provider is no newer than a higher one.  The version links
+provider is no newer than a higher one.  A union has a fault of its own,
+though: it brings back what either side has taken out, a keyword that does not
+fit, say (\url{https://github.com/dbosk/scholarcli/issues/972}).  The baseline
+tells the two apart entry by entry: a keyword or tag that it has, and that one
+of the two lists lacks, was removed by that side, and goes
+([[without_removed_terms]]); one that it lacks was added, and stays.  Case
+does not matter, as in [[merge_with]], so that a term spelled anew is not one
+removed.  A list that is missing altogether is a gap, as everywhere, and
+removes nothing.  Without a baseline nothing tells a removal, and the lists
+are only united.
+
+[[sources]] is only united, whatever the baseline says.  It records who
+returned or enriched the paper, which nothing makes untrue later, and no
+command takes a source out.  A list that lacks one was made by code that built
+the paper anew, and a removal read into that would lose where the paper came
+from.  The version links and the Crossref notices are left to the
+rules below, where an entry too many costs less than one too few.  The version links
 ([[preprint_versions]], [[published_versions]]: a published paper's
 known preprints, and the published version an adopted preprint
 stands for) accumulate the same way, but
@@ -44206,7 +45486,8 @@ def paper_merged_from(
     a whole, by its first field. The accumulated fields
     (`ACCUMULATED_PAPER_FIELDS`) are never taken: version links are
     united (`united_version_links`), the others left to
-    `Paper.merge_with`. The Crossref notices (`CROSSREF_NOTICE_FIELDS`)
+    `Paper.merge_with`, without what either copy removed from a list
+    (`without_removed_terms`). The Crossref notices (`CROSSREF_NOTICE_FIELDS`)
     are united (`united_crossref_notices`) when there is no baseline or
     both copies changed them. Gaps are then filled (`paper_filled_from`),
     except in a group that ours holds. Without a baseline no field is
@@ -44227,11 +45508,38 @@ def paper_merged_from(
         if frozen_value(links) != frozen_value(getattr(ours, name)):
             changed_there[name] = links
     resolved = replace(ours, **changed_there) if changed_there else ours
-    merged = paper_filled_from(resolved, theirs, one_work=one_work)
+    merged = without_removed_terms(
+        paper_filled_from(resolved, theirs, one_work=one_work),
+        (ours, theirs), base)
     if any(getattr(merged, name) != value
            for name, value in ours_whole.items()):
         merged = replace(merged, **ours_whole)
     return merged
+
+
+TERM_LIST_FIELDS = ("keywords", "tags")
+
+
+def without_removed_terms(
+    merged: Paper, copies: tuple[Paper, Paper], base: dict
+) -> Paper:
+    """`merged`, the union of `copies`, without the entries of its
+    `TERM_LIST_FIELDS` that the baseline `base` has (its fields as stored
+    then) and one of the copies has not. A copy without the list removed
+    nothing. Returns `merged` itself when nothing was removed."""
+    def terms(entries) -> set[str]:
+        return {entry.strip().casefold() for entry in entries}
+
+    left = {}
+    for name in TERM_LIST_FIELDS:
+        removed = {
+            term for copy in copies if getattr(copy, name) is not None
+            for term in terms(base.get(name) or ()) - terms(getattr(copy, name))
+        }
+        if removed:
+            left[name] = [entry for entry in getattr(merged, name) or []
+                          if entry.strip().casefold() not in removed]
+    return replace(merged, **left) if left else merged
 <<take the single paper fields only the file changed>>=
 for name, base_value in base.items():
     value = getattr(theirs, name)
@@ -44240,6 +45548,71 @@ for name, base_value in base.items():
             and frozen_value(getattr(ours, name)) == base_value
             and frozen_value(value) != base_value):
         changed_there[name] = value
+@
+
+Let's verify the lists: this process removes an entry and adds one, another
+process does the same in between, and each has its own way with the file.
+What a second reading in this process shows must agree with it.  Of the
+sources none is lost.  A list
+that is gone, and one that an empty list replaced, are the two ends.
+
+<<test functions>>=
+class TestEntriesTakenOutOfAList:
+  """What either process removes from the keywords or tags stays out, and
+  no source does (#972)."""
+
+  @staticmethod
+  def _paper(**lists):
+    return Paper(title="T", authors=["A"], doi="10.5555/lists", **lists)
+
+  @pytest.mark.parametrize("field", ["keywords", "tags", "sources"])
+  @pytest.mark.parametrize("renamed", [False, True])
+  def test_in_the_file_and_at_a_second_reading(
+    self, tmp_path, monkeypatch, field, renamed
+  ):
+    import json
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="lists",
+        timestamp=datetime(2026, 12, 27), decisions=[ReviewDecision(
+          paper=replace(self._paper(**{field: ["a", "b", "c"]}),
+                        **({"doi": None} if renamed else {})),
+          provider="dblp")]))
+    session = load_session("lists")
+    [ours] = session.decisions
+    setattr(ours.paper, field, ["C", "a", "d"])
+    if renamed:
+      change_paper(session, ours, replace(ours.paper, doi="10.5555/lists"))
+    with isolated_registry():
+      other = load_session("lists")
+      setattr(other.decisions[0].paper, field, ["b", "c", "e"])
+      save_session(other)
+    if not renamed:
+      shown = getattr(load_session("lists").decisions[0].paper, field)
+      assert {"c", "d", "e"} <= {entry.casefold() for entry in shown}
+      assert field == "sources" or len(shown) == 3
+    save_session(session)
+    [stored] = json.loads(path.read_text())["decisions"]
+    assert {entry.casefold() for entry in stored["paper"][field]} == (
+      set("abcde") if field == "sources" else set("cde"))
+
+  @pytest.mark.parametrize("ours, theirs, expected", [
+    ([], ["a", "b"], []), (["a", "b"], [], []),
+    (None, ["a"], ["a"]), (["a"], None, ["a"]),
+    (["a", "b"], ["a", "b"], ["a", "b"])])
+  def test_an_empty_list_and_a_missing_one(self, ours, theirs, expected):
+    base = self._paper(keywords=["a", "b"])
+    merged = paper_merged_from(
+      self._paper(keywords=ours), self._paper(keywords=theirs),
+      paper_state(base))
+    assert merged.keywords == expected
+
+  def test_no_baseline_tells_no_removal(self):
+    merged = paper_merged_from(
+      self._paper(keywords=["a"]), self._paper(keywords=["b"]), None)
+    assert merged.keywords == ["a", "b"]
 @
 
 \paragraph{One answer, two fields.}
@@ -44575,10 +45948,12 @@ our changes, not values the file can take back.
   def test_sources_and_keywords_stay_united(self):
     self._first_save(keywords=["hpc"])
     session = load_session(self.NAME)
-    self._other_process_sets(keywords=["ml"], sources=["s2"])
+    self._other_process_sets(keywords=["hpc", "ml"],
+                             sources=["openalex", "s2"])
+    session.decisions[0].paper.keywords.append("gpu")
     self._decide_and_save(session)
     paper = self._saved()["paper"]
-    assert paper["keywords"] == ["hpc", "ml"]
+    assert paper["keywords"] == ["hpc", "gpu", "ml"]
     assert paper["sources"] == ["openalex", "s2"]
 
   def test_without_a_baseline_ours_wins(self):

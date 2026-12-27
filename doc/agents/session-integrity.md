@@ -218,10 +218,9 @@ context (#107). `review.save_session` now:
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
   paper, `test_a_target_renamed_again_still_leads_to_one`), or
-  `plausibly_same_work` (gives up, #518 open: after an adoption from a
-  hash id to a preprint 2+ years apart, a concurrent save leaves two
-  decisions that reconcile does not fold, listed by `possible_copies`,
-  and may be screened again; theoretical gaps: rule 4 relies on one
+  `plausibly_same_work`, or a rename chain from a hash id whose recorded
+  year is that of the paper under it (#518, `renamed_years`,
+  versions-copies-renames.md; theoretical gaps: rule 4 relies on one
   identity implying one title-author key, rule 2 would accept a chain
   from a DOI to a hash); one hash id is no agreement (namesakes; a
   format-1 rewrite derives ids by file order and can swap two
@@ -239,9 +238,23 @@ context (#107). `review.save_session` now:
   takes the file's; duplicates after the merge are renumbered (the
   file's keeps it unless `ours_kept` and ours was loaded/saved here).
   In the join a decision renamed on one side is
-  one decision (`paper_of_a_pair`: neither/both to one id → three-way;
-  ours → file fills gaps; theirs → three-way `one_work` when the
-  baseline has its paper; two different ids, or no baseline paper (a
+  one decision (`paper_of_a_pair`: with the baseline's paper state three-way,
+  whichever side renamed, a DOI over a hash, else ours; until #971 a rename
+  of ours only filled gaps, and wrote the loaded abstract, venue or URL over
+  the newer one the file had; `merged_under_one_id`). An adoption on either
+  side is another version
+  (`is_still_the_record` false: another DOI for the loaded one, or a
+  preprint's DOI for none, unless `pdf_url` is as loaded, since `_adopt` needs
+  a PDF and `find_preprint` looks for one only without, or the loaded venue and
+  URL are): then the `VERSION_FIELDS` (scholar.nw `sec:version-merge`, all but
+  `SHARED_FIELDS`; year, title, authors and affiliations too) are those of the
+  side whose id
+  stands, and the rest is merged. A record loaded without venue and URL that
+  got a preprint's DOI and a PDF at once may be either (`may_be_the_record`;
+  one sure sign: an adoption clears `preprint_versions`): the DOI side keeps
+  only the version fields it changed, the rest goes three ways, so an adoption
+  of a bare record takes a venue that another process filled in meanwhile. No
+  baseline paper (a
   decision new here, whose file copy another process renamed) → the
   version merge, DOI over hash, else ours; before, the latter crashed
   in `merge_with`). A
@@ -387,8 +400,13 @@ context (#107). `review.save_session` now:
   `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
   `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
   CLI `test_reconcile_of_an_older_file_keeps_the_verdict`.
-  `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
-  keywords, tags united and `citation_count` max (by `merge_with`),
+  `ACCUMULATED_PAPER_FIELDS` are never judged three ways as a whole: sources,
+  keywords, tags united; keywords and tags without the entries that the
+  baseline has and one
+  side's list lacks (#972, `without_removed_terms`: a removal by either side
+  stays; a None list removes nothing; no baseline, only a union); `sources` is
+  provenance and never reduced; and
+  `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
   `united_version_links` (ours first, links whole, matched by
   normalised DOI, DOI-less links by equality; also without a
@@ -424,8 +442,10 @@ context (#107). `review.save_session` now:
   the fields this process changed since it last read or saved the paper*.
   `PaperRegistry.register_stored(paper, state)` keeps the file's
   `paper_state` and the paper as one entry (`entry(id)`: read it once, for
-  `scholar mcp`'s threads; `paper_as_read` starts over when a save has put
-  another entry there meanwhile). State None = a search or a
+  `scholar mcp`'s threads; `paper_as_read` gives `register_stored` the entries
+  it had `seen`, which registers nothing when a save has put another there
+  meanwhile, compared and set under the registry's lock, #972; then the
+  reading starts over). State None = a search or a
   lookup of this process found the paper (a **find**): the held object
   itself is given, and what it has is ours; its gaps are filled from the
   file and lists united, in place (`find_beside`; a copy for a paper that a

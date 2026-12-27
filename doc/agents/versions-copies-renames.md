@@ -71,8 +71,16 @@ version back beside the preprint
 reconcile does with a kept pair: notes under both ids → it folds
 nothing (`reconcile_copies` skips such pairs), both stay in view; a
 note only under the copy's id → fold, then `move_stranded_notes`; a
-note under the copy's legacy hash or version DOI → the fold leaves it
-out of view (#502). `store_record_of` also reads version-link DOIs (no session:
+note under a joined copy's legacy hash or version DOI that the survivor
+does not read (#502; `reconcile_copies(..., strays=)`, `lead_stray_notes`; only
+where a note lies under it, no other decision here holds or reads it, and nobody
+keeps it apart): a hash is recorded as a rename (with its year) and
+`move_stranded_notes` takes the note along; a version's DOI is another record's
+id, so no rename and no version link is recorded (a later search must find
+that record as its own), and the note alone is moved after the save
+(`notes.move_note_of_version`; its search-decision records stay). Killed between
+the writes, or the notes lock refused: the version's note stays where it was and
+no later reconcile finds it. `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
@@ -286,7 +294,11 @@ as for `label_kinds`.
 ends with `unfold_held_records`: a `folded` entry whose id a decision holds (a
 stale process brought the copy back, decided) becomes a `renamed` entry, so
 that samples, notes and pairs naming the id mean the record that is there, and
-the two are listed and reconciled as a renamed pair.
+the two are listed and reconciled as a renamed pair. A verdict given to the
+copy by a process that loaded before the fold is the only thing that brings
+one back (#972: every "fold undone" of the model of two processes;
+`test_only_a_verdict_brings_a_folded_copy_back`). That a save does not give
+the verdict to the survivor instead, as for a rename, is by design.
 
 **The lists of copies together**: `copy_lists(session)` (`CopyLists`) makes
 all lists of `sessions show`, its JSON and the report, each record told once,
@@ -374,14 +386,15 @@ copies, and `pair_renamed_file_copies` pairs only renames, not folds:
 #535, see session-integrity.md), and only then moves notes: `move_stranded_notes`
 moves (or joins, `migrate_paper_id`) every `stranded_notes` entry to the
 new id, except action "shared": another saved session holds the old id
-as a decision's paper id (`ids_held_elsewhere`), and then the note AND
+(`ids_held_elsewhere`: for a decision's paper id, or among the `paper_keys` it
+reads notes under, unless it reads the new id too), and then the note AND
 the search-decision records stay under the old id (outcome
 `NoteMove.SHARED`). Copying instead (f2fefcd) was unsound and removed
 (no `keep_old_note`): `get_note`/`has_note`/`delete_note` fall back to a
 DOI paper's legacy hash id (= the old id in the usual fold), so a
 deleted note came back from the copy and was then moved on read; an
 edit made the old note listed and re-joined on every reconcile; `notes
-list` showed two entries. `ids_held_elsewhere(session, ids)`: one pass
+list` showed two entries. `ids_held_elsewhere(session, {old: new})`: one pass
 over the other `*.json` session files (own file skipped); when all ids
 are DOI ids, a file whose bytes contain no `_mention_needles` text is
 not parsed; a hash id parses every file (`read_session_file(...,
@@ -447,7 +460,9 @@ re-added). **Folding happens only in `sessions reconcile`; a save never
 folds a decision.** `apply_tombstones` only drops an in-memory copy
 under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
-links, provider and `merge_version_of` metadata go to the target).
+links, provider and metadata go to the target: gaps by `merge_version_of`,
+and since #971 what this process changed on the copy goes where the target
+still has the value the copy was loaded with, `with_changes_of`).
 A decision with no entry of its own in this process's baseline
 (`baseline_key is None`: one the merge added from the file in this
 save, which is read without a baseline, or one this process added since
@@ -580,10 +595,11 @@ loaded, no note, unpaired (not in the file) as for folds, and also
 answering for its own baseline key (`baseline_key == base_key_of`, so
 loaded or saved by this process; an append's built decisions and file
 additions are not) and unscreened OR `decision_state` equal to the
-target's (a rename moves the decision, so equal loses nothing). It
-unites links etc. as a fold drop plus `unite_screenings` and
-`later_abstract_lookup`. Every dropped kind (fold, chained, rename,
-retired), `unite_dropped_copy` and `reconcile_copies`' fold also keep
+target's (a rename moves the decision, so equal loses nothing). Every
+dropped kind (fold, chained, rename, retired) goes through
+`unite_dropped_copy` (links, screenings, abstract records, the lookup
+record by `lookup_that_stands`, #534, decision-checks.md); it and
+`reconcile_copies`' fold also keep
 the later `llm_refusal` by `at` (#512, review.nw
 `sec:refusal-at-a-fold`). Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`
@@ -644,11 +660,16 @@ the moved id: the join's check refuses a wrong move at every other
 holder, and no named case needs them. The join's agreement
 check (`identities_agree`, session-integrity.md) reads both sides'
 `renamed`: chains from a DOI, or two renames from one id where the
-years agree. Regression, open (#518): an adoption from a hash id to a
-preprint 2+ years apart, then any concurrent save, leaves two
-decisions (hash copy and preprint) that `sessions reconcile` does not
-fold (`possible_copies` lists them); the duplicate may be screened
-again. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
+years agree; and since #518 chains from a hash id whose rename recorded the
+paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
+`record_rename(session, old, new, was)`; `is_the_work_renamed`,
+`same_year`): before, an adoption from a hash id to a preprint 2+ years
+apart, then any concurrent save, left two decisions that `sessions
+reconcile` does not fold. A rename without the year (older files, an older
+version's save drops the field, format not raised) still does. The field is
+saved only when not empty, carried by an append, united with `renamed`
+(`united_rename_years`: the side whose entry stands). Whoever renames goes
+through `change_paper` or gives `was`. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
 identity implying one title-author key; rule 2 would accept a chain
 from a DOI to a hash id; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
@@ -699,8 +720,8 @@ pair with the gone key's baseline state (`moved_keys`): file copy as
 loaded → verdict unchanged; only theirs changed → the file's verdict,
 source, human record taken whole; both changed → ours kept, the
 both-decided warning naming "N (renamed here from O)"; histories
-united either way; paper by `merge_version_of` (version-specific
-fields not taken: an adoption is another version), not three ways.
+united either way; paper by `paper_of_a_pair` with the gone key's paper
+state (since #971; session-integrity.md, "In the join").
 Changed copies are given to gone keys by place; the renamed decision
 takes, among the one given to its key and the added copies of its old
 id, the one sharing a link with it, then its provider, then the first
