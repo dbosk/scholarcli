@@ -696,7 +696,8 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   (`textsearch.cached_text_with_sha256`, decision-checks.md).
 - Setting: `SCHOLAR_PDF_FETCH`;
   `pdf.reader_fetch(no_fetch)` -> fetch or None (None = no S2 lookup
-  either); a bad value warns once and counts as on.
+  either); a bad value warns once and counts as on. A dry run gets
+  `pdf.dry_fetch(fetch)`, which asks nobody (#831, llm-screening.md).
 - Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
   and the recorded Cloudflare 403; timeout injected at `network.get`.
   Since #692 `RecordedHosts` also answers a POST (`answer_post(url,
@@ -992,7 +993,7 @@ up in a thread) and returns the given object when nothing changed.
 | Entry point | Call | Fields | By title |
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
-| `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced) | abstract | at most 50 |
+| `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced); a dry run looks nothing up (#831) | abstract | at most 50 |
 | TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
 | TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
@@ -1537,3 +1538,13 @@ network-cache-ratelimits.md "Keys of a DOI"); Crossref is asked about `bare_doi(
   earlier result is kept after a failed re-check) + `crossref: reason
   (n)` + `network.RUN_AGAIN_HINT`; enrich after its currency line,
   verify on stderr (JSON stays pure). The run never aborts.
+- One work added by hand (#954, crossref.nw `sec:currency-words`):
+  `work_by_doi` (`sessions add --doi`, the tool `add_work`) checks it with
+  `checked_work(paper)` -> the paper with its notices and one sentence
+  (`currency_words`: every status is said, also "Crossref has no retraction,
+  ..." and "Not checked ...: reason"); the work is added all the same. At
+  most one Crossref request, none when the abstract was asked for there, also
+  when that failed: the lookup's `outcome.failed["crossref"]` is then the
+  reason, and nothing is remembered, so a later add asks again. A
+  held work repeats its record's finding, unasked. Records of a search are
+  not checked on the way in.

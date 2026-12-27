@@ -207,6 +207,26 @@ Details: `session-integrity.md` (merge, format) and
   Not changed: `sessions known` (prints the record's label without
   the number) and the audit table (counts searches per provider,
   prints no search's hits).
+- How a search was run (`via`, #450): `record_provider_label(record)`
+  (review.nw `sec:report-via`), "s2 (via bulk)", names the provider in
+  `sessions show`, `sessions known` and the report's table of searches; the
+  audit caption counts the ways per database (`audit_via_notes`,
+  exports-latex.md).
+- Answers cut short without an error (#430, scholar.nw `sec:stopped-short`).
+  `stopped_short(search)` (a `SearchResult` or `SearchRecord`) is the one
+  place that decides: OpenAlex or a server pinned to it
+  (`OPENALEX_PAGED_PROVIDERS`), no error, at most 10,000 papers where
+  `min(limit, total)` is above 10,000, answered (fetch date for a cached
+  answer; no date = old) no later than 2026-12-04, when #426 mended the
+  paging. No slack: the old paging could bring no more. A count below the
+  total alone says nothing, since copies are folded (measured 2026-12-27 on
+  260 sessions: OpenAlex up to 1.2 %, DBLP up to 50 % and Scopus up to 18 %
+  of small answers), so no other provider has a rule. It reads as
+  "9,914 of 39,288, incomplete (scholar read at most 10,000 works of an
+  answer then)" in `search_hits_label`; the audit caption counts it as
+  incomplete, `sessions known` as `KNOWN_INCOMPLETE`, `record_then` says it,
+  the CSV writes `# Missing:`, `sessions show -f json` gives
+  `stopped_short`. Running one again: session-corrections.md.
 - Search dates (#167). `SearchResult`/`SearchRecord` have `searched_at`
   (UTC ISO, the run; `utils.utc_now_iso`), `fetched_at` (when the
   service answered; for a cache hit the original fetch, `None` =
@@ -486,13 +506,16 @@ tool-groups.md "Where a try searches"). `stored_filters(dict)` (scholar.nw)
 makes a `SearchFilters` of a record's dict. `run_search(filters=)` also takes
 a dict by provider, for searches whose providers are asked differently.
 
-**A query without words** (#956) is refused in `run_search`
+**A query without words** (#956) is refused in `search_provider`, where
+every search passes, the library's `Search.execute()` and `scholar.search()`
+included (#975), and before that in `run_search`
 (`QueryWithoutWords`, from `require_words`), before a provider is asked or
 anything is saved. `query.has_words` (query.nw `sec:query-without-words`)
 decides: no words are tokens of only blanks, punctuation, control/format
 characters and ASCII symbols (`is_mark`: quotes, parentheses, `|`, `-`, a lone
 `*`, U+200B), field codes, a known field name with nothing after its colon
-(`QUERY_FIELD_NAMES`: the syntax tables' `ti:` `au:` `cat:`, and `title:`
+(`QUERY_FIELD_NAMES`: the `field_codes` of the syntax tables' rows, such as
+`abs:`, `title_t:` and the quoted `"All Metadata":`, and `title:`
 `author:`) and upper-case AND/OR/NOT/ANDNOT; all else is sent (`*:*` by name,
 a lone `and`, `SAME`, `PUBYEAR > 2019`, `Fairness:`, an emoji), since refusing
 a query that means something is worse than sending one that does not. Exit 2
@@ -503,8 +526,8 @@ from `SearchDesk.checked_text` for the tools. An editor left empty in `rq`
 stays exit 1. `sessions retry` names such an old record, does not run it and
 points to `sessions retire-search`. DBLP's own check stays. Who calls
 `search_provider` or `Search` by its bare name is pinned by
-`TestWithoutWords.test_nobody_else_asks_a_provider`; the library's
-`scholar.search()` is not checked.
+`TestWithoutWords.test_nobody_else_asks_a_provider`. `QueryWithoutWords` and
+`require_words` live in `query.nw`.
 
 `--exact` (`SearchFilters.exact`, #524) is a filter on the same terms:
 `{"exact": True}` / `exact:1` only when set, `--exact` from
@@ -615,7 +638,8 @@ provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
 `--doi` the session is asked first (held: no lookup), else
 `work_by_doi` (searching.nw, #953) = `look_up_papers` without `pdf_url` (no Unpaywall, no
 preprint adoption; its record and the abstract's origin are kept on the
-new decision, #845), given values fill gaps; no title found = failed:
+new decision, #845; it also says whether the work was retracted, #954,
+enrichment.md "Currency"), given values fill gaps; no title found = failed:
 exit 1, or with `--title` the given values are stored and a yellow line
 says so. An answer under another DOI is refused by `merge_with` inside
 `enrich_paper`, so it counts as failed (stand-in provider test). No
