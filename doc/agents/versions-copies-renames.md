@@ -580,10 +580,11 @@ loaded, no note, unpaired (not in the file) as for folds, and also
 answering for its own baseline key (`baseline_key == base_key_of`, so
 loaded or saved by this process; an append's built decisions and file
 additions are not) and unscreened OR `decision_state` equal to the
-target's (a rename moves the decision, so equal loses nothing). It
-unites links etc. as a fold drop plus `unite_screenings` and
-`later_abstract_lookup`. Every dropped kind (fold, chained, rename,
-retired), `unite_dropped_copy` and `reconcile_copies`' fold also keep
+target's (a rename moves the decision, so equal loses nothing). Every
+dropped kind (fold, chained, rename, retired) goes through
+`unite_dropped_copy` (links, screenings, abstract records, the lookup
+record by `lookup_that_stands`, #534, decision-checks.md); it and
+`reconcile_copies`' fold also keep
 the later `llm_refusal` by `at` (#512, review.nw
 `sec:refusal-at-a-fold`). Kept (decided otherwise, or noted) → listed:
 `foldable_copies` and `_decided_pairs` add `_renamed_pairs_apart`

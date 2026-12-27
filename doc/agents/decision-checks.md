@@ -545,7 +545,10 @@ through `enrich.keep_abstract_lookups(decisions, outcomes,
 lacked=, judged=)` over `abstract_lookup_record`; one time per call;
 latest attempt only. Saved only when set, loaded None from old files (non-dict
 → None), copied on append, concurrent merge keeps the later `at`
-(`later_abstract_lookup`), a fold keeps the DOI copy's; NOT in
+(`later_abstract_lookup`); where two copies become one decision (a fold, a
+stale copy dropped, a pair renamed on one side) `lookup_that_stands(kept_id,
+(id, record), ...)` keeps the latest record made for the id that stays: under
+a DOI only that DOI's, without one any made without a DOI (#534); NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(
 decisions)` → `AbstractGap(papers, without, none_found, failed,
 not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
