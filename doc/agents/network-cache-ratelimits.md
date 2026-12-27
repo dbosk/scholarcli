@@ -352,7 +352,13 @@ failure), and a cached empty answer whose fetch day (from the side
 entry's `fetched_at`) has a remembered refusal is not served
 (`doubtful_cached_zero`; warning "cached zero not used, asking
 again"). An entry without `fetched_at` is served as before. Keying on
-the refusals alone would have reached S2 (many 429s a day). A doubted
+the refusals alone would have reached S2 (many 429s a day). The lookups by
+DOI keep their answers through `remember_lookup(provider, answers, doi=)`
+(#465, `sec:doubtful-misses`): the same rule, but a doubtful miss counts as
+a failed lookup (`last_lookup_error` "no record found, but <refusal>"), so
+enrichment advises to run again. Unpaywall declares a daily limit and keeps
+its misses by itself: only a 404, no empty page. A miss kept before #465 has
+no date and stays. A doubted
 zero is not removed from the cache (writes never remove entries); it stays doubted
 while the refusal of its day is remembered. `start_answer` resets
 `last_not_cached`; `search_provider` copies it to
