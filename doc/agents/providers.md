@@ -1056,7 +1056,16 @@ unsets it too.
 `utils.clean_metadata_text` / `clean_paper_text` decode HTML entities,
 strip inline tags (`<i>`, `<sup>`, …) and repair cp1252/Latin-1 mojibake
 by a checked round trip; `clean_paper_text` also reads the authors' names
-(`given_name_first`). It never changes the paper given: it returns a cleaned
+(`given_name_first`) and decodes LaTeX in title and venue (`clean_title_text`
+= `clean_metadata_text`, then `latex_to_text`; #329): accents, letters, font
+commands, escaped specials and dashes, by the allow-list decoder of the .bib
+(`latex_text_pieces(..., keep_math=True)`, utils.nw `sec:latex-titles`). Math
+stays as written, group braces go only from a title that is decoded, and a
+title with any other command, `Children\'s` or `{0,1}` beside a command stays
+as it is; the abstract and the authors are never decoded. Reading a title twice
+changes nothing (tested on 3,000 random ones). bibtexparser's middleware and
+bare pylatexenc cut "50% of ..." at the % and drop unknown commands. It never
+changes the paper given: it returns a cleaned
 copy, whose id is computed anew, or the paper itself when it is clean, so use
 what it returns. Applied at ingest in `search_provider`, `add_found_work`
 (before the session is asked for the work),
