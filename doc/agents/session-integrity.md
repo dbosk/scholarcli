@@ -718,21 +718,17 @@ context (#107). `review.save_session` now:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
-  `"format": session_format(session)` (2 since #495 phase 2, 3 below:
+  `"format": SESSION_FORMAT` (= 2 since #495 phase 2:
   `decision_id` per decision, `retired_decisions`; 1 before; first
   key); no key = 1;
   `file_format_of` rejects a non-int, `True`, < 1 (unreadable).
   `ReviewSession._file_format` (not persisted). Re-read format >
   `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a
   newer scholar (format N), which this version cannot save ...; upgrade
-  scholar, then merge it in with: ..."). **Format 3** (#579):
-  `SESSION_FORMAT` is 3, but `session_format(session)` writes 3 only for
-  a session with a decision that holds `agent_confidence`, else 2. An
-  older version drops the field on its save, and the classifier's number
-  left on the agent's decision would read as the agent's: wrong, not only
-  missing (why `label_kinds` raised nothing and this does), so it is
-  stopped at just those sessions. A kept file says `session_format` too,
-  or 1 when its session was read from format 1. Reading loads warn once per
+  scholar, then merge it in with: ..."). A field a version before drops on its save raises no format as long
+  as what is left is not wrong (`label_kinds`, #579's
+  `classifier_confidence`: the decider's number stays in
+  `llm_confidence`). Reading loads warn once per
   file and process (`warn_about_newer_format`, only with
   `record_baseline`; kept `.unsaved-` files never warn: recover reports
   them itself); `sessions recover` into such a file is refused (kept

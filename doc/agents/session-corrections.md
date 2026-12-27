@@ -119,8 +119,8 @@ is `by` (#739); `ValueError` otherwise. History in `ReviewDecision.resets`
 fields are kept, omitted when empty; `add_reset` once each, sorted by
 `at`; the record is built by `reset_record`, which a machine
 `sessions decide` over another screener's unreviewed decision also
-uses to keep the replaced verdict without a reset, #682 (an agent's
-own confidence beside a kept call is in `trace`, #579), note
+uses to keep the replaced verdict without a reset, #682 (a kept
+call's `classifier_confidence` is in `trace`, #579), note
 `REPLACED_NOTE`, see screenings-agreement.md), persisted exactly like
 `relabelled` (saved when non-empty, old
 files `[]`, append copy, merge union after `mine`, in

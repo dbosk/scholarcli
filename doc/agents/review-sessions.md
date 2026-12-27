@@ -108,24 +108,24 @@ kept classifier number); with `--source llm` it is refused (exit 2
 before loading: a relayed verdict is a new run, and the kept trace
 would be read as its); with `--source human` it is only noted (a
 human never clears the trace).
-**Two confidences** (#579, review.nw `sec:two-confidences`): with a kept
-classifier call (`holds_classifier_call`) the agent's `-c` goes to
-`agent_confidence` and `llm_confidence` stays the classifier's; every
-other decision has its one number in `llm_confidence`, an agent's too
-(as older versions store and read it). Never read either field to ask
-"how sure": `machine_confidence(d)` = the machine the source names (TUI
+**Two confidences** (#579, review.nw `sec:two-confidences`):
+`llm_confidence` is the number of whoever decided, an agent's too, in
+every stored file; `classifier_confidence` is the classifier's own in the
+earlier call an agent's decision keeps (`--keep-trace`), None otherwise.
+Ask with the functions: `machine_confidence(d)` = the decider's (TUI
 list, `~n`, `llm sample`, examples, audit table, `paper_info`, MCP,
 `decision_trace`'s decider), `classifier_confidence(d)` = the
 classifier's, None when the file cannot say (an agent's decision over a
-kept trace with one number, stored before the field: read as the
-agent's; a correction then stores None for the classifier and says so on
-stderr). `relabel_source` llm → agent notes `llm_confidence` in its
-record, so a later correction knows it. Not in `AGENT_AUDIT_FIELDS` (in
+kept trace with one number, stored before the field or saved since by an
+older scholar: the agent's; a correction of it says so on stderr).
+`relabel_source` llm → agent notes `llm_confidence` in its record, so a
+later correction knows it. Not in `LLM_AUDIT_FIELDS` (in
 `MACHINE_AUDIT_FIELDS`: cleared, in a reset's trace); in
 `decision_verdict` it shares `llm_confidence`'s place, a pair when set
-(kept baselines compare by place). CSV: `llm_confidence` as stored,
-`agent_confidence` the agent's on every agent row. A session holding one
-is written in format 3 (session-integrity.md). `sessions show`
+(kept baselines compare by place); `take_verdict_of` takes both. CSV:
+`llm_confidence` as stored, `classifier_confidence` before `paper_id`. An
+older scholar drops the field on its save: missing, never wrong, so
+`SESSION_FORMAT` stays 2. `sessions show`
 marks a decision whose `llm_model` is set but whose source is not
 `llm`/`llm_reviewed` (`cli.earlier_classifier_trace`;
 `CLASSIFIER_SOURCES` duplicates `llm_review.LLM_SOURCES` so `show`
@@ -133,7 +133,7 @@ does not import llm_review and its caches, a test keeps them equal)
 with "(llm trace: earlier classifier call)" and JSON `"llm_trace":
 "earlier classifier call"` (key absent otherwise); with two confidences
 the mark adds ", of confidence 0.4; the agent's is 0.75" and the JSON
-`agent_confidence` and `llm_confidence`. The
+`agent_confidence` and `classifier_confidence`. The
 per-decision CSV shows the kept trace in its classifier columns (#281,
 see LLM Screening Record).
 

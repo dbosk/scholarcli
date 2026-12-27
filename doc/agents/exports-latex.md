@@ -237,7 +237,8 @@ field; prefixing only trigger cells and leaving quoting to
 `csv.writer`'s minimal rule is scholar's choice (exact undo, other
 cells unchanged for scripts; quoting every field changed nothing in
 LibreOffice, comma import). Numeric columns (`CSV_NUMERIC_COLUMNS` =
-`year`, the places, `llm_confidence`, `agent_confidence`; `SpreadsheetSafeWriter` finds them by header
+`year`, the places, `llm_confidence`,
+`classifier_confidence`; `SpreadsheetSafeWriter` finds them by header
 name, so a new column is text; search's year likewise) go through
 `spreadsheet_safe_number`: left alone only for an int, a float or a
 string `float()` reads that equals its `strip()` (`"\t5"` is text), else treated as text (a session can hold
