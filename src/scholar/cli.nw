@@ -63722,7 +63722,9 @@ def llm_classify(
     reset since the draw are skipped. The prompt holds
     no verdict of the screened papers (they are no examples, and
     --include-llm-examples is refused). Papers the model already
-    screened since their last reset are skipped unless --rescreen. A
+    screened since their last reset are skipped unless --rescreen,
+    and those its provider refused in an earlier second screen unless
+    --retry-refused. A
     decision the same model made is screened too, and the run says so.
 
     --top K and --min-providers N classify only a first tier of the
@@ -66373,12 +66375,12 @@ def finished(self, decision, batch, conversation):
 
     changed = False
     if self.screening:
-        if batch.decisions or any(conversation.written):
+        if batch.decisions or batch.refused or any(conversation.written):
             if self.copy_path is None:
                 self.copy_path = keep_copy_before_run(self.session,
                                                       "pre-screen")
             save_session(self.session)
-            self.saved += 1
+            self.saved += bool(batch.decisions or any(conversation.written))
             self.lookups_saved.clear()
     else:
         from scholar.llm_review import save_llm_decisions
@@ -72130,9 +72132,12 @@ while the model was being refused, which leaves it without a record
 ([[apply_llm_decisions]] in the LLM review module), or it may have
 refused it too and saved a newer record, which wins the merge.  So
 the line says only what is known: no record kept here, decided or
-refused meanwhile by another process.  The second screen records no refusal at all and passes no
-[[recorded]]; its heading only says that no screening was stored.
-The ids recorded are read from the session after the save: a decision
+refused meanwhile by another process.  The second screen records its
+refusals apart (\cref{sec:screen-refusals} in the review module) and
+passes the ids of the papers it gave one to; its heading says that no
+screening was stored, and the same of later runs.
+In an ordinary run
+the ids recorded are read from the session after the save: a decision
 whose refusal record has the run's time ([[recorded_refusals]]).
 
 <<llm command>>=
@@ -72192,11 +72197,14 @@ def refused_left_out_line(decisions, remedy: str) -> str | None:
 
     left_out = {d.paper.id for d in decisions
                 if not d.is_decided and refused_by_classifier(d)}
-    if not left_out:
-        return None
-    return (f"{_counted(len(left_out), 'paper', 'papers')} the model's "
+    return refused_left_out(len(left_out), remedy) if left_out else None
+
+
+def refused_left_out(count: int, remedy: str) -> str:
+    """Say that a run leaves out `count` papers refused before."""
+    return (f"{_counted(count, 'paper', 'papers')} the model's "
             "provider refused to judge before "
-            f"{'is' if len(left_out) == 1 else 'are'} left out ({remedy} "
+            f"{'is' if count == 1 else 'are'} left out ({remedy} "
             "sends them again).")
 @
 
@@ -72339,6 +72347,110 @@ it out.  A verdict relayed later with [[sessions decide --source llm]]
 ends the refusal, though it records no time.
 
 <<classify refusals test methods>>=
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_second_screen_leaves_it_out_too(self, tmp_path, monkeypatch,
+                                           tools):
+  """#511: every run of a second screen sent the refused paper again."""
+  from scholar.agreement import screener_verdicts
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch, decided=True)
+
+  def screen(refuse, *options):
+    return self._second_screen(monkeypatch, tools, refuse, *options)
+
+  model, first = screen({"Third Paper"})
+  assert first.exit_code == 0, first.output
+  lines = first.output.splitlines()
+  assert ("No screening stored, not judged by the model (1); later runs "
+          "leave them out unless --retry-refused:") in lines
+  assert "  Left to screen: 0" in lines
+  third = load_session("run-cost").decisions[2]
+  assert [(r["model"], r["category"]) for r in third.screen_refusals] \
+    == [("stub-model", "cyber")]
+  assert third.llm_refusal is None and third.screenings == []
+  assert len(screener_verdicts(third)) == 1
+
+  model, again = screen({"Third Paper"})
+  assert (again.exit_code, model.shown) == (1, [])
+  assert ("2 already screened by it since their last reset (--rescreen "
+          "screens them again); 1 its provider refused before "
+          "(--retry-refused sends them again)") \
+    in " ".join(again.output.split())
+
+  model, rescreen = screen((), "--rescreen")
+  assert rescreen.exit_code == 0, rescreen.output
+  assert "Third Paper" not in {t for shown in model.shown for t in shown}
+  assert ("1 paper the model's provider refused to judge before is left "
+          "out (--retry-refused sends them again).") \
+    in rescreen.output.splitlines()
+
+  model, retried = screen((), "--retry-refused")
+  assert retried.exit_code == 0, retried.output
+  assert model.shown == [["Third Paper"]]
+  assert "Left to screen: 0" in retried.output
+  [screening] = [s for s in load_session("run-cost").decisions[2].screenings
+                 if s["origin"] == "screen"]
+  assert screening["name"] == "stub-model"
+  model, last = screen(())
+  assert "3 already screened by it" in " ".join(last.output.split())
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_second_screen_of_refused_papers_only_is_saved(
+  self, tmp_path, monkeypatch, tools
+):
+  from scholar.review import load_session
+
+  TestClassifierRunCostLine()._save(tmp_path, monkeypatch, decided=True)
+  every = {"First Paper", "Second Paper", "Third Paper"}
+  _, result = self._second_screen(monkeypatch, tools, every)
+  assert "Left to screen: 0" in result.output
+  assert [len(d.screen_refusals)
+          for d in load_session("run-cost").decisions] == [1, 1, 1]
+  model, again = self._second_screen(monkeypatch, tools, every)
+  assert (again.exit_code, model.shown) == (1, [])
+
+def _second_screen(self, monkeypatch, tools, refuse, *options):
+  model = self._model(refuse)
+  TestClassifierRunCostLine()._install(monkeypatch, model)
+  if tools:
+    model = self._reading(monkeypatch, refuse)
+  return model, runner.invoke(app, [
+    "llm", "classify", "run-cost", "--second-screen", "--over", "all",
+    "--no-enrich", *([] if tools else ["--no-tools"]), *options])
+
+@staticmethod
+def _reading(monkeypatch, refuse):
+  """The tests' model with tools, refusing the papers `refuse`."""
+  import re
+  import scholar.llm_review as llm_review
+  from llm_anthropic import ClaudeRefusal
+  from test_llmtools import ScriptedModel
+  from types import SimpleNamespace
+
+  class Refusing(ScriptedModel):
+    model_id = "stub-model"
+
+    def __init__(self):
+      super().__init__([])
+      self.shown = []
+
+    def execute(self, prompt, stream, response, conversation):
+      titles = re.findall(r"\[Paper \d+\]\nTitle: (.*)", prompt.prompt)
+      self.shown.append(titles)
+      if set(refuse) & set(titles):
+        raise ClaudeRefusal({"category": "cyber", "explanation": "No."})
+      self.steps = [json.dumps({"classifications": [{
+        "paper_index": 0, "decision": "kept", "tags": ["supports-claim"],
+        "confidence": 0.8, "reasoning": "On recursion."}]})]
+      return super().execute(prompt, stream, response, conversation)
+
+  model = Refusing()
+  monkeypatch.setattr(llm_review, "llm",
+                      SimpleNamespace(get_model=lambda *_: model),
+                      raising=False)
+  return model
+
 def test_a_paper_decided_meanwhile_is_not_called_recorded(
   self, tmp_path, monkeypatch
 ):
@@ -73641,7 +73753,8 @@ retry_refused: Annotated[
     typer.Option(
         "--retry-refused",
         help="Also send the papers the model's provider refused to "
-             "judge in an earlier run (left out otherwise).",
+             "judge in an earlier run (left out otherwise); with "
+             "--second-screen those it refused to screen there.",
     ),
 ] = False,
 <<classify without abstract option>>=
@@ -74651,7 +74764,9 @@ checks it ([[<<refuse a sample the session does not hold>>]], which
 reads [[sample]], [[session]] and [[console]] under these names and
 exits with status~2 listing the ids the session holds).  Then the run
 goes as an ordinary classification does, except at the end: nothing is
-applied.  The session is saved only when a screening was recorded,
+applied.  The session is saved only when a screening was recorded, or a
+paper that the provider refused to have screened
+(\cref{sec:screen-refusals} in the review module),
 after a copy of the file as [[sessions screen]] keeps one
 ([[keep_copy_before_run]], label [[pre-screen]]), and [[save_session]]
 merges what other processes saved meanwhile.  A run with nothing left
@@ -74681,6 +74796,7 @@ try:
         session, count,
         model_id=select_model_id(model_selection, "analytic"),
         over=over, sample=sample, rescreen=rescreen,
+        retry_refused=retry_refused,
         ids=paper_ids.ids if paper_ids is not None else None,
         dry_run=dry_run, enrich_missing=not no_enrich,
         require_examples=not no_examples, use_fulltext=full_text,
@@ -74715,7 +74831,7 @@ if dry_run:
 copy_path = None
 if each_paper is not None:
     copy_path = each_paper.copy_path
-elif screen.screened:
+elif screen.screened or screen.refusals:
     copy_path = review.keep_copy_before_run(session, "pre-screen")
     save_session(session)
 <<report the second screen>>
@@ -74728,9 +74844,12 @@ since the run looks like a classification (a filled abstract is a
 change of the paper's record, which the help states).  A screen by the model that
 made the decision is announced on a line of its own, so that nobody
 reads it as an independent screener without being told.  The papers
-skipped are counted, each with its cause, and the number left to screen
+skipped are counted, each with its cause, those the provider refused
+before in the words of the ordinary run ([[refused_left_out]]), and the
+number left to screen
 lets a script repeat the run until it reaches zero.  It counts only the
-papers the model can read; those without an abstract and a completed
+papers the model can read and its provider has not refused; those
+without an abstract and a completed
 lookup are counted apart in the same line, when there are any
 (\cref{sec:second-screen} in the LLM review module), since another run
 would not screen them before they are looked up.  Under
@@ -74770,6 +74889,10 @@ if screen.already_screened:
         "them again).",
         soft_wrap=True,
     )
+if screen.refused_before:
+    console.print("[yellow]" + escape(refused_left_out(
+        screen.refused_before, "--retry-refused")) + "[/yellow]",
+        soft_wrap=True)
 if screen.selection.reset_since_draw:
     console.print(
         "  Skipped sampled decision(s) no longer drawn: "
@@ -74797,6 +74920,7 @@ print_withheld_papers(console, session, screen.batch.withheld,
 print_refused_papers(
     console, session, screen.batch.refused,
     heading="No screening stored, not judged by the model",
+    recorded={d.paper.id for d in screen.refusals},
 )
 print_text_unknown(console, text_left, screen.batch.text_fallback,
                    text_remedy, left_as="not screened")

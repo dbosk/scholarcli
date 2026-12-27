@@ -323,7 +323,9 @@ never changed (tested on the saved JSON). **Screener identity**
 (so "same model" = both kind llm with equal names) but must not share
 the identity of the snapshot of a decision the same model made, else
 the latest-record rule hides the first verdict. Only `llm classify
---second-screen` writes `via: "classify"`; snapshots are `"snapshot"`,
+--second-screen` writes `via: "classify"`; a paper its provider refused
+gets no screening but an entry in `screen_refusals` (#511,
+llm-screening.md); snapshots are `"snapshot"`,
 `sessions screen` `"screen"`. Report surfaces and the screen sheet:
 see "Double screen in the documents" below.
 **`sessions decide -i` blind screening (#561, PR #563 fix round 1;

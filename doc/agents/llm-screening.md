@@ -192,9 +192,20 @@ newer refusal elsewhere won the merge) adds "; no record kept here
 batch)` = ids whose record has the batch's time), and "Left of the
 list" excludes them. `rq` prints the same left-out line and list,
 naming `scholar llm classify --retry-refused` (`RQ_RETRY_REFUSED`; rq
-has no such option). The second screen lists them ("No screening
-stored, not judged by the model (N):") but records nothing, so a rerun
-of the second screen asks again. `get_review_statistics()["refused"]`
+has no such option). The second screen records its refusals apart
+(#511, review.nw `sec:screen-refusals`): `ReviewDecision.screen_refusals`,
+one `{"at", "model", "category"}` per model (`record_screen_refusal`, the
+last of a model stays), on every copy shown; not in `screenings` (no
+reader of verdicts, agreement among them, sees it), not in
+`decision_state`, never cleared, united by `unite_refusal` (folds and
+merges), dropped by an older version's save (asked once more; no format
+raise). `refused_second_screen(d, model)` = recorded, and no screening by
+that model `at` or after; `second_screen_with_llm(retry_refused=)` leaves
+such papers out per model (also under `--rescreen`), counts them
+(`refused_before`; `refused_left_out`, the line of the ordinary run) and
+neither they nor papers refused in the run are "Left to screen", so a
+loop ends. `llm_refusal`, `llm status` and the report's `refusal_sentence`
+are the first screening's only. `get_review_statistics()["refused"]`
 (llm status row "Refused by the model's provider, not judged (of the
 above)" after Total, when > 0; JSON always) and the report's
 `refusal_sentence` ("The model did not judge N records, as its
@@ -719,7 +730,8 @@ before `paper_id`, #544): empty when unset,
   run (one batch request + at most one retry request, as classify);
   decisions with a
   counted screening of identity `("llm", model, True)`
-  (`has_second_screen_by`) are skipped unless `--rescreen`; copies under
+  (`has_second_screen_by`) are skipped unless `--rescreen`, those its
+  provider refused unless `--retry-refused` (Refusals above); copies under
   one id are shown once and all screened. `classify_papers_with_llm(...,
   papers=)` classifies given decisions and takes examples and
   themes/motivations from `visible` (shallow session copy without every
