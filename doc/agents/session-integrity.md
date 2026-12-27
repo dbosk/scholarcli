@@ -239,9 +239,14 @@ context (#107). `review.save_session` now:
   takes the file's; duplicates after the merge are renumbered (the
   file's keeps it unless `ours_kept` and ours was loaded/saved here).
   In the join a decision renamed on one side is
-  one decision (`paper_of_a_pair`: neither/both to one id → three-way;
-  ours → file fills gaps; theirs → three-way `one_work` when the
-  baseline has its paper; two different ids, or no baseline paper (a
+  one decision (`paper_of_a_pair`: with the baseline's paper state three-way,
+  whichever side renamed, a DOI over a hash, else ours; until #971 a rename
+  of ours only filled gaps, and wrote the loaded abstract, venue or URL over
+  the newer one the file had). An adoption on either side is another version
+  (`is_still_the_record` false: another DOI for the loaded one, or a
+  preprint's DOI for none unless venue and URL are as loaded): then
+  `with_changes_of` keeps `VERSION_FIELDS` ours and merges the rest. No
+  baseline paper (a
   decision new here, whose file copy another process renamed) → the
   version merge, DOI over hash, else ours; before, the latter crashed
   in `merge_with`). A

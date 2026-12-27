@@ -447,7 +447,9 @@ re-added). **Folding happens only in `sessions reconcile`; a save never
 folds a decision.** `apply_tombstones` only drops an in-memory copy
 under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
-links, provider and `merge_version_of` metadata go to the target).
+links, provider and metadata go to the target: gaps by `merge_version_of`,
+and since #971 what this process changed on the copy goes where the target
+still has the value the copy was loaded with, `with_changes_of`).
 A decision with no entry of its own in this process's baseline
 (`baseline_key is None`: one the merge added from the file in this
 save, which is read without a baseline, or one this process added since
@@ -700,8 +702,8 @@ pair with the gone key's baseline state (`moved_keys`): file copy as
 loaded → verdict unchanged; only theirs changed → the file's verdict,
 source, human record taken whole; both changed → ours kept, the
 both-decided warning naming "N (renamed here from O)"; histories
-united either way; paper by `merge_version_of` (version-specific
-fields not taken: an adoption is another version), not three ways.
+united either way; paper by `paper_of_a_pair` with the gone key's paper
+state (since #971; session-integrity.md, "In the join").
 Changed copies are given to gone keys by place; the renamed decision
 takes, among the one given to its key and the added copies of its old
 id, the one sharing a link with it, then its provider, then the first
