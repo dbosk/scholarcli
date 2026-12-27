@@ -270,9 +270,12 @@ class LLMBatchResult:
             unusable or broke the one-category rule even after the
             retry; their papers stay pending
         requests: Requests sent to the model in the run: the batch
-            and, when any answer was unusable, one retry
+            and, when any answer was unusable, one retry, each split
+            when it was refused
         retried: Ids of the papers asked again in the retry, because
             their first answer was unusable
+        retry_requests: How many of the requests were the retry's
+        retry_refusals: How many of those were refused
         input_reported: How many of the requests reported an input
             token count
         output_reported: How many reported an output token count
@@ -341,6 +344,8 @@ class LLMBatchResult:
                                     compare=False)
     refused: list[RefusedPaper] = field(default_factory=list)
     refusals: int = 0
+    retry_requests: int = 0
+    retry_refusals: int = 0
     evidence: dict[str, dict] = field(default_factory=dict)
     text_unknown: list[tuple[str, str]] = field(default_factory=list)
     text_fallback: list[str] = field(default_factory=list)
@@ -3092,6 +3097,8 @@ def classify_papers_with_llm(
         withheld=withheld,
         refused=refused,
         refusals=refusals,
+        retry_requests=retry_requests,
+        retry_refusals=retry_refusals,
         unread=left_unread,
         title_lookups=title_tally.made - made_before,
         answers_file=answers_file,
@@ -5685,8 +5692,30 @@ order of the batch.  A second response with no JSON at all, which
 with it.  Every paper asked again is recorded in [[retried]], whatever
 came of it.
 
+\paragraph{A refused retry is halved.}
+\label{sec:retry-halved}
+The one request holds papers from different parts of the batch, and the
+provider refuses a request, not a paper (\cref{sec:classify-refusals}).
+Until \url{https://github.com/dbosk/scholarcli/issues/514} a refused
+retry was a failed one, so one paper that the provider will not judge
+withheld every paper asked with it: in the probe of the issue, one whose
+verdict had been unusable, beside three of a part whose connection had
+failed.  So the retry is asked as the first request is, by the same
+function ([[ask_halving_refusals]]): refused, it is split in two halves,
+down to the single paper.  A retry that is not refused is the one request
+it was.  A refused one costs what a refused batch of its size does, and
+the run's line counts its requests and refusals.
+
+What a paper refused alone becomes depends on its first answer.  One that
+got none, since the request of its part failed, has been judged by nobody
+and refused alone: it is a refused paper like those of the first request,
+is recorded as one and left out of later runs.  One that was answered,
+unusably, was not refused then, so it stays withheld, with both causes
+named, and the next run asks about it again.
+
 <<ask again, in one request, about the unusable answers>>=
 retried: list[str] = []
+retry_requests = retry_refusals = 0
 retry_text: str | None = None
 failure = ""
 needing = [i for i, d in enumerate(decisions) if _needs_retry(d, allowed)]
@@ -5698,36 +5727,75 @@ if needing:
         len(needing),
     )
     <<choose the papers to ask again>>
-    retry_prompt = prompt_for(
-        again, [paper_quotes[i] for i in shown] if paper_quotes else None,
-    ) + _retry_reminder(allowed, categories) + _retry_reasons([
-        (shown.index(index), _unusable_reason(decisions[position]))
-        for position, index in zip(needing, chosen_for)
-    ])
+    <<build the retry's prompt for some of the papers>>
+    requests_before = requests.count
+    retry_answered, refused_again, retry_failed, retry_refusals = \
+        ask_halving_refusals(lambda text: requests.ask(model, text),
+                             retry_prompt_of, len(again), keep_failures=True)
+    retry_requests = requests.count - requests_before
+    refusals += retry_refusals
     answers = []
-    try:
-        retry_text = requests.ask(model, retry_prompt)
-    except PDFCacheUnreachable:  # the paper's text, not its request
-        raise
-    except Exception as error:
-        failure = f"retry request failed: {retry_failure_reason(error)}"
-    else:
+    failures: dict[int, str] = {
+        p: f"retry request failed: {reason}"
+        for part, reason in retry_failed for p in part}
+    for part, part_text in retry_answered:
         try:
-            answers = parse(retry_text, again)
+            answers += parse(part_text, [again[p] for p in part])
         except ValueError as error:
-            failure = f"retry unreadable: {error}"
-    if failure:
+            failures |= {p: f"retry unreadable: {error}" for p in part}
+    retry_text = "\n\n".join(text for _, text in retry_answered) or None
+    <<sort the papers the retry was refused for>>
+    if failures:
+        failure = "; ".join(dict.fromkeys(failures.values()))
         <<withhold the papers of a failed retry>>
     <<put each new answer in place of the first>>
+    <<leave the papers only refused out of the answers>>
+@
+
+A half's prompt is the retry's with only its papers, the reasons of those
+papers beside them.
+
+<<build the retry's prompt for some of the papers>>=
+def retry_prompt_of(part: list[int]) -> str:
+    asked = [shown[p] for p in part]
+    return prompt_for(
+        [again[p] for p in part],
+        [paper_quotes[i] for i in asked] if paper_quotes else None,
+    ) + _retry_reminder(allowed, categories) + _retry_reasons([
+        (asked.index(index), _unusable_reason(decisions[position]))
+        for position, index in zip(needing, chosen_for) if index in asked
+    ])
+@
+
+[[never_answered]] holds the papers of the first request's parts that
+failed without a refusal, by their place in the batch.
+
+<<sort the papers the retry was refused for>>=
+only_refused: set[int] = set()
+for p, category in refused_again:
+    if shown[p] in never_answered:
+        only_refused.add(shown[p])
+        refused.append(RefusedPaper(get_paper_id(again[p].paper), category))
+    else:
+        failures[p] = "retry request refused" + (
+            f" ({category})" if category else "")
+if only_refused:
+    place = {get_paper_id(d.paper): i for i, d in enumerate(to_classify)}
+    refused.sort(key=lambda paper: place[paper.paper_id])
+<<leave the papers only refused out of the answers>>=
+left_out = {position for position, index in zip(needing, chosen_for)
+            if index in only_refused}
+decisions = [d for position, d in enumerate(decisions)
+             if position not in left_out]
 @
 
 A retry request can fail as any request can: the connection is
 refused, the service answers with an error, the model's plugin raises.
 The exception is caught whatever its class, since each plugin raises
-its own, but only around the request: the retry's prompt is built
-before it, so a fault in scholar's own code (in building the prompt,
-say) still ends the run as a fault rather than passing for a failed
-request.  The first request has no
+its own, but only around the request: the prompt is built outside
+([[ask_halving_refusals]]), so a fault in scholar's own code (in building
+the prompt, say) still ends the run as a fault rather than passing for a
+failed request.  The first request has no
 such fallback: when it fails, no paper has an answer, and its
 exception leaves [[classify_papers_with_llm]] as before (the command
 ends with it, and nothing is decided).
@@ -5759,9 +5827,11 @@ for the other [[requests]] exceptions for the same reason.
 
 <<withhold the papers of a failed retry>>=
 logger.warning("%s; its papers stay withheld", failure)
-for position in needing:
-    decisions[position] = _withheld_after_retry(decisions[position],
-                                                failure)
+failure_of = {shown[p]: reason for p, reason in failures.items()}
+for position, index in zip(needing, chosen_for):
+    if index in failure_of:
+        decisions[position] = _withheld_after_retry(decisions[position],
+                                                    failure_of[index])
 <<llm review llm interaction>>=
 NO_TAG_LEFT = "no tag left inside the vocabulary"
 
@@ -7227,11 +7297,14 @@ def run_cost_line(
         <<say the conversations of a run with tools>>
     else:
         requests = "Requests: 1 batch"
-        if batch.refusals:
-            <<say how the refused batch was split>>
+        requests += refused_split(
+            batch.requests - batch.retry_requests,
+            batch.refusals - batch.retry_refusals)
         if again:
-            requests += f" + 1 retry of {again} paper" + ("" if again == 1
-                                                          else "s")
+            requests += (f" + 1 retry of {again} paper"
+                         + ("" if again == 1 else "s")
+                         + refused_split(batch.retry_requests,
+                                         batch.retry_refusals))
     parts = [requests, f"{withheld_as}: {len(batch.withheld)}"]
     if batch.failed:
         parts.append(f"failed: {len(batch.failed)}")
@@ -7356,6 +7429,8 @@ def merged_batch(
         ),
         refused=[r for b in batches for r in b.refused],
         refusals=sum(b.refusals for b in batches),
+        retry_requests=sum(b.retry_requests for b in batches),
+        retry_refusals=sum(b.retry_refusals for b in batches),
         evidence={k: v for b in batches for k, v in b.evidence.items()},
         conversations=conversations,
         model_calls=sum(b.model_calls for b in batches),
@@ -8157,14 +8232,11 @@ treated as a failed retry is: its papers are withheld, with the reason
 worded by [[retry_failure_reason]] (no key is quoted), and the halving
 goes on with the other parts.  Being withheld, those papers are asked
 again in the run's one retry, which a passing failure does not
-prevent; if the retry fails too, they stay pending.  That one retry
-asks about every withheld paper in one request, so one paper can make
-it fail for the others.  When a part failed for a passing reason, its
-papers have not been tried one at a time, and one of them may be a
-paper the provider refuses; the retry is then refused as a whole
-(\cref{sec:retry-one-paper}), and the papers whose answer it could
-have mended stay withheld as well.  Nothing is lost: they stay
-pending, and the next run asks about them again.  This keeps the
+prevent; if the retry fails too, they stay pending.  When a part failed
+for a passing reason, its papers have not been tried one at a time, and
+one of them may be a paper the provider refuses; the retry is then
+refused, and halved as the batch was (\cref{sec:retry-halved}), so that
+the other papers get their answers.  This keeps the
 answers and the refusals with no new path: the withheld papers are
 listed, their raw answers kept and the rest applied, as for any
 withheld paper.  Keeping the answers and ending the run anyway would
@@ -8176,6 +8248,7 @@ def ask_halving_refusals(
     ask: Callable[[str], str],
     prompt_of: Callable[[list[int]], str],
     count: int,
+    keep_failures: bool = False,
 ) -> tuple[
     list[tuple[list[int], str]],
     list[tuple[int, str | None]],
@@ -8190,8 +8263,10 @@ def ask_halving_refusals(
     refusal's category; the parts whose request failed otherwise
     after a refusal, with the reason (`retry_failure_reason`); and
     the number of refused requests. An exception of the first request
-    that is no refusal (`is_refusal`) is raised. No paper is no
-    request.
+    that is no refusal (`is_refusal`) is raised, unless `keep_failures`
+    asks for it among the failed parts. A cache of texts that cannot be
+    reached (`PDFCacheUnreachable`) is no failed request and is always
+    raised. No paper is no request.
     """
     answered: list[tuple[list[int], str]] = []
     refused: list[tuple[int, str | None]] = []
@@ -8203,9 +8278,11 @@ def ask_halving_refusals(
         part_prompt = prompt_of(part)
         try:
             text = ask(part_prompt)
+        except PDFCacheUnreachable:  # the paper's text, not its request
+            raise
         except Exception as error:
             if not is_refusal(error):
-                if not refusals:
+                if not refusals and not keep_failures:
                     raise
                 failed.append((part, retry_failure_reason(error)))
                 continue
@@ -8267,10 +8344,8 @@ the others in the batch's order.  The answers of all parts together
 are the run's first answer, which [[keep_withheld_answers]] keeps when
 papers are withheld.  The retry
 that follows (\cref{sec:retry-one-paper}) asks only about papers that
-were answered, so a refused paper is never in it.  A retry request
-that is refused is a failed retry like any other: its papers were
-answered once, unusably, so they are withheld, with the reason
-[[retry request failed: ClaudeRefusal]].
+were answered or whose request failed, so a paper known to be refused is
+never in it.
 
 <<ask about the batch, halving what the model refuses>>=
 from scholar.notes import get_paper_id
@@ -8296,6 +8371,7 @@ if refusals:
     )
 refused = [RefusedPaper(get_paper_id(to_classify[i].paper), category)
            for i, category in refused_at]
+never_answered = {i for part, _ in failed_parts for i in part}
 first_text = "\n\n".join(text for _, text in answered)
 
 
@@ -8359,17 +8435,20 @@ The run's line ([[run_cost_line]], \cref{sec:classifier-run-cost})
 says what the halving cost: how many requests the batch took and how
 many of them were refused, before the retry, and, beside the papers
 left pending, how many papers the model did not judge.  A batch that is
-not refused reads as before.  The batch's requests are the run's
-requests less the retry, which is sent exactly when some paper is asked
-again.
+not refused reads as before.  A refused retry (\cref{sec:retry-halved})
+is said in the same words after its papers, so the batch's requests are
+the run's less the retry's ([[retry_requests]]).
 
-<<say how the refused batch was split>>=
-asked = batch.requests - (1 if again else 0)
-if asked == 1:
-    requests += ", refused"
-else:
-    requests += (f" split into {asked} requests after {batch.refusals} "
-                 + ("refusal" if batch.refusals == 1 else "refusals"))
+<<llm review llm interaction>>=
+def refused_split(asked: int, refusals: int) -> str:
+    """Say how a batch or a retry, refused `refusals` times, was split
+    into `asked` requests; "" when it was not refused."""
+    if not refusals:
+        return ""
+    if asked == 1:
+        return ", refused"
+    return (f" split into {asked} requests after {refusals} "
+            + ("refusal" if refusals == 1 else "refusals"))
 @
 
 Let's check the halving with the stand-in that answers each paper by
@@ -8606,10 +8685,10 @@ def test_what_is_no_refusal(self):
   assert not is_refusal(NotAModelError())
 @
 
-A retry that the provider refuses is a failed retry
-(\cref{sec:retry-one-paper}): the paper asked again was answered once,
-unusably, so it is withheld, with the refusal named by its class, and
-counted as no refused paper.  Here the stand-in refuses from its second
+A paper that the provider refuses alone in the retry, but that was
+answered before, unusably, is withheld (\cref{sec:retry-halved}), with
+both causes named, and counted as no refused paper; the line says that
+the retry was refused.  Here the stand-in refuses from its second
 prompt on.
 
 <<classifier refusal test methods>>=
@@ -8624,47 +8703,77 @@ def test_a_refused_retry_withholds_its_papers(self, monkeypatch):
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   assert model.shown[1] == ["Beta Stacks"]
   assert [d.problem for d in result.withheld] == [
-    "invalid decision 'maybe'; retry request failed: ClaudeRefusal"]
+    "invalid decision 'maybe'; retry request refused (cyber)"]
   assert (result.refused, result.refusals, len(result.decisions)) \
-    == ([], 0, 4)
+    == ([], 1, 4)
   assert run_cost_line(result).startswith(
-    "Requests: 1 batch + 1 retry of 1 paper; left pending: 1; tokens: ")
+    "Requests: 1 batch + 1 retry of 1 paper, refused; left pending: 1; "
+    "tokens: ")
 @
 
 After a refusal, a request may fail in another way, or a part's answer
 may not be read.  The answers the run has already paid for are kept:
 the papers of that part are withheld, as the papers of a failed retry
-are, and asked again in the run's one retry.  In the first test the
-second half fails with a refused connection; asked again, its papers
-include the refused one, so the retry is refused and they stay
-withheld, while the first half's papers are classified.  In the second
+are, and asked again in the run's one retry.  In the first test, the
+probe of issue~\#514, the first paper's verdict is unusable and the
+second half fails with a refused connection.  The retry asks about those
+four, one of them a paper the provider will not judge: it is halved down
+to that paper, which is refused and recorded as such, and the other three
+are classified.  In the second a half of the retry fails too, and its
+papers alone are withheld.  In the third
 the first half's answer holds no JSON; the retry mends it.
 
 <<classifier refusal test methods>>=
 def test_a_failure_after_a_refusal_keeps_the_answers(self, monkeypatch):
   pytest.importorskip("llm_anthropic")
-  model = TitleAnsweringModel({}, refuse={"Gamma Queues"},
-                              fail_on=(3,)).install(monkeypatch)
+  fine = {"decision": "kept", "tags": ["t"], "confidence": 0.8,
+          "reasoning": "Fine."}
+  model = TitleAnsweringModel(
+    {"Alpha Loops": [TestRetryOnlyTheUnusable.MAYBE, fine]},
+    refuse={"Gamma Queues"}, fail_on=(3,)).install(monkeypatch)
   session = TestRetryOnlyTheUnusable()._session()
   result = classify_papers_with_llm(
     session, model_id="stub-model", enrich_missing=False,
     require_examples=False,
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   alpha, beta, gamma, delta, epsilon = self.TITLES
-  assert model.shown == [list(self.TITLES), [alpha, beta],
-                         [gamma, delta, epsilon]]
+  assert model.shown == [
+    list(self.TITLES), [alpha, beta], [alpha, gamma, delta, epsilon],
+    [alpha, gamma], [alpha], [gamma], [delta, epsilon]]
   assert [d.paper_id for d in result.decisions] == [
-    self._id(session, alpha), self._id(session, beta)]
-  failed = "request failed: connection failed (ConnectionError)"
-  assert [(d.paper_id, d.problem) for d in result.withheld] == [
-    (self._id(session, title),
-     f"{failed}; retry request failed: ClaudeRefusal")
-    for title in (gamma, delta, epsilon)
-  ]
-  assert "SECRET" not in result.withheld[0].problem
+    self._id(session, title) for title in (alpha, beta, delta, epsilon)]
+  assert result.withheld == []
+  assert result.refused == [
+    RefusedPaper(self._id(session, gamma), "cyber")]
+  assert (result.requests, result.refusals) == (8, 4)
   assert run_cost_line(result).startswith(
     "Requests: 1 batch split into 3 requests after 1 refusal + 1 retry "
-    "of 3 papers; left pending: 3; ")
+    "of 4 papers split into 5 requests after 3 refusals; left pending: 0; "
+    "refused, not judged by the model: 1; ")
+  alone = [prompt for prompt in model.prompts
+           if "Title: Alpha" in prompt and "Title: Gamma" not in prompt][-1]
+  assert "invalid decision 'maybe'" in alone
+  assert "request failed" not in alone
+
+def test_a_failed_part_of_a_refused_retry_withholds_only_its_papers(
+  self, monkeypatch
+):
+  pytest.importorskip("llm_anthropic")
+  TitleAnsweringModel({}, refuse={"Gamma Queues"},
+                      fail_on=(3, 6)).install(monkeypatch)
+  session = TestRetryOnlyTheUnusable()._session()
+  result = classify_papers_with_llm(
+    session, model_id="stub-model", enrich_missing=False,
+    require_examples=False,
+    vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
+  failed = "request failed: connection failed (ConnectionError)"
+  assert [(d.paper_id, d.problem) for d in result.withheld] == [
+    (self._id(session, title), f"{failed}; retry {failed}")
+    for title in ("Delta Heaps", "Epsilon Trees")]
+  assert [paper.paper_id for paper in result.refused] == [
+    self._id(session, "Gamma Queues")]
+  assert len(result.decisions) == 2
+  assert "SECRET" not in result.withheld[0].problem
 
 def test_an_unreadable_part_is_asked_again(self, monkeypatch):
   fine = {"decision": "kept", "tags": ["t"], "confidence": 0.8,
@@ -8679,23 +8788,25 @@ def test_an_unreadable_part_is_asked_again(self, monkeypatch):
 @
 
 The withheld papers keep the batch's order whichever way their part
-failed: here the first half's answer is unreadable and the second
-half's request fails, and the retry, which shows the refused paper
-again, is refused, so all five are listed, in the order of the batch.
+failed: here the first half's answer is unreadable, also when asked
+again, and the second half's request fails, as does its part of the
+halved retry, so all but the refused paper are listed, in the order of
+the batch.
 
 <<classifier refusal test methods>>=
 def test_withheld_parts_keep_the_batch_order(self, monkeypatch):
   pytest.importorskip("llm_anthropic")
   TitleAnsweringModel({"Alpha Loops": ["No JSON here."]},
                       refuse={"Gamma Queues"},
-                      fail_on=(3,)).install(monkeypatch)
+                      fail_on=(3, 8)).install(monkeypatch)
   session = TestRetryOnlyTheUnusable()._session()
   result = classify_papers_with_llm(
     session, model_id="stub-model", enrich_missing=False,
     require_examples=False,
     vocabulary=TestRetryOnlyTheUnusable.VOCABULARY)
   assert [d.paper_id for d in result.withheld] == [
-    self._id(session, title) for title in self.TITLES]
+    self._id(session, title) for title in self.TITLES
+    if title != "Gamma Queues"]
   assert result.withheld[0].problem.startswith("answer unreadable: ")
   assert result.withheld[2].problem.startswith("request failed: ")
 @

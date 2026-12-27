@@ -27,10 +27,11 @@ papers whose first answer needs it (`_needs_retry(decision, allowed)`:
 `_retry_reminder` (at the end); papers shown in batch (session) order;
 each answer replaces its paper's first answer in place (matched by
 paper id); the others are untouched. No third pass: still unusable ->
-withheld. The retry prompt is built before the `try`, which holds
+withheld. The retry prompt is built outside the `try`, which holds
 only `RequestTally.ask` (a fault in scholar's code propagates). A retry
-REQUEST that raises (any exception) or a retry with no JSON withholds
-EVERY paper asked again (`_withheld_after_retry`: problem = the non-empty
+REQUEST that raises (any exception but a refusal, which halves the
+retry, below) or a retry with no JSON withholds
+every paper that request asked about (`_withheld_after_retry`: problem = the non-empty
 parts of "<first problem or `NO_TAG_LEFT`>; retry request failed:
 <reason>" / "...; retry unreadable: <parse error>"; a paper whose tags
 were all dropped is withheld too, as main left it undecided when the
@@ -125,11 +126,16 @@ answers and refusals are kept. Each part's answer is parsed against its
 papers; the batch's unreadable answer ends the run as before (text
 kept), a part's unreadable answer after a refusal withholds the part
 ("answer unreadable: ..."). Withheld parts are put in batch order and
-asked again in the one retry. A refused retry is a failed retry ("retry
-request failed: ClaudeRefusal", withheld); so a part withheld for a
-passing failure that holds a refusable paper gets the whole retry
-refused, and papers the retry could have mended stay withheld too
-(pending, nothing lost; splitting the retry is a separate issue).
+asked again in the one retry. A refused retry is halved by the same
+function (#514, `sec:retry-halved`; `keep_failures=True`: a failure that
+is no refusal is returned, not raised, also of the first request;
+`PDFCacheUnreachable` is always raised), each half with its own papers'
+reasons (`retry_prompt_of`). A paper refused alone there is `refused`
+(and recorded) when the first request never answered it (its part had
+failed), else withheld: "<first problem>; retry request refused
+(cyber)". `retry_requests`/`retry_refusals` count the retry's share of
+`requests`/`refusals`; the tally says "+ 1 retry of 4 papers split into
+5 requests after 3 refusals" (`refused_split`, used for the batch too).
 `ask_halving_refusals(..., 0)` sends no request, and `llm classify -n`
 and `rq --count` take `min=1` (typer exits 2 before any request). Tally: after a failed `text()`,
 `RequestTally.ask` reads `response.input_tokens/output_tokens`
