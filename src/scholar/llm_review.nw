@@ -2702,11 +2702,41 @@ class TitleLookupTally:
     """The lookups by title of a run's abstract lookups.
 
     `made` counts the papers looked up by title; `withheld` those not
-    looked up because they were more than the limit.
+    looked up because they were more than the limit. A dry run asks
+    nobody: `would_look_up` are the ids of the papers whose abstract the
+    real run looks up, `would_fetch` of those whose full text it tries
+    to download.
     """
     made: int = 0
     withheld: int = 0
+    would_look_up: list[str] = field(default_factory=list)
+    would_fetch: list[str] = field(default_factory=list)
 @
+
+\paragraph{A dry run asks nobody.}
+\label{sec:dry-run-asks-nobody}
+Until \url{https://github.com/dbosk/scholarcli/issues/831} a dry run looked
+the abstracts up and threw them away, since it saves nothing: it took minutes,
+spent the services' quotas, and left the same lookups to the real run.  With
+full texts or a text search it downloaded the PDFs too.
+We make a dry run ask no service at all.
+The switch is here and in the run's fetch ([[dry_fetch]],
+\cref{sec:pdf-dry-fetch} in the PDF module), which the classification and the
+synthesis both go through, so a command cannot forget it.
+
+The price is that the prompts of a dry run lack the abstracts that the real
+run may find.
+So it says how many papers that is, in the same tally ([[would_look_up]]),
+and the command tells it (\cref{sec:dry-run-lookups} in the command-line
+module).
+The papers count as sent, without an abstract: that is how the real run sends
+those whose lookup finds none, and an estimate that left them out would be too
+low.
+What a dry run cannot know is whose lookup will fail; the real run leaves
+those papers pending.
+The papers without a DOI are counted by the rule of the real lookup
+([[title_lookup_withheld]]), so that a dry run says as well when they are too
+many to be looked up by title.
 
 The import is inside the function, as before in both callers, so that
 the enrichment module, which brings the providers, is loaded only when
@@ -2721,6 +2751,7 @@ def fill_missing_abstracts(
     purpose: str,
     title_lookup_max: int = TITLE_LOOKUP_UNASKED_MAX,
     tally: TitleLookupTally | None = None,
+    dry_run: bool = False,
 ) -> int:
     """Look up the missing abstracts of `decisions` and keep the record.
 
@@ -2731,13 +2762,17 @@ def fill_missing_abstracts(
     when they are at most `title_lookup_max`; `tally`, if given,
     counts those looked up by title and those withheld. `purpose`
     completes the log line, as in "papers before classification".
-    Returns the number of decisions looked up.
+    Returns the number of decisions looked up. With `dry_run` nobody is
+    asked: `tally` gets the papers that would be, and 0 is returned.
     """
     unsettled = set(records_without_completed_lookup(decisions)[1])
     lacking = [d for d in decisions if get_paper_id(d.paper) in unsettled]
     if not lacking:
         return 0
     try:
+        if dry_run:
+            note_dry_lookups(lacking, title_lookup_max, tally)
+            return 0
         from scholar.enrich import enrich_decisions
 
         logger.info(f"Enriching {len(lacking)} {purpose}")
@@ -2754,6 +2789,61 @@ def fill_missing_abstracts(
         )
         return 0
     return len(lacking)
+
+
+def note_dry_lookups(
+    lacking: list[ReviewDecision], title_lookup_max: int,
+    tally: TitleLookupTally | None,
+) -> None:
+    """Note in `tally` which abstracts of `lacking` a real run looks up."""
+    from scholar.enrich import title_lookup_withheld, wants_title_lookup
+
+    ids = list(dict.fromkeys(get_paper_id(d.paper) for d in lacking))
+    by_title = {
+        get_paper_id(d.paper) for d in lacking
+        if wants_title_lookup(d.paper, ["abstract"], False)
+    }
+    if tally is None:
+        return
+    if title_lookup_withheld(
+            len(by_title), None, None, title_lookup_max) == "too-many":
+        tally.withheld += len(by_title)
+        ids = [paper_id for paper_id in ids if paper_id not in by_title]
+    tally.would_look_up += ids
+
+
+def texts_to_fetch(
+    decisions: list[ReviewDecision], fetch, session, own: bool = False
+) -> list[str]:
+    """The ids of `decisions` whose full text is not here and which
+    `fetch` has a link or a DOI to try for; no request is made. With
+    `own`, only the record's own PDF counts as here, not another
+    version's text."""
+    from scholar.llmtools import something_to_fetch
+    from scholar.pdf import own_cached_pdf
+    from scholar.textsearch import has_cached_text
+
+    def is_here(paper) -> bool:
+        return (own_cached_pdf(paper, session) is not None if own
+                else has_cached_text(paper, session))
+
+    if fetch is None:
+        return []
+    return list(dict.fromkeys(
+        get_paper_id(d.paper) for d in decisions
+        if something_to_fetch(d.paper, fetch, session)
+        and not is_here(d.paper)
+    ))
+
+
+def without_downloads(options):
+    """The `options` of a reader with the fetch of a dry run, if it has
+    one (`pdf.dry_fetch`)."""
+    from scholar.pdf import dry_fetch
+
+    if getattr(options, "fetch", None) is None:
+        return options
+    return dataclasses.replace(options, fetch=dry_fetch(options.fetch))
 @
 
 
@@ -2862,7 +2952,9 @@ def classify_papers_with_llm(
         include_llm_examples: Also use unreviewed LLM (and agent)
             decisions as examples, after the confirmed ones
         enrich_missing: Whether to auto-enrich papers without abstracts
-        dry_run: If True, return the prompt without calling LLM
+        dry_run: If True, return the prompt without calling LLM; no
+            abstract is looked up and no full text downloaded, and
+            `title_lookups` says for which papers a real run would
         require_examples: If True (default), gather tagged example papers
             and use them to ground the LLM. Insufficient or missing examples
             produce a warning, not an error. Set False to skip example
@@ -2938,6 +3030,7 @@ def classify_papers_with_llm(
         ImportError: If llm package is not installed
     """
     <<refuse a session without an inclusion and an exclusion label>>
+    <<let a dry run ask nobody>>
     pending_copies: dict[str, list[ReviewDecision]] = {}
     if papers is not None:
         selected = list(papers)
@@ -2956,7 +3049,6 @@ def classify_papers_with_llm(
     <<gather the evidence of a text search>>
 
     to_classify = selected[:count]
-    title_tally = TitleLookupTally() if title_lookups is None else title_lookups
     made_before = title_tally.made
     title_wanted_before = title_tally.made + title_tally.withheld
     looked_up = 0
@@ -2964,6 +3056,7 @@ def classify_papers_with_llm(
         looked_up = fill_missing_abstracts(
             session, to_classify, "papers before classification",
             title_lookup_max=title_lookup_max, tally=title_tally,
+            dry_run=dry_run,
         )
     if looked_up:
         <<tell the run's fetch which papers it may read>>
@@ -3588,8 +3681,12 @@ if not without_abstract:
         from scholar.llmtools import readable_with_tools
 
         readable |= readable_with_tools(session, head, reading.fetch)
+        if dry_run:
+            readable |= set(texts_to_fetch(head, reading.fetch, session))
+    readable |= set(title_tally.would_look_up)
     if enrich_missing:
         <<look up as many further records as were set apart>>
+        readable |= set(title_tally.would_look_up)
     to_classify, passed_over = fill_batch_past_unread(
         session, selected, count, readable=readable,
     )
@@ -3609,7 +3706,11 @@ if left_unread and not to_classify:
         "to the model: none has an abstract, a completed lookup or "
         "full-text passages"
     )
+<<note the texts a dry run did not download>>
 @
+
+In a dry run the papers that the real run would look up, or whose text it would
+download, count as readable (\cref{sec:dry-run-asks-nobody}).
 
 A model that reads with tools can read a record without an abstract
 when its full text is cached and can be read
@@ -4182,6 +4283,7 @@ if set_apart_count:
         session, never_asked[:set_apart_count],
         "further papers before classification",
         title_lookup_max=max(0, title_budget), tally=title_tally,
+        dry_run=dry_run,
     )
 @
 
@@ -10329,6 +10431,30 @@ the selection, and one whose text is unknown is shown with the line
 that says so and judged on its title and abstract, and named in the
 result's [[text_fallback]].  Its record says why the text was unknown.
 
+In a dry run a text that the real run would try to download counts as
+readable, so that the batch holds as many papers as the real one's; its block
+says that the text is not there.
+
+<<let a dry run ask nobody>>=
+title_tally = TitleLookupTally() if title_lookups is None else title_lookups
+if dry_run:
+    from scholar.pdf import dry_fetch
+
+    fulltext_fetch = dry_fetch(fulltext_fetch)
+    reading, grep = without_downloads(reading), without_downloads(grep)
+<<note the texts a dry run did not download>>=
+if dry_run:
+    if reading is not None:
+        text_fetch = reading.fetch
+    elif grep is not None:
+        text_fetch = grep.fetch if "fulltext" in grep.fields else None
+    else:
+        text_fetch = (
+            fulltext_fetch if use_fulltext and session.research_context
+            else None)
+    title_tally.would_fetch += texts_to_fetch(
+        to_classify, text_fetch, session,
+        own=reading is None and grep is None)
 <<gather the evidence of a text search>>=
 evidence_of: dict[int, GrepEvidence] = {}
 left_for_text: list[tuple[str, str]] = []
@@ -10346,7 +10472,9 @@ if grep is not None and grep.unknown_text == "leave":
     for decision in selected:
         if len(readable_texts) == count:
             break
-        if grep_evidence_of(decision).usable:
+        evidence = grep_evidence_of(decision)
+        if evidence.usable or (
+                dry_run and evidence.reason == "fetch-failed"):
             readable_texts.append(decision)
         else:
             left_for_text.append(
@@ -10464,7 +10592,8 @@ else:
 
 A paper that gets its DOI by its title in the run's lookups is told to
 the fetch under it.  The lookup is stood in for, as in
-\cref{sec:look-further}, and the prompt is only shown.
+\cref{sec:look-further}, and so is the model: a dry run, which this test used
+before, looks nothing up.
 
 <<test functions>>=
 def test_the_fetch_is_told_of_a_doi_the_lookups_found(monkeypatch):
@@ -10489,7 +10618,9 @@ def test_the_fetch_is_told_of_a_doi_the_lookups_found(monkeypatch):
     research_context="Does it hold?", label_kinds={"t": "inclusion"},
     decisions=[ReviewDecision(paper=paper, provider="p")])
   fetch = KnownLinkFetch(by_doi=True)
-  classify_papers_with_llm(session, dry_run=True, require_examples=False,
+  TestClassifyNeedsALookup._model(monkeypatch)
+  classify_papers_with_llm(session, model_id="stub-model",
+                           require_examples=False,
                            use_fulltext=True, fulltext_fetch=fetch)
   assert list(fetch.run) == [old_id, "doi:10.5555/told"]
   assert list(fetch.place) == ["10.5555/told"]
@@ -26894,9 +27025,9 @@ command says when they were more ([[title_lookups]]).  Everything the
 synthesis keeps by paper id, the citation keys, the evidence and the keys
 of its cached sections, is made after the lookups, from the decisions, so
 a paper that got its DOI there is cited under it throughout.  A dry run
-looks up too, since the prompts it shows hold the abstracts, but
-[[llm synthesize]] does not save a dry run's session, so its lookups
-are not kept.  Those of a real run are, before the model is asked, as
+looks nothing up and says how many papers the real run would
+(\cref{sec:dry-run-asks-nobody}).  The lookups of a real run are kept before
+the model is asked, as
 in the classification (\cref{sec:keep-lookups-first}): the function
 calls [[after_lookups]] with the number looked up, and the command
 saves the session there.  Before, it saved only after the model had
@@ -26940,7 +27071,9 @@ def generate_literature_synthesis(
         output_format: Output format: "markdown" or "latex".
         max_papers: Maximum papers to include (manages token limits).
         enrich_missing: Whether to enrich missing abstracts before synthesis.
-        dry_run: If True, show prompts without calling LLM.
+        dry_run: If True, show prompts without calling LLM, looking an
+            abstract up or downloading a full text; `title_lookups` says
+            for which papers a real run would.
         selected_themes: If provided, only include these themes in
             synthesis: a theme's label, an `InclusionGroup`, or
             `WITHOUT_THEME` for the papers with neither a theme nor an
@@ -26991,6 +27124,7 @@ def generate_literature_synthesis(
         looked_up = fill_missing_abstracts(
             session, kept_decisions, "kept papers before synthesis",
             title_lookup_max=title_lookup_max, tally=title_lookups,
+            dry_run=dry_run,
         )
         if looked_up and not dry_run and after_lookups is not None:
             after_lookups(looked_up)
@@ -27027,6 +27161,11 @@ def generate_literature_synthesis(
     grouping = grouping_used(session, sections)
 
     if dry_run and reading is not None:
+        reading = without_downloads(reading)
+        if title_lookups is not None:
+            title_lookups.would_fetch += texts_to_fetch(
+                [d for _, _, group, _ in theme_prompts for d in group],
+                reading.fetch, session)
         reading, estimate = dry_run_estimate(
             session, theme_prompts, citation_keys, output_format, reading,
             kept_decisions, model_id=reading.model_name or model_id)

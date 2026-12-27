@@ -101,6 +101,18 @@ the prompt through `cli.print_dry_run_prompt`: a Rich `Text`,
 characters (before, Rich markup ate `[abstract truncated]` and any
 tag-like brackets in titles, and lines were wrapped). `llm synthesize
 --dry-run` still prints through markup (not changed here).
+A dry run asks no service (#831, llm_review.nw
+`sec:dry-run-asks-nobody`): `fill_missing_abstracts(dry_run=True)` notes the
+papers in the `TitleLookupTally` (`would_look_up`; too many without a DOI:
+`withheld`) instead of looking them up, and `classify_papers_with_llm` and
+`generate_literature_synthesis` put `pdf.dry_fetch(fetch)` in the place of
+every fetch they are given (it knows the same links, so the prompts say the
+same, and answers each with `DRY_RUN_FETCH`; `would_fetch`,
+`texts_to_fetch`). Both kinds of paper count as sent, without the abstract or
+the text, so the batch and the estimate have the real run's size;
+`cli.print_dry_run_lookups` tells the two numbers for every command
+(`TestDryRunAsksNobody` runs them all). A new command with a dry run passes
+`dry_run` and a tally, nothing else.
 
 **Refusals (#510, llm_review.nw `sec:classify-refusals`,
 `sec:decision-application`; review.nw `sec:llm-refusal`; cli.nw
@@ -1612,7 +1624,8 @@ DOI." (`full_text_line(full_text, fetchable, by_doi)`; ask prompt not
 versioned);
 `classification_turn` -> `text_for_the_unread()` downloads
 before the turn only for a paper with no abstract and no completed
-lookup (`unread_paper_ids`), on a dry run too (as the selection does). `record()` adds
+lookup (`unread_paper_ids`); a dry run downloads nothing and counts it as
+sent (#831). `record()` adds
 `fetched` (link), `fetched_via` (route), `fetched_with` (the retry's
 User-Agent of `pdf.retry_user_agent`, #843; also in the synthesis's
 `reading_record()["read_from"][key]`) and, for `fetch-failed`, `fetch_error`. Tool
