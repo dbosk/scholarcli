@@ -638,7 +638,8 @@ provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
 `--doi` the session is asked first (held: no lookup), else
 `work_by_doi` (searching.nw, #953) = `look_up_papers` without `pdf_url` (no Unpaywall, no
 preprint adoption; its record and the abstract's origin are kept on the
-new decision, #845), given values fill gaps; no title found = failed:
+new decision, #845; it also says whether the work was retracted, #954,
+enrichment.md "Currency"), given values fill gaps; no title found = failed:
 exit 1, or with `--title` the given values are stored and a yellow line
 says so. An answer under another DOI is refused by `merge_with` inside
 `enrich_paper`, so it counts as failed (stand-in provider test). No

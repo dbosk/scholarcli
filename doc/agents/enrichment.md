@@ -1538,3 +1538,11 @@ network-cache-ratelimits.md "Keys of a DOI"); Crossref is asked about `bare_doi(
   earlier result is kept after a failed re-check) + `crossref: reason
   (n)` + `network.RUN_AGAIN_HINT`; enrich after its currency line,
   verify on stderr (JSON stays pure). The run never aborts.
+- One work added by hand (#954, crossref.nw `sec:currency-words`):
+  `work_by_doi` (`sessions add --doi`, the tool `add_work`) checks it with
+  `checked_work(paper)` -> the paper with its notices and one sentence
+  (`currency_words`: every status is said, also "Crossref has no retraction,
+  ..." and "Not checked ...: reason"); the work is added all the same. At
+  most one Crossref request, none when the abstract was asked for there. A
+  held work repeats its record's finding, unasked. Records of a search are
+  not checked on the way in.
