@@ -71,8 +71,10 @@ version back beside the preprint
 reconcile does with a kept pair: notes under both ids → it folds
 nothing (`reconcile_copies` skips such pairs), both stay in view; a
 note only under the copy's id → fold, then `move_stranded_notes`; a
-note under the copy's legacy hash or version DOI → the fold leaves it
-out of view (#502). `store_record_of` also reads version-link DOIs (no session:
+note under a joined copy's legacy hash or version DOI that the survivor
+does not read → the fold records that key as a rename to the survivor's id
+(#502; only where a note lies under it, no decision holds it and nobody
+keeps it apart), and `move_stranded_notes` takes it along. `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
