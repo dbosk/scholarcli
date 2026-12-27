@@ -647,11 +647,16 @@ the moved id: the join's check refuses a wrong move at every other
 holder, and no named case needs them. The join's agreement
 check (`identities_agree`, session-integrity.md) reads both sides'
 `renamed`: chains from a DOI, or two renames from one id where the
-years agree. Regression, open (#518): an adoption from a hash id to a
-preprint 2+ years apart, then any concurrent save, leaves two
-decisions (hash copy and preprint) that `sessions reconcile` does not
-fold (`possible_copies` lists them); the duplicate may be screened
-again. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
+years agree; and since #518 chains from a hash id whose rename recorded the
+paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
+`record_rename(session, old, new, was)`; `is_the_work_renamed`,
+`same_year`): before, an adoption from a hash id to a preprint 2+ years
+apart, then any concurrent save, left two decisions that `sessions
+reconcile` does not fold. A rename without the year (older files, an older
+version's save drops the field, format not raised) still does. The field is
+saved only when not empty, carried by an append, united with `renamed`
+(`united_rename_years`: the side whose entry stands). Whoever renames goes
+through `change_paper` or gives `was`. Theoretical gaps: rule 4 (`plausibly_same_work`) relies on one
 identity implying one title-author key; rule 2 would accept a chain
 from a DOI to a hash id; survivor takes the target's paper;
 tombstone old -> target; `move_stranded_notes` then copies a stale
