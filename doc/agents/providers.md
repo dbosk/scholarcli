@@ -1109,7 +1109,8 @@ The pinned-preprint providers switch too but get no lint rows
 "OpenAlex: `--exact` and `~N` proximity" above. `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
-`:`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
+`:`) and HAL's `title_t:` (underscores; HAL has a row in the tables since
+#975, query.nw `sec:syntax-field-names`), Scopus `PUBYEAR > N` comparison, upper-case AND/OR/NOT/ANDNOT,
 proximity names taken from the table, `NEAR/5` read as `NEAR`), a
 recursive-descent parser (nesting bounded by `QUERY_MAX_DEPTH` = 100,
 unreadable beyond, never RecursionError), then one wrapper (field +
