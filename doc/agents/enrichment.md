@@ -1543,6 +1543,8 @@ network-cache-ratelimits.md "Keys of a DOI"); Crossref is asked about `bare_doi(
   `checked_work(paper)` -> the paper with its notices and one sentence
   (`currency_words`: every status is said, also "Crossref has no retraction,
   ..." and "Not checked ...: reason"); the work is added all the same. At
-  most one Crossref request, none when the abstract was asked for there. A
+  most one Crossref request, none when the abstract was asked for there, also
+  when that failed: the lookup's `outcome.failed["crossref"]` is then the
+  reason, and nothing is remembered, so a later add asks again. A
   held work repeats its record's finding, unasked. Records of a search are
   not checked on the way in.
