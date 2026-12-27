@@ -45,13 +45,15 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   the learner's configuration file while a step's shell runs
   (`copy_learner_config`, removed after the shell unless the lesson
   changed it; #940: the lessons keep the learner's email and proxy, and
-  a lesson's `config -s` never writes the real file),
-  the shell's histories to files of the workspace
-  (`TUTORIAL_HISTORY_FILES`: `HISTFILE`, `LESSHISTFILE`,
-  `PYTHON_HISTORY`, `SQLITE_HISTORY`; #940: pytorial's
+  a lesson's `config -s` never writes the real file), the shell's
+  histories to files of the workspace (`TUTORIAL_HISTORY_FILES`:
+  `HISTFILE`, `PYTHON_HISTORY`, `SQLITE_HISTORY`; #940: pytorial's
   `bash --noprofile --norc -i` with the real HOME cut `~/.bash_history`
-  to 500 lines; Vim's viminfo and wget's hsts are left, see cli.nw
-  `sec:tutorial-command`), and prepends
+  to 500 lines. Since 0.11.0 pytorial itself gives bash and less no
+  history file, so `LESSHISTFILE` is left to it (#967); `HISTFILE` stays
+  so that a step recalls the commands of the steps before; Python and
+  sqlite3 pytorial does not cover; Vim's viminfo and wget's hsts are
+  left, see cli.nw `sec:tutorial-command`), and prepends
   the interpreter's bin dir to `PATH` (so `uv run scholar tutorial run`
   finds the same `scholar` and `llm`). The cache is shared on purpose.
   Rate-limit memory lives in the data dir, so lessons only use keyless
@@ -80,7 +82,8 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   done right), `not_typed`, or `answer`/`miss_answer`.
   `test_a_learner_can_walk_the_lesson` runs pytorial's `TutorialRunner`
   with `tutorial_shell_runner`, `pytorial.shell.run_interactive_shell`
-  replaced by `run_scripted_shell` at `stty rows 24 cols 80` (pager
+  replaced by `run_scripted_shell` at `stty rows 24 cols 80`, that width
+  added to its result (`type_at_once`; pager
   `timeout`/`gtimeout --foreground 60 less`, plain `less` without either;
   `TMOUT=30`; skipped with the reason without a PTY, bash or less,
   `WALKS_CANNOT_RUN`; `OLLAMA_HOST=127.0.0.1:9` so a developer's Ollama
@@ -104,43 +107,29 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   heading matters, and each walk has a retry with a decision more than
   asked. A step marked `by_hand: [N]` is also typed a key at a time
   on a terminal of N columns (`type_by_hand`, `TypedTerminal`: each key
-  once echoed, each line once the shell, `> ` or the pager waits), since
+  once echoed, each line once the shell, `> ` or the pager waits; a
+  Python child on that terminal runs pytorial's real
+  `run_interactive_shell`, which records the widths), since
   only typing by hand makes readline wrap a line at the margin (#941
   round 3: B5, C7, C10 at 80, A4, B8 at 60); the seeded lessons'
   steps are also walked at 60 columns (`NARROW`), where Rich wraps the
   listings, and a seeded lesson fails on any request the stand-ins
   answered (`ANSWERED`), since no service knows its papers.
-  **A line typed across the margin** (cli.nw `sec:margin-wraps`):
-  readline writes `" \r"` where a typed line meets the last column, and
-  pytorial's `apply_line_editing` takes the `\r` for a return to the
-  start of the line, so the end of the command overwrote its start and a
-  flag at its end was lost (every lesson; a paste or a walk's burst is
-  echoed by the terminal and never showed it). pytorial's fault, mended
-  in `tutorial_shell_runner`: `without_margin_wraps` /
-  `joined_at_the_margin` drop a `" \r"` whose space stands in the column
-  after the last of the terminal's width (read at the shell's start and
-  end), not before a newline, send a later `\r` of that line to its
-  row's start, and turn readline's moves up or down a row (CSI `A`/`B`,
-  or `ESC M` where the terminal's description says so, as under screen
-  or tmux; the walks met it) into moves along the line by the width; a
-  progress line's `" \r"` elsewhere stays. A correction
-  that goes back up over the margin is still misread (retyping passes).
-  The count is readline's, which starts each prompt at column 0 whatever
-  is left on the line (recorded after `printf abc`): it starts anew at
-  `ESC [?2004h`, which bash writes before each prompt, and entering the
-  alternate screen (`?1049h`, `?1047h`, `?47h`) saves it and leaving
-  restores it, for an inputrc with bracketed paste off. Without these,
-  the review TUI or `less` earlier in a visit (absolute moves the count
-  does not follow) left a later wrapped line unjoined at 60 columns
-  (A4, B6, B8 done right, found by hand; the walks run the TUI
-  headless). Tests: `TestMarginWrapsAfterAProgram`, recordings of
-  `printf`, real `less` and the real TUI. Still not covered: a line left
-  open with bracketed paste off, a window resized and set back in one
-  visit, a correction back over the margin.
-  The walks' cases go through the same function. Remove it when
-  pytorial's line editing knows the margin. `scholar` and `llm` on the
-  shell's PATH run the
-  stand-in module: sockets refused except loopback (a `REFUSED` line
+  **A line typed across the margin** is pytorial's to read, since 0.11.0
+  (its #43; scholar's own mend, `without_margin_wraps`, is gone, #967):
+  its interactive shell records the terminal's widths in
+  `ShellResult.window_columns`, and its checks replay the transcript as
+  rows of that width. The widths are an attribute, not a field, so
+  `dataclasses.replace` drops them: `tutorial_shell_runner` returns the
+  very result it got. `slips: [N]` on a step (one has it, "What the
+  theme means") types the walk by hand once for each of `SLIPS`:
+  `corrected` (three wrong keys over the margin, taken back over it) and
+  `resized` (the window at the other of 80 and 60 columns while typing,
+  set back before the end); the old mend misread both. Still misread
+  (pytorial's run.nw says so): a line typed after a program left its last
+  line open, when an inputrc turns bracketed paste off. A transcript
+  without widths is read as one line per newline.
+  `scholar` and `llm` on the shell's PATH run the stand-in module: sockets refused except loopback (a `REFUSED` line
   fails the test), `requests` answered by hand-made OpenAlex, Crossref,
   arXiv, Semantic Scholar and Europe PMC answers (recorded ones would be
   better; none were made, no live requests), an `llm` plugin model
@@ -156,10 +145,11 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   for the walk), a shown command not typed
   (a ```` ```text ```` block is output, not read), or a command a sentence
   tells to type (`told_commands`: a code span after run/then/with that
-  begins with scholar, llm, head or echo) not typed. About 17 minutes for
-  the seven lessons (2026-12-24; scholar-with-an-agent 8, its
-  narrow and by-hand cases included; run it alone to stay under ten
-  minutes a command), no marker.
+  begins with scholar, llm, head or echo) not typed. 17 minutes for
+  the seven lessons on 2026-12-24, 25 on 2026-12-27 with other work on
+  the machine (scholar-with-an-agent 11 of them, its narrow and by-hand
+  cases included; the four slip cases 17 seconds), so run it in the
+  background; no marker (#978).
 - **Spellings of a command (#940).** The lessons' regex patterns are built
   from the chunks of `src/scholar/tutorials/patterns.nw` (chapter
   `ch:tutorial-patterns`: `<<name option>>`, `<<provider option>>`,
