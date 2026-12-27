@@ -25619,6 +25619,19 @@ leads to another is just that, a copy for a person or the next reconcile to
 look at ([[renamed_copy_pairs]], \cref{sec:stale-renamed-copies}, with its
 guard of the year).  An entry that is there already stands.
 
+It is the one way in which a save undoes a fold.  A model of two processes
+that change, decide, reconcile and save at random
+(\url{https://github.com/dbosk/scholarcli/issues/972}) found copies back in
+the file after a save of a session read before the fold.  In 200 runs it
+never happened but where the saving process had given the copy another
+verdict since it read the session.  The next reconcile
+joins the two again, under that verdict when nobody had given the other one,
+and lists them as conflicting otherwise.  The save could give such a verdict
+to the decision that the copy went into, as it does for a paper that was
+renamed meanwhile (\cref{sec:renamed-pair}).  It does not, since a rename is
+one decision under another id, while a fold is a judgement that two were one,
+which the verdict of somebody who did not know of it may speak against.
+
 <<review session functions>>=
 def unfold_held_records(session: ReviewSession) -> None:
     """Drop the tombstones of ids that a decision of `session` holds, and
@@ -25636,6 +25649,52 @@ def unfold_held_records(session: ReviewSession) -> None:
         **{old_id: target for old_id, target in targets.items()
            if target != old_id and target in held},
         **session.renamed}
+@
+
+Let's verify what brings a folded copy back: a verdict that the stale process
+gives it, but no change of its paper and no other work of that process, and
+that the next reconcile joins the two under the verdict.
+
+<<test functions>>=
+@pytest.mark.parametrize("change, comes_back", [
+  ("nothing", False), ("abstract", False), ("other paper", False),
+  ("verdict", True)])
+def test_only_a_verdict_brings_a_folded_copy_back(
+  tmp_path, monkeypatch, change, comes_back
+):
+  from scholar.scholar import isolated_registry
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def load():
+    with isolated_registry():
+      return load_session("back-972")
+
+  work = Paper(title="A Folded Copy Comes Back", authors=["Ada Lovelace"],
+               year=2021)
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="q", providers=["dblp"], name="back-972",
+      timestamp=datetime(2026, 12, 27), decisions=[
+        ReviewDecision(paper=paper, provider="dblp") for paper in (
+          work, replace(work, doi="10.5555/back-972"),
+          Paper(title="Another Work Altogether", authors=["B"], year=2020))]))
+  stale = load()
+  with isolated_registry():
+    assert len(reconcile_session("back-972")) == 1
+  copy, _, other = stale.decisions
+  if change == "abstract":
+    copy.paper = replace(copy.paper, abstract="Found since.")
+  elif change == "other paper":
+    other.status, other.tags = DecisionStatus.KEPT, ["ml"]
+  elif change == "verdict":
+    copy.status, copy.tags = DecisionStatus.KEPT, ["ml"]
+  with isolated_registry():
+    save_session(stale)
+  assert len(load().decisions) == 2 + comes_back
+  with isolated_registry():
+    assert len(reconcile_session("back-972")) == comes_back
+  joined = next(d for d in load().decisions if d.paper.doi)
+  assert joined.status.value == ("kept" if comes_back else "pending")
 @
 
 \paragraph{Renames.}
@@ -30737,8 +30796,25 @@ follows at its save.  Our own renames are seen to when they are saved
 another saves it.  The paper and its state are one entry of the registry, read
 once.  Between that and registering the outcome the save may have put another
 entry there; what we made from the older one would then replace the saved
-paper, with a change counted as unsaved that the file has by now.  So the entry
-is looked at again just before, and if it is another, the reading starts over.
+paper, with a change counted as unsaved that the file has by now.  So the
+registry takes the outcome only while it still has the entry that it was made
+from ([[PaperRegistry.register_stored]] with [[seen]], one step under a lock),
+and if it does not, the reading starts over.  Until
+\url{https://github.com/dbosk/scholarcli/issues/972} the entry was looked at
+just before, which left a gap of a few instructions.
+
+\subparagraph{What this gives up.}
+Two effects follow from the rule and are meant.  A reading asks the registry,
+and the registry holds one entry for a paper: that of the latest reading or
+save.  So a change that an older reading in this process has made and not
+saved is no longer seen by a new one once another reading of the paper has
+been saved.  The older reading still has it and saves it, and no command drops
+a session that it has changed.  And a save writes what its session was given
+when it was read, which includes changes that this process had made elsewhere
+and not saved: [[sessions reconcile]], or any reading and save in a process
+that lives long, saves those along with its own work.  They are this process's
+changes to that very paper, and the next save of whoever made them would
+write them too.
 
 <<review session functions>>=
 def paper_as_read(
@@ -30759,8 +30835,10 @@ def paper_as_read(
     state = None
     while True:
         held_id, entry = stored.id, registry.entry(stored.id)
+        seen = {held_id: entry}
         if entry is None and stored is not as_stored:
             held_id, entry = as_stored.id, registry.entry(as_stored.id)
+            seen[held_id] = entry
         if entry is not None and entry[0] is stored:
             return entry
         state = state or paper_state(stored)
@@ -30774,8 +30852,7 @@ def paper_as_read(
             else:
                 state = share_values(stored, state, since)
                 paper = with_changes_since(held, since, stored, state)
-        if registry.entry(held_id) is entry:
-            registry.register_stored(paper, state)
+        if registry.register_stored(paper, state, seen):
             return paper, state
 
 
@@ -31669,6 +31746,37 @@ def test_a_save_in_the_middle_of_a_reading(self, monkeypatch):
   load_session("again")
   assert saves
   self.elsewhere({"10.5555/again-0": {"abstract": "Theirs."}})
+  assert load_session("again").decisions[0].paper.abstract == "Theirs."
+@
+
+The save can also come at the last moment, when the reading has its paper and
+is about to register it.  The paper may have got its DOI at this reading, from
+an arXiv address that another process added; the entry it was made from is
+then under its hash.
+
+<<second reading test methods>>=
+@pytest.mark.parametrize("arxiv", [False, True])
+def test_a_save_just_before_the_registration(self, monkeypatch, arxiv):
+  from scholar import scholar as core
+  self.first_save(self.paper(abstract="Old text.",
+                             **({"doi": None} if arxiv else {})))
+  first = load_session("again")
+  first.decisions[0].paper.abstract = "Ours."
+  if arxiv:
+    self.elsewhere({"Work 0": {"url": "https://arxiv.org/abs/2101.00001"}})
+  registry, saves = core.get_registry(), []
+  register = registry.register_stored
+
+  def save_before(*args):
+    if not saves:
+      saves.append(None)
+      save_session(first)
+    return register(*args)
+
+  monkeypatch.setattr(registry, "register_stored", save_before)
+  read = load_session("again").decisions[0].paper
+  assert saves
+  self.elsewhere({read.doi: {"abstract": "Theirs."}})
   assert load_session("again").decisions[0].paper.abstract == "Theirs."
 @
 
@@ -44142,9 +44250,19 @@ Six fields are not judged this way but accumulate.  [[sources]],
 kept, as [[merge_with]] always merges them: each provider that returns
 or enriches a paper adds its name, its terms and its count, and every
 other merge of two copies (deduplication, a re-run, the fill above)
-unites them.  Judging them three ways would let the process that saved
+unites them.  Judging such a field whole would let the process that saved
 last drop what the other had added, and a lower count from another
-provider is no newer than a higher one.  The version links
+provider is no newer than a higher one.  A union has a fault of its own,
+though: it brings back what either side has taken out, a keyword that does not
+fit, say (\url{https://github.com/dbosk/scholarcli/issues/972}).  The baseline
+tells the two apart entry by entry: an entry that it has, and that one of the
+two lists lacks, was removed by that side, and goes
+([[without_removed_terms]]); one that it lacks was added, and stays.  Case
+does not matter, as in [[merge_with]], so that a term spelled anew is not one
+removed.  A list that is missing altogether is a gap, as everywhere, and
+removes nothing.  Without a baseline nothing tells a removal, and the lists
+are only united.  The version links and the Crossref notices are left to the
+rules below, where an entry too many costs less than one too few.  The version links
 ([[preprint_versions]], [[published_versions]]: a published paper's
 known preprints, and the published version an adopted preprint
 stands for) accumulate the same way, but
@@ -44182,7 +44300,8 @@ def paper_merged_from(
     a whole, by its first field. The accumulated fields
     (`ACCUMULATED_PAPER_FIELDS`) are never taken: version links are
     united (`united_version_links`), the others left to
-    `Paper.merge_with`. The Crossref notices (`CROSSREF_NOTICE_FIELDS`)
+    `Paper.merge_with`, without what either copy removed from a list
+    (`without_removed_terms`). The Crossref notices (`CROSSREF_NOTICE_FIELDS`)
     are united (`united_crossref_notices`) when there is no baseline or
     both copies changed them. Gaps are then filled (`paper_filled_from`),
     except in a group that ours holds. Without a baseline no field is
@@ -44203,11 +44322,38 @@ def paper_merged_from(
         if frozen_value(links) != frozen_value(getattr(ours, name)):
             changed_there[name] = links
     resolved = replace(ours, **changed_there) if changed_there else ours
-    merged = paper_filled_from(resolved, theirs, one_work=one_work)
+    merged = without_removed_terms(
+        paper_filled_from(resolved, theirs, one_work=one_work),
+        (ours, theirs), base)
     if any(getattr(merged, name) != value
            for name, value in ours_whole.items()):
         merged = replace(merged, **ours_whole)
     return merged
+
+
+TERM_LIST_FIELDS = ("sources", "keywords", "tags")
+
+
+def without_removed_terms(
+    merged: Paper, copies: tuple[Paper, Paper], base: dict
+) -> Paper:
+    """`merged`, the union of `copies`, without the entries of its
+    `TERM_LIST_FIELDS` that the baseline `base` has (its fields as stored
+    then) and one of the copies has not. A copy without the list removed
+    nothing. Returns `merged` itself when nothing was removed."""
+    def terms(entries) -> set[str]:
+        return {entry.strip().casefold() for entry in entries}
+
+    left = {}
+    for name in TERM_LIST_FIELDS:
+        removed = {
+            term for copy in copies if getattr(copy, name) is not None
+            for term in terms(base.get(name) or ()) - terms(getattr(copy, name))
+        }
+        if removed:
+            left[name] = [entry for entry in getattr(merged, name) or []
+                          if entry.strip().casefold() not in removed]
+    return replace(merged, **left) if left else merged
 <<take the single paper fields only the file changed>>=
 for name, base_value in base.items():
     value = getattr(theirs, name)
@@ -44216,6 +44362,68 @@ for name, base_value in base.items():
             and frozen_value(getattr(ours, name)) == base_value
             and frozen_value(value) != base_value):
         changed_there[name] = value
+@
+
+Let's verify the lists: this process removes an entry and adds one, another
+process does the same in between, and each has its own way with the file.
+What a second reading in this process shows must agree with it.  A list
+that is gone, and one that an empty list replaced, are the two ends.
+
+<<test functions>>=
+class TestEntriesTakenOutOfAList:
+  """What either process removes from a united list stays out (#972)."""
+
+  @staticmethod
+  def _paper(**lists):
+    return Paper(title="T", authors=["A"], doi="10.5555/lists", **lists)
+
+  @pytest.mark.parametrize("field", ["sources", "keywords", "tags"])
+  @pytest.mark.parametrize("renamed", [False, True])
+  def test_in_the_file_and_at_a_second_reading(
+    self, tmp_path, monkeypatch, field, renamed
+  ):
+    import json
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    with isolated_registry():
+      path = save_session(ReviewSession(
+        query="q", providers=["dblp"], name="lists",
+        timestamp=datetime(2026, 12, 27), decisions=[ReviewDecision(
+          paper=replace(self._paper(**{field: ["a", "b", "c"]}),
+                        **({"doi": None} if renamed else {})),
+          provider="dblp")]))
+    session = load_session("lists")
+    [ours] = session.decisions
+    setattr(ours.paper, field, ["C", "a", "d"])
+    if renamed:
+      change_paper(session, ours, replace(ours.paper, doi="10.5555/lists"))
+    with isolated_registry():
+      other = load_session("lists")
+      setattr(other.decisions[0].paper, field, ["b", "c", "e"])
+      save_session(other)
+    if not renamed:
+      shown = getattr(load_session("lists").decisions[0].paper, field)
+      assert {entry.casefold() for entry in shown} == {"c", "d", "e"}
+    save_session(session)
+    [stored] = json.loads(path.read_text())["decisions"]
+    assert {entry.casefold() for entry in stored["paper"][field]} == {
+      "c", "d", "e"}
+
+  @pytest.mark.parametrize("ours, theirs, expected", [
+    ([], ["a", "b"], []), (["a", "b"], [], []),
+    (None, ["a"], ["a"]), (["a"], None, ["a"]),
+    (["a", "b"], ["a", "b"], ["a", "b"])])
+  def test_an_empty_list_and_a_missing_one(self, ours, theirs, expected):
+    base = self._paper(keywords=["a", "b"])
+    merged = paper_merged_from(
+      self._paper(keywords=ours), self._paper(keywords=theirs),
+      paper_state(base))
+    assert merged.keywords == expected
+
+  def test_no_baseline_tells_no_removal(self):
+    merged = paper_merged_from(
+      self._paper(keywords=["a"]), self._paper(keywords=["b"]), None)
+    assert merged.keywords == ["a", "b"]
 @
 
 \paragraph{One answer, two fields.}
@@ -44559,10 +44767,12 @@ our changes, not values the file can take back.
   def test_sources_and_keywords_stay_united(self):
     self._first_save(keywords=["hpc"])
     session = load_session(self.NAME)
-    self._other_process_sets(keywords=["ml"], sources=["s2"])
+    self._other_process_sets(keywords=["hpc", "ml"],
+                             sources=["openalex", "s2"])
+    session.decisions[0].paper.keywords.append("gpu")
     self._decide_and_save(session)
     paper = self._saved()["paper"]
-    assert paper["keywords"] == ["hpc", "ml"]
+    assert paper["keywords"] == ["hpc", "gpu", "ml"]
     assert paper["sources"] == ["openalex", "s2"]
 
   def test_without_a_baseline_ours_wins(self):

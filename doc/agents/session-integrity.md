@@ -377,8 +377,11 @@ context (#107). `review.save_session` now:
   `TestFileAsLoaded`, `test_a_wrong_pairing_costs_no_verdict_over_the_loaded_file`,
   `test_a_crosswise_pairing_changes_nothing_over_the_loaded_file`,
   CLI `test_reconcile_of_an_older_file_keeps_the_verdict`.
-  `ACCUMULATED_PAPER_FIELDS` are never judged three ways: sources,
-  keywords, tags united and `citation_count` max (by `merge_with`),
+  `ACCUMULATED_PAPER_FIELDS` are never judged three ways as a whole: sources,
+  keywords, tags united, without the entries that the baseline has and one
+  side's list lacks (#972, `without_removed_terms`: a removal by either side
+  stays; a None list removes nothing; no baseline, only a union), and
+  `citation_count` max (by `merge_with`),
   `preprint_versions`/`published_versions` united by
   `united_version_links` (ours first, links whole, matched by
   normalised DOI, DOI-less links by equality; also without a
@@ -414,8 +417,10 @@ context (#107). `review.save_session` now:
   the fields this process changed since it last read or saved the paper*.
   `PaperRegistry.register_stored(paper, state)` keeps the file's
   `paper_state` and the paper as one entry (`entry(id)`: read it once, for
-  `scholar mcp`'s threads; `paper_as_read` starts over when a save has put
-  another entry there meanwhile). State None = a search or a
+  `scholar mcp`'s threads; `paper_as_read` gives `register_stored` the entries
+  it had `seen`, which registers nothing when a save has put another there
+  meanwhile, compared and set under the registry's lock, #972; then the
+  reading starts over). State None = a search or a
   lookup of this process found the paper (a **find**): the held object
   itself is given, and what it has is ours; its gaps are filled from the
   file and lists united, in place (`find_beside`; a copy for a paper that a

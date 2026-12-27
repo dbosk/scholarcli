@@ -288,7 +288,11 @@ as for `label_kinds`.
 ends with `unfold_held_records`: a `folded` entry whose id a decision holds (a
 stale process brought the copy back, decided) becomes a `renamed` entry, so
 that samples, notes and pairs naming the id mean the record that is there, and
-the two are listed and reconciled as a renamed pair.
+the two are listed and reconciled as a renamed pair. A verdict given to the
+copy by a process that loaded before the fold is the only thing that brings
+one back (#972: every "fold undone" of the model of two processes;
+`test_only_a_verdict_brings_a_folded_copy_back`). That a save does not give
+the verdict to the survivor instead, as for a rename, is by design.
 
 **The lists of copies together**: `copy_lists(session)` (`CopyLists`) makes
 all lists of `sessions show`, its JSON and the report, each record told once,
