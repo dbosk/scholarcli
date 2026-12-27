@@ -1087,7 +1087,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   whose `SearchRecord`s carry errors is marked
   "failed for k of n queries" / "incomplete for k of n queries"
   (localised), and one that failed every query outright is not
-  named. Retired search records (#275, review.nw `sec:audit-retired`)
+  named. How the searches were run (`via`) is counted before that
+  (`audit_via_notes`, #450): "bulk search for 3 of 5 queries", with the words
+  of each way in `AUDIT_STRINGS[lang]["via"]` (a test compares them with the
+  providers' `*_VIA*` constants; DBLP has its own note). Retired search records (#275, review.nw `sec:audit-retired`)
   are left out of the databases and dates sentences and the shortfall
   notes (`build_audit_table_latex` passes `current_records`);
   `audit_retired_sentence` then adds "{n} earlier searches that have

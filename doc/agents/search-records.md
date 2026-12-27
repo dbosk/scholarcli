@@ -207,6 +207,11 @@ Details: `session-integrity.md` (merge, format) and
   Not changed: `sessions known` (prints the record's label without
   the number) and the audit table (counts searches per provider,
   prints no search's hits).
+- How a search was run (`via`, #450): `record_provider_label(record)`
+  (review.nw `sec:report-via`), "s2 (via bulk)", names the provider in
+  `sessions show`, `sessions known` and the report's table of searches; the
+  audit caption counts the ways per database (`audit_via_notes`,
+  exports-latex.md).
 - Answers cut short without an error (#430, scholar.nw `sec:stopped-short`).
   `stopped_short(search)` (a `SearchResult` or `SearchRecord`) is the one
   place that decides: OpenAlex or a server pinned to it
