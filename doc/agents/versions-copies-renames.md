@@ -150,7 +150,16 @@ sessions, made in memory, not by the merge.
   its id (of several, the first plausible one); the decision that links
   its DOI as a version (any decision, with a DOI or not); the one its id
   leads to by `current_paper_id`; for a DOI paper the one bare decision it
-  is the DOI copy of, for a bare paper the decision with its DOI copy.
+  is the DOI copy of, for a bare paper the decision with its DOI copy; for a
+  bare paper the decision that would have its id with title and names put
+  right (`ids_put_right`: as the ingest reads them, Scopus's order, DBLP's
+  number; under `one_work_for_sure(known_id=True)` and not `keeps_apart`),
+  whose paper `take` then puts right (`put_right`: the stored names where the
+  ingest can read them, else the returned ones) and tells as a rename (#949).
+  Copies are looked for by the title and first author **as read today**
+  (`utils.hash_as_read`, in `doi_copy_index`, `doi_copy_of` and
+  `HeldWorks.bare`), so "Lewis, Ashley" stored under a DOI meets a bare
+  "A. Lewis" and the reverse, also in the copy lists and the reconcile.
   `add` and `chain` then still match by title and author, punctuation
   aside (`WorkMatcher`, `find_session_work`), under the same guard
   (`sure_title_match`).
@@ -346,7 +355,10 @@ its fields; where the `paper_id` a file stores for a decision differs (a
 title cleaned of an entity, a DOI the load derives from an arXiv
 address), `read_session_file` records `renamed[stored] = computed`,
 unless a decision holds the stored id or a map names it. Saved with the
-next save; a reading command writes nothing. In 220 real sessions
+next save; a reading command writes nothing. `_renamed_at_load` has what the
+load recorded, and `sessions show` tells of it in one line until a save. (A
+lookup no longer causes this: it records its own renames, enrichment.md "A
+lookup puts names and titles right".) In 220 real sessions
 (578,804 decisions, 2026-12-24) no stored id differed from the one the
 stored fields give, and 2 records had an arXiv address and no DOI.
 
@@ -559,8 +571,8 @@ united by `unite_renames(on_disk.renamed, session.renamed)` in
 result under a folded-away id only if `plausibly_same_work`, which
 would make a published version years younger than its adopted
 preprint a namesake. `record_rename(session, old, new)` (drops a
-reverse entry, then `repoint_paper_ids`) is called by the append's
-renamed branch (homonym number, surname first) and its adoption
+reverse entry, then `repoint_paper_ids`) is called by the append for a
+name or title put right (`HeldWorks.take`) and in its adoption
 branch (`replaced`), and by `enrich.apply_lookup` for an adoption or a
 DOI found by title (#373: hash id -> doi id, see enrichment.md "Title
 lookup"), whoever made the lookup: `scholar enrich`, `llm classify`,

@@ -1000,7 +1000,7 @@ Scopus writes names surname first (`Fares E.`), which made
 COMPLETE's `given-name`/`surname`, else `utils.given_name_first(name,
 trailing_initials=True)`. Sessions that
 stored the old form are reconciled at append in `review.py`
-(`given_name_first_id()` + `record_rename`), keeping decisions.
+(`ids_put_right()` in `HeldWorks`), keeping decisions.
 
 **One reading of a name** (#497, #949; utils.nw `sec:utils-surname-first`):
 `given_name_first(name)` turns "Lewis, Ashley" and "Bosk, D." round, puts a

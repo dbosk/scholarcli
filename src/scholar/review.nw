@@ -133,7 +133,7 @@ from scholar.notes import (
 
 from scholar.utils import (
     arxiv_doi_from_url, clean_metadata_text, clean_paper_text, derive_arxiv_doi,
-    given_name_first, legacy_hash_paper_id, split_name_suffix,
+    given_name_first, hash_as_read, legacy_hash_paper_id, split_name_suffix,
     strip_dblp_homonym_number,
     atomic_write_text, atomic_write_pieces,
     backup_path, ensure_room, file_lock, json_file_pieces,
@@ -16621,6 +16621,11 @@ class ReviewSession:
     _file_digest: str | None = field(
         default=None, repr=False, compare=False
     )
+    # The ids that the load found changed (sec:id-changed-since-written,
+    # not persisted): old id -> new
+    _renamed_at_load: dict[str, str] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # The papers that got another id here (sec:told-renames, not persisted)
     _renamed_here: list["PaperRename"] = field(
         default_factory=list, repr=False, compare=False
@@ -20698,13 +20703,18 @@ decision.
 Nothing in the incoming paper points back at the old entry, so we work
 from the other end: for each stored paper whose first author is surname
 first, we compute the id it \emph{would} have in the right order, and
-recognise the incoming paper by that.
+recognise the incoming paper by that ([[HeldWorks]], \cref{sec:held-works}).
 The entry then takes the incoming authors (and with them the new id),
 keeps its decision, and is recorded as renamed, like an adopted
 preprint; its note and decision records stay under the old id.
 This needs no knowledge of Scopus: a stored name that ends in initials
 is surname first whoever supplied it, and the match is the same
 title-and-surname identity used everywhere else.
+
+Web of Science's \enquote{Lewis, Ashley} is the same case, 24\,373 decisions
+of it (\url{https://github.com/dbosk/scholarcli/issues/497}), except that the
+stored name need not be replaced: the ingest reads it now, and so can we.  It
+may well say more than the returned one, which can be \enquote{A. Lewis}.
 
 <<review session functions>>=
 def given_name_first_id(paper: Paper) -> str | None:
@@ -20761,6 +20771,30 @@ def without_homonym_numbers(paper: Paper) -> Paper:
     if authors == (paper.authors or []):
         return paper
     return replace(paper, authors=authors)
+
+
+def ids_put_right(paper: Paper) -> set[str]:
+    """The ids that `paper`, stored without a DOI, may be returned under
+    today: that of its title and first author as the ingest reads them, and
+    those with Scopus's order or DBLP's number put right too. Not the id
+    it has; none for a paper with a DOI."""
+    if paper.doi:
+        return set()
+    read = clean_paper_text(paper, abstract=False)
+    return {get_paper_id(read), given_name_first_id(read),
+            homonym_free_id(read)} - {None, get_paper_id(paper)}
+
+
+def put_right(stored: Paper, returned: Paper) -> Paper:
+    """`stored`, a paper without a DOI, with its title and names put right
+    where that gives it the id of `returned`: as the ingest reads them, else
+    with the authors of `returned`. Else `stored` itself."""
+    if get_paper_id(returned) not in ids_put_right(stored):
+        return stored
+    read = clean_paper_text(stored, abstract=False)
+    if get_paper_id(read) == get_paper_id(returned):
+        return read
+    return replace(read, authors=returned.authors)
 @
 
 \label{sec:review-found-by}
@@ -20856,11 +20890,6 @@ used_store_keys: set[str] = set()
 decision_lookup: dict[str, ReviewDecision] = {
     get_paper_id(d.paper): d for d in session.decisions
 }
-renamed_lookup: dict[str, ReviewDecision] = {}
-for d in session.decisions:
-    for new_id in (given_name_first_id(d.paper), homonym_free_id(d.paper)):
-        if new_id and new_id not in decision_lookup:
-            renamed_lookup[new_id] = d
 <<look the returned papers up among the works with a DOI>>
 for paper, links, found_by_provider in returned:
     paper_id = get_paper_id(paper)
@@ -20882,25 +20911,6 @@ for paper, links, found_by_provider in returned:
         )
         for link in links:
             existing.record_link(link)
-        continue
-
-    renamed = renamed_lookup.get(paper_id)
-    if renamed is not None and one_work_for_sure(
-            renamed.paper, paper, known_id=True) and not keeps_apart(
-            session, get_paper_id(renamed.paper), paper_id):
-        del renamed_lookup[paper_id]
-        old_id = get_paper_id(renamed.paper)
-        change_paper(session, renamed, replace(
-            renamed.paper, authors=paper.authors
-        ).merge_with(paper))
-        renamed.provider = united_providers(
-            renamed.provider, found_by_provider
-        )
-        decision_lookup.pop(old_id, None)
-        decision_lookup[paper_id] = renamed
-        held_works.add(renamed)
-        for link in links:
-            renamed.record_link(link)
         continue
 
     replaced = None
@@ -21015,8 +21025,18 @@ three.  In this order, a returned paper belongs to:
   session, when a verdict may follow ([[one_work_for_sure]],
   \cref{sec:one-work-for-sure} in the scholar module);
 \item for a paper with a DOI, the decision held without one that it is the
-  DOI copy of; for a paper without, the decision that holds its DOI copy.
+  DOI copy of; for a paper without, the decision that holds its DOI copy;
+\item for a paper without a DOI, the decision that would have its id if the
+  stored title and first author were read as they are today
+  ([[ids_put_right]]), when a verdict may follow.
 \end{enumerate}
+The title and the first author are compared as they are read today in the
+fourth case too ([[hash_as_read]] in the utilities module).  Without that a
+session with names from Web of Science would have got worse in December 2026:
+its \enquote{Lewis, Ashley} and the next answer's had one hash until then.
+Until then the fifth was asked by the append alone, and only of names that end
+in initials or in a number.
+
 The fourth is the question of the reconcile's pairs, with the same answer
 ([[DoiCopies]]).  The candidates are all works with a DOI that the session
 holds or that were returned together, so neither the order of the results
@@ -21081,6 +21101,8 @@ class HeldWorks:
         decisions = list(decisions)
         self.session = session
         self.by_id: dict[str, list[ReviewDecision]] = {}
+        self.bare: dict[str, list[ReviewDecision]] = {}
+        self.put_right: dict[str, list[ReviewDecision]] = {}
         self.linking: dict[str, ReviewDecision] = {}
         self.new: set[int] = set()
         self.copies = DoiCopies([d.paper for d in decisions] + list(returned))
@@ -21093,6 +21115,11 @@ class HeldWorks:
         copies = self.by_id.setdefault(get_paper_id(decision.paper), [])
         if all(held is not decision for held in copies):
             copies.append(decision)
+        if not decision.paper.doi:
+            self.bare.setdefault(
+                hash_as_read(decision.paper), []).append(decision)
+        for new_id in ids_put_right(decision.paper):
+            self.put_right.setdefault(new_id, []).append(decision)
         for link_id in version_link_dois(decision.paper):
             self.linking.setdefault(link_id, decision)
         if new:
@@ -21116,21 +21143,27 @@ class HeldWorks:
                 return held
         if not paper.doi:
             copy_id = self.copies.id_for(paper)
-            return next(iter(self.by_id.get(copy_id, ())), None)
-        bare_id = legacy_hash_paper_id(paper.title, paper.authors)
-        fitting = [
-            held for held in self.by_id.get(bare_id, ())
+            return next(iter(self.by_id.get(copy_id, ())), None) or next((
+                held for held in self.put_right.get(paper_id, ())
+                if one_work_for_sure(held.paper, paper, known_id=True)
+                and not keeps_apart(
+                    self.session, get_paper_id(held.paper), paper_id)
+            ), None)
+        fitting = {
+            id(held): held for held in self.bare.get(hash_as_read(paper), ())
             if self.copies.id_for(held.paper) == paper_id
-        ]
-        return fitting[0] if len(fitting) == 1 else None
+        }
+        return next(iter(fitting.values())) if len(fitting) == 1 else None
 
     def take(self, held: ReviewDecision, paper: Paper) -> None:
         """Add `paper`, another record of its work, to the decision `held`:
-        its DOI when `held` has none, and content for the gaps."""
-        if paper.id == held.paper.id or (paper.doi and not held.paper.doi):
-            self.change(held, stored_paper_with(held.paper, paper))
+        its DOI when `held` has none, and content for the gaps. The title
+        and names of `held` are put right when that is what joins the two."""
+        stored = put_right(held.paper, paper) if not paper.doi else held.paper
+        if paper.id == stored.id or (paper.doi and not stored.doi):
+            self.change(held, stored_paper_with(stored, paper))
         else:
-            self.change(held, merge_version_of(held.paper, paper))
+            self.change(held, merge_version_of(stored, paper))
 
     def take_doi(self, held: ReviewDecision, paper: Paper) -> None:
         """`take`, when `paper` has a DOI and `held` none."""
@@ -21257,7 +21290,104 @@ if holder is not None:
     continue
 @
 
-First what must not happen, and what must not depend on an order.  The
+A session of an older Scholar holds names as Web of Science writes them, and
+its searches give them in order now, with or without the DOI that the session
+has.  One decision comes of it whichever has the DOI and whichever command
+brings the paper, but for a paper of another year, one with a title that says
+little and one that a person keeps apart.  The rename is told, and an abstract
+is left as it was read.
+
+<<test functions>>=
+class TestANamePutRightIsNoNewWork:
+  """"Lovelace, Ada" was stored, and "A. Lovelace" is returned (#949)."""
+
+  TITLE, DOI = "Tracing loops by hand", "10.5555/acm"
+
+  @pytest.fixture(autouse=True)
+  def _own_data(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def _bring(self, way, stored, returned, apart=()):
+    """`returned` comes to a session that kept `stored`, by the command
+    `way`: what it tells, and the session saved and read again."""
+    from scholar.scholar import SearchResult, isolated_registry
+    with isolated_registry():
+      session = ReviewSession(
+        query="q", providers=["wos"], timestamp=datetime(2026, 12, 27),
+        name="names", decisions=[ReviewDecision(
+          paper=stored, provider="wos", status=DecisionStatus.KEPT,
+          tags=["ml"])])
+      if apart:
+        keep_papers_apart(session, *apart, "t")
+      save_session(session)
+    with isolated_registry():
+      if way == "search":
+        session = create_review_session([SearchResult(
+          query="again", provider="s2", timestamp="t", papers=[returned])],
+          "q", "names")
+      else:
+        session = load_session("names")
+        if way == "add":
+          add_found_work(session, returned, hand_origin("A tip", "t"))
+        else:
+          session.add_papers_from_snowball([returned], "references", ["x"])
+      told = told_renames(session)
+      save_session(session)
+    with isolated_registry():
+      return told, load_session("names")
+
+  def _paper(self, name, doi=None, year=2021, **fields):
+    return Paper(**{"title": self.TITLE, "authors": [name], "doi": doi,
+                    "year": year, **fields})
+
+  @pytest.mark.parametrize("way", ["search", "add", "chain"])
+  @pytest.mark.parametrize("held_doi,returned_doi", [
+    (None, None), (DOI, None), (None, DOI), (DOI, DOI)])
+  def test_one_decision(self, way, held_doi, returned_doi):
+    stored = self._paper("Lovelace, Ada", held_doi, abstract="An <i>.")
+    returned = self._paper("A. Lovelace", returned_doi, venue="ITiCSE")
+    told, session = self._bring(way, stored, returned)
+    [decision] = session.decisions
+    assert (decision.status, decision.tags) == (DecisionStatus.KEPT, ["ml"])
+    assert decision.paper.abstract == "An <i>."
+    renamed = decision.paper.id != stored.id
+    assert session.renamed == (
+      {stored.id: decision.paper.id} if renamed else {})
+    assert bool(told) == renamed
+    if way == "search" and not held_doi:
+      assert decision.paper.id == returned.id and renamed
+    if way == "search" and not held_doi and not returned_doi:
+      assert decision.paper.authors == ["Ada Lovelace"]
+      assert decision.paper.venue == "ITiCSE"
+      assert f"{stored.id} (2021) -> {returned.id} (2021)" in told[1]
+
+  @pytest.mark.parametrize("stored,returned", [
+    ({"year": 2019}, {}), ({}, {"year": 2020}),
+    ({"title": "Editorial"}, {"title": "Editorial"}),
+    ({"venue": "KTH (doctoral thesis)"}, {"venue": "Education"}),
+  ], ids=["years", "a year", "front matter", "thesis"])
+  def test_another_work_is_a_new_decision(self, stored, returned):
+    stored = self._paper("Lovelace, Ada", **stored)
+    told, session = self._bring(
+      "search", stored, self._paper("A. Lovelace", **returned))
+    assert [d.status.value for d in session.decisions] == ["kept", "pending"]
+    assert told == [] and session.renamed == {}
+    assert session.decisions[0].paper.id == stored.id
+
+  def test_a_pair_kept_apart_stays_two(self):
+    stored, returned = map(self._paper, ("Lovelace, Ada", "A. Lovelace"))
+    told, session = self._bring(
+      "search", stored, returned, apart=(stored.id, returned.id))
+    assert len(session.decisions) == 2 and told == []
+
+  def test_a_missing_year_is_no_objection(self):
+    told, session = self._bring(
+      "search", self._paper("Lovelace, Ada", year=None),
+      self._paper("A. Lovelace"))
+    assert len(session.decisions) == 1 and len(told) == 2
+@
+
+Now what must not happen, and what must not depend on an order.  The
 sessions are saved and loaded between the steps, as by commands of their
 own.  A verdict on last year's editorial, or on the thesis that an article
 was made from, does not reach the paper returned today, and the pair is
@@ -31006,11 +31136,11 @@ The file also stores the paper id that each decision had when it was
 saved, but nothing reads a decision's id there: it is computed from the
 paper.  The two can differ.  A paper without a DOI whose address is
 arXiv's was stored under a hash until scholar learnt to make its DOI from
-the address, as the load now does ([[_normalize_paper_identifiers]]).  A
-lookup cleans the entity out of a title in
-place ([[clean_paper_text]]), and the
-object keeps the id it had, the hash of the title with the entity, which
-the save writes beside the cleaned title; the next load computes another
+the address, as the load now does ([[_normalize_paper_identifiers]]).  Until
+December 2026 a lookup cleaned the entity out of a title in
+place, and the
+object kept the id it had, the hash of the title with the entity, which
+the save wrote beside the cleaned title; the next load computes another
 (\url{https://github.com/dbosk/scholarcli/issues/895}).  A later scholar
 may also compute ids in another way than the one that wrote the file.
 Either way the paper has got another id since, and that is a rename.  It
@@ -31020,6 +31150,8 @@ nothing.  An id that a decision still holds is no old id, and one that
 the file's own folds or renames name already leads where they say.  Of
 several decisions that shared an id and now differ, the first in the
 file is the one the old id leads to.
+[[_renamed_at_load]] holds the ids that were recorded here, so that
+[[sessions show]] can tell of them.
 
 <<record the ids that changed since the file was written>>=
 changed_ids = [
@@ -31032,6 +31164,7 @@ if changed_ids:
         if (old_id not in held_ids and old_id not in session.folded
                 and old_id not in session.renamed):
             session.renamed[old_id] = new_id
+            session._renamed_at_load[old_id] = new_id
 @
 
 A paper's baseline is the paper as the file stores it, which is not
@@ -31524,8 +31657,8 @@ never changed, and in another session's paper write the first session's
 values.  The changed values are copied, since the older paper is still
 somebody's and a list can be appended to in place; so are the lists of
 references and citations, though not the papers in them, which are finds of
-their own.  A title that was
-cleaned in place keeps the id that the paper had ([[Paper.id]] is
+their own.  A title that somebody
+changed in place would keep the id that the paper had ([[Paper.id]] is
 computed once), as it did when the held object itself was given; the
 next load finds the changed id (\cref{sec:id-changed-since-written}).
 
