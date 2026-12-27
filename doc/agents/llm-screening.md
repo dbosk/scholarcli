@@ -1168,6 +1168,15 @@ judged by the session in memory.
   run found it and is what the catch-up's warnings name. `save_session`
   is looked up in `scholar.review` at call time (tests patch it there;
   patches must accept `**options`). The merge rule is unchanged.
+  Every run that applies a model's answers and saves goes through it:
+  `llm classify` (plain; with tools, per paper), `rq` (#490) and the
+  mode of `decide -i` for `m` (`DecisionApp.store_classification`,
+  #490; a refused save drops the turn's own save, so one kept file).
+  `print_decided_meanwhile(console, left, not_applied)` (cli.nw) says
+  the two lines for classify and rq; decide -i says it in the pane. Not
+  through it: the review TUI's `m` (in memory, saved with the review at
+  its end by the plain merge), and a model's proposal, stored with the
+  reviewer's own answer.
 - **decided_meanwhile**: each answer's id is followed along
   `paper_id_chain` (also past an id still held). Left when, under an id
   of the chain, a decided state is NEW (count above the pre-catch-up
@@ -1846,8 +1855,9 @@ via="tui")` on every copy, `noted_seen` keeps it hidden this run),
 none → blind again; a failure after a model call counts as sent (decide
 -i follows the same rule since PR #574). `record_blind_verdict` then records `blind` False,
 no ground, `evidence = consulted(d)` (record + model). Classification:
-`apply_llm_decisions` into the app's session (saved with the TUI's
-normal save on exit, not `save_llm_decisions`), `excluded_tags =
+`apply_llm_decisions` into the app's session (`store_classification`;
+saved with the TUI's normal save on exit, not `save_llm_decisions`,
+which decide -i's override uses), `excluded_tags =
 app.hidden_labels()`, `enrich_missing=False` (decide -i fills
 abstracts; here the lookups would change the session from the turn's
 thread, and `G` enriches; no abstract nor readable text →
