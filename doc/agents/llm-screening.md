@@ -133,7 +133,8 @@ is no refusal is returned, not raised, also of the first request;
 reasons (`retry_prompt_of`). A paper refused alone there is `refused`
 and recorded; one the first request had answered unusably has the
 problem in `RefusedPaper.unusable` (listed as "refused (cyber), after an
-unusable answer: ...", its raw answer kept as a withheld paper's).
+unusable answer: ...", its raw answer kept as a withheld paper's, and
+named in the file under "refused after an unusable answer: N").
 `retry_requests`/`retry_refusals` count the retry's share of
 `requests`/`refusals`; the tally says "+ 1 retry of 4 papers split into
 5 requests after 3 refusals" (`refused_split`, used for the batch too).
@@ -1212,10 +1213,12 @@ judged by the session in memory.
   review's end, or at the end of `decide -i`'s turn: one save, not
   three) passes `hands_stand=True`, the merge's rule: a person's verdict
   saved meanwhile stands, the model's is kept beside it, and the ones
-  that yielded are told (`YIELDED_WORDS`: a line after the review, the
-  pane and a notice in `decide -i`). That rule is per decision: unlike
-  `decided_meanwhile` it leaves no answer for another machine's verdict
-  or for a person's verdict on another copy of the paper.
+  that yielded are told (`yielded_words(decision)`, which says for the
+  copy a person decided and for another copy what became of it: a line
+  after the review, the pane and a notice in `decide -i`). The rule is the
+  paper's, all its copies (session-integrity.md, `sec:hands-on-copies`);
+  unlike `decided_meanwhile` it leaves no answer for another machine's
+  verdict.
   Refusals: `refused_save` sets the error as the refusal's `__cause__`
   itself, for every kind (newer format and failed merge included), and
   `save_llm_decisions` keeps the session again with the answers for that

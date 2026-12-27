@@ -5764,6 +5764,13 @@ def reset_decision(
         )
     record = {**reset_record(decision, at, note=note, by=by, redo=redo),
               **(marks or {})}
+    clear_verdict(decision)
+    decision.add_reset(record)
+    return record
+
+
+def clear_verdict(decision: ReviewDecision) -> None:
+    """Make `decision` pending, as a paper that nobody decided."""
     decision.status = DecisionStatus.PENDING
     decision.tags = []
     decision.llm_confidence = None
@@ -5771,8 +5778,6 @@ def reset_decision(
     clear_human_record(decision)
     decision.is_example = False
     decision.source = ReviewSource.HUMAN
-    decision.add_reset(record)
-    return record
 @
 
 The record is built apart from the reset ([[reset_record]]), since a
@@ -33960,7 +33965,8 @@ def merge_concurrent_changes(
     empty fields filled from the file's copy (`paper_merged_from`).
     Changes made through `session` are kept; of two verdicts given on
     one paper, by `session` and by another process, `session`'s stands,
-    or with `hands_stand` a human's in the file over a machine's, and
+    or with `hands_stand` a human's in the file over a machine's, on
+    every copy of the paper (`yield_to_hands_on_copies`), and
     the other is kept (`keep_lost_verdict`). The file copy under an id
     `session` renamed is merged into the renamed decision
     (`pair_renamed_file_copies`). From a file as `session` loaded or
@@ -34046,6 +34052,8 @@ def merge_concurrent_changes(
         if history is not None:
             settle_concurrent_screenings(decision, history)
 
+    if hands_stand and not as_loaded:
+        yield_to_hands_on_copies(session, on_disk, paired, moved_keys)
     for theirs in additions:
         theirs.paper, _ = paper_as_read(theirs.paper, in_place=False)
         session.decisions.append(theirs)
@@ -34267,11 +34275,12 @@ if yields:
 where = keep_lost_verdict(decision, lost)
 <<warn that both processes decided the paper>>
 <<review session functions>>=
-def keep_lost_verdict(decision: ReviewDecision,
-                      lost: ReviewDecision) -> str | None:
+def keep_lost_verdict(decision: ReviewDecision, lost: ReviewDecision,
+                      beside: bool = False) -> str | None:
     """Keep the verdict of `lost`, a version of `decision` that another
     process decided at the same time, now that `decision` holds the one
-    that stands. Returns where it is in words, or None when `lost` gives
+    that stands: a machine's beside a human's, or, with `beside`,
+    whatever stands; any other in the history. Returns where it is in words, or None when `lost` gives
     no verdict, the record has it already, or its human changed their mind
     in the one that stands."""
     if not lost.is_decided:
@@ -34282,7 +34291,7 @@ def keep_lost_verdict(decision: ReviewDecision,
            for record in record_verdicts(decision)):
         return None
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    if decided_by_hand(decision) and not decided_by_hand(lost):
+    if (beside or decided_by_hand(decision)) and not decided_by_hand(lost):
         snapshot = decision_snapshot(lost, now)
         evidence = (lost.agent_evidence if snapshot["kind"] == "agent"
                     else lost.llm_evidence)
@@ -34511,7 +34520,377 @@ class TestTheVerdictThatLoses:
     assert beside["evidence"] == {"kind": "tools", "sha256": "ab"}
 @
 
-Let's check it: a decision whose record is marked has the state of the
+\paragraph{A person's verdict on another copy.}
+\label{sec:hands-on-copies}
+A session can hold a paper twice, as two providers returned it, and the
+classifier gives all the pending copies its answer.  A person who decides
+the paper in another window may decide one copy only.  By the rule above
+the person's verdict stands on that copy; on the other the machine's stood,
+as nobody else had touched it, and [[llm synthesize]], which takes the kept
+decisions, took a paper that a person had discarded
+(\url{https://github.com/dbosk/scholarcli/issues/490}, second review).  The
+commands that classify a batch leave every copy of a paper that was decided
+meanwhile, since the copies of one work are not decided apart
+(\cref{sec:classify-decided-meanwhile} in the LLM review module).  So with
+[[hands_stand]] the rule is the paper's too: where the file shows a person's
+verdict on any copy that this process did not know of, a machine's verdict
+that this process has given since yields on the other copies.  Such a copy
+goes back to what the file has for it, pending or an earlier verdict, or to
+pending when the file has it no more, and the verdict that yielded is kept
+beside it, as on the copy that the person decided.  Pending beside a hand
+verdict, it is not sent to a model again
+(\cref{sec:classify-held-back} in the LLM review module).
+
+Two things do not yield: a verdict of this process's person, and a
+machine's verdict that was in the file when this process last met it, which
+the person who decided the other copy could see there.  The question is the one the commands ask, by the same function
+([[decided_since]]): which decided decisions of a paper are in a state that
+was not there before, under any id that folds and renames lead the paper's
+to; or, when such a move was made meanwhile, which there are by hand.
+\enquote{Before} is a session's own decisions for the commands, which meet
+the file first, and the baseline here ([[SessionBaseline]]), which the merge
+compares everything with.
+
+<<review session functions>>=
+def counted_states(states) -> dict[str, Counter]:
+    """How often each paper id has each decided state, of the pairs
+    (paper id, `decision_state`) `states`; a state as text, since a
+    reset's record holds lists."""
+    counted: dict[str, Counter] = {}
+    for paper_id, state in states:
+        if state[0] != DecisionStatus.PENDING:
+            counted.setdefault(paper_id, Counter())[repr(state)] += 1
+    return counted
+
+
+def decided_states(session: ReviewSession) -> dict[str, Counter]:
+    """The states of the decided decisions of `session`
+    (`counted_states`)."""
+    return counted_states((get_paper_id(d.paper), decision_state(d))
+                          for d in session.decisions)
+
+
+def paper_id_chain(session: ReviewSession, paper_id: str) -> list[str]:
+    """`paper_id` and the ids its fold tombstones (`folded`) and renames
+    (`renamed`) lead to, in order, whether `session` holds them or not."""
+    chain = [paper_id]
+    while True:
+        following = (session.folded.get(chain[-1])
+                     or session.renamed.get(chain[-1]))
+        if following is None or following in chain:
+            return chain
+        chain.append(following)
+
+
+def moves_of(session: ReviewSession) -> set[tuple[str, str]]:
+    """The folds and renames of `session`, as (old id, new id) pairs."""
+    return {*session.folded.items(), *session.renamed.items()}
+
+
+def decided_since(
+    session: ReviewSession, decided_before: dict[str, Counter],
+    moves_before: set[tuple[str, str]],
+) -> Callable[[str], list[ReviewDecision]]:
+    """A function of a paper id: the decisions of `session` on that paper
+    that were made since `decided_before` (`decided_states`) and
+    `moves_before` (`moves_of`) were taken.
+
+    The id is followed along its folds and renames (`paper_id_chain`).
+    The decisions are those decided in a state that was not there before
+    (counted over the ids whose chains pass there), and, under an id a
+    fold or rename made since led it to, those a human made or confirmed
+    (`decided_by_hand`).
+    """
+    seen: dict[str, Counter] = {}
+    for paper_id, states in decided_before.items():
+        for on_chain in paper_id_chain(session, paper_id):
+            seen.setdefault(on_chain, Counter()).update(states)
+    decided: dict[str, list[ReviewDecision]] = {}
+    for decision in session.decisions:
+        if decision.is_decided:
+            decided.setdefault(get_paper_id(decision.paper), []).append(
+                decision)
+
+    def since(paper_id: str) -> list[ReviewDecision]:
+        found, moved = [], False
+        chain = paper_id_chain(session, paper_id)
+        for previous, on_chain in zip([None, *chain], chain):
+            moved = moved or (previous is not None
+                              and (previous, on_chain) not in moves_before)
+            here = decided.get(on_chain, [])
+            states = [repr(decision_state(d)) for d in here]
+            counts, before = Counter(states), seen.get(on_chain, Counter())
+            found += [d for d, state in zip(here, states)
+                      if counts[state] > before[state]
+                      or moved and decided_by_hand(d)]
+        return found
+
+    return since
+
+
+def yield_to_hands_on_copies(
+    session: ReviewSession, on_disk: ReviewSession,
+    paired: dict[int, ReviewDecision], moved_keys: dict[int, str],
+) -> None:
+    """Take back the machine's verdicts that `session` gave since its
+    baseline on papers of which a person decided another copy in
+    `on_disk` meanwhile, and keep each beside its decision.
+
+    `paired` maps a decision (by `id()`) to its copy in the file, and
+    `moved_keys` to its key in the baseline where a rename moved it, both
+    as `merge_concurrent_changes` has them.
+    """
+    base = session._baseline
+    if base is None:
+        return
+    given = []
+    for decision in session.decisions:
+        if not decision.is_decided or decided_by_hand(decision):
+            continue
+        key = moved_keys.get(id(decision)) or base_key_of(decision, base)
+        verdict = decision_verdict(decision)[:-2]  # without the histories
+        theirs = paired.get(id(decision))
+        if (base.decisions.get(key, ())[:len(verdict)] == verdict
+                or theirs is not None
+                and decision_verdict(theirs)[:-2] == verdict):
+            continue
+        given.append((decision, theirs, base.decision_ids.get(
+            key, get_paper_id(decision.paper))))
+    if not given:
+        return
+    meanwhile = decided_since(
+        on_disk, counted_states((base.decision_ids[key], state)
+                                for key, state in base.decisions.items()),
+        moves_of(session))
+    for decision, theirs, paper_id in given:
+        hand = next(filter(decided_by_hand, meanwhile(paper_id)), None)
+        if hand is None:
+            continue
+        lost = replace(decision)
+        if theirs is None:
+            clear_verdict(decision)
+        else:
+            take_verdict_of(decision, theirs)
+            stands = _snapshot_key(decision_snapshot(decision, ""))
+            decision.resets = [
+                record for record in decision.resets
+                if not (decision.is_decided and is_replaced(record)
+                        and _snapshot_key(reset_verdict(decision, record)
+                                          or {}) == stands)]
+        where = keep_lost_verdict(decision, lost, beside=True)
+        logger.warning(
+            "Session %s: another copy of %s was decided by another process "
+            "meanwhile (%s %s) by %s; this copy is %s again, and this "
+            "process's verdict (%s %s) by %s is %s",
+            session.name or session.query, paper_id, hand.status.value,
+            hand.tags, decider_words(hand), decision.status.value,
+            lost.status.value, lost.tags, decider_words(lost), where)
+@
+
+Let's check it with the paper found by two providers and by a third.  A
+person decides one copy, whichever is first in the file, while this process
+has a model or an agent decide all of them: the other copies are pending
+again with the verdict beside them, in one save, and a save that lets no
+hand stand is as before.  A verdict that this process's person gave or
+confirmed stays, and so does a machine's that was there when the session was
+loaded; a machine's verdict that ours had replaced on the copy stands again.
+A paper that another process folds into one that a person decided is that
+paper.
+
+<<test functions>>=
+class TestAHandOnAnotherCopy:
+  """A person's verdict on one copy is the paper's (#490)."""
+
+  DOI = "10.5555/copies"
+
+  <<hand on another copy test methods>>
+<<hand on another copy test methods>>=
+@staticmethod
+def give(decisions, source, by, status, minute=20):
+  from scholar.cli import record_verdicts as record
+  record(
+    decisions, lambda _: (DecisionStatus(status), [
+      "supports-claim" if status == "kept" else "off-topic-false-hit"]),
+    source=source, untag=[], by=by, reason=f"By {by}.",
+    at=f"2026-12-27T10:{minute:02}:00+00:00")
+
+def sessions(self, tmp_path, monkeypatch, copies=2, before=None):
+  """The session as two processes loaded it: `copies` of one paper."""
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  session = ReviewSession(
+    query="q", providers=["p"], name="copies",
+    research_context="Does it?", timestamp=datetime(2026, 12, 27),
+    decisions=[ReviewDecision(
+      paper=Paper(title="How Often a Work Is Found", authors=["Ada Lovelace"], year=2021,
+                  doi=self.DOI, abstract="A study."),
+      provider=f"p{number}") for number in range(copies)])
+  if before:
+    before(session.decisions)
+  save_session(session)
+  path = session_file_path(session)
+  return [read_session_file(path, use_registry=False) for _ in range(2)]
+
+@staticmethod
+def stored():
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    return load_session("copies").decisions
+
+@pytest.mark.parametrize("copies, hand", [(2, 0), (2, 1), (3, 1)])
+@pytest.mark.parametrize("source", ["llm", "agent"])
+def test_the_machines_verdict_yields_on_every_copy(
+  self, tmp_path, monkeypatch, copies, hand, source, caplog
+):
+  ours, theirs = self.sessions(tmp_path, monkeypatch, copies)
+  self.give(ours.decisions, source, "machine", "kept")
+  self.give([theirs.decisions[hand]], "human", "Kim", "discarded")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  decisions = self.stored()
+  assert [d.status.value for d in decisions] == [
+    "discarded" if n == hand else "pending" for n in range(copies)]
+  for n, decision in enumerate(decisions):
+    assert decision.source == ReviewSource.HUMAN
+    assert (decision.agent_by, decision.llm_model) == (None, None)
+    assert decision.human_by == ("Kim" if n == hand else None)
+    [beside] = decision.screenings
+    assert (beside["kind"], beside["name"], beside["status"]) \
+      == (source, "machine", "kept")
+    assert decision.resets == []
+  assert caplog.text.count("this copy is pending again") == copies - 1
+  from scholar.llm_review import held_back_by_hand
+  assert held_back_by_hand(load_session("copies")) == [f"doi:{self.DOI}"]
+
+def test_a_discarded_paper_is_not_in_the_synthesis(self, tmp_path,
+                                                   monkeypatch):
+  from scholar.llm_review import check_synthesis_inputs
+
+  ours, theirs = self.sessions(tmp_path, monkeypatch)
+  self.give(ours.decisions, "llm", "machine", "kept")
+  self.give(theirs.decisions[:1], "human", "Kim", "discarded")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  with pytest.raises(ValueError, match="No kept papers"):
+    check_synthesis_inputs(load_session("copies"))
+
+def test_without_hands_stand_ours_stays(self, tmp_path, monkeypatch):
+  ours, theirs = self.sessions(tmp_path, monkeypatch)
+  self.give(ours.decisions[1:], "llm", "machine", "kept")
+  self.give(theirs.decisions[:1], "human", "Kim", "discarded")
+  save_session(theirs)
+  save_session(ours)
+  assert [d.status.value for d in self.stored()] == ["discarded", "kept"]
+
+@pytest.mark.parametrize("confirms", [False, True])
+def test_this_processs_person_never_yields(self, tmp_path, monkeypatch,
+                                           confirms):
+  ours, theirs = self.sessions(tmp_path, monkeypatch)
+  if confirms:
+    self.give(ours.decisions[1:], "llm", "machine", "kept")
+  self.give(ours.decisions[1:], "human", "Sam", "kept", 30)
+  self.give(theirs.decisions[:1], "human", "Kim", "discarded")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  first, second = self.stored()
+  assert (first.status.value, second.status.value) == ("discarded", "kept")
+  assert second.human_by == "Sam"
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_what_was_there_at_the_load_stays(self, tmp_path, monkeypatch,
+                                          gone):
+  """Also when the file has that copy no more."""
+  ours, theirs = self.sessions(
+    tmp_path, monkeypatch, 3,
+    before=lambda decisions: self.give(decisions[1:2], "llm", "earlier",
+                                       "kept", 1))
+  self.give(ours.decisions[2:], "llm", "machine", "kept")
+  self.give(theirs.decisions[:1], "human", "Kim", "discarded")
+  if gone:
+    del theirs.decisions[1]
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  _, earlier, given = self.stored()
+  assert (earlier.status.value, earlier.llm_model) == ("kept", "earlier")
+  assert earlier.screenings == []
+  assert given.status == DecisionStatus.PENDING
+
+def test_a_hand_known_at_the_load_moves_nothing(self, tmp_path,
+                                                monkeypatch):
+  ours, theirs = self.sessions(
+    tmp_path, monkeypatch,
+    before=lambda decisions: self.give(decisions[:1], "human", "Kim",
+                                       "discarded", 1))
+  self.give(ours.decisions[1:], "agent", "machine", "kept")
+  theirs.research_context = "Does it here?"
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  assert [d.status.value for d in self.stored()] == ["discarded", "kept"]
+
+def test_another_machine_on_a_copy_moves_nothing(self, tmp_path,
+                                                 monkeypatch):
+  ours, theirs = self.sessions(tmp_path, monkeypatch)
+  self.give(ours.decisions[1:], "agent", "machine", "kept")
+  self.give(theirs.decisions[:1], "agent", "other", "discarded")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  assert [d.status.value for d in self.stored()] == ["discarded", "kept"]
+
+def test_the_verdict_it_had_replaced_stands_again(self, tmp_path,
+                                                  monkeypatch):
+  ours, theirs = self.sessions(
+    tmp_path, monkeypatch,
+    before=lambda decisions: self.give(decisions[1:], "llm", "earlier",
+                                       "kept", 1))
+  self.give(ours.decisions[1:], "agent", "machine", "discarded")
+  assert len(ours.decisions[1].resets) == 1
+  self.give(theirs.decisions[:1], "human", "Kim", "kept")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  _, second = self.stored()
+  assert (second.status.value, second.source.value, second.llm_reason) \
+    == ("kept", "llm", "By earlier.")
+  assert second.resets == []
+  [beside] = second.screenings
+  assert (beside["name"], beside["status"]) == ("machine", "discarded")
+
+def test_a_copy_folded_into_a_hand_decided_paper(self, tmp_path,
+                                                 monkeypatch):
+  def bare(decisions):
+    decisions[1].paper = Paper(title="How Often a Work Is Found", authors=["Ada Lovelace"],
+                               year=2021, abstract="A study.")
+    self.give(decisions[:1], "human", "Kim", "discarded", 1)
+
+  ours, theirs = self.sessions(tmp_path, monkeypatch, before=bare)
+  self.give(ours.decisions[1:], "llm", "machine", "kept")
+  assert reconcile_copies(theirs) != []
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  [decision] = self.stored()
+  assert (decision.status.value, decision.human_by) == ("discarded", "Kim")
+  assert [s["name"] for s in decision.screenings] == ["machine"]
+
+def test_a_paper_renamed_meanwhile_is_followed(self, tmp_path,
+                                               monkeypatch):
+  def bare(decisions):
+    for decision in decisions:
+      decision.paper = Paper(title="How Often a Work Is Found", authors=["Ada Lovelace"],
+                             year=2021, abstract="A study.")
+
+  ours, theirs = self.sessions(tmp_path, monkeypatch, before=bare)
+  self.give(ours.decisions, "llm", "machine", "kept")
+  [first, _] = theirs.decisions
+  old_id = get_paper_id(first.paper)
+  first.paper = Paper(title="How Often a Work Is Found", authors=["Ada Lovelace"],
+                      year=2021, doi=self.DOI, abstract="A study.")
+  record_rename(theirs, old_id, get_paper_id(first.paper))
+  self.give([first], "human", "Kim", "discarded")
+  save_session(theirs)
+  save_session(ours, hands_stand=True)
+  assert "kept" not in {d.status.value for d in self.stored()}
+@
+
+The marks (\cref{sec:a-mark-is-no-verdict}) have a check of their own: a
+decision whose record is marked has the state of the
 unmarked decision once the marks are left out; a status still tells two
 states apart, and so do a reset record more and a record that differs
 in anything but its marks, since only the marks are left out, not the
