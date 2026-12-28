@@ -603,6 +603,14 @@ failed, causes ONE lookup; one that never asks causes none.
   `review.why_no_abstract`: "none" only for a completed lookup, else "not known",
   with the service that failed, or that this run looks none up. No tool's
   docstring changed, so no version moved.
+- *Told that it is on offer*: `TurnTools.how_to_look_up(decision, call)` is in
+  the paper's line of the classifier's prompt with tools (for "[Not available]";
+  the model's own paper is looked up by `search_text` with `abstract` in
+  `fields`, never by `read_abstract`) and of a section's opening
+  (`read_abstract`), only where the run looks up and the paper has no completed
+  lookup. It is the paper's data: neither `classification_prompt_version` nor
+  `section_cache_key` has it (`test_where_a_prompt_names_the_lookup`,
+  `test_the_opening_of_a_section_names_the_lookup` with the key pinned).
 - *Recording and saving*: `apply_lookup`, copies through
   `share_what_was_filled`, and `save()` before the model goes on
   (`save_for_now`; in the TUI at the turn's or the review's end). `unsaved` says
