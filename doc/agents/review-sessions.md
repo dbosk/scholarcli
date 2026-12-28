@@ -1792,6 +1792,21 @@ again for each paper, so a lookup that ends after moving on is on an old session
 object, which is saved too (`save_lookups_left`). Each save confirms the lookups
 that it has (`confirm_saved`); without that the closing line says "not saved".
 
+## Brackets: text that is not ours in the TUI's markup (#836)
+
+tui.nw `sec:tui-markup`. A title with brackets was read as Textual markup
+and stopped the review screen (`MarkupError`). Whatever is not written in
+the program (paper fields, labels, notes, names, errors) goes to a widget
+or a notice as text alone (`Text`, `markup=False`) or, among tags of ours,
+through `as_plain_markup` (a backslash before every `[`; a zero-width
+space after a trailing backslash). Not `rich.markup.escape`: it escapes
+`[` only before a-z # / @, and Textual reads more as a tag (`[KP]`).
+Rich's `escape` is right only for what is printed on the terminal
+(`prompt_for_report`, the rename lines).
+`test_text_reaches_markup_through_the_one_escape` reads tui.py: a new
+`Static`, `Label`, `notify` or `update` that puts a variable into markup
+fails it; escape it, or list a piece whose tags are ours in `OUR_MARKUP`.
+
 ## The TUI's keys (#618)
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
@@ -2084,8 +2099,7 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
   pattern only; the sample stays). `get_filtered_decisions` = status
   filter AND search filters AND pattern. Status bar: "Limit: FILTER and
   PATTERN (n)" (`limit_status`; was "Filter: X (n)"), brackets shown
-  via `as_plain_markup` (Textual's markup ate `[KP]`; Rich/Textual
-  `escape` only escapes `[` before a-z # / @). `~B` unknowns:
+  via `as_plain_markup` (below, "Brackets"). `~B` unknowns:
   "N papers have no cached full text ... nothing was fetched ...".
 - Blind: `refuses_a_decision_limit` (by syntax, names the atoms only,
   same words whatever is hidden); `b` on -> `drop_a_decision_limit`.
