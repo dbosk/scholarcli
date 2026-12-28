@@ -521,8 +521,9 @@ leaves nothing, `last_incomplete` makes it "0, incomplete (...)", not
 "failed" (search-records.md). A page after the last one read that stays
 empty at all attempts is taken for the end of the list when no more than
 that many places are left (`ArxivReading.ends_here`; "the last N places of
-arXiv's list stayed empty"), never an empty first page or one in the
-middle. A 5xx at place `ARXIV_MOST_RESULTS` = 30,000 or later (the
+arXiv's list stayed empty"), and only if it was asked for at `_reached`:
+an empty page over places read before (the overlap, or a page that went
+back) is a fault and an error, however few are left. A 5xx at place `ARXIV_MOST_RESULTS` = 30,000 or later (the
 manual's limit) ends incomplete with "so make it narrower"
 (`sec:arxiv-deepest`). A query of more than `ARXIV_LONG_QUERY` = 800
 characters begins
