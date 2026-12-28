@@ -232,15 +232,16 @@ repoint=False)`, one `repoint_paper_ids`), and not when a paper still has the
 old id. Then the folds run on what has met; `read_again_and_fold` repeats both
 until no fold frees an id that kept a paper back, and a second reconcile
 changes nothing. **No id moves at a load.**
-- `reading_refused`: a paper stays as it is stored when a person keeps it apart
-  from the record with the id it would get, or when the two are one work only
-  to a load (`one_only_to_a_load`: `same_work_under_one_id` but not
-  `one_work_for_sure`: years one apart, a title that says little, a thesis).
-  Under one id the load would give both the paper of the first
-  (`copy_unions`) and the next reconcile would fold them. Such a paper is
-  counted ("Left as they are stored") and listed by `possible_copies`; a lookup
-  asks the same (`apply_lookup`). Namesakes two years apart share the id and
-  stay two decisions; `same_id_pairs` does not list them as a conflict.
+- **Two papers that are not surely one work never get one id**
+  (`reading_refused`, asked by the reconcile, by a lookup in `apply_lookup` and
+  by `HeldWorks.holder_put_right`): a paper stays as it is stored when a person
+  keeps it apart from the record with the id it would get, or when the two are
+  not `one_work_for_sure(known_id=True)`, whatever their years. Under one id
+  the notes of two namesakes are joined, a sample names both and a verdict by
+  the old id reaches both; with years one apart the load gives both the paper
+  of the first (`copy_unions`) and the next reconcile folds them. Such a paper
+  is counted ("Left as they are stored") and listed by `possible_copies`. (Two
+  that share the old id already move together.)
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
