@@ -537,7 +537,10 @@ under old ids not checked: ...", exit 0. `sessions reconcile` prints
 "Notes under old ids: X moved, Y joined, Z kept apart" (+ "(join those
 by hand: scholar notes)", + ", K left (shared)", + ", N left for the
 next run (notes locked)")
-from `reconcile_session(..., note_moves=list)`. Tests
+from `reconcile_session(..., note_moves=list)`; with `--dry-run` "Notes under
+old ids would be: ..." (#984, `planned_note_moves`: the texts change in memory
+from note to note, so that a second note to one paper is joined, as in the run;
+`note_move_to_make` decides for both). Tests
 `TestStrandedNotes`, `TestShowStrandedNotes`.
 `--dry-run` runs `reconcile_copies` in memory without saving, so it
 lists exactly what a real run folds. Each fold leaves a tombstone in `ReviewSession.folded` (`{old_id: new_id}`,
