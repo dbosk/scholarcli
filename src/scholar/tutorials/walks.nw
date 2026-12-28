@@ -588,8 +588,12 @@ NAME is a recording (arxiv-search) or a service, for all of its recordings
 (arxiv, openalex, crossref, s2). Each is one request, sent by the function of
 scholar that the lesson's command uses, at scholar's pace and with the keys
 and the address that scholar is set up with. None of them is printed or
-written. The first answer that is no answer ends the run. --show sends
-nothing and tells how many requests each service would get.
+written. No request is repeated, whatever comes back, so the numbers of --show,
+which sends nothing, are the most that each service gets.
+
+An answer is written when scholar has read it and found papers in it. The
+first that is none ends the run with exit status 1; the file from before
+stays.
 
 The recordings are in tests/data/tutorials. crossref and s2 ask for the
 papers that openalex-search holds, so that one comes first. `pytest
@@ -631,18 +635,40 @@ lacks.
 
 <<requests of the lessons>>=
 def lesson_requests() -> dict:
-    """What each recording asks for: a function that sends one request."""
+    """What each recording asks for: a function that sends the request and
+    returns the papers that scholar read in the answer, and its error."""
     from scholar import crossref
     from scholar.providers import get_provider
     from scholar.scholar import SearchFilters
 
-    def search(provider, words, search_in=None):
-        filters = SearchFilters(search_in=search_in) if search_in else None
-        return lambda: get_provider(provider).search(
-            words, limit=5, filters=filters)
+    def search(name, words, search_in=None):
+        def send():
+            provider = get_provider(name)
+            found = provider.search(words, limit=5, filters=SearchFilters(
+                search_in=search_in) if search_in else None)
+            return [] if provider.last_error else found, provider.last_error
+
+        return send
+
+    def look_up(name):
+        def send():
+            provider, dois = get_provider(name), recorded_dois()
+            provider.prefetch_dois(dois)
+            answered = filter(provider.has_answered_doi, dois)
+            return list(filter(None, map(
+                provider.get_paper_by_doi, answered))), None
+
+        return send
 
     def paper(number):
-        return lambda: crossref.fetch_currency(recorded_dois()[number - 1])
+        def send():
+            doi = recorded_dois()[number - 1]
+            crossref.fetch_currency(doi)  # it keeps the whole record
+            record = crossref.cached_bibliographic(doi) or {}
+            return [record] if record.get("title") else [], \
+                crossref.last_lookup_error()
+
+        return send
 
     subject = "literate programming"
     return {
@@ -653,9 +679,8 @@ def lesson_requests() -> dict:
         **{f"openalex-title{'-' * bool(more)}{more}": search(
             "openalex", f"{subject} {more}".strip(), "title-abstract")
            for more in ("", "documentation", "criticism")},
-        "openalex-dois": lambda: get_provider("openalex").prefetch_dois(
-            recorded_dois()),
-        "s2-dois": lambda: get_provider("s2").prefetch_dois(recorded_dois()),
+        "openalex-dois": look_up("openalex"),
+        "s2-dois": look_up("s2"),
         **{f"crossref-{number}": paper(number) for number in range(1, 6)},
     }
 
@@ -673,17 +698,53 @@ def recorded_dois() -> list[str]:
 The answer is taken where the stand-ins give theirs, at the transport, and so
 is what the service sent, before any client has read it.
 
-<<ask for a recording>>=
-@contextlib.contextmanager
-def heard():
-    """The list of the responses to all requests that are sent meanwhile."""
-    from requests.adapters import HTTPAdapter
+Scholar asks again when a service fails: arXiv up to five times, Semantic
+Scholar up to six.
+That is right for a search and wrong here, where the maintainer has allowed a
+number of requests.
+So the transport lets one through.
+The next, be it a retry, a page or a redirect, ends the function that
+sends it: [[SecondRequest]] is no [[Exception]], since those are what scholar
+catches in order to go on.
+A good answer needs no second request: each search asks for five papers
+and its first page holds them.
 
-    responses, send = [], HTTPAdapter.send
+The status of an answer does not tell whether it is one.
+arXiv says \enquote{Rate exceeded.} with HTTP 200, and an answer without
+papers has the same shape as an empty page that is a fault.
+The recorder once wrote both over a good recording.
+What does tell is scholar's reader of that service, so the answer counts only
+when it has found papers there and reports no error.
+
+<<ask for a recording>>=
+class NotRecorded(Exception):
+    """An answer that is not recorded, with the reason."""
+
+
+class SecondRequest(BaseException):
+    """Scholar would send another request; it is not sent."""
+
+
+@contextlib.contextmanager
+def one_request():
+    """The list of the responses to the one request that may be sent
+    meanwhile; `SecondRequest` for any other."""
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+
+    asked, responses, send = [], [], HTTPAdapter.send
 
     def listen(adapter, request, **kwargs):
-        response = send(adapter, request, **kwargs)
-        response.content  # read now, whatever the client reads
+        if asked:
+            raise SecondRequest
+        asked.append(request)
+        retries = adapter.max_retries
+        adapter.max_retries = Retry(0, read=False)
+        try:
+            response = send(adapter, request, **kwargs)
+            response.content  # read now, whatever the client reads
+        finally:
+            adapter.max_retries = retries
         responses.append(response)
         return response
 
@@ -695,13 +756,21 @@ def heard():
 
 
 def ask(name: str) -> str:
-    """The text of the service's answer to the request of `name`."""
-    with heard() as responses:
-        lesson_requests()[name]()
-    status = responses[-1].status_code if responses else "nothing"
-    if status != 200:
-        raise RuntimeError(f"{name}: the service answered {status}")
-    return responses[-1].content.decode("utf-8")
+    """The text of the service's answer to the request of `name`, which
+    scholar has read; `NotRecorded` when it found no papers there."""
+    papers, why = [], None
+    with one_request() as responses:
+        try:
+            papers, why = lesson_requests()[name]()
+        except SecondRequest:
+            why = "scholar would ask again"
+    if not responses:
+        raise NotRecorded(f"{name}: no answer came ({why or 'no reason'})")
+    [response] = responses
+    if not papers:
+        raise NotRecorded(f"{name}: HTTP {response.status_code}, "
+                          f"{why or 'no papers in the answer'}")
+    return response.content.decode("utf-8")
 @
 
 A recording needs the fields and not the texts: five entries of a list, and
@@ -855,7 +924,11 @@ def main(arguments: list[str]) -> int:
     with tempfile.TemporaryDirectory() as empty:
         os.environ["SCHOLAR_CACHE_DIR"] = empty
         for name in names:
-            text = shortened(name, ask(name))
+            try:
+                text = shortened(name, ask(name))
+            except NotRecorded as failure:
+                print(f"not recorded: {failure}", file=sys.stderr)
+                return 1
             ending = "xml" if name.startswith("arxiv") else "json"
             path = RECORDINGS / f"{name}.{ending}"
             path.write_text(text, encoding="utf-8")
@@ -865,8 +938,10 @@ def main(arguments: list[str]) -> int:
 
 Let's verify the recorder without a service.
 Each name must be one request, to the service that it names, or [[--show]]
-would promise too little; and the recorder given arXiv's recorded feed must
-write that feed again, through the provider, the package and the transport.
+would promise too little, also when the service fails or redirects; what is no
+answer must leave the recording that is there; and the recorder given arXiv's
+recorded feed must write that feed again, through the provider, the package
+and the transport.
 
 <<walk test functions>>=
 def recorded_text(name):
@@ -878,7 +953,7 @@ RECORDED = sorted(path.stem
                   for path in tutorial_recordings.RECORDINGS.glob("*.*"))
 
 
-def answer_with(monkeypatch, answers):
+def answer_with(monkeypatch, answers, status=200, headers=None):
     """Answer each request by its host from `answers`; return the hosts."""
     import requests
     from urllib.parse import urlsplit
@@ -888,36 +963,134 @@ def answer_with(monkeypatch, answers):
     def send(adapter, request, **kwargs):
         hosts.append(urlsplit(request.url).netloc)
         response = requests.Response()
-        response.status_code, response.url = 200, request.url
+        response.status_code, response.url = status, request.url
+        response.headers.update(headers or {})
         response._content = answers[hosts[-1]].encode()
+        response.request = request
         return response
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
     return hosts
 
 
-def test_each_recording_is_one_request(monkeypatch):
-    services = {
-        "arxiv": ("export.arxiv.org", recorded_text("arxiv-search")),
-        "openalex": ("api.openalex.org",
-                     '{"meta": {"count": 0}, "results": []}'),
-        "s2": ("api.semanticscholar.org", "[null, null, null, null, null]"),
-        "crossref": ("api.crossref.org", '{"message": {"DOI": "10.1/a"}}'),
-    }
+ARXIV_RECORDED = recorded_text("arxiv-search")
+EMPTY_FEED = ('<feed xmlns="http://www.w3.org/2005/Atom"><opensearch:'
+              'totalResults xmlns:opensearch="http://a9.com/-/spec/'
+              'opensearch/1.1/">%d</opensearch:totalResults></feed>')
+HOSTS = {"arxiv": "export.arxiv.org", "openalex": "api.openalex.org",
+         "s2": "api.semanticscholar.org", "crossref": "api.crossref.org"}
+WORKS = [{"id": f"https://openalex.org/W{n}", "title": f"Work {n}",
+          "display_name": f"Work {n}", "publication_year": 2020,
+          "doi": f"https://doi.org/10.1234/{letter}", "authorships": []}
+         for n, letter in enumerate("abcde", 1)]
+
+
+@pytest.fixture
+def recorder(monkeypatch, tmp_path):
+    """The recorder, with a place of its own for the recordings."""
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(tutorial_recordings, "RECORDINGS", tmp_path / "new")
     monkeypatch.setattr(tutorial_recordings, "recorded_dois",
                         lambda: [f"10.1234/{letter}" for letter in "abcde"])
-    hosts = answer_with(monkeypatch, dict(services.values()))
-    for name in tutorial_recordings.lesson_requests():
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    return tutorial_recordings
+
+
+def test_each_recording_is_one_request(monkeypatch, recorder):
+    answers = {
+        "arxiv": ARXIV_RECORDED,
+        "openalex": json.dumps({"results": WORKS, "meta": {
+            "count": 5, "page": 1, "next_cursor": "x"}}),
+        "s2": json.dumps([{"paperId": "a", "title": "A work",
+                           "externalIds": {"DOI": "10.1234/a"}}] + 4 * [None]),
+        "crossref": '{"message": {"DOI": "10.1234/a", "title": ["A work"]}}',
+    }
+    hosts = answer_with(monkeypatch, {
+        HOSTS[service]: text for service, text in answers.items()})
+    for name in recorder.lesson_requests():
         del hosts[:]
-        assert tutorial_recordings.ask(name)
-        assert hosts == [services[name.partition("-")[0]][0]], name
+        assert recorder.main([name]) == 0
+        assert hosts == [HOSTS[name.partition("-")[0]]], name
+        assert (recorder.RECORDINGS / name).with_suffix(
+            ".xml" if name == "arxiv-search" else ".json").exists()
 
 
-def test_a_recording_is_made_and_made_again(monkeypatch, tmp_path, capsys):
+NO_ANSWERS = {
+    "arxiv-search": [
+        "Rate exceeded.", "<html>maintenance</html>",
+        EMPTY_FEED % 93791, EMPTY_FEED % 0,
+        re.sub("<opensearch:totalResults>.*?</opensearch:totalResults>", "",
+               ARXIV_RECORDED).partition("</entry>")[0] + "</entry></feed>",
+        (EMPTY_FEED % 1).replace("</feed>", (
+            "<entry><id>http://arxiv.org/api/errors#x</id><title>Error"
+            "</title><summary>bad query</summary></entry></feed>"))],
+    "openalex-search": [
+        "[1, 2]", '{"meta": {"count": 0}, "results": []}',
+        '{"meta": {"count": 9}, "results": []}', "{}"],
+    "openalex-dois": [
+        "[1, 2]", '{"meta": {"count": 0}, "results": []}', "{}"],
+    "s2-dois": ["[1, 2]", "[null, null, null, null, null]", "{}",
+                '{"error": "x"}'],
+    "crossref-1": ["[1, 2]", "{}", '{"message": {}}', '{"message": []}'],
+}
+
+
+@pytest.mark.parametrize("name, text, status", [
+    (name, text, status) for name, texts in NO_ANSWERS.items()
+    for text, status in [*((text, 200) for text in [*texts, "", "<html>"]),
+                         *((texts[0], n) for n in (302, 403, 404, 429, 500))]
+])
+def test_what_is_no_answer_is_not_recorded(
+        name, text, status, monkeypatch, recorder, capsys):
+    """The recording there is stays; and nothing is asked again."""
+    kept = recorder.RECORDINGS / (
+        name + (".xml" if name == "arxiv-search" else ".json"))
+    kept.parent.mkdir()
+    kept.write_text("good")
+    hosts = answer_with(monkeypatch, dict.fromkeys(HOSTS.values(), text),
+                        status, {"Location": "https://api.openalex.org/x"}
+                        if status == 302 else None)
+    assert recorder.main([name, "crossref-5"]) == 1
+    assert hosts == [HOSTS[name.partition("-")[0]]]
+    assert [path.read_text() for path in kept.parent.iterdir()] == ["good"]
+    told = capsys.readouterr()
+    assert told.out == "" and f"{name}: " in told.err
+
+
+def test_a_connection_that_fails_is_tried_once(
+        monkeypatch, recorder, capsys):
+    """Neither scholar nor the adapter below it sends a second request."""
+    import requests
+    from requests.adapters import HTTPAdapter
+    from urllib3.exceptions import ProtocolError
+
+    tried = []
+
+    def urlopen(pool, method, url, retries=None, **options):
+        tried.append(retries.total)
+        raise ProtocolError("reset")
+
+    monkeypatch.setattr("urllib3.connectionpool.HTTPConnectionPool.urlopen",
+                        urlopen)
+    for name in NO_ANSWERS:
+        del tried[:]
+        assert recorder.main([name]) == 1
+        assert tried == [0], name
+    assert "s2-dois: no answer came (scholar would ask again)" in \
+        capsys.readouterr().err  # nothing went on after that
+    adapter = HTTPAdapter(max_retries=3)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    with pytest.raises(recorder.SecondRequest), recorder.one_request():
+        for _ in range(2):
+            with contextlib.suppress(requests.ConnectionError):
+                session.get("https://api.openalex.org/x")
+    assert tried[1:] == [0] and adapter.max_retries.total == 3
+
+
+def test_a_recording_is_made_and_made_again(monkeypatch, recorder, capsys):
     """The feed comes back as it is recorded; a longer one is shortened."""
-    recorded = recorded_text("arxiv-search")
-    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(tutorial_recordings, "RECORDINGS", tmp_path / "new")
+    recorded = ARXIV_RECORDED
     last = re.findall(r"<entry>.*?</entry>", recorded, re.DOTALL)[-1]
     longer = recorded.replace(
         last, last + last.replace("<summary>", "<summary>me@example.com "))
@@ -1059,6 +1232,7 @@ width: a check that wants every line of a block to begin as the first
 <<test [[tutorials.py]]>>=
 """A learner can walk every lesson of `scholar tutorial` (#940)."""
 
+import contextlib
 import json
 import os
 import re
