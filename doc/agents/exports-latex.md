@@ -195,6 +195,15 @@ status=200)` (conftest) serves a recorded body, or an injected status
 (a 429 for the failed lookup); `make_pdf` /
 `make_cli_pdf` take a list of lines.
 
+## Half a character in an export (#885)
+
+A stored lone surrogate cannot be encoded. Every file written for a reader
+is opened with `errors=utils.WHOLE_CHARACTERS` (a registered error handler:
+U+FFFD for a half, the character for two halves side by side), and the
+CLI's callback sets it on standard output when its errors are `strict`. A
+new export file needs the argument too. What identifies a stored text by a
+digest encodes with it as well (`abstract_digest`, the synthesis cache).
+
 ## `search -f csv` rows (#300)
 
 `search -f csv` is tab-separated, written by Python's `csv` module

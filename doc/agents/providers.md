@@ -1075,7 +1075,9 @@ what it returns. Applied at ingest in `search_provider`, `add_found_work`
 `ReviewSession.add_papers_from_snowball` and at the end of
 `enrich_paper` (except an abstract an abstract service supplied in
 that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, for sessions recorded
-earlier. A DOI-less paper's hash id derives from the cleaned title, so a
+earlier. Half a character (a lone surrogate, #885) becomes
+U+FFFD in every field (`with_whole_characters`), a service's abstract too.
+A DOI-less paper's hash id derives from the cleaned title, so a
 record with markup ingested before this change gets a new id when it is
 searched again.
 

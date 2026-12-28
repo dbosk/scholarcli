@@ -694,7 +694,10 @@ context (#107). `review.save_session` now:
   the bytes of `json.dumps(data, indent=2, ensure_ascii=False)` in
   pieces, for `atomic_write_pieces` / `write_unique_file`; a lone
   surrogate (half an emoji: a file with the escape loads, and until
-  this no save of it could be encoded) is written as its JSON escape. The loader
+  this no save of it could be encoded) is written as its JSON escape.
+  A title with one and no DOI is hashed as `utils.whole_characters` reads
+  it (U+FFFD for the half, #885; no other id moves), so such a session
+  loads and saves; a load never repairs the text. The loader
   drops the parsed decisions as it builds them (`consumed`), and a save
   drops the file's copy (`on_disk = None`) before it writes. 51 MB
   session with an emoji: load 396 -> 171 MB, save 676 -> 339 MB, no
