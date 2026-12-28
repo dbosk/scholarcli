@@ -14,7 +14,8 @@ the size: 3 N requests in all (6 by default, 3 with --pages 1).
 It prints how many records the two readings share, how many only one of them
 has (each is a paper that a search loses at the border of two pages), how many
 come twice in the small pages, and how many are at another place. The ids and
-places go to standard output as JSON with --json. A key is never printed.
+places go to standard output as JSON with --json. A key is never printed: some
+services have it in the URL, so a request that fails is told without its URL.
 
 OpenAlex is asked without a key, since scholar pages with a cursor when it has
 one. IEEE counts the requests against its 200 a day. The script ends at the
@@ -111,20 +112,45 @@ def at(request, start, size):
     return again
 
 
+def sent(provider, request):
+    """The answer to `request`, paced by scholar, and the seconds it took.
+
+    An error of requests quotes the URL, which holds IEEE's key, so a failure
+    ends the script with scholar's reason for it and with no traceback.
+    """
+    try:
+        provider._limiter.acquire()
+        begun = time.monotonic()
+        response = network.new_session().send(request, timeout=60)
+        seconds = time.monotonic() - begun
+        provider._limiter.record_response(response)
+        return response, seconds
+    except Exception as error:
+        reason = network.request_failure_reason(error)
+    # not in the except block, where the error would be this one's context
+    sys.exit(f"{provider.name}: {reason}; nothing more is asked")
+
+
 def records(provider, request):
-    """The ids that the service lists for `request`, paced by scholar."""
-    provider._limiter.acquire()
-    begun = time.monotonic()
-    response = network.new_session().send(request, timeout=60)
-    provider._limiter.record_response(response)
+    """The ids that the service lists for `request`."""
+    response, seconds = sent(provider, request)
     host = urlsplit(request.url).netloc
     print(f"{host}: HTTP {response.status_code}, "
           f"{len(response.content):,} bytes, "
-          f"{time.monotonic() - begun:.1f} s", file=sys.stderr)
+          f"{seconds:.1f} s", file=sys.stderr)
     if response.status_code != 200:
         sys.exit("no list of records; nothing more is asked")
-    found = response.json()
-    *_, path, name, _ = way_of(request)
+    try:
+        return ids_in(response.json(), way_of(request))
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        problem = type(error).__name__
+    sys.exit(f"the answer is not a list of records ({problem}); "
+             "nothing more is asked")
+
+
+def ids_in(found, way):
+    """The ids of the records in the answer `found`, in their order."""
+    *_, path, name, _ = way
     for key in path:
         found = found[key]
     if name == "work":  # DBLP's rows come in no order; scholar sorts them

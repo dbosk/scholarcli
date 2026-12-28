@@ -23,7 +23,7 @@ import sys
 
 import arxiv
 
-from scholar import providers
+from scholar import network, providers
 
 TERMS = (
     ["program comprehension", "code review", "static analysis",
@@ -63,12 +63,16 @@ def ask(client, query: str, size: int) -> tuple[str, bool]:
                           sort_by=arxiv.SortCriterion.Relevance)
     answers = []
     client._session.hooks["response"] = [lambda r, **_: answers.append(r)]
+    page, stopped = None, ""
     try:
         page = client.page(search, 0)
     except arxiv.HTTPError as failure:
-        page = None
         if failure.status < 500:
-            sys.exit(f"HTTP {failure.status}: stopped")
+            stopped = f"HTTP {failure.status}"
+    except Exception as failure:  # its own text can quote the URL
+        stopped = network.request_failure_reason(failure)
+    if stopped:
+        sys.exit(f"{stopped}: stopped")
     told = (f"HTTP {answers[-1].status_code}, "
             f"{answers[-1].elapsed.total_seconds():.1f} s")
     if page is None:
