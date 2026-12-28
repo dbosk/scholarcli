@@ -598,9 +598,24 @@ when it was searched or read for the verdict, never because it is cached.
 `reads_full_text(evidence)` asks the evidence: `pages_seen`; else a `sha256`
 without `unknown` and, by `kind`, `grep`/`full-text` always, `tools` with
 `read`, `searched`, `searches` (MCP: searches of this paper's own text, also
-without a match; a search over every paper does not count) or a `search_text`
-call on the paper itself, `quote` with `words` >= `QUOTE_SHOWS_READING` = 5.
-`standing_evidence(decision)` is the evidence of the decider (by the source).
+without a match; a search over every paper counts only by the passages of this
+one that it showed, `searched`) or a `search_text`
+call on the paper itself, `quote` and `tools` with `quoted_words` >=
+`QUOTE_SHOWS_READING` = 5.
+`standing_evidence(decision)` is the evidence of the decider (by the source);
+None when a person changed the machine's verdict (reviewed + `is_example`), who
+decides on a ground of their own, while a confirmation keeps the machine's.
+- *What a quote shows* (`own_words_quoted`, every way in): the words with a
+  letter that stand in a row in the paper's OWN text. A quote found anywhere in
+  the text is no miss, but these count 0: what the record says (title, venue,
+  authors, abstract, keywords; title/venue of 3+ words and author names are
+  also cut out of a longer quote), the reference list and what follows it,
+  lines of 2 to 30 words on 2+ pages (`textsearch.own_text`), pieces joined by an ellipsis (the
+  longest part counts, not the sum), numbers. A line on one page only (a
+  licence) counts: no list of licences (coordinator's ruling). Tests:
+  `test_what_shows_that_the_text_was_read` (a case each),
+  `test_a_quote_shows_the_reading_by_every_way_in` (record_decision, decide,
+  screen).
 - *Where a decide run's evidence comes from*: `check_verdicts` fills
   `VerdictChecks.grounds` (`id(decision)` -> evidence), which
   `record_verdicts(evidence_of=)` stores in `agent_evidence`/`llm_evidence`
@@ -608,15 +623,16 @@ call on the paper itself, `quote` with `words` >= `QUOTE_SHOWS_READING` = 5.
   `evidence`. `full_text_quoted(reason, paper, session, unreachable)`: when the
   record lacks a quote of a machine's reason, the cached text that
   `cached_full_text` trusts is looked at (no request); found -> no miss
-  (3+ words) and `{"kind": "quote", "sha256", "words": longest found quote}`.
+  (3+ words) and `{"kind": "quote", "sha256", "quoted_words"}`.
   Only from 5 words on does it let the verdict through: "in this paper"
-  stands in most texts (test: a phrase of 3 or 4 words does not). A PDF cache
+  stands in most texts. A PDF cache
   that cannot be reached: the misses are listed, and a line says that the
   full texts were not searched (`VerdictChecks.unreachable`). A human's
   reason is compared with the record alone, as before.
 - *Over MCP*: `text_evidence(text, looked_at, tools.paper_record(id))` keeps
-  `read`, `searched`, `searches` when non-empty; an agent that never opened
-  the text is refused, hash or not, and told that it may read or search it.
+  `read`, `searched`, `searches` when non-empty, and the `quoted_words` of
+  `full_text_quoted(full_text=)`; an agent that neither opened nor quoted
+  the text is refused, hash or not, and told what helps.
 - *Said by*: `AbstractGap.full_text_read`/`full_text_searched` (counted before
   the lookups' classes; `abstract_gap(decisions, evidence_of=)`): "1 judged on
   the full text; 2 judged on a search of the full text" in the warning line,
@@ -641,13 +657,15 @@ call on the paper itself, `quote` with `words` >= `QUOTE_SHOWS_READING` = 5.
   covers, also with an abstract: `{"kind": "grep", "query", "sha256",
   "matched"}` + `patterns` (-E), `near`, `fields` (when not all three),
   `version`, only when there; groups and terms are left out (thousands of
-  verdicts may share one query). `"matched" in evidence` tells it from a
-  classifier's text search (`searched_mark`, `text_search_line`). Told on
+  verdicts may share one query). `rests_on_search(evidence)` tells it from a
+  classifier's text search (`ground_mark`, `searched_verdicts_sentence`,
+  `text_search_line`). A second `--searched` is refused (exit 2). Told on
   stderr (`searched_lines`), never refused, also not by `--strict`: how many of
   the verdicts it is no ground of and why; discards that matched and keeps
   that did not (often another search's file). A human: a note, no effect.
   Report and `sessions show`: `searched_verdicts_sentence` names each query
-  with its counts; per paper "(full text searched: matched|no match)".
+  with its counts; per paper "(full text searched: matched|no match)", and for a
+  quote "(full text quoted: N words of its own)".
   Rejected: a column in the verdicts file (a claim nothing can check), a
   search made again at decide time, grep writing to the session (it is
   read-only by design).

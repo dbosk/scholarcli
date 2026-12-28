@@ -338,7 +338,10 @@ context (#107). `review.save_session` now:
   it is the later (the earlier is dropped, as in sequence); not when
   `record_verdicts` has it (same status, screener and time; a tag may
   differ, unless the verdict has no time). An agent's `agent_evidence` is
-  dropped unsaid by a scholar of fc2477e or older that saves the session. Which one
+  dropped unsaid by a scholar of fc2477e or older that saves the session. It
+  is no part of `decision_verdict` either: when two processes give a paper the
+  same verdict, one without a reason but with `--searched`, the saver's
+  decision stands, and with it the saver's evidence, or none (#542). Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
   recovery, `scholar mcp` and both TUIs, for the model's answers to `m`).
