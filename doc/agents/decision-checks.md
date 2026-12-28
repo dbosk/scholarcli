@@ -189,8 +189,18 @@ in `sessions show -f json` when set.
 **The text a tools reason is checked against (#670, review.nw "The
 checks of a decision and their counts", textsearch.nw "The text a
 verdict was made on")**: `reason_extra_texts(decision, kind,
-full_texts)` -> list or None. Only for an `llm` reason with `kind:
-tools` evidence: `unknown` in it -> [] (the model read no full text;
+full_texts)` -> list or None. For a reason whose evidence is of the kind
+`tools`, and since #567 `grep` (`llm classify --grep`; also without a
+`kind`) and `full-text` (`--full-text`): the passages shown are not stored
+(`passages` is their number), the hash names the text that holds them, so a
+quote from a page not shown passes; without `sha256` (a search of title and
+abstract, no passage shown) -> []. Each text comes in the forms its readers
+show (`pdf.quotable_texts`: a word broken at a line end with a hyphen, and
+joined), which `PaperTools.texts()` uses too, so the run and the later check
+agree. `sessions check-batches` checks no quotes. A `--full-text` decision
+made before #567 has no evidence and cannot be told from one made on the
+abstract: its passage quotes still read as not found. `unknown` in the
+evidence -> [] (the model read no full text;
 before #670 the text cached now was used, a false pass); `sha256` ->
 `textsearch.cached_text_with_sha256(paper, sha256, session)` (hashes the text
 files at every `cached_pdf_candidates` path and Europe PMC XML of
@@ -251,8 +261,7 @@ check), `quote_check_tally` (per kind: reasons, checked, unmatched
 counted in reasons; `short_quotes` in quotes), `unmatched_quotes_of`.
 Nothing stored; computed when shown. Limits: an abstract replaced
 since (enrich) no longer matches; the classifier saw only
-`MAX_ABSTRACT_CHARS`; `--full-text` passages are not stored (only the
-run checks them); a found quote is the record's words, not a right
+`MAX_ABSTRACT_CHARS`; a found quote is the record's words, not a right
 decision. `decide --reason/--reasons-file` checks each reason against
 its own record after the ids resolve, before saving: stderr
 `line N, ID: "quote"` (or `ID: "quote"` for `--reason`;
@@ -582,12 +591,97 @@ shell-quoted). `sessions show`: `decided_without_abstract_sentence`
 line (also the report's sentence, after the hand-abstract count), JSON
 `abstract_lookup` per decision and top-level
 `decided_without_abstract` (both only when present).
+**A verdict on the full text (#542, review.nw
+`sec:verdict-on-full-text`, `sec:quote-shows-reading`; decided by the
+maintainer 2026-12-27).** A cached full text counts as a text to decide on
+when it was searched or read for the verdict, never because it is cached.
+`reads_full_text(evidence)` asks the evidence: `pages_seen`; else a `sha256`
+without `unknown` and, by `kind`, `grep`/`full-text` always, `tools` with
+`read`, `searched`, `searches` (MCP: searches of this paper's own text, also
+without a match; a search over every paper counts only by the passages of this
+one that it showed, `searched`) or a `search_text`
+call on the paper itself, `quote` and `tools` with `quoted_words` >=
+`QUOTE_SHOWS_READING` = 5.
+`standing_evidence(decision)` is the evidence of the decider (by the source);
+None when a person changed the machine's verdict (reviewed + `is_example`), who
+decides on a ground of their own, while a confirmation keeps the machine's.
+- *What a quote shows* (`own_words_quoted`, every way in): the words with a
+  letter that stand in a row in the paper's OWN text. A quote found anywhere in
+  the text is no miss, but these count 0: what the record says (title, venue,
+  authors, abstract, keywords; title/venue of 3+ words and author names, with
+  initials too, are also cut out of a longer quote, and the words on both sides
+  are added up), the reference list and
+  running heads (`textsearch.own_text`; an appendix counts), pieces joined by an ellipsis (the
+  longest part counts, not the sum), numbers. A line on one page only (a
+  licence) counts: no list of licences (coordinator's ruling). Tests:
+  `test_what_shows_that_the_text_was_read` (a case each),
+  `test_a_quote_shows_the_reading_by_every_way_in` (record_decision, decide,
+  screen).
+- *Where a decide run's evidence comes from*: `check_verdicts` fills
+  `VerdictChecks.grounds` (`id(decision)` -> evidence), which
+  `record_verdicts(evidence_of=)` stores in `agent_evidence`/`llm_evidence`
+  (with or without a reason) and `sessions screen` as the screening's
+  `evidence`. `full_text_quoted(reason, paper, session, unreachable)`: when the
+  record lacks a quote of a machine's reason, the cached text that
+  `cached_full_text` trusts is looked at (no request); found -> no miss
+  (3+ words) and `{"kind": "quote", "sha256", "quoted_words"}`.
+  Only from 5 words on does it let the verdict through: "in this paper"
+  stands in most texts. A PDF cache
+  that cannot be reached: the misses are listed, and a line says that the
+  full texts were not searched (`VerdictChecks.unreachable`). A human's
+  reason is compared with the record alone, as before.
+- *Over MCP*: `text_evidence(text, looked_at, tools.paper_record(id))` keeps
+  `read`, `searched`, `searches` when non-empty, and the `quoted_words` of
+  `full_text_quoted(full_text=)`; an agent that neither opened nor quoted
+  the text is refused, hash or not, and told what helps.
+- *Said by*: `AbstractGap.full_text_read`/`full_text_searched` (counted before
+  the lookups' classes; `abstract_gap(decisions, evidence_of=)`): "1 judged on
+  the full text; 2 judged on a search of the full text" in the warning line,
+  `sessions show` and the report; JSON keys `full_text_read`,
+  `full_text_searched` only when non-zero. No enrich hint for them.
+- *A verdict by a search* (cli.nw `sec:searched-verdicts`): nothing of the
+  text can be quoted when the point is that a word is not in it, so the
+  screener names the search, its output as it is:
+
+      scholar sessions grep S 'opus OR gpt*' --json --no-fetch > search.jsonl
+      scholar sessions decide S --source agent --by screener-1 \
+          --verdicts-file verdicts.tsv --searched search.jsonl
+
+  (`--searched` also on `sessions screen`, with `--dry-run` and `--strict`.)
+  `verdict_grounds` -> `read_searched(lines, session, decisions)` ->
+  `SearchedTexts(query, grounds, unsearched, changed, absent)`. A record is a
+  ground when its verdict is `matched`/`absent`, its `fulltext` was `usable`
+  and a text with its `sha256` is cached for the paper now
+  (`cached_text_with_sha256`); ids through `drawn_decisions` (folds, renames).
+  `NotASearch` (exit 2): not the JSON lines, empty, `begin.session` another
+  session's name, `fields` without `fulltext`. Kept for EVERY verdict the file
+  covers, also with an abstract: `{"kind": "grep", "query", "sha256",
+  "matched"}` + `patterns` (-E), `near`, `fields` (when not all three),
+  `version`, only when there; groups and terms are left out (thousands of
+  verdicts may share one query). `rests_on_search(evidence)` tells it from a
+  classifier's text search (`ground_mark`, `searched_verdicts_sentence`,
+  `text_search_line`). A second `--searched` is refused (exit 2). Told on
+  stderr (`searched_lines`), never refused, also not by `--strict`: how many of
+  the verdicts it is no ground of and why; discards that matched and keeps
+  that did not (often another search's file). A human: a note, no effect.
+  Report and `sessions show`: `searched_verdicts_sentence` names each query
+  with its counts; per paper "(full text searched: matched|no match)", and for a
+  quote "(full text quoted: N words of its own)".
+  Rejected: a column in the verdicts file (a claim nothing can check), a
+  search made again at decide time, grep writing to the session (it is
+  read-only by design).
+- `llm classify`'s own rule (`unread_paper_ids`) gives no evidence, so it is
+  unchanged. Tests: `test_a_quote_of_the_full_text_shows_that_it_was_read`
+  (every way of decide and screen),
+  `test_an_agent_that_opened_the_text_needs_no_abstract`.
+
 **Verdicts on records without a completed lookup (#374, cli.nw
 `sec:verdicts-need-a-lookup`).** `sessions decide --source agent|llm`
 (ids, `--reasons-file`, `--verdicts-file`, with or without `--sheet`)
 and `sessions screen --as agent|llm` refuse the whole batch, exit 1,
 unsaved, also on `--dry-run`, when a selected paper has no abstract
-(`has_abstract`) and no completed lookup: no copy of it holds a
+(`has_abstract`), no full text read or searched for the verdict (above) and
+no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
 (review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
 names per line; the one place to sort new outcomes; an outcome not
@@ -606,7 +700,8 @@ command after the other refusals, before the quote check:
 kind, without_abstract)`. Output on stdout like the other refusals:
 "K of the N records given a verdict have no abstract and no completed
 lookup: ids" (first `NO_COMPLETED_LOOKUP_SHOWN` = 10, then "…and k
-more"), a line naming `--without-abstract`, then the remedy alone on a
+more"), a line naming a quote, `--searched` and `--without-abstract`, then the
+remedy alone on a
 line, with every id: `enrich_lookup_command(session_argument(session),
 ids)` → `scholar enrich S --fields abstract --paper-id ID1 --paper-id
 ID2 ...` (one `--paper-id` per paper, shlex-joined; #373's form, the one

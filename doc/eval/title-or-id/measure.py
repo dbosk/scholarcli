@@ -2,6 +2,7 @@
 
     python doc/eval/title-or-id/measure.py CACHE SESSIONS [--largest MB]
                                            [--found FILE] [--sample N]
+                                           [--place]
 
 CACHE is scholar's cache directory and SESSIONS its `review_sessions`; both
 are only read. Every record of the sessions that has a cached text is judged
@@ -19,7 +20,12 @@ letters of the title let in, drawn with a fixed seed: the stored title and the
 beginning of the first page, to be looked at. `--chance N` asks, instead of
 all that, how often the second sign that a DOI needs is there by chance: of N
 records drawn with a fixed seed, and the first pages of other texts that name
-an author of theirs. It prints counts alone.
+an author of theirs. It prints counts alone. `--place` asks what a stricter
+rule on the title would cost and stop (issue 961): the title must stand among
+the first lines of one of the first pages, or have an author of the record
+near it. Counted are the records' own texts that it refuses, and, of the texts
+of other papers that hold a record's title before any reference list, those it
+stops. With `--sample N` it shows N of each, to be looked at.
 """
 
 import argparse
@@ -196,6 +202,144 @@ def sign_of_title(title: str | None, page: str, size: int = 3,
                              & textsearch.word_runs(page, size, content))
 
 
+TOP_LINES = 20
+LINES_NEAR = 6  # above and below the lines that hold the title
+
+
+def read_pages(text: str) -> list[list[str]]:
+    """The pages of `text` that `title_in_text` reads, before any reference
+    list, each as its lines that are not blank."""
+    from scholar import textsearch
+
+    first = "\f".join(text.split("\f")[:textsearch.TITLE_PAGES])
+    references = textsearch.REFERENCES_HEADING.search(first)
+    return [[line for line in page.splitlines() if line.strip()]
+            for page in first[:references.start() if references
+                              else None].split("\f")]
+
+
+def title_lines(title: str, text: str) -> list[tuple[list[str], int, int]]:
+    """Where `title` stands in `text`: the lines of the page (`read_pages`),
+    and the first and last of those, at most six, that hold it."""
+    from scholar import textsearch
+
+    found = []
+    for lines in read_pages(text):
+        for start in range(len(lines)):
+            window = "\n".join(lines[start:start + 6])
+            if textsearch.title_in_text(title, window) and not (
+                    textsearch.title_in_text(
+                        title, "\n".join(lines[start + 1:start + 7]))):
+                found.append((lines, start, min(start + 6, len(lines))))
+    return found
+
+
+def well_placed(record: dict, ids, text: str) -> str | None:
+    """Why the stricter rule takes the title in `text`: "top", or "author"
+    for one named near it; None when it does not."""
+    from scholar import textsearch
+
+    if any(textsearch.title_in_text(record["title"], "\n".join(
+            lines[:TOP_LINES])) for lines in read_pages(text)):
+        return "top"
+    places = title_lines(record["title"], text)
+    if any(ids.author_named("\n".join(
+            lines[max(start - LINES_NEAR, 0):end + LINES_NEAR]))
+           for lines, start, end in places):
+        return "author"
+    return None
+
+
+def place(records: list[dict], pdfs: Path, sample: int) -> None:
+    """What asking for the place of the title costs and stops."""
+    from math import ceil
+
+    from scholar import textsearch
+
+    records = [record for record in records if record["paged"]
+               and record["title"]]
+    pages, holding, owners = {}, {}, {}
+    for number, name in enumerate(sorted({r["text"] for r in records})):
+        with open(pdfs / name, encoding="utf-8", errors="replace") as text:
+            pages[name] = "\f".join(
+                text.read(200_000).split("\f")[:textsearch.TITLE_PAGES])
+        for word in set(textsearch.words_of(pages[name])) | set(
+                textsearch.words_of(
+                    textsearch.BROKEN_WORD.sub("", pages[name]))):
+            holding[word] = holding.get(word, 0) | 1 << number
+    names = sorted(pages)
+    for record in records:
+        owners.setdefault(record["text"], []).append(
+            textsearch.words_of(textsearch.strip_tags(record["title"])))
+    tally, refused, stopped, taken = Counter(), [], [], []
+    seen = set()
+    for record in records:
+        title = textsearch.words_of(textsearch.strip_tags(record["title"]))
+        if not title or (record["text"], *title) in seen:
+            continue
+        seen.add((record["text"], *title))
+        ids = textsearch.WorkIds.of(SimpleNamespace(**record))
+        own = pages[record["text"]]
+        if textsearch.title_in_text(record["title"], own):
+            why = well_placed(record, ids, own)
+            kind = ("short" if len(title) <= textsearch.TITLE_MIN_WORDS
+                    else "long")
+            tally[f"own texts with the title ({kind}): {why or 'refused'}"] += 1
+            if why is None:
+                refused.append((record, record["text"]))
+                tally["  of the refused, settled by an id on page 1"] += (
+                    textsearch.id_on_first_page(
+                        own, ids, record["title"])[0] == "own")
+        if len(title) <= textsearch.TITLE_MIN_WORDS or \
+                (None, *title) in seen:
+            continue
+        seen.add((None, *title))
+        needed = ceil(textsearch.TITLE_SHARE * len(title))
+        candidates = 0
+        for first in range(len(title) - needed + 1):
+            hold = -1
+            for word in title[first:first + needed]:
+                hold &= holding.get(word, 0)
+            candidates |= hold
+        while candidates:
+            number = candidates.bit_length() - 1
+            candidates ^= 1 << number
+            name = names[number]
+            if any(words == title or textsearch.title_chain(
+                    title, words) >= needed for words in owners[name]) \
+                    or not textsearch.title_in_text(
+                        record["title"], pages[name]):
+                continue
+            why = well_placed(record, ids, pages[name])
+            tally[f"other papers' texts with the title: "
+                  f"{why or 'stopped'}"] += 1
+            (taken if why else stopped).append((record, name))
+    print(f"different texts: {len(pages)}; different titles: "
+          f"{sum(key[0] is None for key in seen)}")
+    for words, count in sorted(tally.items()):
+        print(f"{count:7} {words}")
+    for heading, found in (("stopped", stopped), ("taken", taken)):
+        titles = Counter(record["title"] for record, _ in found)
+        print(f"{heading}: {len(titles)} titles, the commonest in "
+              f"{max(titles.values(), default=0)} texts")
+    for heading, found in (("own texts refused", refused),
+                           ("others' texts stopped", stopped),
+                           ("others' texts taken", taken)):
+        print(f"\n{heading}: {len(found)}")
+        for record, name in random.Random(961).sample(
+                found, min(sample, len(found))):
+            print(f"\n  {name} {record['doi']}\n  stored: {record['title']}"
+                  f" | {', '.join((record['authors'] or [])[:3])}")
+            print("  page 1:", " / ".join(
+                line.strip() for line in pages[name].split("\f")[0]
+                .splitlines() if line.strip())[:220])
+            for lines, start, end in title_lines(
+                    record["title"], pages[name])[:1]:
+                print(f"  line {start + 1}:", " / ".join(
+                    line.strip() for line in lines[max(start - 1, 0):end])[
+                        :260])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("cache", type=Path)
@@ -204,6 +348,7 @@ def main() -> None:
     parser.add_argument("--found", type=Path)
     parser.add_argument("--sample", type=int, default=0)
     parser.add_argument("--chance", type=int, default=0)
+    parser.add_argument("--place", action="store_true")
     options = parser.parse_args()
     own = borrow_cache(options.cache)
     try:
@@ -217,6 +362,8 @@ def main() -> None:
                     "".join(json.dumps(record) + "\n" for record in records))
         if options.chance:
             chance(records, options.cache / "pdfs", options.chance)
+        elif options.place:
+            place(records, options.cache / "pdfs", options.sample)
         else:
             report(records, options.cache / "pdfs", options.sample)
     finally:

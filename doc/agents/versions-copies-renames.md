@@ -353,7 +353,10 @@ the records held NOW that `keeps_apart` names, by DOI, `pdf_url` and `url`.
 `named_by_links` reads a link: the address without scheme, the arXiv id or DOI
 in it, with and without a version number. A link with the paper's OWN DOI or
 arXiv id is its own (the preprint's arXiv PDF is often the published record's
-`pdf_url` too); an address without one that both have is nobody's. Asked for
+`pdf_url` too), also with one that it, or a copy folded into it, HAD before a
+rename or fold (`ids_held`, #961), unless the other had it too; an address
+without one that both have is nobody's (the session has no record of when an
+address came to a paper, so "who had it first" cannot be asked). Asked for
 every link to a full text, whoever gave it: versions, the record's `pdf_url`
 and `url`, Unpaywall, Semantic Scholar, OpenAlex, the address of a stored
 download (see text-search.md, "Kept apart"), and by `enrich.apply_lookup` for an

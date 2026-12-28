@@ -212,24 +212,43 @@ account of it.
   (`fetch_object`), printed at the end. Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
   **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
-  `fetch_pdf` calls `judge_fetched_text` = `textsearch.judge_full_text(
-  text, None)` (the SAME function `sessions grep` uses; imported inside
-  the functions). No title is known, so a text that passes the length
+  `fetch_pdf` calls `judge_fetched_text(text_path, works)` =
+  `textsearch.judge_full_text(text, title, ids=)` (the SAME function
+  `sessions grep` uses; imported inside
+  the functions). **Against what** (#480, `works_to_check(source, session,
+  records, title, ask_crossref)` -> `[WorkToCheck(title, paper, session)]`,
+  asked only when there is a text): the title given (`--title`, one source);
+  the record, its title and ids: a `Paper` source, the record of a session
+  id, and with `--session` also that of a bare DOI or of an address that is a
+  record's `pdf_url`/`url` (`FetchRequest.records`), and `--missing`. Of
+  several records with one address the text is right when it is that of any
+  (`text_title` = that one's); of none: `text_title` null, `WorkToCheck.tried`,
+  a stderr line with all titles; untitled records are asked only when alone.
+  For a DOI
+  Crossref's CACHED title (`crossref.cached_bibliographic`; with its subtitle
+  when it has <= 4 words), and only with `--crossref-title` a request for it.
+  `--title`/`--crossref-title` without `--text` or beside another action:
+  exit 2. Without a title a text that passes the length
   checks comes back as `no-title`, read as "plausible, title not
-  checked"; `empty`, `too-short`, `short-document` and `unreadable-text`
+  checked"; the ids of a bare DOI can still speak against it (`another-id`:
+  another arXiv stamp), never for it (no authors). `title-not-found`,
+  `another-id`, `empty`, `too-short`, `short-document` and `unreadable-text`
   (a .txt that cannot be read; the batch goes on) make
-  `PDFFetch.text_suspect`. `text_summary`: "N pages, M characters of
+  `PDFFetch.text_suspect`. Where the title did not settle it, the summary ends
+  "; doi:... is on page 1" or "; no id of the work is on page 1" (#961;
+  `textsearch.ids_on_first_page`: anywhere on the page, proves nothing). `text_summary`: "N pages, M characters of
   text; NOT usable as the work's text: reason, message" (M = the
   non-space count the judgement uses) or "...; long enough for a whole
-  work, title not checked". A suspect text is a warning: file cached,
+  work, title in the first pages" / "title not checked". A suspect text is a warning: file cached,
   status `OK`, exit status unchanged (0), a 5th TSV column (columns 1-4
   as before; `-f json` is the stable interface: `text_check`,
-  `text_usable`, `text_reason`), stderr names the source and counts
+  `text_usable`, `text_reason`, `text_title` = the title looked for or
+  null), stderr names the source and counts
   (also when another source failed). `--strict` makes a suspect text
   count as failed (exit 1). Known misses: an abstract plus its
   translation on 2 pages (3,100 characters, `no-title`); a full-length
-  wrong paper (needs the title). Not done: marking a cached file "not
-  the article"; a `--title`/record title for the check; thresholds were
+  wrong paper when no title is known. Not done: marking a cached file "not
+  the article"; thresholds were
   measured on Latin-script texts only.
 - **Text** (`--text`): `write_pdf_text(pdf)` → `<hash>.txt`
   (`pdf_text_path`), PDFium via `extract_pdf_pages` (not `pdftotext`,

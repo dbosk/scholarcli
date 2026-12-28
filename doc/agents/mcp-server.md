@@ -217,7 +217,12 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
   first (`before_this_run`; `before` in the verdict and in the journal;
   `cli.record_verdicts(before=)`). `sessions decide` still adds. The answer
   is read back from the record (`stored_verdict`).
-- *What was read*: `text_evidence`, the text's sha256, stored as
+- *What was read*: `text_evidence`, the text's sha256, and `read`,
+  `searched` (also passages that a search over every paper showed), `searches`
+  (of this paper's text alone, also without a match) when the agent opened it,
+  `quoted_words` when its reason quotes the paper's own text (#542; without them a paper
+  without an abstract is refused, decision-checks.md "A verdict on the full
+  text"), stored as
   `agent_evidence` (or the screening's `evidence`); `reason_extra_texts`
   looks for the reason's quotes in that text. A scholar of 2026-12-22 or
   older (fc2477e) that saves the session drops `agent_evidence` unsaid.

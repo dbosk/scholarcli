@@ -39,9 +39,17 @@ text is extracted whatever `--extract`. Otherwise only `--extract`
 writes: the `<hash>.txt` of a cached PDF, through `write_pdf_text`, or
 the `<doikey>.europepmc.v<N>.txt` of a cached Europe PMC XML, through
 `write_jats_text` (#526).
-Part B (recording the run in the session, a `sessions decide`
-exclusion label such as `names-absent-fulltext`, tagging) is not built;
-`--json` carries what it needs.
+The search itself stays read-only. A verdict that rests on it is recorded with
+it by the command that gives the verdict (#542; decision-checks.md "A verdict
+on the full text"):
+
+    scholar sessions grep S 'opus OR gpt*' --json --no-fetch > search.jsonl
+    scholar sessions decide S --source agent --by screener-1 \
+        --verdicts-file verdicts.tsv --searched search.jsonl
+
+`read_searched` (cli.nw) reads `begin.session`, `.query`, `.groups[].kind/text`
+(regex), `.near`, `.fields` and per `record` `id`, `verdict`,
+`fulltext.usable/.sha256/.version`: a change of these keys changes it.
 `GrepPassage.start` (#564) is the offset in the field's text where a
 passage begins; the tools of `llmtools.nw` give it to the model so that
 it can read on from there. It is not in `as_dict`, so `--json` is
@@ -321,6 +329,18 @@ unchanged.
   = 25 letters also passes when all its letters stand in a row, whatever
   spaces are between them (small capitals `S MALL C APITALS`, a stored
   title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
+  Asking also WHERE the title stands (first 20 lines of a page, or near an
+  author) was measured and not taken (#961, 2026-12-28, `measure.py --place`):
+  it refuses 12 of 8,859 texts, 11 of them the record's own and 1 another
+  document, and leaves 134 of the 328 (at least) pairs of a record and another
+  paper's text that pass the check of the title.
+  `own_text(text)`: the text without its reference list (appendices after it
+  stay; `reference_span(text, begins_a_list)`: only a heading with an entry-like
+  line or a year among the next `LIST_LINES` = 8 lines, so not one in a table of
+  contents) and without running heads (lines of 2 to `HEAD_WORDS` = 30 words
+  among the first or last `HEAD_LINES` = 3 lines of a page, in the same place
+  on `HEAD_PAGES` = 2 pages or more); for the rule on
+  what a quote shows (decision-checks.md "A verdict on the full text").
   **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
   reader goes through `full_text_found`, which passes them, also for a text
