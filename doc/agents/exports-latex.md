@@ -1007,7 +1007,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   without title and DOI and counts unparsable blocks (stderr), and
   `match_cited_entries(entries, session)` reuses the sessions check's
   lookup (`matching_entries` over `session_match_index`: DOI incl.
-  version-link DOIs, else `audit_work_key` under `plausibly_same_work`;
+  version-link DOIs, else `audit_work_key` under `none_tells_apart`;
   failing both, a second chance, #272: `match_loose_title` on
   `loose_title` (a trailing edition phrase `, 2nd edition`/`(3rd rev.
   ed.)`/`second edition`: digit ordinals of any size, word ordinals
@@ -1018,7 +1018,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   entries' optional third element, read by `edition_number`, else its
   title's phrase (`entry_edition`), must equal an edition the session
   title names, one side alone matches, candidates naming the entry's
-  edition drop those naming none; still `plausibly_same_work`,
+  edition drop those naming none; still `none_tells_apart`,
   author-less records by title, else same surname; candidates that
   differ in (named edition, surname) → no match,
   `CitedEntry.ambiguous`, else all their work keys. An entry naming an

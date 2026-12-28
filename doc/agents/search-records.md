@@ -621,7 +621,8 @@ source id as of then: printing resolves it (`current_paper_id`).
 `add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
 work `find_session_work` finds (`matching_entries` over
 `session_match_index`, DOI match preferred; an authorless paper also by
-title alone, guarded by `plausibly_same_work`) only gets the entry;
+title alone, guarded by `plausibly_same_work`) only gets the entry,
+and its DOI or year where the record has none;
 else (also for a namesake, a DOI-less work with the title and first author
 of a held one, which gets an id of its own by `with_own_id`; `sessions add`
 then names the other: versions-copies-renames.md, "Namesakes") a
@@ -755,7 +756,7 @@ lookup, unchanged: `session_match_index`, identity + version links); a
 stored title only on the WHOLE title by `known_title_key` (case and
 punctuation ignored), never by substring (a stored "Password recovery"
 matched other works); a DOI entry with no DOI record falls back to its
-title the same way; both title paths guarded by `plausibly_same_work`
+title the same way; both title paths guarded by `none_tells_apart`
 (`known_study_decisions`). A title-only entry with no whole-title match
 gets a hint, `known_title_near` (records whose key contains its key;
 the report prints "Not matched; N records hold this text in their

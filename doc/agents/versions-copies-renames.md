@@ -225,20 +225,27 @@ sessions, made in memory, not by the merge.
 `TestWorksWithoutADoi`, `TestNamesakes`).
 - **The rule**, `same_work_without_doi` (the maintainer's decision, December
   2026): a thesis and another kind are two works. A title that tells
-  (`says_little` false) and a named author: one work when the years are at most
-  1 apart or one is missing. A title that says little, or no author: the years
-  must be equal (missing equals only missing) and the venues not two different
-  ones; the same record that a search returns again must find itself. A
+  (`says_little` false): one work when the years are at most 1 apart or one is
+  missing, also when neither names an author. A title that says little: the
+  years must be equal (missing equals only missing) and the venues not two
+  different ones (`venues_of_two_works`, asked alone too); the same record that
+  a search returns again must find itself. When only one of two names an author
+  nothing is sure (`one_work_for_sure`): a chain counts the paper as
+  `title_only`, the check finds it by title. A
   reconcile therefore folds bare records one year apart when they are pending or
   decided alike; two verdicts are listed.
+- **A missing field is an answer to the rule.** So ask it only of whole
+  records. A title that somebody stored (`known_study_decisions`), an entry of
+  a bibliography (`matching_entries(..., cited=True)`, `match_loose_title`) and
+  a match by title alone ask `none_tells_apart` (years, DOIs) instead.
 - **The choice**, `work_among(paper, papers)`: the rule is not transitive
   (2021 fits 2020 and 2022). Equal year, the nearer year, a missing one; then
   equal venue (before the nearer year among equal ones), then session order.
 - **The id.** The first work a session holds has `hash:X` for good, also after
   it got a DOI or was folded; one that comes after it has `Paper.namesake`,
   stored, and the id `hash:X-NAME`: the year, `-thesis`, or for a title that
-  says little four digits of its venue (`namesake_name`). No id means two works,
-  so sheets, samples, verdict files, keys of tools and the TUI need nothing.
+  says little four digits of its venue (`namesake_name`). No paper is added
+  under an id that means another work, so sheets, samples, verdict files, keys of tools and the TUI need nothing.
   The separator is `-`, not `@`: a `.bib` provenance stub has the id in a line
   outside an entry, and BibTeX takes `@` there for an entry. Under a DOI the
   name plays no part and is not saved.
@@ -250,12 +257,21 @@ sessions, made in memory, not by the merge.
   `_identity_key` (its key is the `title_id`: the title-and-surname key does
   not find a record whose surname a comma set apart). Who gives a bare paper an
   id asks `with_own_id` / `placed_among`; do not `replace` a title or a name without it.
-- `led_to` also takes a record of the year that the rename recorded
-  (`is_the_work_renamed`, #984 point 2).
+- **Whether an old id leads to a paper's work**: `is_the_work_renamed(session,
+  paper, old_id, now)`, True, False or None (nothing tells), by the year that
+  the rename recorded (#984 point 2) and by the venue of `now`, the paper the
+  id leads to, unless that is a preprint server's (the paper was adopted).
+  `led_to` and `with_own_id` ask it, so that a paper that does not join the
+  work gets another id than that work had.
+- A held record without a year gets that of the first record it is joined to,
+  by `sessions add` and a chain too (`take_year`): else it would take every
+  work of its title.
 - **Two under one plain hash** (files from before, two processes that each
   added the first): `name_works` at the load and in the merge; the one in the
   file, or first in it, keeps the id. The file's name wins for a pair
-  (`paper_of_a_pair`).
+  (`paper_of_a_pair`). What this process wrote about its paper under the id
+  (samples, rounds, proposals, notes) follows it (`replace_paper_ids`), since no
+  rename can be recorded.
 - **Format 3** only for a file with a named paper (session-integrity.md).
 - `same_id_copies` is only read now: the notes of before December 2026 stay,
   and are listed until the work has a decision. `SameIdWorkError` is gone.
@@ -270,7 +286,10 @@ sessions, made in memory, not by the merge.
   that met them the other way round (no note lay under a hash id in December
   2026). When 2021 comes while 2020 is held (telling title), it joins it: a
   person who knows them for two works can only give one of them a DOI or another
-  title.
+  title. A file from before with records of 2020, 2021 and 2022 under one hash
+  keeps them under one id, since each is one work with the next. The thesis of
+  an article that adopted a preprint is taken for the article (and the reverse).
+  `sessions add` joins a paper to a record with a DOI and no year, and says so.
 
 **A reconcile first reads titles and names again** (#497, #329, #949,
 review.nw `sec:read-again`; `TestReadPapersAgain`, cli.nw
