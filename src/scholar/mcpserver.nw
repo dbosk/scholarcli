@@ -333,7 +333,11 @@ class SharedSession:
     given each `ToolCall` once it is answered. The agents have the tools of
     `groups` (`llmtools.TOOL_GROUPS`), by default those that read, and with
     a `recorder`, which takes what they write, those that decide. All of
-    them search through `searches`, the server's one `SearchDesk`.
+    them search through `searches`, the server's one `SearchDesk`. With
+    `looks_up` an abstract that an agent asks for and that is not stored is
+    looked up, in the server's one `lookups` (`LookupOnDemand`), and saved:
+    by the recorder, else by `save`, which returns why it could not. `told`
+    is given each lookup.
     """
 
     def __init__(
@@ -343,9 +347,14 @@ class SharedSession:
         recorder: "VerdictRecorder | None" = None,
         groups: tuple[str, ...] | None = None,
         searches: "SearchDesk | None" = None,
+        looks_up: bool = False,
+        save: Callable[[], str | None] | None = None,
+        told: Callable[[dict], None] = lambda made: None,
     ):
         self.session = session
         self.recorder = recorder
+        self.lookups = self.lookups_of(save) if looks_up else None
+        self.told = told
         self.groups = groups if groups is not None else (
             *TOOL_PLACES[ReaderTools.place].default,
             *(("decide",) if recorder is not None else ()))
@@ -394,6 +403,8 @@ class SharedSession:
                       else AgentWriter(self.recorder, name)),
         )
         tools.searches, tools.searcher = self.searches, name
+        tools.lookups = self.lookups
+        tools.watcher.looked_up = self.told
         return Reader(tools)
 
     <<shared session methods>>
@@ -457,6 +468,282 @@ def close(self) -> None:
     with self.lock:
         while self.readers:
             self.readers.popitem()[1].drop()
+@
+
+\subsection{An abstract that is not stored}
+\label{sec:mcp-lookups}
+
+An agent that asks for an abstract that is not stored has it looked up, as a
+model of scholar's own does (\cref{sec:lookup-on-demand} in the LLM review
+module), and the papers served that lack one ride along.  This happens only in a
+server that may make requests ([[--fetch]]): without it the user was promised
+that none is made, and the agent is told that this server looks nothing up.
+
+All agents share one [[LookupOnDemand]], so that two that ask for the same paper
+cause one lookup, and two that ask for two papers do not ask the services twice
+about the papers that ride along.  They take turns: the second waits, and then
+chooses anew.  A service in a cooldown is not waited for, since the call would
+hold up others.
+
+\paragraph{The locks.}  The requests take seconds, and an agent that records a
+verdict meanwhile must not wait for them.  So they are made under the lookups'
+own lock alone.  Only what changes the session is done under the lock that
+verdicts are recorded and the session is saved under ([[writing]]): the papers
+get what was found, and, when one of them got another id, the readers begin anew
+([[refresh]]).  The locks are taken in one order everywhere, the lookups', the
+recorder's, the readers', so nobody waits in a circle.
+
+\paragraph{The save.}  In a server whose agents write, the recorder saves: it is
+told that there is something to save, and does it at its next look, in its own
+thread, so the agent does not wait for a large session to be written
+([[save_lookups]]).  A server that only reads had never saved.  It does now,
+with [[--fetch]], when something was looked up: otherwise each start of a server
+would ask for the same abstracts.  That save takes up what other processes saved
+since the start, as every save does (\cref{sec:session-integrity} in the review
+module), so its agents may then read a decision that is newer than the server.
+A lookup that ends when the server is stopping is not kept.
+
+<<shared session methods>>=
+def lookups_of(self, save) -> "LookupOnDemand":
+    """The one `LookupOnDemand` of the server's agents, saving with the
+    recorder or, without one, with `save`."""
+    from scholar.llm_review import LookupOnDemand
+
+    recorder, own = self.recorder, threading.Lock()
+
+    def within(change) -> bool:
+        with own if recorder is None else recorder.writing:
+            if recorder is not None and recorder.closed:
+                return False
+            change()
+        return True
+
+    return LookupOnDemand(
+        self.session, candidates=lambda: self.decisions, within=within,
+        save=(save or (lambda: None)) if recorder is None
+        else recorder.save_lookups,
+        changed=lambda done, decisions: self.refresh(), waits=False)
+<<verdict recorder methods>>=
+def save_lookups(self) -> None:
+    """Have the session saved at the next look, for the abstracts that were
+    looked up."""
+    self.looked_up, self.save_at = True, 0.0
+@
+
+Two agents ask for an abstract at the same time, one of them for a paper that
+rides along with the other's.  The first has the services asked; while they
+answer, a third agent's decision is recorded.  The second is then answered
+without a request.  The session's file has it all.  A server that may make no
+request says so.
+
+<<test functions>>=
+def lacking(count, **options):
+  """A server of `count` papers without an abstract, which looks up."""
+  from test_llm_review import without_abstracts
+  from scholar.review import save_for_now, save_session
+
+  session = without_abstracts(count)
+  session.label_kinds = {"supports-claim": "inclusion"}
+  session.label_meanings = {"supports-claim": "It supports the claim."}
+  save_session(session)
+  return SharedSession(session, session.decisions, **{
+    "looks_up": True, "save": lambda: save_for_now(session), **options})
+
+
+def ended_within(seconds, *threads):
+  """Whether all `threads` end in time; a deadlock fails, and hangs not."""
+  until = time.monotonic() + seconds
+  for thread in threads:
+    thread.join(max(0.0, until - time.monotonic()))
+  return not any(thread.is_alive() for thread in threads)
+
+
+@pytest.mark.parametrize("writes", [False, True])
+def test_agents_that_ask_for_abstracts(abstract_services, writes):
+  from test_enrich import REAL_ABSTRACT
+  from test_llm_review import saved_lookups
+
+  told = []
+  shared = lacking(4, told=told.append)
+  if writes:
+    recorder = VerdictRecorder(shared.session, say=lambda line: None)
+    shared = SharedSession(shared.session, shared.session.decisions,
+                           recorder=recorder, looks_up=True,
+                           told=told.append)
+  abstract_services.has("s2", "10.5555/lacking-0", "10.5555/lacking-1")
+  reached, release = threading.Event(), threading.Event()
+
+  def held(name, asked):
+    reached.set()
+    assert release.wait(20)
+
+  abstract_services.before = held
+  answers = {}
+
+  def ask(agent, paper):
+    answers[agent] = shared.call("read_abstract", {
+      "paper": f"10.5555/{paper}", "agent": agent})
+
+  def agent(*arguments):
+    thread = threading.Thread(target=ask, args=arguments, daemon=True)
+    thread.start()
+    return thread
+
+  with recorder.saving() if writes else contextlib.nullcontext():
+    try:
+      first = agent("one", "lacking-0")
+      assert reached.wait(10)
+      second = agent("two", "lacking-1")
+      if writes:
+        third = threading.Thread(daemon=True, target=lambda: answers.update(
+          three=shared.call("record_decision", {
+            "paper": "10.5555/lacking-3", "verdict": "kept",
+            "labels": ["supports-claim"], "reason": "On the title.",
+            "confidence": 0.5, "agent": "three"})))
+        third.start()
+        assert ended_within(10, third)
+        assert "has no abstract and none was looked up" in answers["three"][0]
+      assert first.is_alive() and second.is_alive()
+    finally:
+      release.set()
+    assert ended_within(10, first, second)
+  assert abstract_services.sent == [("s2", 4)]
+  for name in ("one", "two"):
+    assert REAL_ABSTRACT in answers[name][0] and not answers[name][1]
+  assert list(saved_lookups().values()) == [
+    "found", "found", "partly-asked", "partly-asked"]
+  assert [(made["outcome"], made["beside"]) for made in told] \
+    == [("found", 3)]
+  shared.close()
+
+
+def test_a_server_that_looks_nothing_up_says_so(abstract_services):
+  shared = lacking(2, looks_up=False)
+  text, failed = shared.call("read_abstract", {"paper": "10.5555/lacking-0"})
+  assert "not looked up" in text and "this run looks none up" in text
+  assert not failed and abstract_services.sent == []
+  shared.close()
+@
+
+The command gives the server its services with [[--fetch]] only, tells of each
+lookup and of their sum, and has them in the session's file at the end, with
+agents that write or without.  Another process that saves meanwhile is told of
+once, and its change stays.  The server itself is a stand-in here, which asks as
+an agent would, since a server in a process of its own would ask the real
+services.
+
+<<test functions>>=
+@pytest.mark.parametrize("groups", ["read", "read,propose"])
+@pytest.mark.parametrize("fetch", [True, False])
+def test_the_command_looks_up_with_fetch(monkeypatch, abstract_services,
+                                         groups, fetch):
+  from typer.testing import CliRunner
+  from scholar.cli import app
+  from scholar.review import load_session, save_session
+  from scholar.scholar import isolated_registry
+  from test_llm_review import saved_lookups, without_abstracts
+
+  without_abstracts(2)
+  monkeypatch.setenv("SCHOLAR_MCP_TOKEN", TOKEN)
+
+  def another_process():
+    with isolated_registry():
+      other = load_session("lacking")
+    other.decisions[1].tags = ["theirs"]
+    save_session(other)
+
+  def serve(shared, bound, token, ready, say):
+    recorder = shared.recorder
+    with recorder.saving() if recorder else contextlib.nullcontext():
+      another_process()
+      shared.call("read_abstract", {"paper": "10.5555/lacking-0"})
+    bound.close()
+    shared.close()
+    return True
+
+  monkeypatch.setattr(mcpserver, "serve", serve)
+  result = CliRunner().invoke(app, [
+    "mcp", "lacking", "--limit", "~s pending", "--tool-groups", groups,
+    *(["--fetch"] if fetch else [])])
+  assert result.exit_code == 0, result.output
+  assert list(saved_lookups().values()) == (
+    ["none-found", "partly-asked"] if fetch else [None, None])
+  told = " ".join(result.stderr.split())
+  assert ("doi:10.5555/lacking-0: abstract looked up: none found; 1 other "
+          "paper in the same requests, of which 0 got one" in told) == fetch
+  assert ("Looked up when the model asked for an abstract: 2 papers, of which "
+          "0 got one; saved in the session. Stopped." in told) == fetch
+  assert bool(abstract_services.sent) == fetch
+  with isolated_registry():
+    assert load_session("lacking").decisions[1].tags == ["theirs"]
+  assert told.count("saved by another process") == (groups == "read")
+@
+
+A paper that gets its DOI by the lookup keeps its key for every agent, those
+that had a reader before too, and answers to its old id.  An agent may then
+record a verdict on a paper that was looked up in full without an abstract,
+which it could not before.
+
+<<test functions>>=
+def test_a_paper_gets_another_id_while_it_is_served(abstract_services):
+  from scholar.scholar import Paper
+  from scholar.review import save_for_now
+  from test_llm_review import without_abstracts
+
+  session = without_abstracts(2, first=Paper(
+    title="ARRAY programming with NumPy.", authors=["C. R. Harwood"],
+    year=2020))
+  old, new = session.decisions[0].paper.id, "doi:10.1038/s41586-020-2649-2"
+  shared = SharedSession(session, session.decisions, looks_up=True,
+                         save=lambda: save_for_now(session))
+  key = shared.keys[old]
+  for agent in ("one", "two"):
+    assert old in shared.call("list_papers", {"agent": agent})[0]
+  assert "NumPy" in shared.call("read_abstract", {
+    "paper": old, "agent": "one"})[0]
+  for agent in ("one", "two", "three"):
+    listed, failed = shared.call("list_papers", {"agent": agent})
+    assert not failed and f"- {key} ({new}): " in listed
+    told, failed = shared.call("paper_info", {"paper": old, "agent": agent})
+    assert not failed and f"Paper id: {new}\n" in told
+  shared.close()
+
+
+def test_a_verdict_after_a_lookup_that_found_nothing(abstract_services):
+  shared = lacking(2)
+  recorder = VerdictRecorder(shared.session, say=lambda line: None)
+  shared = SharedSession(shared.session, shared.session.decisions,
+                         recorder=recorder, looks_up=True)
+  verdict = {"paper": "10.5555/lacking-0", "verdict": "kept",
+             "labels": ["supports-claim"], "reason": "By its title.",
+             "confidence": 0.4, "agent": "one"}
+  with recorder.saving():
+    text, failed = shared.call("record_decision", verdict)
+    assert failed and "none was looked up" in text
+    assert "ask for its abstract with read_abstract" in text
+    told = shared.call("read_abstract", {
+      "paper": "10.5555/lacking-1", "agent": "one"})[0]
+    assert "no service has one" in told
+    text, failed = shared.call("record_decision", verdict)
+    assert failed and "none was looked up" in text  # it only rode along
+    shared.call("read_abstract", {"paper": "10.5555/lacking-0",
+                                  "agent": "one"})
+    text, failed = shared.call("record_decision", verdict)
+    assert not failed, text
+  shared.close()
+
+
+def test_a_lookup_that_ends_after_the_stop_is_not_kept(abstract_services):
+  shared = lacking(1)
+  recorder = VerdictRecorder(shared.session, say=lambda line: None)
+  shared = SharedSession(shared.session, shared.session.decisions,
+                         recorder=recorder, looks_up=True)
+  with recorder.saving():
+    pass
+  text, _ = shared.call("read_abstract", {"paper": "10.5555/lacking-0"})
+  assert "not looked up" in text
+  assert shared.session.decisions[0].abstract_lookup is None
+  shared.close()
 @
 
 \subsection{A call}
@@ -1715,6 +2002,7 @@ class VerdictRecorder:
         self.told: set[tuple] = set()
         self.repeated: dict[str, set] = {}
         self.save_at: float | None = None
+        self.looked_up = False
         <<begin with the proposals of the agents>>
 
     <<verdict recorder methods>>
@@ -1838,7 +2126,7 @@ def record(self, agent: str | None, tools, paper_id: str, verdict, labels,
                 before=before and {id(decision): (
                     DecisionStatus(before["status"]), before["tags"])},
                 proposed=tools.shown_proposals(),
-                evidence=evidence,
+                evidence=evidence, looks_up=tools.lookups is not None,
                 rejected=(rejected := tools.rejected_labels(line.tags)),
                 hidden=[label for label in tools.hidden_labels(line.tags)
                         if label not in rejected])
@@ -4228,7 +4516,8 @@ depends on a save for its safety, the two numbers weigh only how soon the
 others see the verdicts against how often a large session is written; they
 were chosen and not measured.  The first save is preceded by a copy of the
 session as it was ([[keep_copy_before_run]]), as before any run that
-changes many decisions.
+changes many decisions.  Abstracts that were looked up are saved at the next
+look, since they are in no journal (\cref{sec:mcp-lookups}).
 
 A save takes the lock under which verdicts are recorded, since the session
 must not change while it is written.  An agent that decides meanwhile waits
@@ -4255,7 +4544,7 @@ def save(self) -> bool:
     in its file now. A refusal is told, not raised."""
     from scholar.review import keep_copy_before_run
 
-    if not self.unsaved:
+    if not (self.unsaved or self.looked_up):
         return True
     try:
         if not self.copied:
@@ -4266,6 +4555,7 @@ def save(self) -> bool:
             beside = save_verdicts(self.session, self.unsaved,
                                    self.journal.path)
             saved, self.unsaved, self.save_at = self.unsaved, [], None
+            self.looked_up = False
             self.journal.clear()
             self.watch.look_again()
             self.merged()
@@ -4274,7 +4564,8 @@ def save(self) -> bool:
         self.save_at = time.monotonic() + SAVE_AFTER_SECONDS
         self.say(f"Not saved yet: {error}")
         return False
-    self.say(f"Saved {counted(saved)} in {self.path.name}.")
+    if saved:
+        self.say(f"Saved {counted(saved)} in {self.path.name}.")
     for verdict in beside:
         self.say(f"{verdict.paper_id} was decided by a human meanwhile, whose "
                  f"decision stands; the verdict of {verdict.by} is kept "
