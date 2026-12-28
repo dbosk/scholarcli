@@ -275,10 +275,22 @@ changes nothing. **No id moves at a load.**
   nothing after its comma stays as stored, so that its key (`adalovelace2020`)
   stays, and is no copy of a returned "Ada Lovelace". Reading a file drops what
   is no surname of an author (`surnames_of_authors`).
+- **Names are decoded as titles are** (#987, utils.nw `sec:names-decoded`):
+  `author_as_read` = `given_name_first(decoded_name(name))`, in
+  `clean_paper_text` and `hash_as_read`: LaTeX, entities, mojibake; a recorded
+  surname is decoded along. This one does change the citation key
+  (`vintildeas2026` -> `viñas2026`; decided 2026-12-28: no broken surname is
+  recorded to keep it), so the reconcile and its dry run count the keys that
+  change and name those of KEPT papers (`print_changed_keys`,
+  `PaperPutRight.keys`), and `names-csv` has `old_key` and `new_key`. In 263
+  sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
+  keys, two of them of kept papers.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
-  only); last how many decided pairs wait for a person.
+  only); last how many decided pairs wait for a person. `sessions show` says
+  that there is something to put right (#987, `papers_to_put_right`, JSON
+  `to_put_right`: ids).
 - Dry runs on copies (2026-12-28): 92,551 decisions (abstracts taken out):
   15,549 papers put right, 3,257 ids, 5,827 folds (5,544 of them foldable
   before), 15 left, 47 s, the run 102 s; it was 648 s until
