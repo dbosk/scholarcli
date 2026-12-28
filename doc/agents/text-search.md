@@ -329,6 +329,10 @@ unchanged.
   = 25 letters also passes when all its letters stand in a row, whatever
   spaces are between them (small capitals `S MALL C APITALS`, a stored
   title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
+  Asking also WHERE the title stands (first 20 lines of a page, or near an
+  author) was measured and not taken (#961, 2026-12-28, `measure.py --place`):
+  it refuses 11 right texts for 1 wrong of 8,859, and leaves 134 of 328
+  possible wrong ones.
   **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
   reader goes through `full_text_found`, which passes them, also for a text

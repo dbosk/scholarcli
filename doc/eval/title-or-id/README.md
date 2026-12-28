@@ -26,3 +26,11 @@ the sessions and the cache grow: runs earlier that day had 10,819 to 10,949.
 `--chance` asks how often the second sign that a DOI needs stands on another
 paper's page that names an author of the record: 160 of 1,355 pages, and 278
 with two words of the title in place of three. It prints counts alone.
+
+`--place` asks what a stricter rule on the place of the title would cost and
+stop (issue 961). On 2026-12-28, on 9,149 texts, it refused 12 of the 8,859
+that have their own record's title, of which 11 were the record's paper on
+sight, and stopped 194 of the 328 pairs of a record and another paper's text
+that holds the record's title before any reference list. The rule was left as
+it is. It takes a quarter of an hour once the records are found; with
+`--sample N` it prints titles and first lines, which are not to be published.
