@@ -320,7 +320,10 @@ sheet (refused, status 2). Each document says it is a selection:
 `escape_bibtex`: one pass, Unicode punctuation mapped to TeX, single
 Greek letters and math symbols in math mode, symbol-only characters
 beyond Latin Extended-B (`☆`, emoji) dropped so pdflatex never sees
-them), `LATEX_PACKAGES`,
+them), `LATEX_PACKAGES` (with `csquotes` before `biblatex` and
+`\SetCiteCommand{\parencite}`, for the syntheses' `\blockcquote`, #834;
+csquotes keeps a long quotation in the line in a footnote, float or
+parbox, and makes a block of it elsewhere),
 `latex_document` (compilable skeleton, escaped title), `latex_fragment`
 (body plus a `%` header telling the includer which packages,
 `\addbibresource` line and biber run it needs; `\addbibresource` is

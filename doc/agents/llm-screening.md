@@ -3193,10 +3193,24 @@ with tools": options, progress, the record file).
   single marks (dropped by the folding), the outer one typographic
   double marks; ``` ``...'' ``` too; a quotation that still holds `\`,
   `{`, `}` or `~` is refused: "quote the words without LaTeX markup".
-  csquotes' other quoting commands (`LATEX_OTHER_QUOTING`: foreign,
-  hyphen, hybrid and the `cquote` forms; names read in csquotes.sty)
-  are refused: "a quotation the check cannot read; quote with
-  \enquote{...}".
+  **LaTeX quotes with `\blockcquote[page]{key}{exact words}`** (#834,
+  maintainer's decision; `source_quotations`): its key is a citation
+  (`citations_in`), its words must be in a text of THAT paper, whatever
+  their number (`texts_quoted`: record, text read, and in the conclusion
+  that paper's `\blockcquote`s in the drafts read). Marked words without
+  a source (`\enquote`, `\textquote`, `\blockquote`, ``` ``...'' ```,
+  `"..."`) of three words or more that some scoped paper has
+  (`papers_quoted`) are refused with both ways out: the `\blockcquote`
+  with the paper's key, or, a term, no marks or `\emph`. Allowed: a
+  scoped paper's whole title (`known_title_key`), fewer than three
+  words, the drafts' own words in the conclusion. `\textcquote`,
+  csquotes' other commands (`LATEX_OTHER_QUOTING`: foreign, hyphen,
+  hybrid and the other `cquote` forms; names read in csquotes.sty) and a
+  `\blockcquote` without a key are refused: "a quotation the check
+  cannot read; quote with \blockcquote[page]{key}{exact words}".
+  Markdown has none of this. `WRITING_FORMATS["latex"]` is part of
+  `writing_tools_version`, so LaTeX sections cached before #834 are
+  written anew; the estimate and `--dry-run` count them (same keys).
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain
