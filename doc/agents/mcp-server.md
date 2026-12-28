@@ -90,7 +90,11 @@ abstract up: the server's one `LookupOnDemand` (`SharedSession.lookups`;
 llm-screening.md "An abstract that a model asks for"), the papers served as
 riders. Agents take turns at it; the requests are made outside the recorder's
 lock, so a verdict is recorded meanwhile, and only apply and `refresh` (when an
-id changed) are under it. Saved by the recorder's thread at its next look
+id changed) are under it. **An abstract looked up is saved in the session, also
+by a server whose agents only read**; `read_abstract` is announced as a read-only
+tool all the same, as the tools are that download a PDF into the cache. Every
+save is followed by `refresh` (it may bring in another process's rename), and a
+new reader's keys are made from the decisions (`keys_of`), not from `self.keys`. Saved by the recorder's thread at its next look
 (`save_lookups`, `looked_up`; in no journal), by a server without one at once
 (`save_lookups` in cli.nw): so a server that only reads saves with `--fetch`,
 opens the session for that, and its save takes up what others saved. The

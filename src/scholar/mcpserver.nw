@@ -364,7 +364,7 @@ class SharedSession:
         self.tell = tell or (lambda call: None)
         self.texts: dict[str, object] = {}
         self.readers: OrderedDict[str, Reader] = OrderedDict()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.refusals = 0
         self.running = 0
         self.patterns = PatternPool(PATTERNS_AT_ONCE)
@@ -390,18 +390,21 @@ class SharedSession:
             recorder.merged = self.refresh
 
     def new_reader(self, name: str | None = None) -> Reader:
-        """The tools of one more agent, called `name`."""
-        tools = ReaderTools(
-            self.session, self.decisions,
-            ToolLimits(max_read=None, max_calls=None),
-            themes=self.themes, keys=self.keys, fetch=self.fetch,
-            patterns=PooledPatterns(self.patterns), texts=self.texts,
-            blind=self.blind,
-            blind_themes=self.blind_themes,
-            groups=self.groups,
-            recorder=(None if self.recorder is None
-                      else AgentWriter(self.recorder, name)),
-        )
+        """The tools of one more agent, called `name`, whose papers have
+        their keys under the ids of now."""
+        with self.lock:
+            tools = ReaderTools(
+                self.session, self.decisions,
+                ToolLimits(max_read=None, max_calls=None),
+                themes=self.themes, keys=self.keys_of(self.decisions),
+                fetch=self.fetch,
+                patterns=PooledPatterns(self.patterns), texts=self.texts,
+                blind=self.blind,
+                blind_themes=self.blind_themes,
+                groups=self.groups,
+                recorder=(None if self.recorder is None
+                          else AgentWriter(self.recorder, name)),
+            )
         tools.searches, tools.searcher = self.searches, name
         tools.lookups = self.lookups
         tools.watcher.looked_up = self.told
@@ -479,6 +482,11 @@ module), and the papers served that lack one ride along.  This happens only in a
 server that may make requests ([[--fetch]]): without it the user was promised
 that none is made, and the agent is told that this server looks nothing up.
 
+The papers served are the scope of every agent's tools, which name them with
+each request ([[near_papers]], \cref{sec:llmtools-missing-abstract} in the
+tools' chapter), so the object has no candidates of its own: no other paper of
+the session rides along.
+
 All agents share one [[LookupOnDemand]], so that two that ask for the same paper
 cause one lookup, and two that ask for two papers do not ask the services twice
 about the papers that ride along.  They take turns: the second waits, and then
@@ -491,7 +499,10 @@ own lock alone.  Only what changes the session is done under the lock that
 verdicts are recorded and the session is saved under ([[writing]]): the papers
 get what was found, and, when one of them got another id, the readers begin anew
 ([[refresh]]).  The locks are taken in one order everywhere, the lookups', the
-recorder's, the readers', so nobody waits in a circle.
+recorder's, the readers', so nobody waits in a circle.  An agent that comes
+between the change and the refresh gets a reader too: its keys are made from
+the papers as they are then ([[keys_of]]) and not from what the last refresh
+found, by which a paper with a new id had none and the call failed.
 
 \paragraph{The save.}  In a server whose agents write, the recorder saves: it is
 told that there is something to save, and does it at its next look, in its own
@@ -500,16 +511,24 @@ thread, so the agent does not wait for a large session to be written
 with [[--fetch]], when something was looked up: otherwise each start of a server
 would ask for the same abstracts.  That save takes up what other processes saved
 since the start, as every save does (\cref{sec:session-integrity} in the review
-module), so its agents may then read a decision that is newer than the server.
+module), so its agents may then read a decision that is newer than the server,
+and a paper that another process renamed has its new id.  So this save is
+followed by a [[refresh]], as the recorder's is.
 A lookup that ends when the server is stopping is not kept.
 
 <<shared session methods>>=
 def lookups_of(self, save) -> "LookupOnDemand":
     """The one `LookupOnDemand` of the server's agents, saving with the
     recorder or, without one, with `save`."""
-    from scholar.llm_review import LookupOnDemand
+    from scholar.llm_review import NOT_SAVED_YET, LookupOnDemand
 
     recorder, own = self.recorder, threading.Lock()
+
+    def saved() -> str | None:
+        try:
+            return save() if save is not None else NOT_SAVED_YET
+        finally:
+            self.refresh()
 
     def within(change) -> bool:
         with own if recorder is None else recorder.writing:
@@ -519,9 +538,8 @@ def lookups_of(self, save) -> "LookupOnDemand":
         return True
 
     return LookupOnDemand(
-        self.session, candidates=lambda: self.decisions, within=within,
-        save=(save or (lambda: None)) if recorder is None
-        else recorder.save_lookups,
+        self.session, candidates=tuple, within=within,
+        save=saved if recorder is None else recorder.save_lookups,
         changed=lambda done, decisions: self.refresh(), waits=False)
 <<verdict recorder methods>>=
 def save_lookups(self) -> str:
@@ -683,7 +701,9 @@ def test_the_command_looks_up_with_fetch(monkeypatch, abstract_services,
 @
 
 A paper that gets its DOI by the lookup keeps its key for every agent, those
-that had a reader before too, and answers to its old id.  An agent may then
+that had a reader before too, and answers to its old id.  So does one that
+another process renamed, which the save takes up.  Only papers served ride
+along, and what is found waits until the recorder has saved.  An agent may then
 record a verdict on a paper that was looked up in full without an abstract,
 which it could not before.
 
@@ -709,6 +729,83 @@ def test_a_paper_gets_another_id_while_it_is_served(abstract_services):
     assert not failed and f"- {key} ({new}): " in listed
     told, failed = shared.call("paper_info", {"paper": old, "agent": agent})
     assert not failed and f"Paper id: {new}\n" in told
+  shared.close()
+
+
+def test_a_save_brings_in_another_processs_rename(abstract_services):
+  """The save of a server whose agents only read merges; the papers keep
+  their keys under the new ids, for old and new agents."""
+  from dataclasses import replace
+  from scholar.review import load_session, record_rename, save_session
+  from scholar.scholar import isolated_registry
+
+  shared = lacking(3)
+  assert not shared.call("list_papers", {"agent": "one"})[1]
+  key = shared.keys["doi:10.5555/lacking-2"]
+  with isolated_registry():
+    other = load_session("lacking")
+    was = other.decisions[2].paper
+    other.decisions[2].paper = replace(was, doi="10.5555/renamed-2")
+    record_rename(other, "doi:10.5555/lacking-2", "doi:10.5555/renamed-2",
+                  was)
+    save_session(other)
+  assert not shared.call("read_abstract", {
+    "paper": "10.5555/lacking-0", "agent": "one"})[1]
+  for agent in ("one", "fresh", None):
+    listed, failed = shared.call("list_papers", {"agent": agent})
+    assert not failed, listed
+    assert f"- {key} (doi:10.5555/renamed-2): " in listed
+  told, failed = shared.call("paper_info", {
+    "paper": "10.5555/lacking-2", "agent": "fresh"})
+  assert not failed and "Paper id: doi:10.5555/renamed-2\n" in told
+  shared.close()
+
+
+def test_a_reader_made_before_the_refresh(abstract_services):
+  """A paper got another id, and the server has not taken it up yet."""
+  from scholar.scholar import Paper
+
+  shared = lacking(2, looks_up=False)
+  key = shared.keys["doi:10.5555/lacking-0"]
+  shared.session.decisions[0].paper = Paper(
+    title="Lacking 0", authors=["A. Exempel"], doi="10.5555/moved-0")
+  for agent in ("fresh", None):
+    listed, failed = shared.call("list_papers", {"agent": agent})
+    assert not failed and f"- {key} (doi:10.5555/moved-0): " in listed
+  shared.close()
+
+
+def test_only_the_papers_served_ride_along(abstract_services):
+  shared = lacking(5)
+  served = SharedSession(shared.session, shared.session.decisions[1:3],
+                         looks_up=True)
+  served.call("read_abstract", {"paper": "10.5555/lacking-2"})
+  assert abstract_services.batches[0] == (
+    "s2", ["10.5555/lacking-2", "10.5555/lacking-1"])
+  for one in (shared, served):
+    one.close()
+
+
+def test_what_was_looked_up_waits_for_the_recorders_save(abstract_services):
+  """Nothing of the session changes while the recorder holds it."""
+  shared = lacking(2)
+  recorder = VerdictRecorder(shared.session, say=lambda line: None)
+  shared = SharedSession(shared.session, shared.session.decisions,
+                         recorder=recorder, looks_up=True)
+  abstract_services.has("s2", "10.5555/lacking-0")
+  first = shared.session.decisions[0]
+  answered = threading.Event()
+  abstract_services.before = lambda name, asked: answered.set()
+  agent = threading.Thread(daemon=True, target=shared.call, args=(
+    "read_abstract", {"paper": "10.5555/lacking-0", "agent": "one"}))
+  with recorder.saving():
+    with recorder.writing:
+      agent.start()
+      assert answered.wait(10)
+      assert not ended_within(0.5, agent)
+      assert first.abstract_lookup is None and not first.paper.abstract
+    assert ended_within(10, agent)
+    assert first.abstract_lookup["outcome"] == "found"
   shared.close()
 
 
@@ -2504,7 +2601,7 @@ def refresh(self) -> None:
     with self.lock:
         there = {id(decision) for decision in self.session.decisions}
         decisions = [d for d in self.decisions if id(d) in there]
-        keys = {get_paper_id(d.paper): self.key_of[id(d)] for d in decisions}
+        keys = self.keys_of(decisions)
         if keys == self.keys and len(decisions) == len(self.decisions):
             return
         self.decisions, self.keys = decisions, keys
@@ -2514,6 +2611,11 @@ def refresh(self) -> None:
         for reader in self.readers.values():
             reader.drop()
         self.readers.clear()
+
+
+def keys_of(self, decisions) -> dict[str, str]:
+    """The keys of the papers of `decisions`, by the ids they have now."""
+    return {get_paper_id(d.paper): self.key_of[id(d)] for d in decisions}
 @
 
 The tests decide on a session with three pending papers, a fourth that a
