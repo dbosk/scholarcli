@@ -1777,6 +1777,17 @@ notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
 `test_a_screen_far_too_small_says_so`,
 `test_a_larger_screen_gets_the_chrome_back`.
 
+## Abstracts looked up for the model (#844)
+
+The first question about a paper without an abstract looks it up when it is
+sent, and the model's tools do when they are asked for one (llm-screening.md
+"An abstract that a model asks for"; tui.nw `sec:tui-lookups-on-demand`):
+`looks_up=` of `PaperReviewApp`, `DecisionApp`, `ThemesApp`, `run_review` (False
+by default; the commands pass `not no_enrich`). `ChatHost.on_app_thread(change)`
+is how a turn's thread has the session changed and waits: anything else a turn
+must wait for goes through it. The review saves at its end, `decide -i` at once
+(`persist`), `llm themes` with `save_for_now`.
+
 ## The TUI's keys (#618)
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
