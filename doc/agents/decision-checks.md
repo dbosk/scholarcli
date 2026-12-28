@@ -608,9 +608,10 @@ decides on a ground of their own, while a confirmation keeps the machine's.
 - *What a quote shows* (`own_words_quoted`, every way in): the words with a
   letter that stand in a row in the paper's OWN text. A quote found anywhere in
   the text is no miss, but these count 0: what the record says (title, venue,
-  authors, abstract, keywords; title/venue of 3+ words and author names are
-  also cut out of a longer quote), the reference list and what follows it,
-  lines of 2 to 30 words on 2+ pages (`textsearch.own_text`), pieces joined by an ellipsis (the
+  authors, abstract, keywords; title/venue of 3+ words and author names, with
+  initials too, are also cut out of a longer quote, and the words on both sides
+  are added up), the reference list and
+  running heads (`textsearch.own_text`; an appendix counts), pieces joined by an ellipsis (the
   longest part counts, not the sum), numbers. A line on one page only (a
   licence) counts: no list of licences (coordinator's ruling). Tests:
   `test_what_shows_that_the_text_was_read` (a case each),

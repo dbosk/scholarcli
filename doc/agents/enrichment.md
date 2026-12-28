@@ -223,7 +223,8 @@ account of it.
   record's `pdf_url`/`url` (`FetchRequest.records`), and `--missing`. Of
   several records with one address the text is right when it is that of any
   (`text_title` = that one's); of none: `text_title` null, `WorkToCheck.tried`,
-  a stderr line with all titles. For a DOI
+  a stderr line with all titles; untitled records are asked only when alone.
+  For a DOI
   Crossref's CACHED title (`crossref.cached_bibliographic`; with its subtitle
   when it has <= 4 words), and only with `--crossref-title` a request for it.
   `--title`/`--crossref-title` without `--text` or beside another action:
