@@ -322,7 +322,8 @@ at the stop, in the thread of `VerdictRecorder.saving`; the first after
 `keep_copy_before_run(..., "pre-mcp")`. A save reads the file once. A
 refused save deletes the copy that
 `refused_save` made (the journal is smaller and has it all), is told, and
-tried again after 600 s; at the stop the journal stays, exit 1. After a
+tried again after 600 s; at the stop the journal stays, exit 1; also when only
+abstracts that were looked up were lost, in no journal (`LookupOnDemand.lost`). After a
 save that gave a paper another id or took one away `SharedSession.refresh`
 drops the readers and keeps the papers' keys. `record` holds `writing`, a save
 too, so agents that decide wait for a save; readers do not.

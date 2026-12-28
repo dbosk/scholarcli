@@ -638,7 +638,10 @@ failed, causes ONE lookup; one that never asks causes none.
   these classes goes in there.
 - *Telling*: the watcher's `looking_up`, `looked_up(made)`; `lookups_line` at the
   command's end (`utils.at_command_end`, so also after an error or Ctrl-C;
-  `lookups_for_model` in cli.nw makes the object for every command). None of the
+  `lookups_for_model` in cli.nw makes the object for every command). When the
+  last save was refused (`LookupOnDemand.lost`), the command ends with status 1,
+  unless it ends on an error of its own: `ask`, `classify`, `synthesize`,
+  `themes`, `decide -i` and `scholar mcp`. None of the
   words depends on a decision (`test_a_blind_asker_learns_nothing_from_a_lookup`).
 - *Record*: `abstracts_looked_up` in a decision's evidence and in a section's
   record, only when there are any.
