@@ -239,9 +239,12 @@ changes nothing. **No id moves at a load.**
   not `one_work_for_sure(known_id=True)`, whatever their years. Under one id
   the notes of two namesakes are joined, a sample names both and a verdict by
   the old id reaches both; with years one apart the load gives both the paper
-  of the first (`copy_unions`) and the next reconcile folds them. Such a paper
-  is counted ("Left as they are stored") and listed by `possible_copies`. (Two
-  that share the old id already move together.)
+  of the first (`copy_unions`) and the next reconcile folds them. The function
+  gives the reason (`KEPT_APART_FROM_IT`, `MAY_BE_ANOTHER`);
+  `papers_left_as_stored(session)` lists such papers, and the reconcile and
+  `sessions show` count them in one line (`left_as_stored_line`, JSON
+  `left_as_stored`). Those that may be another work are among the
+  `possible_copies`. (Two that share the old id already move together.)
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
