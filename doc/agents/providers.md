@@ -1005,17 +1005,18 @@ stored the old form are reconciled at append in `review.py`
 **One reading of a name** (#497, #949; utils.nw `sec:utils-surname-first`):
 `given_name_first(name)` turns "Lewis, Ashley" and "Bosk, D." round, puts a
 suffix last ("Smith, John, Jr." and "Smith, Jr., John" -> "John Smith Jr."),
-drops a comma at the end, and leaves bodies and what it cannot read as
-written. `clean_paper_text` applies it to every author of every provider at
+drops a comma after a single word, and leaves bodies and what it cannot read as
+written ("John Smith, Jr." too: nothing to turn round, and its key would
+change). `clean_paper_text` applies it to every author of every provider at
 ingest (Web of Science writes nearly all names so, OpenAlex some). Initials at
 the end of a name without a comma are moved only with `trailing_initials`
 (Scopus, `given_name_first_id`, textsearch's `compared_name`): for other
 providers "John A." cannot be told from "Smith J.". The formula of `Paper.id`
-is unchanged, so no stored id moves at a load. Known limits: a suffix is hashed
-as the surname ("jr."), and a surname of several words loses its beginning
-("García López, Ana" -> "Ana García López"), so ids, cite keys and the .bib
-take "López". `split_name_suffix` splits the suffix off (`author_surname`,
-`bibtex_names`).
+is unchanged, so no stored id moves at a load: it takes the last word, "López"
+of "Ana García López" and "jr." of "John Smith Jr." (known limit). The surname
+that the comma set apart is kept in `Paper.surnames` for cite keys, the .bib
+and comparisons (versions-copies-renames.md). `split_name_suffix` splits the
+suffix off (`bibtex_names`, `compared_name`).
 
 ## Contact Email
 

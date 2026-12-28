@@ -245,6 +245,22 @@ changes nothing. **No id moves at a load.**
   `sessions show` count them in one line (`left_as_stored_line`, JSON
   `left_as_stored`). Those that may be another work are among the
   `possible_copies`. (Two that share the old id already move together.)
+- **A stored paper's citation key does not change when its names are put
+  right**, by a reconcile, a lookup or an append: `Paper.surnames` (name as in
+  `authors` -> surname) keeps a surname that the comma set apart and that is not
+  the last word ("García López", "Smith" of "John Smith Jr."; utils.nw
+  `sec:recorded-surnames`). `authors` and `surnames` travel together
+  (`merge_with`, `PAPER_FIELD_GROUPS`); an append keeps the stored surname
+  (`keeping_surname` in `change_paper`), a fold and the search time's
+  deduplication take the full one (`with_full_surnames`), scholar.nw
+  `sec:surname-of-two`. Whoever wants a surname calls
+  `author_surname(name, paper.surnames)`; `Paper.id` does not read it. Written
+  only when there are any. Known limits: a scholar from before drops the field
+  when it saves (the key is then made of the last word; no id moves); a paper
+  that only came given name first ("Ana García López") has no recorded surname;
+  an append that brings another year with a DOI, or a first author spelt so that
+  the name does not end in the stored surname ("Fares E." -> "Elie Fares"),
+  changes the key as before.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
@@ -253,8 +269,7 @@ changes nothing. **No id moves at a load.**
   15,549 papers put right, 3,257 ids, 5,827 folds (5,544 of them foldable
   before), 15 left, 47 s, the run 102 s; it was 648 s until
   `pair_renamed_file_copies` looked retired decisions and heirs up in an index.
-  Never two verdicts joined. A surname of several words changes its cite key
-  (285 of these papers).
+  Never two verdicts joined.
 
 **What a reconcile shows** (#952, review.nw `sec:judging-folds`, cli.nw
 `sec:sessions-reconcile`; `TestWhatAFoldJoins`, `TestReconcileToBeJudged`):

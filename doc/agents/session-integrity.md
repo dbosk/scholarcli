@@ -166,7 +166,8 @@ context (#107). `review.save_session` now:
   from an older writer or a hand edit); a field we changed keeps
   ours (also when both changed); then gaps are filled (#194,
   `paper_filled_from` = `ours.merge_with(theirs)`).
-  `PAPER_FIELD_GROUPS` (`oa_status`+`oa_url`, one Unpaywall answer)
+  `PAPER_FIELD_GROUPS` (`oa_status`+`oa_url`, one Unpaywall answer;
+  `authors`+`surnames`, #497; an empty first field is a gap)
   are decided whole first: ours as loaded and the file's pair
   different with a non-None status → the file's pair (its `None`
   link too); else ours holds a status or changed → our pair whole,
