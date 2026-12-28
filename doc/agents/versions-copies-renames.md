@@ -74,8 +74,10 @@ note only under the copy's id → fold, then `move_stranded_notes`; a
 note under a joined copy's legacy hash or version DOI that the survivor
 does not read (#502; `reconcile_copies(..., strays=)`, `lead_stray_notes`; only
 where a note lies under it, no other decision here holds or reads it, and nobody
-keeps it apart): a hash is recorded as a rename (with its year) and
-`move_stranded_notes` takes the note along; a version's DOI is another record's
+keeps it apart): a hash is recorded as a rename (with its year), also when
+another session reads the note under it, and
+`move_stranded_notes` takes the note along or says "shared" (without the record
+the note was out of view here for good); a version's DOI is another record's
 id, so no rename and no version link is recorded (a later search must find
 that record as its own), and the note alone is moved after the save
 (`notes.move_note_of_version`; its search-decision records stay). Killed between
