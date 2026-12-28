@@ -250,6 +250,13 @@ Details: `session-integrity.md` (merge, format) and
   writes as `# Missing:`, the audit caption counts ("without some of the
   papers it lists for k of n queries"); JSON: `not_cached` in `search`
   and its `searches`, as in `sessions show`, only when set.
+  `incomplete` (#934, both classes, stored and printed only when true): the
+  search has an `error`, but every request was answered and the error is
+  what the answer lacks (`last_incomplete` of a provider; only arXiv sets
+  it). `failed_outright` (scholar.nw) is the one test for "failed": an
+  error, no papers and not `incomplete`; never write `error and not hits`.
+  A "0, incomplete" ranks between a failure and an answer (`record_rank`).
+  An older scholar drops the field at a save; then it reads "failed (...)".
   `search_dates_label` ("searched 2026-11-18, cached answer fetched
   2026-10-02") in `sessions show`; `search_source_date` feeds the audit
   caption's "Searched A to B." (+ "Search date not recorded for k of n
