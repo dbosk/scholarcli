@@ -243,8 +243,10 @@ changes nothing. **No id moves at a load.**
   gives the reason (`KEPT_APART_FROM_IT`, `MAY_BE_ANOTHER`);
   `papers_left_as_stored(session)` lists such papers, and the reconcile and
   `sessions show` count them in one line (`left_as_stored_line`, JSON
-  `left_as_stored`). Those that may be another work are among the
-  `possible_copies`. (Two that share the old id already move together.)
+  `left_as_stored` with `decision_id`), which names the list that has those that
+  may be another work (`lists_with_the_left`: the `possible_copies`, or the
+  conflicts when a copy has another verdict). (Two that share the old id
+  already move together.)
 - **A stored paper's citation key does not change when its names are put
   right**, by a reconcile, a lookup or an append: `Paper.surnames` (name as in
   `authors` -> surname) keeps a surname that the comma set apart and that is not
@@ -259,8 +261,12 @@ changes nothing. **No id moves at a load.**
   when it saves (the key is then made of the last word; no id moves); a paper
   that only came given name first ("Ana García López") has no recorded surname;
   an append that brings another year with a DOI, or a first author spelt so that
-  the name does not end in the stored surname ("Fares E." -> "Elie Fares"),
-  changes the key as before.
+  the name does not end in the stored surname ("Fares E." -> "Elie Fares"), or
+  that drops a DBLP number ("Wei Wang 0001"), changes the key as it did before
+  (decided 2026-12-28: no mark in the file for the key). "Ada Lovelace," with
+  nothing after its comma stays as stored, so that its key (`adalovelace2020`)
+  stays, and is no copy of a returned "Ada Lovelace". Reading a file drops what
+  is no surname of an author (`surnames_of_authors`).
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
