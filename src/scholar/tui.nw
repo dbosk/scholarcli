@@ -17036,9 +17036,27 @@ first of them and only when the command lets it look up ([[looks_up]], off with
 paper (\cref{sec:tui-decide}), so it has one for each session that it read
 ([[lookups]]).  The change is made under [[keeping_the_row]], as that of the
 paper screen's key is, and the screens of the papers that changed are drawn
-again.  The review's session is saved at its end, like everything that is done
-in it; the mode of [[decide -i]] saves at once, as after an answer.  Nobody waits
-here for a service in a cooldown: the pane would show nothing for up to a minute.
+again.  Nobody waits here for a service in a cooldown: the pane would show
+nothing for up to a minute.
+
+Nor is the session saved in the middle of a turn.  A save writes the whole
+session on the application's thread, which draws nothing meanwhile: on an
+invented session of 5,000 records (a file of 10~MB, a third of the records
+without an abstract), keeping one lookup and saving took 0.88 to 0.96~seconds in
+ten lookups one after the other, nearly all of it the save, since a save with
+nothing changed took 0.87 (measured on 2026-12-28 on one machine, with
+[[time.perf_counter]] around each lookup, whose requests a stand-in answered).
+A model that asks for ten abstracts would stop the screen ten times.  So the
+lookups wait for a save that comes anyway: in the review the one at its end, in
+the mode of [[decide -i]] and in [[llm themes]] the one at the turn's end.
+Whichever it is confirms them, and until then the closing line would say that
+they are not saved ([[confirm_saved]]).
+
+A turn may end when the mode of [[decide -i]] has gone on to another paper, with
+the session read again.  What it looked up is then in the session that was read
+for its own paper, which no answer saves any more.  So that session is saved
+too, at the turn's end ([[save_lookups_left]]); the save merges, and an answer
+given meanwhile stands.
 
 <<app state for the model>>=
 self.looks_up = looks_up
@@ -17049,18 +17067,21 @@ def lookups_on_demand(self):
     when the app may look nothing up."""
     if not self.looks_up:
         return None
-    from scholar.llm_review import LookupOnDemand
+    from scholar.llm_review import NOT_SAVED_YET, LookupOnDemand
 
     if not self.lookups or self.lookups[-1].session is not self.session:
         self.lookups.append(LookupOnDemand(
-            self.session, save=self.save_lookups, waits=False,
+            self.session, save=lambda: NOT_SAVED_YET, waits=False,
             within=lambda change: self.on_app_thread(
                 lambda: self.keeping_the_row(change)),
             changed=lambda done, decisions: self.redraw_decisions(decisions)))
     return self.lookups[-1]
 
-def save_lookups(self) -> str | None:
-    """Nothing: the review's session is saved at its end."""
+def lookups_saved(self) -> None:
+    """Note that the session, as it is now, is saved."""
+    for lookups in self.lookups:
+        if lookups.session is self.session:
+            lookups.confirm_saved()
 @
 
 \paragraph{A fault in a callback.}  A callback that raises, a turn's
@@ -22085,6 +22106,7 @@ def test_a_question_looks_the_abstract_up(self, monkeypatch, capsys,
                                           abstract_services):
   import threading
   import scholar.enrich as enrich
+  from scholar.llm_review import lookups_line
   from test_enrich import REAL_ABSTRACT
   from test_llm_review import saved_lookups, without_abstracts
 
@@ -22138,6 +22160,7 @@ def test_a_question_looks_the_abstract_up(self, monkeypatch, capsys,
   assert ("abstract looked up: found; 2 other papers in the same requests, "
           "of which 1 got one") in self.lines(app, session.decisions[0])
   assert set(saved_lookups().values()) == {None}
+  assert "not saved in the session: " in lookups_line(app.lookups)
   end_review(app, session)
   assert list(saved_lookups().values()) == ["found", "partly-asked", "found"]
   assert ("Looked up when the model asked for an abstract: 3 papers, of "
@@ -22991,9 +23014,8 @@ class ThemesApp(ChatHost, App[None]):
     def __init__(self, session, model, limits=None, *, session_name: str,
                  reload, fetch=None, failure_words=None,
                  looks_up: bool = False) -> None:
-        from scholar.llm_review import LookupOnDemand
+        from scholar.llm_review import NOT_SAVED_YET, LookupOnDemand
         from scholar.llmtools import ThemesConversation
-        from scholar.review import save_for_now
 
         super().__init__()
         <<keys from the configuration>>
@@ -23003,7 +23025,7 @@ class ThemesApp(ChatHost, App[None]):
         self.failure_words = failure_words or model_failure
         self.chat = ModelChat(None)
         self.lookups = LookupOnDemand(
-            session, save=lambda: save_for_now(session),
+            session, save=lambda: NOT_SAVED_YET,
             within=self.on_app_thread, waits=False) if looks_up else None
         self.conversation = ThemesConversation(
             session, model, limits,
@@ -23138,8 +23160,17 @@ def finish_turn(self, chat: ModelChat, kind: str, outcome: dict) -> None:
         for line in turn_end_notes(text, stopped, cut_short):
             chat.add(*line)
     self.keep_writes()
+    self.save_lookups()
     chat.add(conversation.cost_line(), "dim")
     self.show_proposal()
+
+def save_lookups(self) -> None:
+    """Save what the turn looked up; what is refused waits for the next
+    turn's end, or the application's."""
+    from scholar.review import save_for_now
+
+    if self.lookups is not None and self.lookups.unsaved is not None:
+        self.lookups.unsaved = save_for_now(self.lookups.session)
 @
 
 \paragraph{What the model proposes for the author} beside a grouping: with
@@ -24209,22 +24240,33 @@ and saved, and the closing lines say so.
 @pytest.mark.parametrize("looks_up", [True, False])
 def test_the_model_asks_for_a_missing_abstract(self, monkeypatch, looks_up,
                                                abstract_services):
+  """Two in one turn are two lookups and one save, at the turn's end."""
   import asyncio
+  import scholar.review as review
   from test_llm_review import saved_lookups, without_abstracts
   from test_llmtools import ScriptedModel, call
   from scholar.review import load_session
 
   session = without_abstracts(2, status=DecisionStatus.KEPT, tags=["loops"])
   session.label_kinds = {"loops": "theme"}
+  saves, real_save = [], review.save_for_now
+
+  def counted(session, keep=False):
+    saves.append(len(abstract_services.sent))
+    return real_save(session, keep)
+
+  monkeypatch.setattr(review, "save_for_now", counted)
   themes_app = ThemesApp(
     session, ScriptedModel([
-      [call("read_abstract", paper="10.5555/lacking-1")], "One theme."]),
+      [call("read_abstract", paper="10.5555/lacking-1")],
+      [call("read_abstract", paper="10.5555/lacking-0")], "One theme."]),
     session_name="lacking", reload=lambda: load_session("lacking"),
     looks_up=looks_up)
   asyncio.run(self.drive(themes_app, ["escape"]))
   assert abstract_services.sent[:1] == ([("s2", 2)] if looks_up else [])
+  assert saves == ([len(abstract_services.sent)] if looks_up else [])
   assert list(saved_lookups().values()) == (
-    ["partly-asked", "none-found"] if looks_up else [None, None])
+    ["none-found", "none-found"] if looks_up else [None, None])
   assert [line for line in themes_app.closing if "Looked up" in line] == ([
     "Looked up when the model asked for an abstract: 2 papers, of which 0 "
     "got one; saved in the session."] if looks_up else [])
@@ -24528,8 +24570,10 @@ def persist(self) -> None:
     if self.refused_save is not None:
         self.keep_after_refusal()
         return
-    for decision, words in save_letting_hands_stand(
-            save_session, self.session, self.model_answers):
+    yielded = save_letting_hands_stand(
+        save_session, self.session, self.model_answers)
+    self.lookups_saved()
+    for decision, words in yielded:
         self.tell_yielded(decision, words)
 
 def tell_yielded(self, decision: ReviewDecision, words: str) -> None:
@@ -24692,18 +24736,25 @@ def note_seen(self, decision: ReviewDecision, how: str) -> bool:
     return True
 
 def keep_writes(self, chat, prompt_version=None) -> None:
-    """Add what the model's tools wrote, and save at once."""
+    """Add what the model's tools wrote and looked up, and save at once."""
     super().keep_writes(chat, prompt_version)
+    self.save_lookups_left()
     self.persist()
 
 def keeping_the_row(self, change):
     """Run `change`: this mode has no list."""
     return change()
 
-def save_lookups(self) -> str | None:
-    """Save at once, but not inside the lookup: a refused save ends the run,
-    as after an answer, and not the model's tool."""
-    self.call_later(self.persist)
+def save_lookups_left(self, last: bool = False) -> None:
+    """Save the lookups that ended on a session read for an earlier paper;
+    a refused save is tried again at the next turn's end, and at the `last`
+    leaves the file that it kept."""
+    from scholar.review import save_for_now
+
+    for lookups in self.lookups:
+        if lookups.session is not self.session \
+                and lookups.unsaved is not None:
+            lookups.unsaved = save_for_now(lookups.session, keep=last)
 
 def classified(self, updated) -> None:
     """The model's decision is shown: reveal it, and save it."""
@@ -26810,7 +26861,9 @@ the reviewer, this one by the end of the run.
 
 <<decision app methods>>=
 def settle_at_exit(self) -> None:
-    """Leave the paper still on the screen as the run ends."""
+    """Leave the paper still on the screen as the run ends, and save the
+    lookups that no save has taken."""
+    self.save_lookups_left(last=True)
     if self.on_screen is not None and self.on_screen not in self.outcomes:
         self.leave(self.on_screen, SHOWN_AT_THE_END)
 <<tui decide mode>>=
@@ -27840,11 +27893,11 @@ def test_the_model_fetches_the_text_it_reads(
   assert chat.conversation.record()["fetched"] == self.LINKS["one"]
 @
 
-An abstract is looked up in the same way, and saved at once: another process
-that reads the file while the paper is still on the screen finds it.
+An abstract is looked up in the same way, and saved when the turn ends: another
+process that reads the file while the paper is still on the screen finds it.
 
 <<decide mode test methods>>=
-def test_an_abstract_is_looked_up_and_saved_at_once(
+def test_an_abstract_is_looked_up_and_saved_with_the_turn(
   self, tmp_path, monkeypatch, abstract_services
 ):
   from scholar import isolated_registry
@@ -27869,6 +27922,90 @@ def test_an_abstract_is_looked_up_and_saved_at_once(
   assert [record["outcome"] for record in saved] == ["found"]
   assert any(line.startswith("Looked up when the model asked for an "
                              "abstract: ") for line in app.closing_lines())
+@
+
+The reviewer asks, does not wait for the services and goes on to the next paper,
+for which the session is read again.  The lookup then ends on the session as it
+was read for the first paper.  It is in the file all the same, and so is the
+decision on the second paper, whether that was recorded before the lookup ended
+or after it.  When no save takes the lookup, the closing line does not say that
+one did.
+
+<<decide mode test methods>>=
+def ask_and_move_on(self, tmp_path, monkeypatch, abstract_services,
+                    decide_first):
+  """A question on the first paper whose lookup ends when the second is
+  decided, or on the screen; the application and the saved decisions."""
+  import threading
+  from scholar import isolated_registry
+  from scholar.review import load_session, save_session
+
+  self.session(tmp_path, monkeypatch)
+  session = load_session("inter")
+  for decision in session.decisions[:2]:
+    decision.paper.abstract = None
+  save_session(session)
+  abstract_services.has("s2", "10.5555/i-one", "10.5555/i-two")
+  TestModelInTheTUI.model(monkeypatch, ["It traces."])
+  reached, release = threading.Event(), threading.Event()
+
+  def held(name, asked):
+    reached.set()
+    assert release.wait(20)
+
+  abstract_services.before = held
+
+  async def waits(app, pilot):
+    await TestModelInTheTUI.until(pilot, reached)
+
+  async def answers_come(app, pilot):
+    release.set()
+    await self.turn_ends(app, pilot)
+
+  answer = ["s", *self.keep()]
+  steps = [*answer, "y", answers_come] if decide_first \
+    else [*answer, answers_come, "y"]
+  try:
+    app = self.run(["enter", "?", self.ask("What?"), waits, "escape", "J",
+                    *steps, "q"], keys=("one", "two", "kept"), looks_up=True)
+  finally:
+    release.set()
+  with isolated_registry():
+    return app, {d.paper.doi.rsplit("-", 1)[1]: d
+                 for d in load_session("inter").decisions}
+
+@pytest.mark.parametrize("decide_first", [True, False])
+def test_a_lookup_that_ends_after_moving_on_is_saved(
+  self, tmp_path, monkeypatch, abstract_services, decide_first
+):
+  app, saved = self.ask_and_move_on(tmp_path, monkeypatch, abstract_services,
+                                    decide_first)
+  assert abstract_services.sent == [("s2", 2)]
+  assert {key: saved[key].abstract_lookup["outcome"]
+          for key in ("one", "two")} == {"one": "found", "two": "found"}
+  assert saved["one"].paper.abstract and saved["two"].paper.abstract
+  assert saved["two"].status == DecisionStatus.KEPT
+  assert saved["two"].human_by == "Tester"
+  [line] = [line for line in app.closing_lines() if "Looked up" in line]
+  assert line.endswith("2 papers, of which 2 got one; saved in the session.")
+
+def test_a_lookup_that_no_save_took_is_not_told_as_saved(
+  self, tmp_path, monkeypatch, abstract_services
+):
+  import scholar.review as review
+  asked = []
+
+  def refused(session, keep=False):
+    asked.append(keep)
+    return "held by process 1"
+
+  monkeypatch.setattr(review, "save_for_now", refused)
+  app, saved = self.ask_and_move_on(tmp_path, monkeypatch, abstract_services,
+                                    True)
+  assert saved["one"].abstract_lookup is None
+  [line] = [line for line in app.closing_lines() if "Looked up" in line]
+  assert line.endswith("not saved in the session: held by process 1.")
+  assert asked == [False, True]
 @
 
 The PDF that [[p]] and [[o]] open is downloaded like any other
@@ -34237,7 +34374,10 @@ def end_review(app: "PaperReviewApp", session: ReviewSession) -> None:
     say_cut_off_turns(app, session, None)
     from scholar.llm_review import lookups_line
 
-    line = lookups_line(getattr(app, "lookups", ()))
+    lookups = getattr(app, "lookups", ())
+    for one in lookups:
+        one.confirm_saved()
+    line = lookups_line(lookups)
     if line is not None:
         Console().print(Text(line), soft_wrap=True)
 

@@ -605,8 +605,14 @@ failed, causes ONE lookup; one that never asks causes none.
   docstring changed, so no version moved.
 - *Recording and saving*: `apply_lookup`, copies through
   `share_what_was_filled`, and `save()` before the model goes on
-  (`save_for_now`); a refused save is kept in `unsaved`, tried again by
-  `closed()` at the end. What cannot be recorded is not looked up: no object
+  (`save_for_now`; in the TUI at the turn's or the review's end). `unsaved` says
+  why no save has the lookups yet: set before each save, cleared by its success,
+  or by `confirm_saved` where another save has them (`save` returned
+  `NOT_SAVED_YET`: the TUI, a server's recorder); a new place that saves later
+  must confirm. `closed()` tries once more at the end, but not after a Ctrl-C
+  while the save waited: the session is in a kept file then, which the closing
+  line names, and the interrupt goes on as a `KeyboardInterrupt` (as the
+  `SessionNotSaved` that it was, a tool or a question took it for a failure). What cannot be recorded is not looked up: no object
   with `--no-enrich`, in a dry run, in `llm ask --read-only`; `scholar mcp` only
   with `--fetch`. Ctrl-C loses the lookup under way. A failed lookup is not
   repeated in the same turn of the same reader. A decision whose paper changed
