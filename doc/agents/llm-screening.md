@@ -602,8 +602,7 @@ failed, causes ONE lookup; one that never asks causes none.
   abstract goes through it. What is said when there is none is
   `review.why_no_abstract`: "none" only for a completed lookup, else "not known",
   with the service that failed, or that this run looks none up; of a work found
-  by title without an abstract, that no other service was asked about its DOI
-  (the lookup does not go on to them, also on 43bc9b9). No tool's
+  by title, the services that were asked, by title and by its DOI (#988). No tool's
   docstring changed, so no version moved.
 - *Told that it is on offer*: `TurnTools.how_to_look_up(decision, call)` is in
   the paper's line of the classifier's prompt with tools (for "[Not available]";

@@ -1074,7 +1074,7 @@ answer is used). Riders are filled from the batches' answers alone: they go
 through `enrich_paper` with `sources=` of `BatchAnswer`s, which hold an answer
 and can send nothing, so Crossref, Europe PMC, IEEE, WoS, Scopus and the title
 search are asked for the asked paper only. A paper without a DOI is searched by
-title and takes nobody along. OpenAlex: an asked paper that its batch has no
+title, alone; riders go with the requests about the DOI found (#988). OpenAlex: an asked paper that its batch has no
 work for is asked about once more alone (an absence is no answer,
 providers.md), so 2 requests. The providers' part: `batch_answers(dois, about)`,
 `has_answered_doi`, `batch_takes_doi` (providers.nw `sec:doi-batch-for-one`). In
@@ -1141,7 +1141,23 @@ end ambiguous. Tests: recorded NumPy answer (providers.nw) and recorded
 provider). A match is merged
 like a DOI answer but with the paper's own title/authors and no DOI
 (the hash id must not move outside the rename path); doubtful-abstract
-chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
+chunks reused; source noted as `openalex`.
+**The DOI found goes on through the loop of a paper's own DOI** (#988, enrich.nw
+`sec:doi-by-title`) for every field still missing, OpenAlex left out (the
+title's answer was the same record), and is taken off again at the end:
+`apply_lookup` gives it. Unpaywall and the adoption wait for the next run.
+`enrich_papers` searches the titles of its papers first and puts the DOIs found
+in one batch (`_search_for_titles`; not for one paper alone, whose S2 request is
+for its riders); each paper's lookup gets its `title_match`. Requests for a paper that no service has
+an abstract of, without keys: 4 (title, S2, Crossref, Europe PMC; was 1), of
+which S2's is shared by up to 500 papers of a call. The record gets
+`doi_asked: true`, also when the run could ask OpenAlex alone
+(`--enrich-providers openalex`: `none-found`, completed, as for an own DOI). A
+`none-found` by title with a `doi` and without `doi_asked` is an older
+scholar's: `review.lookup_outcome(record)` reads it as `partly-asked`, and every
+reader of an outcome goes through that function; the record and verdicts stay
+(2026-12-28: 46 such in 15 of 263 sessions, 34 of them `doi_held`).
+Every record names the paper as it was looked up (`paper_id`, #984). `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
