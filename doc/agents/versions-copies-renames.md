@@ -247,8 +247,9 @@ sessions, made in memory, not by the merge.
   name: `HeldWorks` (`titles`, `led_to` for the ids that renames and folds
   lead away, `with_own_id`), `add_found_work`, `add_papers_from_snowball`,
   `pair_with_file`, `_one_id_pairs`, `read_papers_again`, `apply_lookup`,
-  `_identity_key`. Who gives a bare paper an id asks `with_own_id` /
-  `placed_among`; do not `replace` a title or a name without it.
+  `_identity_key` (its key is the `title_id`: the title-and-surname key does
+  not find a record whose surname a comma set apart). Who gives a bare paper an
+  id asks `with_own_id` / `placed_among`; do not `replace` a title or a name without it.
 - `led_to` also takes a record of the year that the rename recorded
   (`is_the_work_renamed`, #984 point 2).
 - **Two under one plain hash** (files from before, two processes that each
@@ -258,8 +259,14 @@ sessions, made in memory, not by the merge.
 - **Format 3** only for a file with a named paper (session-integrity.md).
 - `same_id_copies` is only read now: the notes of before December 2026 stay,
   and are listed until the work has a decision. `SameIdWorkError` is gone.
-- **Limits.** The id depends on the work a session met first, so a note, which
-  is keyed by the id over all sessions, can show on the other work in a session
+- **Returned together** (`joined_forms`, the chain): copies without a DOI are
+  placed by year, each with the first copy of a group (`work_among`), and never
+  with one that another record of the session holds, or none, so that 2020, no
+  year and 2024 are two works in any order.
+- **Limits.** With records of three or more years in a row in one chain, one of
+  them can be taken for its neighbour and be added only by the next run (1 of 60
+  generated sessions, none by a search or `sessions add`). The id depends on the
+  work a session met first, so a note, which is keyed by the id over all sessions, can show on the other work in a session
   that met them the other way round (no note lay under a hash id in December
   2026). When 2021 comes while 2020 is held (telling title), it joins it: a
   person who knows them for two works can only give one of them a DOI or another
