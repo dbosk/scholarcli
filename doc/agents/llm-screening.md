@@ -3191,13 +3191,24 @@ with tools": options, progress, the record file).
   `\textquote` and `\blockquote` (star, bracketed arguments, spaces
   before the brace) are read with matched braces, an inner one becomes
   single marks (dropped by the folding), the outer one typographic
-  double marks; ``` ``...'' ``` too; a quotation that still holds `\`,
-  `{`, `}` or `~` is refused: "quote the words without LaTeX markup".
+  double marks; ``` ``...'' ``` too. The words are read back first
+  (`latex_words`): `\%`, `\&`, `\#`, `\$`, `\_`, `\textasciicircum{}` as
+  their characters, `~` as a space, `\ldots{}`, `\dots{}` and
+  `\textelp{}` as an ellipsis; a quotation that still holds `\`, `{` or
+  `}` is refused: "quote the words without LaTeX markup". Code and
+  addresses are blanked before quotations and keys are read
+  (`latexprose.without_verbatim`: `\verb`, `\lstinline`, `\mintinline`,
+  `\url`, `\path`, `\nolinkurl`, the first argument of `\href`, the
+  verbatim environments), NOT `\texttt`, which is prose in another font;
+  the refusals name `\verb|...|` for code.
   **LaTeX quotes with `\blockcquote[page]{key}{exact words}`** (#834,
   maintainer's decision; `source_quotations`): its key is a citation
   (`citations_in`), its words must be in a text of THAT paper, whatever
   their number (`texts_quoted`: record, text read, and in the conclusion
-  that paper's `\blockcquote`s in the drafts read). Marked words without
+  that paper's `\blockcquote`s in the drafts read). Several keys: the
+  words must be of EVERY paper named, else "not the words of a text of B
+  ...; name only A". A bare `%`, `&`, `#`, `$`, `_` or `^` in the words is
+  refused with the form to write, wrong words in the same answer. Marked words without
   a source (`\enquote`, `\textquote`, `\blockquote`, ``` ``...'' ```,
   `"..."`) of three words or more that some scoped paper has
   (`papers_quoted`) are refused with both ways out: the `\blockcquote`
@@ -3211,6 +3222,16 @@ with tools": options, progress, the record file).
   Markdown has none of this. `WRITING_FORMATS["latex"]` is part of
   `writing_tools_version`, so LaTeX sections cached before #834 are
   written anew; the estimate and `--dry-run` count them (same keys).
+  **LaTeX prose** (`latex_problems`, kind "latex"): each field, the title
+  and the summary too, goes through `latexprose.prose_problems(text,
+  comments=False)`, the tokeniser of the document's guard: a bare
+  special character outside math, alignments, names and code, every bare
+  `%` (it drops the rest of its line in silence), an unclosed brace,
+  math or `\verb`, `\verb` inside an argument. Equal problems are told
+  once with all their places. A pair of `$` around prose reads as math
+  and passes. Not checked: the plain synthesis (`--no-tools`) and the
+  report abstract, which a plain request writes. The title is LaTeX, so
+  the appendix on the reading prints it unescaped.
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain

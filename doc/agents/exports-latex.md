@@ -200,7 +200,8 @@ status=200)` (conftest) serves a recorded body, or an injected status
 A stored lone surrogate cannot be encoded. Every file written for a reader
 is opened with `errors=utils.WHOLE_CHARACTERS` (a registered error handler:
 U+FFFD for a half, the character for two halves side by side), and the
-CLI's callback sets it on standard output when its errors are `strict`. A
+CLI's callback sets it on standard output when its errors are `strict`, and
+on standard error, where Textual draws the TUI, when that is UTF-8. A
 new export file needs the argument too. What identifies a stored text by a
 digest encodes with it as well (`abstract_digest`, the synthesis cache).
 
@@ -323,11 +324,13 @@ beyond Latin Extended-B (`☆`, emoji) dropped so pdflatex never sees
 them), `LATEX_PACKAGES` (with `csquotes` before `biblatex` and
 `\SetCiteCommand{\parencite}`, for the syntheses' `\blockcquote`, #834;
 csquotes keeps a long quotation in the line in a footnote, float or
-parbox, and makes a block of it elsewhere),
+parbox, and makes a block of it elsewhere; a plain test pins the order),
 `latex_document` (compilable skeleton, escaped title), `latex_fragment`
 (body plus a `%` header telling the includer which packages,
 `\addbibresource` line and biber run it needs; `\addbibresource` is
-preamble-only, so a fragment can only instruct), `refsection`, the two
+preamble-only, so a fragment can only instruct), `refsection`,
+`build_review_report_abstract` (the first line of the research context and
+the providers' names and reasons escaped; no full stop after ? or !), the two
 report body builders (`build_review_provenance_latex`,
 `build_review_decisions_latex`) and the audit table
 (`build_audit_table_latex` / `generate_audit_table`).
