@@ -4679,7 +4679,7 @@ class PaperReviewApp(ChatHost, App):
                  blind: bool = False,
                  model_id: str | None = None,
                  with_decision: bool = True,
-                 fetch=None) -> None:
+                 fetch=None, looks_up: bool = False) -> None:
         <<refuse a session with labels in conflict>>
         super().__init__()
         <<keys from the configuration>>
@@ -16870,6 +16870,7 @@ def chat_for(self, decision: ReviewDecision) -> "PaperChat | None":
             call_hidden=lambda d: id(d) in chat.hidden_calls,
             fetch=self.fetch, texts=self.model_texts,
             searches=self.desk_for_searches(),
+            lookups=self.lookups_on_demand(),
         )
     except Exception as error:
         self.notify(f"The model cannot read this paper: "
@@ -16973,6 +16974,93 @@ def from_turn(self, callback, *args) -> None:
         self.call_later(callback, *args)
     except RuntimeError:
         pass
+@
+
+\paragraph{A change that the turn waits for.}
+\label{sec:tui-lookups-on-demand}
+One thing a turn's thread must wait for.  A model that asks for an abstract that
+is not stored has it looked up (\cref{sec:lookup-on-demand} in the LLM review
+module), in the turn's thread, which changes nothing; the session is changed on
+the application's thread, as always; and the tool answers from the session
+afterwards.  So [[on_app_thread]] posts the change and waits until it is made.
+
+The wait must end when the application does.  An application that is ending runs
+no posted event any more, and it waits itself for the threads of its turns
+([[abandon_running]]): each would wait for the other.  So the application says
+that it is ending ([[ending]]) before it waits, and the turn's thread looks for
+that ten times a second.  Then the change is not made, and what was looked up is
+lost, but for the answers in the providers' caches; the turn is abandoned
+anyway.  A change that has begun is waited for to its end, and which of the two
+it is, begun or given up, is settled by who takes the change first
+([[taken]]).  What a change raises is raised in the turn's thread, where it is
+the tool's error and not the end of the application.
+
+<<chat host methods>>=
+ending = False
+
+def on_app_thread(self, change) -> bool:
+    """Have `change()` made on the app's thread and wait for it, in a turn's
+    thread; False when the app ended first and it was not made."""
+    import threading
+
+    if self._thread_id == threading.get_ident():
+        change()
+        return True
+    taken, made = threading.Lock(), threading.Event()
+    raised: list[BaseException] = []
+
+    def make() -> None:
+        if not taken.acquire(blocking=False):
+            return
+        try:
+            change()
+        except Exception as error:
+            raised.append(error)
+        finally:
+            made.set()
+
+    self.from_turn(make)
+    while not made.wait(ON_APP_LOOKS_EVERY):
+        if self.ending and taken.acquire(blocking=False):
+            return False
+    if raised:
+        raise raised[0]
+    return True
+<<tui model helpers>>=
+ON_APP_LOOKS_EVERY = 0.1  # seconds between a turn's looks for the app's end
+@
+
+Each application has one [[LookupOnDemand]] for its conversations, made with the
+first of them and only when the command lets it look up ([[looks_up]], off with
+[[--no-enrich]]).  The mode of [[decide -i]] reads the session again before each
+paper (\cref{sec:tui-decide}), so it has one for each session that it read
+([[lookups]]).  The change is made under [[keeping_the_row]], as that of the
+paper screen's key is, and the screens of the papers that changed are drawn
+again.  The review's session is saved at its end, like everything that is done
+in it; the mode of [[decide -i]] saves at once, as after an answer.  Nobody waits
+here for a service in a cooldown: the pane would show nothing for up to a minute.
+
+<<app state for the model>>=
+self.looks_up = looks_up
+self.lookups: list = []
+<<app methods for the model>>=
+def lookups_on_demand(self):
+    """The `LookupOnDemand` of the conversations about the session, or None
+    when the app may look nothing up."""
+    if not self.looks_up:
+        return None
+    from scholar.llm_review import LookupOnDemand
+
+    if not self.lookups or self.lookups[-1].session is not self.session:
+        self.lookups.append(LookupOnDemand(
+            self.session, save=self.save_lookups, waits=False,
+            within=lambda change: self.on_app_thread(
+                lambda: self.keeping_the_row(change)),
+            changed=lambda done, decisions: self.redraw_decisions(decisions)))
+    return self.lookups[-1]
+
+def save_lookups(self) -> str | None:
+    """Nothing: the review's session is saved at its end."""
 @
 
 \paragraph{A fault in a callback.}  A callback that raises, a turn's
@@ -17246,9 +17334,10 @@ is then settled the same way, its thread ended or not
 argues why it need not be waited for longer).  A question that ended
 a blind screening is settled as at a turn's end ([[settle_unblinding]]),
 so that a model call that returned is noted as a sight in the session
-saved next.  A turn's thread changes no session: a question changes
-nothing, and a classification looks nothing up and is stored only by
-[[take_classification]] on the application's thread, which an
+saved next.  A turn's thread changes no session: what an abstract that was
+looked up changes is changed on the application's thread or not at all
+(\cref{sec:tui-lookups-on-demand}), and a classification is stored only by
+[[take_classification]] on that thread, which an
 abandoned turn never reaches.
 
 A mode may have more to settle as the application ends, after its
@@ -17281,6 +17370,7 @@ def abandon_running(self, chats, settle) -> None:
     wait."""
     import time
 
+    self.ending = True
     running = [chat for chat in chats if chat.busy]
     for chat in running:
         chat.conversation.abandon()
@@ -20179,6 +20269,7 @@ as Python escapes, since pdfLaTeX cannot set them in this document.
 def pane_watcher(show) -> "TurnWatcher":
     """A watcher that tells every event of a turn to `show(text, kind)`,
     with the kind the pane renders it by (see `line_widgets`)."""
+    from scholar.llm_review import looked_up_words
     from scholar.llmtools import TurnWatcher, call_text, images_text
     from scholar.utils import printable
 
@@ -20201,10 +20292,14 @@ def pane_watcher(show) -> "TurnWatcher":
             progress_text(turn, conversation), "progress"),
         warning=lambda text: show(f"warning: {text}", "yellow"),
         fetching=lambda: show(FETCHING_TEXT, "fetching"),
+        looking_up=lambda: show(LOOKING_UP_TEXT, "fetching"),
+        looked_up=lambda made: show(looked_up_words(made), "tool-result"),
     )
 <<tui model helpers>>=
 FETCHING_TEXT = ("fetching the full text, which is not cached; the tool "
                  "answers when the download ends")
+LOOKING_UP_TEXT = ("looking up the abstract, which is not stored; the model "
+                   "goes on when the services have answered")
 @
 
 Each event comes out with its kind and the words the pane shows; a
@@ -20779,13 +20874,13 @@ async def ask(pilot, app, question):
 
 @classmethod
 def run(cls, script, session=None, reviewer="alice", blind=False,
-        model_id=None, with_decision=True, fetch=None):
+        model_id=None, with_decision=True, fetch=None, looks_up=False):
   import asyncio
 
   session = session or cls.session()
   app = PaperReviewApp(session, reviewer=reviewer, blind=blind,
                        model_id=model_id, with_decision=with_decision,
-                       fetch=fetch)
+                       fetch=fetch, looks_up=looks_up)
   app.notices = []
   show = app.notify
 
@@ -21977,6 +22072,198 @@ def test_quitting_mid_turn_abandons_it(self, monkeypatch):
   assert not [w for w in caught if "never awaited" in str(w.message)]
 @
 
+A question about a paper without an abstract
+(\cref{sec:tui-lookups-on-demand}): nothing is asked of the services while the
+pane is only open.  The question sent, the pane says that the abstract is looked
+up while it is, and what came of it.  The requests are made in the turn's
+thread, and the session is changed on the application's.  The paper screen under
+the pane, which said that there is no abstract, shows it.  The papers that rode
+along are looked up too, and the review's end saves them and says so.
+
+<<model in the TUI test methods>>=
+def test_a_question_looks_the_abstract_up(self, monkeypatch, capsys,
+                                          abstract_services):
+  import threading
+  import scholar.enrich as enrich
+  from test_enrich import REAL_ABSTRACT
+  from test_llm_review import saved_lookups, without_abstracts
+
+  session = without_abstracts(3)
+  abstract_services.has("s2", "10.5555/lacking-0", "10.5555/lacking-2")
+  model = self.model(monkeypatch, ["It traces."])
+  reached, release = threading.Event(), threading.Event()
+  threads, seen = {}, {}
+
+  def held(name, asked):
+    threads["asked"] = threading.get_ident()
+    reached.set()
+    release.wait(10)
+
+  abstract_services.before = held
+  real_apply = enrich.apply_lookup
+
+  def applied(*arguments):
+    threads["applied"] = threading.get_ident()
+    return real_apply(*arguments)
+
+  monkeypatch.setattr(enrich, "apply_lookup", applied)
+
+  async def script(pilot, app):
+    from textual.widgets import Static
+
+    await pilot.press("enter", "question_mark")
+    await pilot.pause()
+    seen["open"] = list(abstract_services.sent)
+    await self.ask(pilot, app, "What does it study?")
+    await self.until(pilot, reached)
+    for _ in range(50):
+      await pilot.pause()
+    seen["during"] = self.pane_text(app)
+    release.set()
+    await self.settle(pilot, app)
+    await pilot.press("escape")
+    await pilot.pause()
+    seen["paper"] = "\n".join(
+      str(w.render()) for w in app.screen.query(Static))
+
+  try:
+    app, _ = self.run(script, session=session, looks_up=True)
+  finally:
+    release.set()
+  assert seen["open"] == [] and abstract_services.sent == [("s2", 3)]
+  assert LOOKING_UP_TEXT in seen["during"]
+  assert REAL_ABSTRACT[:60] in seen["paper"]
+  assert REAL_ABSTRACT in model.prompts[0].prompt
+  assert threads["applied"] == threading.get_ident() != threads["asked"]
+  assert ("abstract looked up: found; 2 other papers in the same requests, "
+          "of which 1 got one") in self.lines(app, session.decisions[0])
+  assert set(saved_lookups().values()) == {None}
+  end_review(app, session)
+  assert list(saved_lookups().values()) == ["found", "partly-asked", "found"]
+  assert ("Looked up when the model asked for an abstract: 3 papers, of "
+          "which 2 got one; saved in the session."
+          ) in " ".join(capsys.readouterr().out.split())
+
+def test_the_pane_that_may_not_look_up(self, monkeypatch, abstract_services):
+  from test_llm_review import without_abstracts
+
+  model = self.model(monkeypatch, ["Not known."])
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "What does it study?")
+    await self.settle(pilot, app)
+
+  self.run(script, session=without_abstracts(2))
+  assert abstract_services.sent == []
+  assert "this run looks none up" in model.prompts[0].prompt
+@
+
+The reviewer quits while the services are asked.  They answer when the
+application has begun to end, and the turn's thread wants the session changed by
+an application that runs no event any more and waits for this very thread.  The
+thread must see it and end, long before the application stops waiting for it,
+with the session as it was.  A change that has begun when the application ends
+is waited for.
+
+<<model in the TUI test methods>>=
+def test_quitting_during_a_lookup(self, monkeypatch, abstract_services):
+  import threading
+  import time
+  from test_llm_review import without_abstracts
+
+  session = without_abstracts(3)
+  abstract_services.has("s2", "10.5555/lacking-0")
+  model = self.model(monkeypatch, ["Never asked."])
+  reached, release = threading.Event(), threading.Event()
+
+  def held(name, asked):
+    reached.set()
+    release.wait(20)
+
+  abstract_services.before = held
+  monkeypatch.setattr("scholar.tui.EXIT_TURN_WAIT", 10)
+  took, chats = [], []
+  real_abandon = PaperReviewApp.abandon_running
+
+  def released_first(app, *arguments):
+    chats.extend(app.chats.values())
+    threading.Timer(0.3, release.set).start()
+    began = time.monotonic()
+    real_abandon(app, *arguments)
+    took.append(time.monotonic() - began)
+
+  monkeypatch.setattr(PaperReviewApp, "abandon_running", released_first)
+
+  async def script(pilot, app):
+    await pilot.press("enter", "question_mark")
+    await self.ask(pilot, app, "Slow?")
+    await self.until(pilot, reached)
+    await pilot.press("escape", "escape", "q")
+
+  try:
+    self.run(script, session=session, looks_up=True)
+  finally:
+    release.set()
+  [chat] = chats
+  assert took[0] < 5 and not chat.thread.is_alive()
+  assert all(d.abstract_lookup is None and not d.paper.abstract
+             for d in session.decisions)
+  assert model.prompts == []
+
+@pytest.mark.parametrize("ends", ["before", "during", "never"])
+def test_a_change_is_made_or_given_up_not_both(self, ends):
+  """`on_app_thread` against a loop that runs what is posted late."""
+  import threading
+
+  host = ChatHost()
+  host._thread_id = threading.get_ident()
+  posted, made, results = [], [], []
+  host.from_turn = lambda callback: posted.append(callback)
+
+  def change():
+    if ends == "during":
+      host.ending = True
+      threading.Event().wait(0.4)
+    made.append(threading.get_ident())
+
+  turn = threading.Thread(
+    target=lambda: results.append(host.on_app_thread(change)), daemon=True)
+  turn.start()
+  while not posted:
+    threading.Event().wait(0.01)
+  if ends == "before":
+    host.ending = True
+    turn.join(5)
+  posted[0]()
+  turn.join(5)
+  assert not turn.is_alive()
+  assert results == [ends != "before"]
+  assert made == ([] if ends == "before" else [threading.get_ident()])
+
+def test_what_a_change_raises_is_the_turns(self):
+  import threading
+
+  host = ChatHost()
+  host._thread_id = threading.get_ident()
+  posted, raised = [], []
+  host.from_turn = lambda callback: posted.append(callback)
+
+  def turn():
+    try:
+      host.on_app_thread(lambda: 1 / 0)
+    except ZeroDivisionError as error:
+      raised.append(error)
+
+  thread = threading.Thread(target=turn, daemon=True)
+  thread.start()
+  while not posted:
+    threading.Event().wait(0.01)
+  posted[0]()
+  thread.join(5)
+  assert len(raised) == 1
+@
+
 A model call that returns while the TUI ends is waited for: the turn
 is over before the session is saved, and a question that ended a blind
 screening is noted as a sight, since its tool call may have been shown.
@@ -22702,8 +22989,11 @@ class ThemesApp(ChatHost, App[None]):
     tool_place = "themes"
 
     def __init__(self, session, model, limits=None, *, session_name: str,
-                 reload, fetch=None, failure_words=None) -> None:
+                 reload, fetch=None, failure_words=None,
+                 looks_up: bool = False) -> None:
+        from scholar.llm_review import LookupOnDemand
         from scholar.llmtools import ThemesConversation
+        from scholar.review import save_for_now
 
         super().__init__()
         <<keys from the configuration>>
@@ -22712,11 +23002,14 @@ class ThemesApp(ChatHost, App[None]):
         self.reload = reload
         self.failure_words = failure_words or model_failure
         self.chat = ModelChat(None)
+        self.lookups = LookupOnDemand(
+            session, save=lambda: save_for_now(session),
+            within=self.on_app_thread, waits=False) if looks_up else None
         self.conversation = ThemesConversation(
             session, model, limits,
             watcher=pane_watcher(
                 lambda text, kind: self.from_turn(self.chat.add, text, kind)),
-            fetch=fetch,
+            fetch=fetch, lookups=self.lookups,
         )
         self.chat.conversation = self.conversation
         self.chat.heading_text = (f"Grouping the themes of {session_name} "
@@ -22768,6 +23061,9 @@ def on_mount(self) -> None:
 def on_unmount(self) -> None:
     self.abandon_running([self.chat], lambda chat: None)
     self.keep_writes(last=True)
+    if self.lookups is not None:
+        line = self.lookups.closed()
+        self.closing += [line] if line is not None else []
     if self.unstored is not None:
         self.closing += grouping_lines(
             self.unstored,
@@ -23906,6 +24202,34 @@ def test_two_saves_in_one_conversation(self, tmp_path, monkeypatch):
   assert len(themes_app.closing) == 2
 @
 
+The model asks for the abstract of a kept paper that has none.  It is looked up
+and saved, and the closing lines say so.
+
+<<themes tui test methods>>=
+@pytest.mark.parametrize("looks_up", [True, False])
+def test_the_model_asks_for_a_missing_abstract(self, monkeypatch, looks_up,
+                                               abstract_services):
+  import asyncio
+  from test_llm_review import saved_lookups, without_abstracts
+  from test_llmtools import ScriptedModel, call
+  from scholar.review import load_session
+
+  session = without_abstracts(2, status=DecisionStatus.KEPT, tags=["loops"])
+  session.label_kinds = {"loops": "theme"}
+  themes_app = ThemesApp(
+    session, ScriptedModel([
+      [call("read_abstract", paper="10.5555/lacking-1")], "One theme."]),
+    session_name="lacking", reload=lambda: load_session("lacking"),
+    looks_up=looks_up)
+  asyncio.run(self.drive(themes_app, ["escape"]))
+  assert abstract_services.sent[:1] == ([("s2", 2)] if looks_up else [])
+  assert list(saved_lookups().values()) == (
+    ["partly-asked", "none-found"] if looks_up else [None, None])
+  assert [line for line in themes_app.closing if "Looked up" in line] == ([
+    "Looked up when the model asked for an abstract: 2 papers, of which 0 "
+    "got one; saved in the session."] if looks_up else [])
+@
+
 Leaving while a turn runs abandons it, as the review TUI's pane does:
 the turn's tool call is refused and the model is not asked again,
 though the turn's thread goes on after the application ended.
@@ -24092,9 +24416,11 @@ class DecisionApp(PaperReviewApp, inherit_bindings=False):
     def __init__(self, session, name: str, paper_ids: list[str], *,
                  by=None, show_machine=False, evidence=None,
                  all_copies=False, strict_quotes=False, open_pdfs=False,
-                 model_id=None, with_decision=True, fetch=None) -> None:
+                 model_id=None, with_decision=True, fetch=None,
+                 looks_up=False) -> None:
         super().__init__(session, reviewer=by, model_id=model_id,
-                         with_decision=with_decision, fetch=fetch)
+                         with_decision=with_decision, fetch=fetch,
+                         looks_up=looks_up)
         self.text_fetches: dict = {}
         self.session_name = name
         self.paper_ids = list(paper_ids)
@@ -24369,6 +24695,15 @@ def keep_writes(self, chat, prompt_version=None) -> None:
     """Add what the model's tools wrote, and save at once."""
     super().keep_writes(chat, prompt_version)
     self.persist()
+
+def keeping_the_row(self, change):
+    """Run `change`: this mode has no list."""
+    return change()
+
+def save_lookups(self) -> str | None:
+    """Save at once, but not inside the lookup: a refused save ends the run,
+    as after an answer, and not the model's tool."""
+    self.call_later(self.persist)
 
 def classified(self, updated) -> None:
     """The model's decision is shown: reveal it, and save it."""
@@ -26559,6 +26894,11 @@ def closing_lines(self) -> list[str]:
         lines += [f"     {warning}"
                   for warning in self.warnings.get(paper_id, [])]
     <<the line on the papers left without an answer>>
+    from scholar.llm_review import lookups_line
+
+    looked_up = lookups_line(self.lookups)
+    if looked_up is not None:
+        lines.append(looked_up)
     if self.after_refusal is not None:
         lines.append(self.later_line())
     return lines
@@ -27498,6 +27838,37 @@ def test_the_model_fetches_the_text_it_reads(
   assert "It traces." in self.chat_text(app)
   [chat] = app.chats.values()
   assert chat.conversation.record()["fetched"] == self.LINKS["one"]
+@
+
+An abstract is looked up in the same way, and saved at once: another process
+that reads the file while the paper is still on the screen finds it.
+
+<<decide mode test methods>>=
+def test_an_abstract_is_looked_up_and_saved_at_once(
+  self, tmp_path, monkeypatch, abstract_services
+):
+  from scholar import isolated_registry
+  from scholar.review import load_session, save_session
+
+  self.session(tmp_path, monkeypatch)
+  session = load_session("inter")
+  first = session.decisions[0]
+  first.paper.abstract = None
+  save_session(session)
+  abstract_services.has("s2", first.paper.doi)
+  TestModelInTheTUI.model(monkeypatch, ["It traces."])
+  saved = []
+
+  def look(app, pilot):
+    with isolated_registry():
+      saved.append(load_session("inter").decisions[0].abstract_lookup)
+
+  app = self.run(["enter", "?", self.ask("What?"), self.turn_ends, look,
+                  "escape", "J"], looks_up=True,
+                 ids=[first.paper.id])
+  assert [record["outcome"] for record in saved] == ["found"]
+  assert any(line.startswith("Looked up when the model asked for an "
+                             "abstract: ") for line in app.closing_lines())
 @
 
 The PDF that [[p]] and [[o]] open is downloaded like any other
@@ -33534,7 +33905,7 @@ def run_review(results: list[SearchResult], query: str,
                prompt_report: bool = False,
                search_filters: SearchFilters | None = None,
                with_decision: bool = True,
-               fetch=None) -> ReviewSession:
+               fetch=None, looks_up: bool = False) -> ReviewSession:
     """
     Run the interactive review TUI for search results.
     
@@ -33556,6 +33927,8 @@ def run_review(results: list[SearchResult], query: str,
         fetch: The run's fetch of missing full texts (a
                `pdf.KnownLinkFetch`), told the session's papers; None
                reads the cache alone
+        looks_up: Whether an abstract that the model needs and that is not
+               stored is looked up
     """
     # Create review session using the review module
     session = create_review_session(results, query, session_name)
@@ -33574,6 +33947,7 @@ def run_review(results: list[SearchResult], query: str,
         search_filters=search_filters,
         with_decision=with_decision,
         fetch=fetch,
+        looks_up=looks_up,
     )
     app.run()
     
@@ -33861,6 +34235,11 @@ def end_review(app: "PaperReviewApp", session: ReviewSession) -> None:
         say_cut_off_turns(app, session, refusal)
         raise
     say_cut_off_turns(app, session, None)
+    from scholar.llm_review import lookups_line
+
+    line = lookups_line(getattr(app, "lookups", ()))
+    if line is not None:
+        Console().print(Text(line), soft_wrap=True)
 
 
 def save_or_keep_review(app: "PaperReviewApp",
