@@ -12,6 +12,11 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 - `venue` is always `str | None`: `__post_init__` joins a list/tuple
   (DBLP proceedings) with `"; "` via `normalize_venue`, which also
   repairs sessions stored with a list on load. Consumers need no guard.
+- `doi` is always `str | None` (#869): `string_doi`, called by
+  `__post_init__` and by `__setstate__` (a paper unpickled from a cache),
+  makes anything else None with a debug line, so no converter checks the
+  type. A string that fails `DOI_PATTERN` is KEPT: 92 stored decisions
+  (December 2026) have such a DOI, and their ids are made of it.
 
 **ReviewDecision identity** (#495 phase 2, review.nw
 `sec:decision-ids`): `decision_id` (`"d:"` + 12 lowercase base32
