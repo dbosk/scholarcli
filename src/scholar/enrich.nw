@@ -1546,6 +1546,8 @@ def enrich_paper(
     outcome: LookupOutcome | None = None,
     judge_abstract: bool = False,
     title_lookup: bool = False,
+    riders: "BatchRiders | None" = None,
+    sources: Mapping[str, object] | None = None,
 ) -> Paper:
     """
     Enrich a paper by fetching missing fields from other providers.
@@ -1583,6 +1585,10 @@ def enrich_paper(
             one search request, when `providers` is None or names
             "openalex"; a single work that matches fills its gaps (its
             DOI is reported in `outcome`, not set).
+        riders: Papers to ask about in the same requests, where a
+            provider asked about this one takes many DOIs in one.
+        sources: What to ask under each provider name, instead of the
+            configured services; a name that is not in it is not asked.
 
     Returns:
         A new Paper with enriched fields, or the original if enrichment
@@ -1625,7 +1631,9 @@ def enrich_paper(
                     break
                 <<skip an abstract service with nothing to fill>>
 
-                provider = enrichment_source(provider_name)
+                provider = (enrichment_source(provider_name)
+                            if sources is None
+                            else sources.get(provider_name))
                 if provider is None:
                     continue
 
@@ -1642,6 +1650,8 @@ def enrich_paper(
                     # only enter enrichment when the paper has a DOI.
                     continue
 
+                if riders is not None:
+                    riders.ride(provider_name, cast(Any, provider), doi)
                 enriched = cast(Any, provider).get_paper_by_doi(doi)
                 <<note the outcome of the provider's lookup>>
                 if enriched is None:
@@ -4504,6 +4514,7 @@ def enrich_papers(
     title_lookup: bool = False,
     prefetch_for: Sequence[tuple[Paper, bool]] | None = None,
     fetch_refs_cites: bool = False,
+    riders: "BatchRiders | None" = None,
 ) -> list[Paper]:
     """
     Enrich multiple papers.
@@ -4527,6 +4538,8 @@ def enrich_papers(
             `papers`, an empty list none.
         fetch_refs_cites: Passed through to `enrich_paper`: also fetch
             each paper's references and citations.
+        riders: Passed through to `enrich_paper`: papers to ask about in
+            the requests that `papers` need.
 
     Returns:
         List of enriched papers in the same order.
@@ -4559,6 +4572,7 @@ def enrich_papers(
             outcome=outcome,
             judge_abstract=judged[i],
             title_lookup=title_lookup,
+            riders=riders,
         )
         if outcomes is not None:
             outcomes.append(outcome)
@@ -4634,6 +4648,301 @@ class TestEnrichPapers:
         assert result[0].title == "First"
         assert result[1].title == "Second"
         assert result[2].title == "Third"
+@
+
+\section{Papers that ride along}
+\label{sec:riders}
+
+The batch above is for papers that are all to be looked up.  A model that asks
+for the abstract of one paper is another case
+(\url{https://github.com/dbosk/scholarcli/issues/844}).  The maintainer's rule
+for it is about requests: one that must be made should be used to the full, and
+none is made that the model did not cause.  Semantic Scholar takes
+[[S2_BATCH_MAX]] DOIs in a request and OpenAlex [[OPENALEX_DOI_BATCH_SIZE]], so
+the paper that is asked about can take others along that lack an abstract too.
+We call them \emph{riders}.
+
+What one request's worth is differs by service, and a lookup asks several, one
+after another, until one has the abstract.  Were both batches sent first, as
+[[_prefetch_doi_lookups]] sends them, OpenAlex would be asked even when Semantic
+Scholar has the abstract; were the riders looked up like the paper itself,
+those that neither batch has would go on to IEEE, Web of Science, Crossref,
+Europe PMC and Scopus, one request each.  So the riders never decide what is
+asked:
+\begin{itemize}
+\item the paper asked about goes through [[enrich_paper]] as every paper does,
+  and only there is it decided which service is asked;
+\item where that asks a service that takes many DOIs, and the answer is not in
+  the cache, the riders fill the room in its request ([[ride]]);
+\item from there on they are filled by what those batches answered and by
+  nothing else.
+\end{itemize}
+The last holds by construction and not by care: a rider goes through
+[[enrich_paper]] too, but the services that it may ask ([[sources]]) are
+[[BatchAnswer]]s, which hold an answer each and can send nothing.
+
+\paragraph{Who gets a place.}  A rider takes one when the service was not asked
+about it in an earlier batch ([[asked]]), no batch of this lookup has given its
+abstract, and the batch can carry its DOI.  One whose answer is in the cache
+already takes the answer and no place.  A paper without a DOI cannot ride: a
+title search is a request of its own.  Nor does a paper without a DOI take
+riders, since no batch is sent for it.
+
+A batch is sent only while it brings the paper asked about nearer to its
+abstract.  When that paper was in a batch of OpenAlex's before and got nothing
+([[done]]), it is asked about by itself, which settles it
+(\cref{sec:openalex-doi-batch}); the batch would tell the same again.  And with
+nobody to take along no batch is sent, since the single lookup does as well.
+
+\paragraph{What a rider is given.}  An abstract that looks like something else
+(\cref{sec:doubtful-abstracts}) is not given to a rider.  The paper asked about
+goes on to the next service then; the rider cannot, and with the text it would
+no longer count as lacking an abstract, so nobody would ask on for it.  Without
+it the rider stays a paper to look up.
+
+A rider with an abstract is [[found]].  That says what was asked for, the
+abstract, and nothing of a PDF link or keywords: what a paper lacks is read
+from the paper each time ([[needs_enrichment]]), never from this record.  A
+rider without one is not [[none-found]], since most services were not asked: it
+is [[partly-asked]] (\cref{sec:abstract-lookup} in the review module), with the
+services that were.
+
+<<enrichment functions>>=
+class BatchAnswer:
+    """What a batch answered about one paper, in the place of the service:
+    `get_paper_by_doi` gives it and sends nothing."""
+
+    def __init__(self, paper: Paper | None):
+        self.paper = paper
+
+    def get_paper_by_doi(self, doi: str) -> Paper | None:
+        """The answer of the batch, whatever `doi` is."""
+        return self.paper
+
+
+class BatchRiders:
+    """Papers without an abstract that are asked about in the room that the
+    lookup of another paper leaves in its requests.
+
+    `asked` names for each of `papers` the services that were asked about it
+    in a batch before, `done` those that were asked about the paper that
+    takes them along. `answers` holds by position what the batches answered,
+    by service: a paper with an abstract, or None.
+    """
+
+    def __init__(self, papers: Sequence[Paper],
+                 asked: Sequence[Collection[str]] | None = None,
+                 done: Collection[str] = ()):
+        self.papers = list(papers)
+        self.asked = list(asked or [()] * len(self.papers))
+        self.done = done
+        self.answers: dict[int, dict[str, Paper | None]] = {}
+
+    def ride(self, name: str, service, doi: str) -> None:
+        """Ask `service`, named `name`, about `doi` and as many riders as its
+        request holds, before it is asked about `doi` alone; nothing when
+        that takes no request, or no rider can come along."""
+        if (name not in DOI_PREFETCH_PROVIDERS or name in self.done
+                or not hasattr(service, "batch_answers")
+                or service.has_answered_doi(doi)
+                or not service.batch_takes_doi(doi)):
+            return
+        places = service.doi_batch_size - 1
+        room, beside = places, {}
+        for index, paper in enumerate(self.papers):
+            if room <= 0:
+                break
+            its_doi = paper.doi or derive_arxiv_doi(paper)
+            if (not its_doi or name in self.asked[index]
+                    or any((self.answers.get(index) or {}).values())
+                    or not service.batch_takes_doi(its_doi)):
+                continue
+            beside[index] = its_doi
+            room -= not service.has_answered_doi(its_doi)
+        answers = service.batch_answers(
+            [*([doi] if room < places else []), *beside.values()])
+        for index, its_doi in beside.items():
+            if its_doi in answers:
+                self.answers.setdefault(index, {})[name] = \
+                    with_real_abstract(answers[its_doi])
+
+    def looked_up(self) -> list[tuple[int, Paper, LookupOutcome]]:
+        """The riders that a batch answered: the position of each, the paper
+        with what the answers hold, and what was asked about it."""
+        found = []
+        for index, answers in sorted(self.answers.items()):
+            outcome = LookupOutcome(batches_only=True)
+            paper = enrich_paper(
+                copy.copy(self.papers[index]), fields=["abstract"],
+                providers=list(answers), outcome=outcome,
+                sources={name: BatchAnswer(answer)
+                         for name, answer in answers.items()})
+            outcome.asked = [
+                name for name in DOI_PREFETCH_PROVIDERS
+                if name in self.asked[index] or name in outcome.asked]
+            found.append((index, paper, outcome))
+        return found
+
+
+def with_real_abstract(paper: Paper | None) -> Paper | None:
+    """`paper` when it has an abstract that is not doubtful, else None."""
+    if paper is None or needs_enrichment(paper, ["abstract"], True):
+        return None
+    return paper
+<<lookup outcome imports>>=
+from collections.abc import Collection, Mapping
+@
+
+The tests ask the real providers, whose requests are answered at the HTTP
+adapter ([[AbstractServices]], in the suite's configuration
+\cref{sec:abstract-services}): which requests are sent is the point.  First what
+one paper asked about costs, with 120 others that lack an abstract.  Semantic
+Scholar has the abstract of the paper asked about, so there is one request, and
+everybody was in it.  When it does not, OpenAlex is asked about the paper and
+49 of the riders that are still without, and then about the paper alone, whose
+batch told nothing; the services with one request a paper are asked about that
+one.
+
+<<test functions>>=
+class TestRiders:
+    """Papers looked up in the room of another's requests (#844)."""
+
+    ASKED = "10.5555/asked"
+
+    @pytest.fixture(autouse=True)
+    def _configured(self, monkeypatch):
+        """The services of a user without keys."""
+        from scholar.enrich import crossref, europepmc
+        from scholar.providers import get_provider
+
+        monkeypatch.setattr("scholar.enrich.get_provider", get_provider)
+        monkeypatch.setattr(
+            "scholar.enrich.abstract_source",
+            lambda name: {"crossref": crossref, "europepmc": europepmc}[
+                name].enrichment_source())
+
+    @staticmethod
+    def _papers(count):
+        return [Paper(title=f"Rider {n}", authors=["A. Tolvansson"],
+                      doi=f"10.5555/rider-{n}") for n in range(count)]
+
+    def _look_up(self, riders, asked=None, **options):
+        return look_up_papers(
+            [Paper(title="Asked", authors=["A. Tolvansson"],
+                   doi=self.ASKED)], ["abstract"], judged=[True],
+            prefetch_for=[], riders=BatchRiders(riders, asked), **options)
+
+    def test_one_request_when_the_first_service_has_it(
+        self, abstract_services
+    ):
+        abstract_services.has("s2", self.ASKED, "10.5555/rider-7")
+        lookup = self._look_up(self._papers(120))
+        assert abstract_services.sent == [("s2", 121)]
+        assert lookup.rode == list(range(120))
+        assert len(lookup.after) == len(lookup.outcomes) == 121
+        got = [bool(paper.abstract) for paper in lookup.after]
+        assert got == [True] + [n == 7 for n in range(120)]
+        assert lookup.lacked == [True] * 121
+        assert [o.asked for o in lookup.outcomes] == [["s2"]] * 121
+
+    def test_each_service_is_filled_to_its_own_size(self, abstract_services):
+        abstract_services.has("s2", *(f"10.5555/rider-{n}"
+                                      for n in range(10)))
+        abstract_services.has("openalex", "10.5555/rider-10")
+        lookup = self._look_up(self._papers(600))
+        assert abstract_services.sent == [
+            ("s2", 500), ("openalex", 50), ("openalex", self.ASKED),
+            ("crossref", self.ASKED), ("europepmc", self.ASKED)]
+        assert lookup.rode == list(range(499))
+        kinds = [abstract_lookup_outcome(paper, outcome) for paper, outcome
+                 in zip(lookup.after, lookup.outcomes)]
+        assert kinds == (["none-found"] + ["found"] * 11
+                         + ["partly-asked"] * 488)
+        asked = [o.asked for o in lookup.outcomes[1:]]
+        assert asked == ([["s2"]] * 10 + [["s2", "openalex"]] * 49
+                         + [["s2"]] * 440)
+@
+
+What was asked before is not asked again.  A paper asked about that OpenAlex's
+batch had nothing for goes to it alone; riders that were in a batch of Semantic
+Scholar's take no place there; and an answer in the cache costs none.
+
+<<test functions>>=
+    def test_nobody_rides_twice_with_one_service(self, abstract_services):
+        riders = self._papers(60)
+        before = [("s2",)] * 5 + [("s2", "openalex")] * 50 + [()] * 5
+        lookup = self._look_up(riders, before)
+        assert abstract_services.sent[:2] == [("s2", 6), ("openalex", 11)]
+        assert lookup.rode == [*range(5), *range(55, 60)]
+        assert all(o.asked == ["s2", "openalex"]
+                   for o in lookup.outcomes[1:])
+
+    def test_a_paper_that_rode_before_is_asked_about_alone(
+        self, abstract_services
+    ):
+        from scholar.providers import get_provider
+
+        self._look_up([])  # Semantic Scholar's answer is in the cache now
+        abstract_services.sent.clear()
+        get_provider("openalex")._cache.clear()
+        riders = BatchRiders(self._papers(3), done=("s2", "openalex"))
+        look_up_papers(
+            [Paper(title="Asked", authors=["a"], doi=self.ASKED)],
+            ["abstract"], judged=[True], prefetch_for=[], riders=riders)
+        assert abstract_services.sent[0] == ("openalex", self.ASKED)
+        assert riders.answers == {}
+@
+
+Without riders there is no batch, a switched-off or left-out service gets no
+riders either, and a paper without a DOI is searched by its title and takes
+nobody along.
+
+<<test functions>>=
+    def test_alone_without_a_batch(self, abstract_services):
+        abstract_services.has("s2", self.ASKED)
+        self._look_up([])
+        assert abstract_services.sent == [("s2", self.ASKED)]
+
+    def test_riders_go_only_where_the_paper_goes(self, abstract_services):
+        lookup = self._look_up(self._papers(3),
+                               providers=["openalex", "crossref"])
+        assert abstract_services.sent == [
+            ("openalex", 4), ("openalex", self.ASKED),
+            ("crossref", self.ASKED)]
+        assert [o.asked for o in lookup.outcomes[1:]] == [["openalex"]] * 3
+
+    def test_a_title_search_takes_nobody_along(self, abstract_services):
+        riders = BatchRiders(self._papers(3))
+        lookup = look_up_papers(
+            [Paper(title="Without a DOI", authors=["a"])], ["abstract"],
+            judged=[True], prefetch_for=[], riders=riders)
+        assert abstract_services.sent == [("openalex", "title")]
+        assert lookup.rode == []
+@
+
+A service that fails has answered nobody: its riders have no outcome, and the
+other service's answers stand.  A text that is no abstract is not given to a
+rider.
+
+<<test functions>>=
+    def test_a_failed_batch_answers_nobody(self, abstract_services):
+        abstract_services.fails("s2", 429)
+        lookup = self._look_up(self._papers(3))
+        assert abstract_services.sent[0] == ("s2", 4)
+        assert "s2" in lookup.outcomes[0].failed
+        assert [o.asked for o in lookup.outcomes[1:]] == [["openalex"]] * 3
+        abstract_services.fails("openalex", 500)
+        lookup = self._look_up(self._papers(5)[3:])
+        assert lookup.rode == [] and len(lookup.outcomes) == 1
+
+    def test_a_doubtful_text_is_not_given(self, abstract_services):
+        abstract_services.has("s2", self.ASKED)
+        abstract_services.has("s2", "10.5555/rider-0",
+                              abstract=FUNDING_STATEMENT)
+        lookup = self._look_up(self._papers(1))
+        assert lookup.after[1].abstract is None
+        assert abstract_lookup_outcome(
+            lookup.after[1], lookup.outcomes[1], True) == "partly-asked"
 @
 
 \section{What the lookups answered}
@@ -4713,6 +5022,10 @@ class LookupOutcome:
 
     `links` holds the lookups made of the references and citations
     fetched with the paper (`PaperLookup`), when they were asked for.
+
+    `batches_only` says that the paper was asked about only in the batches
+    of another paper's lookup (`BatchRiders`), so that the services that
+    take one paper a request were not asked.
     """
 
     asked: list[str] = field(default_factory=list)
@@ -4729,6 +5042,7 @@ class LookupOutcome:
     title_candidates: list[str] = field(default_factory=list)
     links: list["PaperLookup"] = field(default_factory=list)
     preprint_failed: dict[str, str] = field(default_factory=dict)
+    batches_only: bool = False
 
     @property
     def doubtful_replaced(self) -> bool:
@@ -5003,10 +5317,13 @@ def abstract_lookup_outcome(
     `none-asked` (each source declined or none was available); for a
     paper without a DOI looked up by its title, `title-not-found` (no
     work of that title) or `title-ambiguous` (not exactly one work of
-    it agreed).
+    it agreed); for one that only rode along with another paper's lookup,
+    `partly-asked` (the services asked had none, the others were not asked).
     """
     if not needs_enrichment(paper, ["abstract"], judge_abstract):
         return "found"
+    if outcome.batches_only:
+        return "partly-asked"
     if outcome.failed:
         return "failed"
     if outcome.title_lookup in TITLE_LOOKUP_MISSES:
@@ -5570,6 +5887,9 @@ class TestAbstractLookupRecord:
                            title_candidates=["10.1/a", "10.1/b"]),
              {"at": self.AT, "outcome": "title-ambiguous",
               "asked": ["openalex"], "candidates": ["10.1/a", "10.1/b"]}),
+            (Paper(title="t", authors=["a"], doi="10.1/a"),
+             LookupOutcome(["s2"], batches_only=True),
+             {"at": self.AT, "outcome": "partly-asked", "asked": ["s2"]}),
         ]
         for paper, outcome, record in cases:
             assert abstract_lookup_record(paper, outcome, self.AT) == record
@@ -5919,7 +6239,9 @@ class PaperLookup:
     whether it lacked an abstract that was asked for. `at` is when the
     lookup was made. `titles_wanted` counts the papers that could be
     looked up by title, `titles_withheld` says why they were not
-    (`title_lookup_withheld`), None when they were.
+    (`title_lookup_withheld`), None when they were. The riders that a
+    batch answered follow the papers; `rode` has the position of each
+    among the riders.
     """
 
     before: list[Paper]
@@ -5931,6 +6253,7 @@ class PaperLookup:
     at: str = ""
     titles_wanted: int = 0
     titles_withheld: str | None = None
+    rode: list[int] = field(default_factory=list)
 
 
 def look_up_papers(
@@ -5941,6 +6264,7 @@ def look_up_papers(
     providers: list[str] | None = None,
     title_lookup: bool | None = None,
     title_lookup_max: int = TITLE_LOOKUP_UNASKED_MAX,
+    riders: BatchRiders | None = None,
     **options,
 ) -> PaperLookup:
     """Ask the services for what `papers` lack; change nothing else.
@@ -5949,7 +6273,9 @@ def look_up_papers(
     says for each paper whether a doubtful abstract counts as missing;
     None judges none. The papers given are not changed. Papers without
     a DOI are looked up by title when `title_lookup` is True, or when it
-    is None and at most `title_lookup_max` papers want it. `providers`
+    is None and at most `title_lookup_max` papers want it. `riders` are
+    asked about in the requests that `papers` need, and those answered
+    follow them in the lookup (`rode`). `providers`
     and the other `options` go to `enrich_papers`.
     """
     from scholar.utils import utc_now_iso
@@ -5981,12 +6307,20 @@ def look_up_papers(
         outcomes=lookup.outcomes,
         judge_abstracts=judged,
         title_lookup=lookup.titles_withheld is None,
+        riders=riders,
         **options,
     )
     lookup.after = [
         paper if found is copied else found
         for paper, copied, found in zip(papers, copies, left)
     ]
+    for index, paper, outcome in riders.looked_up() if riders else ():
+        lookup.rode.append(index)
+        lookup.before.append(given_paper(riders.papers[index]))
+        lookup.after.append(paper)
+        lookup.outcomes.append(outcome)
+        lookup.judged.append(False)
+        lookup.lacked.append(True)
     lookup.at = utc_now_iso()
     return lookup
 
