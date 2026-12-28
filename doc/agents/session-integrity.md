@@ -221,9 +221,10 @@ context (#107). `review.save_session` now:
   paper, `test_a_target_renamed_again_still_leads_to_one`), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
-  versions-copies-renames.md; theoretical gaps: rule 4 relies on one
+  versions-copies-renames.md), or one id and one year (a venue put right on one
+  side is no other work); theoretical gaps: rule 4 relies on one
   identity implying one title-author key, rule 2 would accept a chain
-  from a DOI to a hash); one hash id is no agreement (namesakes; a
+  from a DOI to a hash; one hash id alone is no agreement (namesakes; a
   format-1 rewrite derives ids by file order and can swap two
   namesakes', seeds 35/88). A refused pair is unpaired on both sides,
   goes to the paper-id passes with its baseline key (`refused` keeps
@@ -267,7 +268,8 @@ context (#107). `review.save_session` now:
   saved one). A saved one the file retired goes to the tombstones. A
   file decision whose identity our baseline holds and we do not is
   gone here (folded/dropped; a changed one with a warning). Only what
-  the join leaves goes to the old passes by paper id (state, then
+  the join leaves goes to the old passes by paper id, for a paper without a DOI
+  the `title_id`, since one side may have given it a name (state, then
   place; in both, two decisions with identities only if
   `plausibly_same_work`). A decision that answers for its own
   baseline key, whose loaded paper id (`base.decision_ids[key]`)
@@ -756,9 +758,16 @@ context (#107). `review.save_session` now:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
-  `"format": SESSION_FORMAT` (= 2 since #495 phase 2:
+  `"format": format_needed(session)`: 2 (since #495 phase 2:
   `decision_id` per decision, `retired_decisions`; 1 before; first
-  key); no key = 1;
+  key), or 3 = `SESSION_FORMAT` when a paper has the name of a namesake
+  (`Paper.namesake`, versions-copies-renames.md "Namesakes"; #949). The version
+  before drops the name, gives two such papers of years at most 1 apart the
+  paper of the first at its load and would write that (run, December 2026), so
+  it must not save the file; it reads it, and every other file stays 2, byte for
+  byte. A kept file with a named paper is 3 as well. `sessions recover` of a file
+  that the version before kept (format 2, names dropped) loses no paper, but can
+  leave a pending double of the first for the reconcile. No key = 1;
   `file_format_of` rejects a non-int, `True`, < 1 (unreadable).
   `ReviewSession._file_format` (not persisted). Re-read format >
   `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a

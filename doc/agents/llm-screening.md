@@ -1218,8 +1218,8 @@ joined a pending 2024 copy); an ambiguous head stays alone. Classify
 passes its groups on in `LLMBatchResult.copies`, and
 `apply_llm_decisions` decides exactly those (still pending), never
 regrouping after the lookups (fallback grouping for results without
-groups); a DOI-less
-namesake years away (or a yearless copy that may be of two works) is
+groups); a yearless copy that may be of two works (or, before December 2026, a
+DOI-less namesake: it has an id of its own now, and is in the same batch) is
 left out: not shown, not given the shown paper, lookup or verdict. It
 cannot share the prompt (answers are matched by paper id), so it stays
 pending and is shown alone on the next run, when it is the id's first

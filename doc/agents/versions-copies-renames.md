@@ -174,10 +174,9 @@ sessions, made in memory, not by the merge.
   no objection. Test titles need three words or more. What fails gets a
   pending decision; the pair is in `possible_copies`.
   `plausibly_same_work` only says what CAN be one work: it still finds the
-  candidates, and two that fit are no choice. One exception to the rule: a
-  returned record WITHOUT a DOI whose hash id a decision holds joins that
-  decision by `plausibly_same_work` (years one apart, any title), as at
-  40abfff; one id is one decision.
+  candidates, and two that fit are no choice. Two records that BOTH lack a
+  DOI are judged by the one rule for them, whichever of the three functions
+  is asked ("Namesakes", below).
 - `HeldWorks.take` / `change_paper`: the decision keeps `decision_id`,
   verdict, histories, links and its abstract; its paper is
   `stored_paper_with` (`one_entry_of`), another id is `record_rename`d.
@@ -214,12 +213,57 @@ sessions, made in memory, not by the merge.
   (`paper_as_read`, session-integrity.md "a session read again").
 - **One question under one id**: `same_work_under_one_id` (scholar.nw
   `sec:one-id`) says whether two records with one `Paper.id` are one work:
-  a DOI yes, a hash `plausibly_same_work`. Asked by the registry,
+  a DOI yes, a hash `plausibly_same_work`, which for two records without a
+  DOI is `same_work_without_doi`. Asked by the registry,
   `deduplicate_papers`, `may_be_copies` (`copy_unions`, the load) and
-  `is_same_id_namesake`. `HeldWorks.holder` and `WorkMatcher` still ask
-  `plausibly_same_work` themselves. `Paper.id` calls
+  `is_same_id_namesake`. `Paper.id` calls
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
+
+**Namesakes: two works of one title and first author, without a DOI** (#949,
+#513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;
+`TestWorksWithoutADoi`, `TestNamesakes`).
+- **The rule**, `same_work_without_doi` (the maintainer's decision, December
+  2026): a thesis and another kind are two works. A title that tells
+  (`says_little` false) and a named author: one work when the years are at most
+  1 apart or one is missing. A title that says little, or no author: the years
+  must be equal (missing equals only missing) and the venues not two different
+  ones; the same record that a search returns again must find itself. A
+  reconcile therefore folds bare records one year apart when they are pending or
+  decided alike; two verdicts are listed.
+- **The choice**, `work_among(paper, papers)`: the rule is not transitive
+  (2021 fits 2020 and 2022). Equal year, the nearer year, a missing one; then
+  equal venue (before the nearer year among equal ones), then session order.
+- **The id.** The first work a session holds has `hash:X` for good, also after
+  it got a DOI or was folded; one that comes after it has `Paper.namesake`,
+  stored, and the id `hash:X-NAME`: the year, `-thesis`, or for a title that
+  says little four digits of its venue (`namesake_name`). No id means two works,
+  so sheets, samples, verdict files, keys of tools and the TUI need nothing.
+  The separator is `-`, not `@`: a `.bib` provenance stub has the id in a line
+  outside an entry, and BibTeX takes `@` there for an entry. Under a DOI the
+  name plays no part and is not saved.
+- **Who finds a paper by its title** must look at all works of the `title_id`
+  (utils.nw; `title_id_of(paper)` in review.nw), since a provider knows no
+  name: `HeldWorks` (`titles`, `led_to` for the ids that renames and folds
+  lead away, `with_own_id`), `add_found_work`, `add_papers_from_snowball`,
+  `pair_with_file`, `_one_id_pairs`, `read_papers_again`, `apply_lookup`,
+  `_identity_key`. Who gives a bare paper an id asks `with_own_id` /
+  `placed_among`; do not `replace` a title or a name without it.
+- `led_to` also takes a record of the year that the rename recorded
+  (`is_the_work_renamed`, #984 point 2).
+- **Two under one plain hash** (files from before, two processes that each
+  added the first): `name_works` at the load and in the merge; the one in the
+  file, or first in it, keeps the id. The file's name wins for a pair
+  (`paper_of_a_pair`).
+- **Format 3** only for a file with a named paper (session-integrity.md).
+- `same_id_copies` is only read now: the notes of before December 2026 stay,
+  and are listed until the work has a decision. `SameIdWorkError` is gone.
+- **Limits.** The id depends on the work a session met first, so a note, which
+  is keyed by the id over all sessions, can show on the other work in a session
+  that met them the other way round (no note lay under a hash id in December
+  2026). When 2021 comes while 2020 is held (telling title), it joins it: a
+  person who knows them for two works can only give one of them a DOI or another
+  title.
 
 **A reconcile first reads titles and names again** (#497, #329, #949,
 review.nw `sec:read-again`; `TestReadPapersAgain`, cli.nw
@@ -232,21 +276,14 @@ repoint=False)`, one `repoint_paper_ids`), and not when a paper still has the
 old id. Then the folds run on what has met; `read_again_and_fold` repeats both
 until no fold frees an id that kept a paper back, and a second reconcile
 changes nothing. **No id moves at a load.**
-- **Two papers that are not surely one work never get one id**
-  (`reading_refused`, asked by the reconcile, by a lookup in `apply_lookup` and
-  by `HeldWorks.holder_put_right`): a paper stays as it is stored when a person
-  keeps it apart from the record with the id it would get, or when the two are
-  not `one_work_for_sure(known_id=True)`, whatever their years. Under one id
-  the notes of two namesakes are joined, a sample names both and a verdict by
-  the old id reaches both; with years one apart the load gives both the paper
-  of the first (`copy_unions`) and the next reconcile folds them. The function
-  gives the reason (`KEPT_APART_FROM_IT`, `MAY_BE_ANOTHER`);
+- **Two papers that are not one work never get one id**: when the record with
+  the id is another work, the paper gets the id with a name (`with_own_id`,
+  "Namesakes" above), in the reconcile, in `apply_lookup` and in
+  `HeldWorks.take`. Only a paper that a person keeps apart from the record
+  stays as it is stored (`reading_refused`, `KEPT_APART_FROM_IT`):
   `papers_left_as_stored(session)` lists such papers, and the reconcile and
   `sessions show` count them in one line (`left_as_stored_line`, JSON
-  `left_as_stored` with `decision_id`), which names the list that has those that
-  may be another work (`lists_with_the_left`: the `possible_copies`, or the
-  conflicts when a copy has another verdict). (Two that share the old id
-  already move together.)
+  `left_as_stored` with `decision_id`).
 - **A stored paper's citation key does not change when its names are put
   right**, by a reconcile, a lookup or an append: `Paper.surnames` (name as in
   `authors` -> surname) keeps a surname that the comma set apart and that is not
@@ -425,9 +462,8 @@ stored fields give, and 2 records had an arXiv address and no DOI.
 `sec:same-work-guard`/`sec:doi-less-copies`, `review.nw`
 `sec:session-copies`): `plausibly_same_work` (moved from the sessions
 check; DOIs differ and are not version-linked, or years > 1 apart →
-not the same work) guards every title-based match. A namesake it keeps
-apart can still share the hash id; `sessions add` refuses one
-(`SameIdWorkError`, #380) rather than hold two decisions under one id. `deduplicate_papers`
+not the same work) guards every title-based match (two records without a
+DOI: "Namesakes", above). `deduplicate_papers`
 merges two hash-id copies only when it admits them (a DOI merges
 whatever the years), then `link_doi_less_copies` folds a DOI-less copy
 into the one published DOI copy whose `legacy_hash_paper_id` equals its
@@ -612,8 +648,8 @@ sample ids and the `paper_id` of the models' `label_proposals` and
 `session_restorer` puts them back) through `folded` and `renamed`
 (see Renames below);
 `create_review_session` routes a result under a tombstoned id to its
-target, unless `plausibly_same_work` rules it out (a namesake goes to
-`same_id_copies`), and unless the loaded session holds a decision of
+target, unless `plausibly_same_work` rules it out (a namesake gets a
+decision and an id of its own), and unless the loaded session holds a decision of
 the result's work under that id (the namesake the reconcile left: the
 result meets it). A loaded decision deferred for a result (its id
 returned) that no result took is carried through after the conversion
@@ -762,11 +798,10 @@ held, as before; else `current_paper_id` from that end, kind
 "chained"). `apply_tombstones` judges a chained copy by the fold rule
 (unscreened only; decided-alike stays) plus the rename's own-baseline-key
 condition (keeps the save from dropping an append's pending O into G).
-The append (`<<note a namesake of a renamed fold target>>`) follows a
+The append (`HeldWorks.led_to`) follows a
 folded id whose target is gone on through `current_paper_id`; a result
-`plausibly_same_work` keeps apart from G is noted in G's
-`same_id_copies` (as the single fold does), a plausible one stays a
-pending O. `folded_then_renamed_pairs` (joins `_renamed_pairs_apart`)
+`plausibly_same_work` keeps apart from G is a namesake with an id of its
+own, a plausible one that is not sure stays a pending O. `folded_then_renamed_pairs` (joins `_renamed_pairs_apart`)
 lists only plausible pairs, so reconcile never folds a 1990 namesake
 into a 2021 G (reviewer's case); an implausible decision is counted in
 `possible_copies`. Cost: a stale copy dated >1 year from the adopted
@@ -917,13 +952,11 @@ pairing uses the exact title + surname hash, the audit work key is
 looser (punctuation, case, year), so on the real sessions 2995 DOI-less
 records share a work key with a DOI record and only 403 pair; the rest
 are only counted as possible copies, deliberately not folded.
-**Known limitation**: a DOI-less id is a hash of title + surname, so two
-works years apart share it, and decisions, notes and the registry
-cannot separate them without changing the id scheme. A session keeps
-the stored paper unmerged and notes the newcomer in
-`ReviewDecision.same_id_copies` (`{"year", "venue", "provider"}`,
-saved only when non-empty, unioned by the concurrent merge), which
-`sessions show` lists as a conflicting copy naming both years.
+**Two works under one hash** had one decision until December 2026: the
+newcomer was noted in `ReviewDecision.same_id_copies` (`{"year", "venue",
+"provider"}`, saved only when non-empty, unioned by the concurrent merge).
+`sessions show` lists a note as a conflicting copy naming both years until the
+work has a decision of its own (`conflicting_copies`; "Namesakes", above).
 
 **One DOI for many papers** (#933, utils.nw `sec:cut-arxiv-doi`): old
 sessions may hold one record under `CUT_ARXIV_DOI`,

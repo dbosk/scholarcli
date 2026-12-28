@@ -622,11 +622,9 @@ source id as of then: printing resolves it (`current_paper_id`).
 work `find_session_work` finds (`matching_entries` over
 `session_match_index`, DOI match preferred; an authorless paper also by
 title alone, guarded by `plausibly_same_work`) only gets the entry;
-else, if a record has the same `Paper.id` (a DOI-less namesake that
-`plausibly_same_work` keeps apart, e.g. same title and first author,
-years apart), `SameIdWorkError(held)`: one decision per paper id, so
-nothing changes and `sessions add` exits 1 naming the held record (id,
-title, year) and asking for `--doi` or a distinguishing title; else a
+else (also for a namesake, a DOI-less work with the title and first author
+of a held one, which gets an id of its own by `with_own_id`; `sessions add`
+then names the other: versions-copies-renames.md, "Namesakes") a
 new pending decision with provider `hand` (a later search unites its
 provider: `hand, openalex`). `NON_SEARCH_PROVIDERS` = {`hand`,
 `snowball`}, `names_a_search(provider)`. Snowball's representation (provider
@@ -703,7 +701,8 @@ held record or another returned work, or `fits_two` -> `title_only`
 (the name of the first reason, kept for saved rounds; it counts works
 that could not be told from another record with certainty) (+ titles in
 `title_only_titles`), neither annotated nor added; same id but another
-work -> `same_id`; new with fewer distinct sources than `min_sources`
+work -> added as a namesake (rounds before December 2026: counted in
+`same_id`, not added); new with fewer distinct sources than `min_sources`
 -> `left_out` (no record); else pending, provider `snowball`, put into
 the matcher at once, tags from the origins' directions
 (`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
