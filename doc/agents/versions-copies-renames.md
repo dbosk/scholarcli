@@ -283,10 +283,20 @@ changes nothing. **No id moves at a load.**
   surname is decoded along. This one does change the citation key
   (`vintildeas2026` -> `viñas2026`; decided 2026-12-28: no broken surname is
   recorded to keep it), so the reconcile and its dry run count the keys that
-  change and name those of KEPT papers (`print_changed_keys`,
-  `PaperPutRight.keys`), and `names-csv` has `old_key` and `new_key`. In 263
+  change and name EVERY kept paper whose key does (`print_changed_keys`), and
+  `names-csv` has `old_key` and `new_key`, with a row for each kept paper whose
+  key alone changes. The keys are the report's, letter included
+  (`kept_keys` = `report_cite_keys(report_order(decisions))` before and after,
+  `kept_keys_since`; a decision is followed by its identity through the folds):
+  a decoded name or a fold moves the letter of other papers. The synthesis
+  orders its keys alike but counts a paper held twice once, and a report of a
+  `--limit` selection gives letters among the selected only. Of papers not kept
+  the key without letter is compared (`PaperPutRight.keys`). In 263
   sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
-  keys, two of them of kept papers.
+  keys, two of them of kept papers. With letters and folds (trial of a reconcile
+  of each of 264 sessions, 2026-12-28): 109 of 30,159 kept papers in 40 sessions
+  get another key, 104 by the letter alone; 23 old keys (5 sessions) are then
+  another kept paper's.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
