@@ -7073,10 +7073,22 @@ methods and one number ([[doi_batch_size]]):
 \item[ [[has_answered_doi]] ] the cache has the answer, so that
   [[get_paper_by_doi]] sends nothing;
 \item[ [[batch_takes_doi]] ] the batch can carry the DOI;
-\item[ [[batch_answers]] ] sends the batch and gives the answers by DOI: the
-  paper, or [[None]] where the batch had no paper to give.  A DOI that is not
-  among them was not answered: the request failed, or was refused.
+\item[ [[batch_answers]] ] sends the batch that is made for the DOI [[about]]
+  and gives the answers by DOI: the paper, or [[None]] where the batch had no
+  paper to give.  A DOI that is not among them was not answered: the request
+  failed, or was refused.  Nothing is sent when [[about]] needs no answer.
 \end{description}
+
+Every request that it sends holds [[about]].  A batch of the prefetch that fails
+is halved, and both halves are asked, then the rest, since all of it is wanted
+(\cref{sec:s2-batch-shrink}).  A batch for one paper is halved too, for the
+smaller one may pass where the large one fails, but only the half with
+[[about]] is sent again ([[fetch_batch_about]]), to the same limit,
+[[S2_BATCH_TRIES]] failures in a row.  (The other limit, [[S2_BATCH_FAILURES]]
+in all, is above it, and is reached only when answers come between the
+failures; here the first answer is the end.)  What is left when it is down to
+the one DOI is its single lookup, which follows anyway.  The DOIs of the halves
+that were let go are not answered.
 
 <<semantic scholar paper batch>>=
 @property
@@ -7092,11 +7104,37 @@ def batch_takes_doi(self, doi: str) -> bool:
     """Whether a batch can carry `doi`."""
     return looks_like_doi(doi)
 
-def batch_answers(self, dois: Iterable[str]) -> dict[str, Paper | None]:
-    """What `prefetch_dois` of `dois` leaves answered: by DOI the paper, or
-    None for one that Semantic Scholar does not know."""
+def fetch_batch_about(self, ids: list[str], about: int,
+                      fields: str) -> dict[int, Any]:
+    """Send `ids` in one batch, and while it fails the half of it that holds
+    the id at `about`: the answers by index, none when no batch passed."""
+    start, end = 0, len(ids)
+    for _ in range(S2_BATCH_TRIES):
+        answer, reason, ending = self._post_paper_batch(
+            ids[start:end], fields, failure_retries=S2_BATCH_FAILURE_RETRIES)
+        if ending == "answered":
+            return dict(zip(range(start, end), answer))
+        logger.info("s2: batch of %d ids for one paper failed (%s)",
+                    end - start, reason)
+        middle = start + (end - start + 1) // 2
+        start, end = (start, middle) if about < middle else (middle, end)
+        if ending != "failed" or end - start < 2:
+            break
+    return {}
+
+def batch_answers(self, dois: Iterable[str],
+                  about: str) -> dict[str, Paper | None]:
+    """What a batch of `dois` for the DOI `about` leaves answered: by DOI the
+    paper, or None for one that Semantic Scholar does not know. Every request
+    holds `about`; none is sent when it is cached or not among `dois`."""
     dois = list(filter(None, dois))
-    self.prefetch_dois(dois)
+    groups = self._uncached_doi_groups(dois)
+    names, wanted = list(groups), Paper._normalize_doi(about)
+    if wanted in groups:
+        ids = [s2_doi_id(groups[name][0]) for name in names]
+        for index, item in self.fetch_batch_about(
+                ids, names.index(wanted), S2_DOI_FIELDS).items():
+            self._cache_batch_entry(groups[names[index]], ids[index], item)
     keys = {doi: cached_doi_key(self._cache, "doi", doi=doi) for doi in dois}
     return {doi: self._cache[key] for doi, key in keys.items()
             if key is not None}
@@ -7195,18 +7233,30 @@ def test_what_a_batch_answered(self, monkeypatch):
   assert [provider.batch_takes_doi(doi) for doi in asked] \
     == [True, True, False]
   assert not any(map(provider.has_answered_doi, asked))
-  answers = provider.batch_answers(asked)
+  answers = provider.batch_answers(asked, S2_UNKNOWN_DOI)
   assert list(answers) == asked[:2]
   assert answers[S2_KNOWN_DOI].title == S2_DOI_BATCH_ANSWER[0]["title"]
   assert answers[S2_UNKNOWN_DOI] is None
   assert list(map(provider.has_answered_doi, asked)) == [True, True, False]
+  assert provider.batch_answers(["10.5555/other"], S2_KNOWN_DOI) == {}
   assert len(sent) == 1
+
+@pytest.mark.parametrize("about", [0, 3, 4, 9])
+def test_a_failed_batch_is_halved_around_one_doi(self, monkeypatch, about):
+  dois = [f"10.5555/half-{i}" for i in range(10)]
+  sent = _replay_s2(monkeypatch, [(400, {}), (400, {}), (400, {})])
+  provider = SemanticScholarProvider(api_key=None)
+  assert provider.batch_answers(dois, dois[about]) == {}
+  assert [len(body["ids"]) for body in sent.bodies][:2] == [10, 5]
+  assert len(sent) == 3
+  assert all(f"DOI:{dois[about]}" in body["ids"] for body in sent.bodies)
 
 def test_one_batch_holds_what_the_provider_says(self, monkeypatch):
   provider = SemanticScholarProvider(api_key=None)
   size = provider.doi_batch_size
   sent = _replay_s2(monkeypatch, [[None] * size])
-  provider.batch_answers(f"10.5555/full-{i}" for i in range(size))
+  dois = [f"10.5555/full-{i}" for i in range(size)]
+  provider.batch_answers(dois, dois[0])
   assert [len(body["ids"]) for body in sent.bodies] == [size]
 @
 
@@ -13877,7 +13927,9 @@ For a batch that is sent for one paper that is asked about, and others beside
 it (\cref{sec:doi-batch-for-one}), [[batch_answers]] says of a DOI without
 exactly one work that the batch gave none.  That is all it says: the DOI is not
 cached as a miss, for the reason above, and is asked about by itself before
-anybody may say that OpenAlex has nothing.
+anybody may say that OpenAlex has nothing.  Such a batch is one request: it is
+not halved when it fails, and its page is not turned
+(\cref{sec:openalex-doi-batch}).
 
 <<openalex get paper by doi>>=
 def prefetch_dois(self, dois: Iterable[str]) -> int:
@@ -13929,11 +13981,18 @@ def batch_takes_doi(self, doi: str) -> bool:
     """Whether the OR filter can carry `doi`."""
     return bool(doi) and not OPENALEX_DOI_UNSAFE.search(doi)
 
-def batch_answers(self, dois: Iterable[str]) -> dict[str, Paper | None]:
-    """What `prefetch_dois` of `dois` leaves answered: by DOI the work, or
-    None for one of an answered batch without exactly one work to take."""
+def batch_answers(self, dois: Iterable[str],
+                  about: str) -> dict[str, Paper | None]:
+    """What a batch of `dois` for the DOI `about` leaves answered: by DOI the
+    work, or None for one of an answered batch without exactly one work to
+    take. One request at most, which holds `about`."""
     dois = list(filter(None, dois))
-    _, answered = self._batch_dois(dois)
+    sent = list(self._uncached_doi_spellings(dois))
+    if len(sent) > OPENALEX_DOI_BATCH_SIZE:
+        raise ValueError(f"{len(sent)} DOIs in one batch; at most "
+                         f"{OPENALEX_DOI_BATCH_SIZE}")
+    answered = self._batch_dois(dois)[1] \
+        if Paper._normalize_doi(about) in sent else set()
     found = {}
     for doi in dois:
         key = cached_doi_key(self._cache, "doi", self.CACHE_VERSION, doi=doi)
@@ -14321,29 +14380,33 @@ def test_what_a_batch_answered(self, openalex_replay):
   asked = [upper, RECORDED_DOI_B, "10.5555/no-work", "10.1/a,b"]
   assert [provider.batch_takes_doi(doi) for doi in asked] \
     == [True, True, True, False]
-  answers = provider.batch_answers(asked)
+  answers = provider.batch_answers(asked, RECORDED_DOI_A)
   assert list(answers) == asked[:3]
   assert answers[upper].title == answers[RECORDED_DOI_A.upper()].title
   assert answers[RECORDED_DOI_B].title != answers[upper].title
   assert answers["10.5555/no-work"] is None
   assert [provider.has_answered_doi(doi) for doi in asked] \
     == [True, True, False, False]
-  assert list(provider.batch_answers(asked[:2])) == asked[:2]
+  assert list(provider.batch_answers(asked[:2], upper)) == asked[:2]
+  assert provider.batch_answers(["10.5555/other"], upper) == {}
   assert len(urls) == 1
 
 def test_a_failed_batch_answered_nothing(self, openalex_replay):
   urls, replies = openalex_replay
   replies.append(openalex_reply(429, {"error": "failed"}))
   provider = OpenAlexProvider(api_key=None)
-  assert provider.batch_answers([RECORDED_DOI_A, RECORDED_DOI_B]) == {}
+  assert provider.batch_answers(
+    [RECORDED_DOI_A, RECORDED_DOI_B], RECORDED_DOI_A) == {}
   assert len(urls) == 1
 
 def test_one_batch_holds_what_the_provider_says(self, openalex_replay):
   urls, replies = openalex_replay
   replies.append(openalex_reply(payload={"meta": {}, "results": []}))
   provider = OpenAlexProvider(api_key=None)
-  provider.batch_answers(
-    f"10.5555/full-{i}" for i in range(provider.doi_batch_size))
+  dois = [f"10.5555/full-{i}" for i in range(provider.doi_batch_size + 1)]
+  with pytest.raises(ValueError):
+    provider.batch_answers(dois, dois[0])
+  provider.batch_answers(dois[1:], dois[1])
   assert len(urls) == 1
 @
 

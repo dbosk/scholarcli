@@ -1055,7 +1055,11 @@ held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `T
 
 **Riders: the room in one paper's requests (#844, enrich.nw `sec:riders`).**
 A lookup of the paper that a model asks for takes others along that lack an
-abstract, and none of them causes a request. `BatchRiders(papers, asked=,
+abstract, and none of them causes a request: every request holds the paper asked
+about, also when a batch fails (S2's `fetch_batch_about` halves it as the
+prefetch does, `S2_BATCH_TRIES` times at most, but sends only the half with that
+paper; the other half's riders get no record and can ride later; OpenAlex's is
+neither halved nor paged). `BatchRiders(papers, asked=,
 done=)` is passed to `look_up_papers`/`look_up_decisions` (`riders=`) and down to
 `enrich_paper`, which goes through its services as ever; right before it asks
 S2 or OpenAlex (`DOI_PREFETCH_PROVIDERS`) about its DOI, `ride()` sends that
@@ -1072,7 +1076,7 @@ and can send nothing, so Crossref, Europe PMC, IEEE, WoS, Scopus and the title
 search are asked for the asked paper only. A paper without a DOI is searched by
 title and takes nobody along. OpenAlex: an asked paper that its batch has no
 work for is asked about once more alone (an absence is no answer,
-providers.md), so 2 requests. The providers' part: `batch_answers(dois)`,
+providers.md), so 2 requests. The providers' part: `batch_answers(dois, about)`,
 `has_answered_doi`, `batch_takes_doi` (providers.nw `sec:doi-batch-for-one`). In
 the `PaperLookup` the answered riders follow the papers; `rode` has their
 positions. A rider with an abstract is `found`; without one **`partly-asked`**,

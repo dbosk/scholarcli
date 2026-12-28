@@ -159,7 +159,9 @@ batch settled, the rest unsent), `refused` ends it (that batch and the
 rest unsent). `answers` maps index → entry (None = unknown id); the
 first `settled` ids were sent or given up, the rest were not sent.
 Every attempt passes the limiter in `_send` (keyed ~1.1 s apart,
-anonymous 3 s; `test_the_halves_keep_the_pace`). Users: `prefetch_dois`
+anonymous 3 s; `test_the_halves_keep_the_pace`). A batch made for one paper (#844,
+`fetch_batch_about`) follows only the half that holds it, so no request is made
+for the others alone. Users: `prefetch_dois`
 and the PDF module's `S2PdfLookups` (#500, `fields=openAccessPdf`, see
 enrichment.md "Fetch"). `prefetch_dois(dois)`
 fills the `doi_key("doi", doi=doi)` cache of `get_paper_by_doi` through
