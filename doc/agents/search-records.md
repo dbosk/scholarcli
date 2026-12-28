@@ -244,18 +244,26 @@ Details: `session-integrity.md` (merge, format) and
   `not_cached` (#453, both classes; since #921 also arXiv's reason for a
   zero its year filter made, which has no total): why a zero of a daily-quota
   provider was not cached (`network-cache-ratelimits.md`, Doubtful
-  zeros); `sessions show` marks it and cached zeros on the count. With
-  papers it says which listed papers are missing (arXiv, #931):
-  `hits_shortfall(search)`, which `search_hits_label` appends, the CSV
-  writes as `# Missing:`, the audit caption counts ("without some of the
-  papers it lists for k of n queries"); JSON: `not_cached` in `search`
-  and its `searches`, as in `sessions show`, only when set.
+  zeros). It also says which listed papers are missing (arXiv, #931):
+  `hits_shortfall(search)`, which the CSV writes as `# Missing:` and the
+  audit caption counts ("without some of the papers it lists for k of n
+  queries"). For a zero that is so only when the year filter removed what
+  was read of a list with a gap, told by `BEFORE_YEAR_FILTER` in the text
+  (old records have it too). `answer_note(search)` is the shortfall or the
+  other reason of a zero ("not cached: <quota>", or arXiv's "none of the N
+  results read is from the years asked for"; CSV `# Note:`), and
+  `search_hits_label` appends it, so every view of a search says it: never
+  print a bare count beside the label. "No results found." is printed only
+  for the label "0". JSON: `not_cached` in `search`
+  and its `searches`, as in `sessions show`, only when set. A merged result
+  has the shortfalls of its parts, with the provider's name.
   `incomplete` (#934, both classes, stored and printed only when true): the
   search has an `error`, but every request was answered and the error is
   what the answer lacks (`last_incomplete` of a provider; only arXiv sets
   it). `failed_outright` (scholar.nw) is the one test for "failed": an
   error, no papers and not `incomplete`; never write `error and not hits`.
   A "0, incomplete" ranks between a failure and an answer (`record_rank`).
+  A merged result is incomplete when a part is and no part failed outright.
   An older scholar drops the field at a save; then it reads "failed (...)".
   `search_dates_label` ("searched 2026-11-18, cached answer fetched
   2026-10-02") in `sessions show`; `search_source_date` feeds the audit
