@@ -560,7 +560,10 @@ stale copy dropped, a pair renamed on one side) `lookup_that_stands(kept_id,
 a DOI only that DOI's, without one any made without a DOI (#534). What a record
 was made for: `lookup_made_for` (#984): its `paper_id`, and the `doi` when
 `doi_asked`, and one that is `found` also for the id its decision has (it says
-where the text held came from); an older one is made without a DOI when it is `no-doi` or `title-*`,
+where the text held came from), and its `paper_id_after`: the id with the DOI
+that the lookup itself gave the paper, written only when no service was asked
+about that DOI (an adopted preprint, above all; so a record with it and without
+an abstract tells such papers to a later version); an older one is made without a DOI when it is `no-doi` or `title-*`,
 else for the id its decision has. So a decision that got its DOI by an adoption
 does not keep its `no-doi` in a merge; NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(

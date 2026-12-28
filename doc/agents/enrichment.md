@@ -1157,7 +1157,10 @@ which S2's is shared by up to 500 papers of a call. The record gets
 scholar's: `review.lookup_outcome(record)` reads it as `partly-asked`, and every
 reader of an outcome goes through that function; the record and verdicts stay
 (2026-12-28: 46 such in 15 of 263 sessions, 34 of them `doi_held`).
-Every record names the paper as it was looked up (`paper_id`, #984). `LookupOutcome.title_lookup
+No preprint is sought for a paper whose DOI was found by title in this run
+(`doi_by_title`), also with `--preprint-search`: the adoption would drop the DOI.
+Every record names the paper as it was looked up (`paper_id`, #984), and by
+`paper_id_after` a DOI that the lookup gave it and asked nobody about. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
