@@ -221,6 +221,37 @@ sessions, made in memory, not by the merge.
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
 
+**A reconcile first reads titles and names again** (#497, #329, #949,
+review.nw `sec:read-again`; `TestReadPapersAgain`, cli.nw
+`TestReconcilePutsNamesRight`): `read_papers_again` gives every paper the
+title, venue and authors that the ingest reads today
+(`clean_paper_text(paper, abstract=False)`), papers with a DOI too (their id
+stays; a note under their old hash goes to `strays`). Bare papers get another
+id: a rename, recorded after all papers are read (`record_rename(...,
+repoint=False)`, one `repoint_paper_ids`), and not when a paper still has the
+old id. Then the folds run on what has met; `read_again_and_fold` repeats both
+until no fold frees an id that kept a paper back, and a second reconcile
+changes nothing. **No id moves at a load.**
+- `reading_refused`: a paper stays as it is stored when a person keeps it apart
+  from the record with the id it would get, or when the two are one work only
+  to a load (`one_only_to_a_load`: `same_work_under_one_id` but not
+  `one_work_for_sure`: years one apart, a title that says little, a thesis).
+  Under one id the load would give both the paper of the first
+  (`copy_unions`) and the next reconcile would fold them. Such a paper is
+  counted ("Left as they are stored") and listed by `possible_copies`; a lookup
+  asks the same (`apply_lookup`). Namesakes two years apart share the id and
+  stay two decisions; `same_id_pairs` does not list them as a conflict.
+- Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
+  `other_labels`): how many names, titles and ids, each paper when there are at
+  most 12, else `-f names-csv` (every paper before and after; stdout is CSV
+  only); last how many decided pairs wait for a person.
+- Dry runs on copies (2026-12-28): 92,551 decisions (abstracts taken out):
+  15,549 papers put right, 3,257 ids, 5,827 folds (5,544 of them foldable
+  before), 15 left, 47 s, the run 102 s; it was 648 s until
+  `pair_renamed_file_copies` looked retired decisions and heirs up in an index.
+  Never two verdicts joined. A surname of several words changes its cite key
+  (285 of these papers).
+
 **What a reconcile shows** (#952, review.nw `sec:judging-folds`, cli.nw
 `sec:sessions-reconcile`; `TestWhatAFoldJoins`, `TestReconcileToBeJudged`):
 `foldable_copies` = `tied_copies(session)` without the tie (`COPY_TIES`:
