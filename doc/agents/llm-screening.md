@@ -3035,7 +3035,10 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   per inclusion section (#860), then "papers without a theme (N
   papers)" last; a stale section holding no kept theme is not
   offered); without one (or with `--ignore-grouping`) it is per theme
-  as before. **`--suggest-groups` (#833)** = `llm themes` then the
+  as before. Ctrl-C there exits 130 and nothing ticked exits 1, both
+  before a model is asked (#839; `ask()` gives None and `[]`, and None
+  means every theme to `_resolve_themes`' caller).
+  **`--suggest-groups` (#833)** = `llm themes` then the
   synthesis: refused (exit 2) with `--dry-run` or `--ignore-grouping`
   and without a terminal; runs `discuss_grouping` with the analytic
   model (`--model-analytic`, else `-m`), the themes' limits (40 calls,
