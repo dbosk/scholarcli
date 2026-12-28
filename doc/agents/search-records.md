@@ -254,8 +254,9 @@ Details: `session-integrity.md` (merge, format) and
   results read is from the years asked for"; CSV `# Note:`), and
   `search_hits_label` appends it, so every view of a search says it: never
   print a bare count beside the label. "No results found." is printed only
-  for the label "0". JSON: `not_cached` in `search`
-  and its `searches`, as in `sessions show`, only when set. A merged result
+  for the label "0" when no part of a merged result has a note either.
+  JSON: `not_cached` in `search` and its `searches`, as in
+  `sessions show`, only when set. A merged result
   has the shortfalls of its parts, with the provider's name.
   `incomplete` (#934, both classes, stored and printed only when true): the
   search has an `error`, but every request was answered and the error is
