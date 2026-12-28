@@ -997,10 +997,26 @@ so an off-campus enrichment run costs Scopus a single request.
 
 Scopus writes names surname first (`Fares E.`), which made
 `legacy_hash_paper_id` hash the initial. `scopus_authors()` uses
-COMPLETE's `given-name`/`surname`, else `utils.given_name_first()`
-(moves trailing initials to the front, nothing else). Sessions that
+COMPLETE's `given-name`/`surname`, else `utils.given_name_first(name,
+trailing_initials=True)`. Sessions that
 stored the old form are reconciled at append in `review.py`
-(`given_name_first_id()` + `record_rename`), keeping decisions.
+(`ids_put_right()` in `HeldWorks`), keeping decisions.
+
+**One reading of a name** (#497, #949; utils.nw `sec:utils-surname-first`):
+`given_name_first(name)` turns "Lewis, Ashley" and "Bosk, D." round, puts a
+suffix last ("Smith, John, Jr." and "Smith, Jr., John" -> "John Smith Jr."),
+drops a comma after a single word, and leaves bodies and what it cannot read as
+written ("John Smith, Jr." too: nothing to turn round, and its key would
+change). `clean_paper_text` applies it to every author of every provider at
+ingest (Web of Science writes nearly all names so, OpenAlex some). Initials at
+the end of a name without a comma are moved only with `trailing_initials`
+(Scopus, `given_name_first_id`, textsearch's `compared_name`): for other
+providers "John A." cannot be told from "Smith J.". The formula of `Paper.id`
+is unchanged, so no stored id moves at a load: it takes the last word, "López"
+of "Ana García López" and "jr." of "John Smith Jr." (known limit). The surname
+that the comma set apart is kept in `Paper.surnames` for cite keys, the .bib
+and comparisons (versions-copies-renames.md). `split_name_suffix` splits the
+suffix off (`bibtex_names`, `compared_name`).
 
 ## Contact Email
 
@@ -1040,7 +1056,20 @@ unsets it too.
 
 `utils.clean_metadata_text` / `clean_paper_text` decode HTML entities,
 strip inline tags (`<i>`, `<sup>`, …) and repair cp1252/Latin-1 mojibake
-by a checked round trip. Applied at ingest in `Search.execute`,
+by a checked round trip; `clean_paper_text` also reads the authors' names
+(`given_name_first`) and decodes LaTeX in title and venue (`clean_title_text`
+= `clean_metadata_text`, then `latex_to_text`; #329): accents, letters, font
+commands, escaped specials and dashes, by the allow-list decoder of the .bib
+(`latex_text_pieces(..., keep_math=True)`, utils.nw `sec:latex-titles`). Math
+stays as written, group braces go only from a title that is decoded, and a
+title with any other command, `Children\'s` or `{0,1}` beside a command stays
+as it is; the abstract and the authors are never decoded. Reading a title twice
+changes nothing (tested on 3,000 random ones). bibtexparser's middleware and
+bare pylatexenc cut "50% of ..." at the % and drop unknown commands. It never
+changes the paper given: it returns a cleaned
+copy, whose id is computed anew, or the paper itself when it is clean, so use
+what it returns. Applied at ingest in `search_provider`, `add_found_work`
+(before the session is asked for the work),
 `ReviewSession.add_papers_from_snowball` and at the end of
 `enrich_paper` (except an abstract an abstract service supplied in
 that call, `clean_paper_text_except`, #260); the LaTeX escapers apply it too, for sessions recorded

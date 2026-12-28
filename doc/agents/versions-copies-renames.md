@@ -150,7 +150,16 @@ sessions, made in memory, not by the merge.
   its id (of several, the first plausible one); the decision that links
   its DOI as a version (any decision, with a DOI or not); the one its id
   leads to by `current_paper_id`; for a DOI paper the one bare decision it
-  is the DOI copy of, for a bare paper the decision with its DOI copy.
+  is the DOI copy of, for a bare paper the decision with its DOI copy; for a
+  bare paper the decision that would have its id with title and names put
+  right (`ids_put_right`: as the ingest reads them, Scopus's order, DBLP's
+  number; under `one_work_for_sure(known_id=True)` and not `keeps_apart`),
+  whose paper `take` then puts right (`put_right`: the stored names where the
+  ingest can read them, else the returned ones) and tells as a rename (#949).
+  Copies are looked for by the title and first author **as read today**
+  (`utils.hash_as_read`, in `doi_copy_index`, `doi_copy_of` and
+  `HeldWorks.bare`), so "Lewis, Ashley" stored under a DOI meets a bare
+  "A. Lewis" and the reverse, also in the copy lists and the reconcile.
   `add` and `chain` then still match by title and author, punctuation
   aside (`WorkMatcher`, `find_session_work`), under the same guard
   (`sure_title_match`).
@@ -198,9 +207,75 @@ sessions, made in memory, not by the merge.
   without a time (before 2026-11-18) cannot be told.
 - Old ids: `cli.decisions_by_doi_and_id` also finds a paper under its
   `former_paper_ids`, DOIs included.
-- A paper of a session in the registry is never lent to a namesake: the
+- The registry never lends a paper to a namesake: `register` (and so
+  `get_or_create`, `Paper.from_dict`) gives the paper back as it is,
+  unregistered, when it is another work than the one held (#513), and the
   load takes anything of the held object only if `may_be_copies`
   (`paper_as_read`, session-integrity.md "a session read again").
+- **One question under one id**: `same_work_under_one_id` (scholar.nw
+  `sec:one-id`) says whether two records with one `Paper.id` are one work:
+  a DOI yes, a hash `plausibly_same_work`. Asked by the registry,
+  `deduplicate_papers`, `may_be_copies` (`copy_unions`, the load) and
+  `is_same_id_namesake`. `HeldWorks.holder` and `WorkMatcher` still ask
+  `plausibly_same_work` themselves. `Paper.id` calls
+  `legacy_hash_paper_id`, whose formula must not change
+  (`test_stored_ids_do_not_move`).
+
+**A reconcile first reads titles and names again** (#497, #329, #949,
+review.nw `sec:read-again`; `TestReadPapersAgain`, cli.nw
+`TestReconcilePutsNamesRight`): `read_papers_again` gives every paper the
+title, venue and authors that the ingest reads today
+(`clean_paper_text(paper, abstract=False)`), papers with a DOI too (their id
+stays; a note under their old hash goes to `strays`). Bare papers get another
+id: a rename, recorded after all papers are read (`record_rename(...,
+repoint=False)`, one `repoint_paper_ids`), and not when a paper still has the
+old id. Then the folds run on what has met; `read_again_and_fold` repeats both
+until no fold frees an id that kept a paper back, and a second reconcile
+changes nothing. **No id moves at a load.**
+- **Two papers that are not surely one work never get one id**
+  (`reading_refused`, asked by the reconcile, by a lookup in `apply_lookup` and
+  by `HeldWorks.holder_put_right`): a paper stays as it is stored when a person
+  keeps it apart from the record with the id it would get, or when the two are
+  not `one_work_for_sure(known_id=True)`, whatever their years. Under one id
+  the notes of two namesakes are joined, a sample names both and a verdict by
+  the old id reaches both; with years one apart the load gives both the paper
+  of the first (`copy_unions`) and the next reconcile folds them. The function
+  gives the reason (`KEPT_APART_FROM_IT`, `MAY_BE_ANOTHER`);
+  `papers_left_as_stored(session)` lists such papers, and the reconcile and
+  `sessions show` count them in one line (`left_as_stored_line`, JSON
+  `left_as_stored` with `decision_id`), which names the list that has those that
+  may be another work (`lists_with_the_left`: the `possible_copies`, or the
+  conflicts when a copy has another verdict). (Two that share the old id
+  already move together.)
+- **A stored paper's citation key does not change when its names are put
+  right**, by a reconcile, a lookup or an append: `Paper.surnames` (name as in
+  `authors` -> surname) keeps a surname that the comma set apart and that is not
+  the last word ("García López", "Smith" of "John Smith Jr."; utils.nw
+  `sec:recorded-surnames`). `authors` and `surnames` travel together
+  (`merge_with`, `PAPER_FIELD_GROUPS`); an append keeps the stored surname
+  (`keeping_surname` in `change_paper`), a fold and the search time's
+  deduplication take the full one (`with_full_surnames`), scholar.nw
+  `sec:surname-of-two`. Whoever wants a surname calls
+  `author_surname(name, paper.surnames)`; `Paper.id` does not read it. Written
+  only when there are any. Known limits: a scholar from before drops the field
+  when it saves (the key is then made of the last word; no id moves); a paper
+  that only came given name first ("Ana García López") has no recorded surname;
+  an append that brings another year with a DOI, or a first author spelt so that
+  the name does not end in the stored surname ("Fares E." -> "Elie Fares"), or
+  that drops a DBLP number ("Wei Wang 0001"), changes the key as it did before
+  (decided 2026-12-28: no mark in the file for the key). "Ada Lovelace," with
+  nothing after its comma stays as stored, so that its key (`adalovelace2020`)
+  stays, and is no copy of a returned "Ada Lovelace". Reading a file drops what
+  is no surname of an author (`surnames_of_authors`).
+- Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
+  `other_labels`): how many names, titles and ids, each paper when there are at
+  most 12, else `-f names-csv` (every paper before and after; stdout is CSV
+  only); last how many decided pairs wait for a person.
+- Dry runs on copies (2026-12-28): 92,551 decisions (abstracts taken out):
+  15,549 papers put right, 3,257 ids, 5,827 folds (5,544 of them foldable
+  before), 15 left, 47 s, the run 102 s; it was 648 s until
+  `pair_renamed_file_copies` looked retired decisions and heirs up in an index.
+  Never two verdicts joined.
 
 **What a reconcile shows** (#952, review.nw `sec:judging-folds`, cli.nw
 `sec:sessions-reconcile`; `TestWhatAFoldJoins`, `TestReconcileToBeJudged`):
@@ -336,7 +411,10 @@ its fields; where the `paper_id` a file stores for a decision differs (a
 title cleaned of an entity, a DOI the load derives from an arXiv
 address), `read_session_file` records `renamed[stored] = computed`,
 unless a decision holds the stored id or a map names it. Saved with the
-next save; a reading command writes nothing. In 220 real sessions
+next save; a reading command writes nothing. `_renamed_at_load` has what the
+load recorded, and `sessions show` tells of it in one line until a save. (A
+lookup no longer causes this: it records its own renames, enrichment.md "A
+lookup puts names and titles right".) In 220 real sessions
 (578,804 decisions, 2026-12-24) no stored id differed from the one the
 stored fields give, and 2 records had an arXiv address and no DOI.
 
@@ -549,8 +627,8 @@ united by `unite_renames(on_disk.renamed, session.renamed)` in
 result under a folded-away id only if `plausibly_same_work`, which
 would make a published version years younger than its adopted
 preprint a namesake. `record_rename(session, old, new)` (drops a
-reverse entry, then `repoint_paper_ids`) is called by the append's
-renamed branch (homonym number, surname first) and its adoption
+reverse entry, then `repoint_paper_ids`) is called by the append for a
+name or title put right (`HeldWorks.take`) and in its adoption
 branch (`replaced`), and by `enrich.apply_lookup` for an adoption or a
 DOI found by title (#373: hash id -> doi id, see enrichment.md "Title
 lookup"), whoever made the lookup: `scholar enrich`, `llm classify`,

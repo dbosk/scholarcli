@@ -988,8 +988,16 @@ be sent to every service. So a doubtful abstract from a search or its
 lookup is kept (with its origin), and caught by `scholar enrich` and the
 TUI's `G`; classify, `rq` and synthesize do NOT catch it, since they look
 up only records without an abstract. `look_up_papers` does not change the papers it is
-given: it enriches copies (`enrich_paper` cleans in place; the TUI looks
+given: it enriches copies (the TUI looks
 up in a thread) and returns the given object when nothing changed.
+**A lookup puts names and titles right** (#895): `enrich_paper` ends with
+`clean_paper_text`, also when it found nothing, so a bare paper stored as
+"Lovelace, Ada" comes back with another id. `lookup.before` has the cleaned
+text under the id the paper was given with (`given_paper`), so `apply_lookup`
+records the rename and puts the other copies of the work under the old id right
+too; `IdentityChange.by_reading` tells it from an adoption, and `scholar
+enrich` and the TUI say so. Before, the paper kept its old cached id and the
+next load renamed it without a word.
 | Entry point | Call | Fields | By title |
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
@@ -1223,8 +1231,8 @@ switch them off with `scholar.enrich.abstract_source` → None
   middle. Both services return `None`, never `""`, for an abstract
   without text.
 - **No double cleaning**: `enrich_paper` still cleans the whole paper
-  at the end (held title/venue/abstract included, so `enrich` repairs
-  old sessions' entities and mojibake), via
+  at the end (held title/venue/abstract/authors included, so `enrich` repairs
+  old sessions' entities, mojibake and surnames written first), via
   `clean_paper_text_except(result, plain_abstract)`: the one exception
   is an abstract Crossref or Europe PMC supplied in that very call,
   already plain (`clean_metadata_text` is not idempotent: it decodes

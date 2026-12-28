@@ -224,7 +224,8 @@ class PaperRegistry:
 
     Papers are keyed by their stable identifier (DOI or title+author hash).
     When deserializing or creating papers, use get_or_create() to either
-    retrieve an existing paper or register a new one. For a paper read from
+    retrieve an existing paper or register a new one. Of two works that
+    share a hash, only the first is registered. For a paper read from
     a file or saved in one, it also remembers the state that the file has.
     """
 
@@ -246,6 +247,16 @@ files, below:
   [[get_or_create]]).
 \end{description}
 
+One object per paper is right only as long as an id means one paper.
+Without a DOI it does not: the editorials of 2018 and 2022 by one editor
+have one title and one surname, and so one hash.  Until December 2026
+whoever asked for the second got the first, with its year and its
+abstract (\url{https://github.com/dbosk/scholarcli/issues/513}).  So
+[[register]] asks [[same_work_under_one_id]] (\cref{sec:one-id}), and a
+paper that is another work than the one held comes back as it was given.
+It is not registered, since the id is taken: such a paper has one object
+per asking, as one that never met the registry has.
+
 <<paper registry methods>>=
 def get(self, paper_id: str) -> "Paper | None":
     """
@@ -266,6 +277,8 @@ def register(self, paper: "Paper") -> "Paper":
 
     If a paper with the same ID already exists, returns the existing paper
     (the new paper is discarded). Otherwise, adds the paper to the registry.
+    A namesake, another work under the ID of one held
+    (`same_work_under_one_id`), is returned as it is, unregistered.
 
     Args:
         paper: The Paper to register.
@@ -274,7 +287,8 @@ def register(self, paper: "Paper") -> "Paper":
         The registered paper (may be different from input if duplicate).
     """
     with self._lock:
-        return self._papers.setdefault(paper.id, (paper, None))[0]
+        held = self._papers.setdefault(paper.id, (paper, None))[0]
+    return held if same_work_under_one_id(held, paper) else paper
 
 def get_or_create(self, data: dict) -> "Paper":
     """
@@ -282,14 +296,14 @@ def get_or_create(self, data: dict) -> "Paper":
 
     This is the primary interface for obtaining Paper objects. It ensures
     that papers with the same identity (DOI or title+author) are represented
-    by a single object.
+    by a single object, but for namesakes (`register`).
 
     Args:
         data: Dictionary with paper fields (as from Paper.to_dict()).
 
     Returns:
         Either an existing Paper from the registry, or a newly created
-        and registered Paper.
+        Paper, registered unless it is a namesake of the one held.
     """
     # Create a temporary paper to compute its ID
     return self.register(Paper._from_dict_without_registry(data))
@@ -504,6 +518,25 @@ class TestPaperRegistry:
             assert paper1 is paper2
             assert len(registry) == 1
 
+    @pytest.mark.parametrize("give", ["from_dict", "register"])
+    def test_a_namesake_is_not_lent(self, give):
+        """Two editorials of one editor share an id and no object (#513)."""
+        column = {"title": "Editorial", "authors": ["J. Smith"]}
+        with isolated_registry() as registry:
+            def get(**fields):
+                data = {**column, **fields}
+                return (Paper.from_dict(data) if give == "from_dict"
+                        else registry.register(Paper(**data)))
+            first = get(year=2018, abstract="Of 2018.")
+            namesake = get(year=2022)
+            assert first.id == namesake.id and first is not namesake
+            assert (namesake.year, namesake.abstract) == (2022, None)
+            assert registry.get(first.id) is first
+            assert get(year=2019) is first and get() is first
+            assert get(year=2022) is not first
+            published = get(doi="10.1/x", year=2012)
+            assert get(doi="10.1/X", year=2022) is published
+
     def test_clear_removes_all_papers(self):
         """clear() removes all papers from the registry."""
         with isolated_registry() as registry:
@@ -623,11 +656,20 @@ class Paper:
     published_versions: list[dict] | None = None
     oa_status: str | None = None
     oa_url: str | None = None
+    surnames: dict[str, str] | None = None
 
     <<paper methods>>
 @
 
-The last six fields record the results of \emph{checks} made against a paper
+[[surnames]] goes with [[authors]].  Names are kept given name first, and that
+loses where a surname begins that a provider had set apart by a comma
+(\cref{sec:recorded-surnames} in the utilities module).  It maps such a name,
+as it stands in [[authors]], to its surname, and holds only names whose
+surname is another than the last word, so few papers have it.  Mapping the
+names and not their places means that a paper whose authors are replaced
+cannot get another's surname.  The id does not read it.
+
+The six fields before it record the results of \emph{checks} made against a paper
 we already hold, as opposed to metadata a search returned.  [[updated_by]] and
 [[newer_versions]] come from the currency check against Crossref
 (\cref{crossref-module}): the former lists retraction and correction notices
@@ -835,6 +877,7 @@ def __post_init__(self):
         self.sources = []
     self.venue = normalize_venue(self.venue)
     self.abstract = join_paragraphs(self.abstract)
+    self.surnames = self.surnames or None
 <<functions>>=
 def normalize_venue(venue) -> str | None:
     """Return `venue` as `str | None`.
@@ -999,10 +1042,14 @@ We use a two-tier identity system:
 \end{enumerate}
 
 This matches the identity used by the Paper Registry, ensuring that
-[[paper1 == paper2]] if and only if they would map to the same registry entry.
+[[paper1 == paper2]] if and only if they have the same key there.
 
 The [[id]] property returns a stable string identifier for a paper.
 This is used as the key in the Paper Registry and for persistent storage.
+The hash is made by [[legacy_hash_paper_id]] (\cref{utils-module}), which
+others ask for the id that a paper with a DOI would have without it.  It had
+a copy of the rule here until December 2026.  The rule itself must not
+change: sessions, notes, samples and sheets of verdicts name papers by it.
 
 \subsubsection{Normalizing DOIs}
 \label{sec:doi-normalization}
@@ -1125,22 +1172,7 @@ def id(self) -> str:
     """
     if self.doi:
         return f"doi:{self._normalize_doi(self.doi)}"
-
-    # Normalize title
-    title_normalized = self.title.lower().strip()
-
-    # Get first author's last name if available
-    author_part = ""
-    if self.authors:
-        first_author = self.authors[0]
-        # Extract last name (last word of author name)
-        last_name = first_author.split()[-1].lower() if first_author else ""
-        author_part = last_name
-
-    # Create hash
-    content = f"{title_normalized}|{author_part}"
-    hash_value = hashlib.sha256(content.encode()).hexdigest()[:16]
-    return f"hash:{hash_value}"
+    return legacy_hash_paper_id(self.title, self.authors)
 
 def __eq__(self, other: object) -> bool:
     """
@@ -1212,6 +1244,8 @@ def to_dict(self, include_refs_cites: bool = False) -> dict:
         "oa_status": self.oa_status,
         "oa_url": self.oa_url,
     }
+    if self.surnames:
+        result["surnames"] = dict(self.surnames)
 
     if include_refs_cites:
         result["references"] = (
@@ -1234,6 +1268,12 @@ By default, [[from_dict]] uses the Paper Registry to ensure each unique paper
 is represented by a single object.
 The [[use_registry]] parameter can disable this for special cases (like
 creating temporary papers for comparison).
+
+[[surnames]] is written only when there are any.  Nearly every paper has none,
+and a line in each of them would lengthen every session file.  A Scholar from
+before December 2026 does not know the field and drops it when it saves; the
+surname is then the last word, as for a paper that never had one, and no id
+changes.
 
 <<paper methods>>=
 @classmethod
@@ -1303,7 +1343,26 @@ def _from_dict_without_registry(cls, data: dict) -> "Paper":
         published_versions=data.get("published_versions"),
         oa_status=data.get("oa_status"),
         oa_url=data.get("oa_url"),
+        surnames=surnames_of_authors(
+            data.get("surnames"), data.get("authors") or []),
     )
+@
+
+Scholar writes only surnames that are text, of authors that the paper has.  A
+hand or another tool can write anything, and a list or a number there would
+stop an export or a save much later.  So what is no such surname is left out
+when the paper is read.
+
+<<functions>>=
+def surnames_of_authors(given, authors: list) -> dict[str, str] | None:
+    """The surnames in `given`, the `surnames` of a stored paper, that are
+    text and of one of `authors`; None when there are none."""
+    if not isinstance(given, dict):
+        return None
+    return {
+        name: surname for name, surname in given.items()
+        if name in authors and isinstance(surname, str) and surname.strip()
+    } or None
 @
 
 The [[or default]] pattern handles explicit [[null]] in JSON, where
@@ -1529,6 +1588,7 @@ def merge_with(self, other: "Paper") -> "Paper":
     return Paper(
         title=self.title or other.title,
         authors=self.authors if self.authors else other.authors,
+        surnames=self.surnames if self.authors else other.surnames,
         year=self.year if self.year is not None else other.year,
         doi=self.doi or other.doi,
         abstract=self.abstract or other.abstract,
@@ -4047,6 +4107,9 @@ stay two entries in the list, both under the same [[Paper.id]]; what
 that means for a review session, which keys its decisions by the id, is
 discussed with the session (\cref{sec:session-copies}).
 
+That is one question, asked of every pair under one id
+([[same_work_under_one_id]], \cref{sec:one-id}).
+
 Because one identity can now stand for several entries, the loop keeps
 a list of entry positions per identity instead of a dictionary from
 paper to paper; a copy joins the first entry of its identity that the
@@ -4074,7 +4137,7 @@ def deduplicate_papers(papers: list[Paper]) -> list[Paper]:
         slot = next(
             (
                 i for i in positions.get(paper.id, [])
-                if paper.doi or plausibly_same_work(paper, unique[i])
+                if same_work_under_one_id(paper, unique[i])
             ),
             None,
         )
@@ -4083,10 +4146,11 @@ def deduplicate_papers(papers: list[Paper]) -> list[Paper]:
             unique.append(paper)
             continue
         existing = unique[slot]
-        if paper.metadata_score > existing.metadata_score:
-            unique[slot] = paper.merge_with(existing)
-        else:
-            unique[slot] = existing.merge_with(paper)
+        first, second = (
+            (paper, existing)
+            if paper.metadata_score > existing.metadata_score
+            else (existing, paper))
+        unique[slot] = with_full_surnames(first.merge_with(second), second)
     return deduplicate_versions(link_doi_less_copies(unique))
 @
 
@@ -4219,6 +4283,28 @@ class TestPlausiblySameWork:
     assert plausibly_same_work(linked, paper(doi="10.48550/x"))
 @
 
+\paragraph{Two records under one id.}
+\label{sec:one-id}
+The deduplication, the registry (\cref{sec:paper-registry}) and the load of
+a session (\cref{sec:copies-on-reload} in the review module) all meet two
+records with one [[Paper.id]] and have to know whether they are one work.
+[[same_work_under_one_id]] is the one place that says so.  Under a DOI they
+are, whatever the years: the DOI is the work.  Under a hash they may be
+namesakes, and today the answer is that of [[plausibly_same_work]].  Should
+the years ever be judged more strictly here, this is the function to
+change.
+
+<<functions>>=
+def same_work_under_one_id(one: Paper, other: Paper) -> bool:
+    """Whether two records that have one `Paper.id` are one work.
+
+    True under a DOI. Under the hash of a title and a first author the two
+    may be namesakes, and `plausibly_same_work` decides.
+    """
+    return bool(one.doi and other.doi and one.id == other.id) \
+        or plausibly_same_work(one, other)
+@
+
 \subsubsection{A copy without a DOI of a work with one}
 \label{sec:doi-less-copies}
 
@@ -4240,6 +4326,11 @@ since a search without a limit returns thousands of records and a scan
 per DOI-less record would hash every DOI record again. A fold only
 changes the DOI record's content, never its title, authors or DOI, so
 the index stays valid while the folds are made.
+The hash is that of the title and the name as they are read today
+([[hash_as_read]], \cref{sec:clean-provider-text} in the utilities module):
+a session can hold \enquote{Lewis, Ashley} with a DOI, as Web of Science gave
+it before December 2026, and get the record of \enquote{Ashley Lewis} without
+one.
 
 A pair is not yet a licence to fold.  The year guard can only speak
 when both copies have a year, and the hash only holds an author when
@@ -4289,8 +4380,7 @@ def doi_copy_index(
     index: dict[str, list[int]] = {}
     for j, paper in enumerate(papers):
         if paper.doi and (versions or not _is_preprint(paper)):
-            key = legacy_hash_paper_id(paper.title, paper.authors)
-            index.setdefault(key, []).append(j)
+            index.setdefault(hash_as_read(paper), []).append(j)
     return index
 
 
@@ -4301,8 +4391,8 @@ def doi_copy_of(
     """The position in `papers` of the DOI copy of DOI-less `paper`.
 
     `index` is `doi_copy_index(papers, versions)`. The DOI copy is the one
-    published paper with a DOI whose title and first author hash to
-    `paper`'s identity and that `plausibly_same_work` admits. None when
+    published paper with a DOI whose title and first author hash as those
+    of `paper` (`hash_as_read`) and that `plausibly_same_work` admits. None when
     `paper` has a DOI, no title, or looks like a preprint, and when
     there is no such paper or more than one.
 
@@ -4317,7 +4407,7 @@ def doi_copy_of(
     if preprint and not versions:
         return None
     targets = [
-        j for j in index.get(paper.id, [])
+        j for j in index.get(hash_as_read(paper), [])
         if plausibly_same_work(paper, papers[j])
     ]
     if versions:
@@ -4350,7 +4440,8 @@ def link_doi_less_copies(papers: list[Paper]) -> list[Paper]:
     for i, paper in enumerate(papers):
         target = doi_copy_of(paper, papers, index)
         if target is not None and foldable_copy(paper):
-            result[target] = merge_version_of(result[target], paper)
+            result[target] = with_full_surnames(
+                merge_version_of(result[target], paper), paper)
             folded.add(i)
     return [p for i, p in enumerate(result) if i not in folded]
 @
@@ -4772,6 +4863,164 @@ class TestMergeVersionOf:
         assert merged.abstract == "Publisher abstract."
 @
 
+\subsubsection{The surname when two records are one}
+\label{sec:surname-of-two}
+
+[[authors]] and [[surnames]] go together: whoever keeps the authors of one of
+two records keeps the surnames that this record has ([[merge_with]],
+[[merge_version_of]]).  What the other knows depends on what the paper is.
+\begin{description}
+\item[Nobody can have cited it] when it has just been returned, or when two
+  records of a session are folded, of which each has a key and one has to go.
+  Then the surname that a provider set apart is the better one
+  ([[with_full_surnames]]), also for a name that the other record writes with
+  an initial.
+\item[A paper of a session] can have been cited, by a key made of its first
+  author's surname.  When a returned record or a look-up gives it other
+  authors, it keeps that surname, as far as the new name ends in it
+  ([[keeping_surname]]).
+\end{description}
+
+<<functions>>=
+def with_full_surnames(paper: Paper, other: Paper) -> Paper:
+    """`paper` with the surnames that `other`, a record of the same work, has
+    recorded for authors of whom `paper` has none.
+
+    An author is the same when the name is, or the place among the authors
+    and the words that the name ends in.
+    """
+    if not other.surnames:
+        return paper
+    found = {}
+    for place, name in enumerate(paper.authors):
+        if name in (paper.surnames or {}):
+            continue
+        for theirs in (name, *other.authors[place:place + 1]):
+            surname = other.surnames.get(theirs)
+            if surname and ends_in_surname(name, surname):
+                found[name] = surname
+                break
+    if not found:
+        return paper
+    return replace(paper, surnames={**(paper.surnames or {}), **found})
+
+
+def keeping_surname(stored: Paper, paper: Paper) -> Paper:
+    """`paper`, which takes the place of `stored`, with the surname of the
+    first author that `stored` has, when the name ends in it."""
+    if not (stored.authors and paper.authors):
+        return paper
+    name, surnames = paper.authors[0] or "", dict(paper.surnames or {})
+    kept = " ".join(author_surname(
+        stored.authors[0] or "", stored.surnames).split())
+    if author_surname(name, surnames).casefold() == kept.casefold():
+        return paper
+    surnames.pop(name, None)
+    if ends_in_surname(name, kept):
+        surnames[name] = kept
+    elif author_surname(name).casefold() != kept.casefold():
+        return paper
+    return replace(paper, surnames=surnames)
+@
+
+Let's verify both on one author, and that another's surname is never taken.
+
+<<test functions>>=
+from scholar.scholar import keeping_surname, with_full_surnames
+from scholar.utils import author_surname
+
+class TestSurnamesOfTwoRecords:
+  FULL = {"Ana García López": "García López"}
+
+  def _paper(self, *authors, surnames=None):
+    return Paper(title="T", authors=list(authors), surnames=surnames)
+
+  @pytest.mark.parametrize("authors,surnames", [
+    (["Ana García López"], FULL),
+    (["A. García López"], {"A. García López": "García López"}),
+    (["Bo Lind", "Ana García López"],
+     {"Ana García López": "García López"}),
+    (["Bo Lind"], None), (["Carl López"], None), ([], None),
+  ])
+  def test_a_full_surname_is_taken(self, authors, surnames):
+    other = self._paper("Ana García López", surnames=self.FULL)
+    paper = self._paper(*authors)
+    assert with_full_surnames(paper, other).surnames == surnames
+    assert with_full_surnames(other, paper) is other
+
+  @pytest.mark.parametrize("stored,returned,surname", [
+    (("Ana García López", FULL), ("Ana García López", None), "García López"),
+    (("Ana García López", None), ("Ana García López", FULL), "López"),
+    (("Ana García López", FULL), ("A. García López", None), "García López"),
+    (("García López, Ana", None), ("Ana García López", None),
+     "García López"),
+    (("John Smith Jr.", {"John Smith Jr.": "Smith"}),
+     ("John Smith", None), "Smith"),
+    (("John Smith Jr.", None), ("John Smith Jr.", {"John Smith Jr.": "Smith"}),
+     "Jr."),
+    (("Fares E.", None), ("Elie Fares", None), "Fares"),
+    (("Ana García López", FULL), ("Bo Lind", None), "Lind"),
+  ])
+  def test_a_stored_surname_is_kept(self, stored, returned, surname):
+    stored, returned = (self._paper(name, surnames=surnames)
+                        for name, surnames in (stored, returned))
+    paper = keeping_surname(stored, returned)
+    assert author_surname(paper.authors[0], paper.surnames) == surname
+    assert paper.authors == returned.authors and paper.id == returned.id
+
+  def test_they_travel_with_their_authors(self):
+    full = self._paper("Ana García López", surnames=self.FULL)
+    plain = self._paper("Ana García López")
+    assert full.merge_with(plain).surnames == self.FULL
+    assert plain.merge_with(full).surnames is None
+    assert merge_version_of(plain, full).surnames is None
+    [paper] = deduplicate_papers([plain, full])
+    assert paper.surnames == self.FULL
+
+  @pytest.mark.parametrize("given,kept", [
+    (["García López"], None), ("García López", None), (5, None),
+    ({"Ana García López": 5}, None), ({"Ana García López": ""}, None),
+    ({"Ana García López": " "}, None), ({"Nobody Here": "Here"}, None),
+    ({5: "López"}, None), (None, None), ({}, None),
+    ({**FULL, "Nobody Here": "Here"}, FULL)],
+    ids=["a list", "a string", "a number", "no string", "empty", "blank",
+         "no author", "no name", "None", "nothing", "one of two"])
+  def test_what_a_file_may_hold(self, tmp_path, monkeypatch, given, kept):
+    """A hand edit or another tool wrote the field."""
+    import json
+    from datetime import datetime
+    from scholar.review import (
+      ReviewDecision, ReviewSession, cite_key_base, format_bibtex_entry,
+      load_session, save_session,
+    )
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    plain = self._paper("Ana García López")
+    with isolated_registry():
+      path = save_session(ReviewSession(
+        query="q", providers=["wos"], timestamp=datetime(2026, 12, 28),
+        name="odd", decisions=[ReviewDecision(paper=plain, provider="wos")]))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["decisions"][0]["paper"]["surnames"] = given
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with isolated_registry():
+      session = load_session("odd")
+      [paper] = [d.paper for d in session.decisions]
+      assert paper.surnames == kept
+      assert cite_key_base(paper) == ("garcíalópeznd" if kept else "lópeznd")
+      assert ("{García López, Ana}" if kept else "{Ana García López}") \
+        in format_bibtex_entry(paper, "k")
+      save_session(session)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["decisions"][0]["paper"].get("surnames") == kept
+
+  def test_they_are_stored_only_when_there_are_any(self):
+    for paper in (self._paper("Ada"), self._paper("Ada", surnames={})):
+      assert "surnames" not in paper.to_dict() and paper.surnames is None
+    data = self._paper("Ana García López", surnames=self.FULL).to_dict()
+    assert data["surnames"] == self.FULL
+    assert Paper.from_dict(data, use_registry=False).surnames == self.FULL
+@
+
 \subsubsection{One entry for a copy without a DOI and one with it}
 \label{sec:one-entry-of-two}
 
@@ -4964,7 +5213,7 @@ if len(published) != 1 or not preprints:
 
 base = published[0]
 for pre in preprints:
-    base = with_preprint(base, pre)
+    base = with_full_surnames(with_preprint(base, pre), pre)
 result.append(base)
 @
 
@@ -6202,8 +6451,9 @@ def search_provider(
         provider, result.papers
     )
     result.not_cached = provider_not_cached(provider)
-    for paper in result.papers:
-        clean_paper_text(paper)
+    papers = copy.copy(result.papers)
+    papers[:] = map(clean_paper_text, papers)
+    result.papers = papers
     logger.info(f"{provider.name}: {search_hits_label(result)}")
     return result
 @
@@ -6309,9 +6559,16 @@ class TestSearch:
 @
 
 Results are cleaned as they arrive: provider markup and mojibake in
-titles, venues and abstracts are undone by [[clean_paper_text]] before
+titles, venues and abstracts are undone by [[clean_paper_text]], and an
+author's name written surname first is turned round, before
 anything downstream---sessions, notes, exports---sees the paper. The
-providers' caches hold the same objects, so a cache hit is cleaned too.
+providers' caches hold the papers as they came, so a cache hit is cleaned
+again.
+
+The cleaned papers go into a copy of the provider's list, not into a new
+one: a ranked answer ([[RankedPapers]]) is a list that also carries the
+papers' scores and the time it was fetched, and [[scholar sessions check]]
+shows both. It is a copy because the provider may still hold the list.
 
 <<test functions>>=
     def test_execute_cleans_provider_text(self, monkeypatch):
@@ -6328,6 +6585,25 @@ providers' caches hold the same objects, so a cache hit is cleaned too.
 
             results = Search("q").execute(providers=["mock"])
             assert results[0].papers[0].title == "A & B"
+            assert results[0].papers[0].authors == ["Author"]
+
+    def test_cleaning_keeps_what_a_ranked_list_carries(self):
+        """The scores and the date survive, and the provider's list is
+        left as it was."""
+        from scholar.providers import RankedPapers
+
+        answer = RankedPapers(
+            [Paper(title="A &amp; B", authors=["Author"])],
+            scores=[0.9], fetched_at="2026-01-02T03:04:05",
+        )
+        provider = Mock()
+        provider.name = "ranking"
+        provider.search.return_value = answer
+        papers = search_provider(provider, "q", 1).papers
+        assert papers[0].title == "A & B"
+        assert papers.scores == [0.9]
+        assert papers.fetched_at == "2026-01-02T03:04:05"
+        assert answer[0].title == "A &amp; B"
 @
 
 Each result must record the per-provider limit it was run with, since that
@@ -6468,13 +6744,13 @@ the caller mixes it with an explicit member name:
 We collect the imports used throughout the module:
 
 <<imports>>=
+import copy
 import inspect
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from functools import cached_property
-import hashlib
 import json
 import logging
 import shlex
@@ -6482,7 +6758,8 @@ import re
 import threading
 from types import SimpleNamespace
 
-from scholar.utils import is_preprint_paper, legacy_hash_paper_id
+from scholar.utils import hash_as_read, is_preprint_paper, legacy_hash_paper_id
+from scholar.utils import author_surname, ends_in_surname
 from scholar.utils import utc_now_iso
 from scholar.utils import join_paragraphs
 

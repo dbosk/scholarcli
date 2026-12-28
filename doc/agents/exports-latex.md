@@ -447,9 +447,18 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   space as included kept papers (original order), then remaining kept,
   then discarded, deduplicated by paper id; suffixes are assigned in
   iteration order, so kept keys never change.
+- **Names in the .bib**: `bibtex_names` writes the author field in both
+  writers (`format_bibtex_entry`, `BibTeXFormatter`): "John Smith Jr." as
+  `Smith, Jr., John`, the only form in which BibTeX reads a suffix, a name with
+  a recorded surname as `García López, Ana`, every
+  other name as stored. `_split_bib_authors` reads it back with
+  `given_name_first`.
 - **One key scheme** (#85, `review.py`): `cite_key_base` = surname
-  (`author_surname`: before the comma in `Smith, John`, else the last
-  word) lower-cased and reduced to letters/digits (biber-safe; `O'Brien`
+  (`utils.author_surname(name, paper.surnames)`: the recorded one, else before
+  the comma in `Smith, John`, else the last word, also `jr2020` for `John Smith
+  Jr.`; documents cite the keys, so none changes when a name is put right, see
+  versions-copies-renames.md) lower-cased and reduced to letters/digits
+  (biber-safe; `O'Brien`
   → `obrien`, `Smith-Jones` → `smithjones`, `Müller` kept) + year or
   `nd`; `unknown` without author. `assign_cite_keys` suffixes clashes in
   list order from `a` (`smith2024`, `smith2024a`, …, `z`, `aa`), so a
@@ -499,7 +508,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   line break (placeholders, dates, fields parsed line by line), except
   FOUND-VIA's query (#323, left open: a shell command). Text fields (`bibtex_text_value`): tab
   and line breaks -> space, other C0 dropped (biber 2.21 core-dumps on
-  a NUL); then `escape_bibtex` (review.nw `sec:latex-titles`): a value
+  a NUL); then `escape_bibtex` (review.nw `sec:latex-titles-in-bib`; the
+  decoder `latex_text_pieces` is in utils.nw `sec:latex-titles`, shared with
+  the ingest, providers.md "Provider Text Cleaning"): a value
   with a backslash is read as LaTeX by pylatexenc (declared dependency
   since #304; bibtexparser 2 depends on it) and written as its Unicode
   text only if every command is on the allow-list: accents
@@ -512,7 +523,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   required: strict parse, every backslash starts an allowed macro, at
   most `LATEX_DECODE_MAX_CHARS` 4000 characters (longest real title
   2042) and `LATEX_DECODE_MAX_DEPTH` 8, every decoded character
-  settable (`_settable`: Latin in T1 or mapped by the escaper; math
+  settable (`_settable_in_bib`: Latin in T1 or mapped by the escaper; math
   alphanumerics U+1D400-1D7FF NFKC-folded), non-empty, and no exception
   (any `Exception` -> literal; `\href` raised IndexError, deep nesting
   RecursionError). Only command nodes are decoded; a math span without
@@ -528,7 +539,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   \textitwolf / The wolf; `{\em x}` *x* / \em x / x; `$\alpha$-stable`
   stops / $\alpha$-stable / α-stable; `x\y`, `C:\dir\new` stop / literal
   / literal (table `tab:latex-titles`). The report's `escape_latex`
-  still prints titles as stored; ingest-time cleaning is #329. Values
+  still prints titles as stored, which since #329 are decoded at ingest
+  (math as written). Values
   without a backslash never reach the parser (byte-identical). Then an
   unpaired brace -> the same commands. No output
   value holds a backslash before a brace or at its end (bibtexparser
