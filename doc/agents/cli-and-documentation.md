@@ -115,6 +115,16 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   steps are also walked at 60 columns (`NARROW`), where Rich wraps the
   listings, and a seeded lesson fails on any request the stand-ins
   answered (`ANSWERED`), since no service knows its papers.
+  **Recorded answers** (#948, `sec:lesson-recordings`):
+  `tests/tutorial_recordings.py` (tangled from `walks.nw`) records the
+  services' answers to the lessons' requests in `tests/data/tutorials/`,
+  shortened and without addresses; `--show` counts the requests and sends
+  none. Only `arxiv-search.xml` exists so far, and `arxiv_answer` replays
+  it; OpenAlex (6 requests), Crossref (5) and S2 (1) need the maintainer's
+  word, and their stand-ins are still made by hand.
+  `test_a_service_still_answers_in_the_recorded_shape` (`--run-live`, one
+  request a recording) tells a field that every recorded entry had and
+  none has now, and a changed type.
   **A line typed across the margin** is pytorial's to read, since 0.11.0
   (its #43; scholar's own mend, `without_margin_wraps`, is gone, #967):
   its interactive shell records the terminal's widths in
