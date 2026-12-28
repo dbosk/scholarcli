@@ -117,11 +117,14 @@ def sent(provider, request):
 
     An error of requests quotes the URL, which holds IEEE's key, so a failure
     ends the script with scholar's reason for it and with no traceback.
+    A redirect is not followed: requests sends the header with the key along,
+    to whatever host, and the request after it would not be counted.
     """
     try:
         provider._limiter.acquire()
         begun = time.monotonic()
-        response = network.new_session().send(request, timeout=60)
+        response = network.new_session().send(
+            request, timeout=60, allow_redirects=False)
         seconds = time.monotonic() - begun
         provider._limiter.record_response(response)
         return response, seconds
