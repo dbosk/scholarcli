@@ -331,8 +331,12 @@ unchanged.
   title that lost a space). Reasons and messages: `UNKNOWN_REASONS`.
   Asking also WHERE the title stands (first 20 lines of a page, or near an
   author) was measured and not taken (#961, 2026-12-28, `measure.py --place`):
-  it refuses 11 right texts for 1 wrong of 8,859, and leaves 134 of 328
-  possible wrong ones.
+  it refuses 12 of 8,859 texts, 11 of them the record's own and 1 another
+  document, and leaves 134 of the 328 (at least) pairs of a record and another
+  paper's text that pass the check of the title.
+  `own_text(text)`: the text before its reference list, without lines of two
+  to `HEAD_WORDS` = 30 words that stand on `HEAD_PAGES` = 2 pages or more; for the rule on
+  what a quote shows (decision-checks.md "A verdict on the full text").
   **The ids on the first page** (#944, textsearch.nw `sec:textsearch-ids`):
   `judge_full_text(text, title, paged, ids=WorkIds.of(paper, session))`; every
   reader goes through `full_text_found`, which passes them, also for a text

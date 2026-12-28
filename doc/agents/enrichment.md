@@ -212,15 +212,18 @@ account of it.
   (`fetch_object`), printed at the end. Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
   **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
-  `fetch_pdf` calls `judge_fetched_text(text_path, checked)` =
+  `fetch_pdf` calls `judge_fetched_text(text_path, works)` =
   `textsearch.judge_full_text(text, title, ids=)` (the SAME function
   `sessions grep` uses; imported inside
-  the functions). **Against what** (#480, `work_to_check(source, session,
-  record, title, ask_crossref)` -> `WorkToCheck(title, paper, session)`,
+  the functions). **Against what** (#480, `works_to_check(source, session,
+  records, title, ask_crossref)` -> `[WorkToCheck(title, paper, session)]`,
   asked only when there is a text): the title given (`--title`, one source);
   the record, its title and ids: a `Paper` source, the record of a session
   id, and with `--session` also that of a bare DOI or of an address that is a
-  record's `pdf_url`/`url` (`FetchRequest.record`), and `--missing`; for a DOI
+  record's `pdf_url`/`url` (`FetchRequest.records`), and `--missing`. Of
+  several records with one address the text is right when it is that of any
+  (`text_title` = that one's); of none: `text_title` null, `WorkToCheck.tried`,
+  a stderr line with all titles. For a DOI
   Crossref's CACHED title (`crossref.cached_bibliographic`; with its subtitle
   when it has <= 4 words), and only with `--crossref-title` a request for it.
   `--title`/`--crossref-title` without `--text` or beside another action:

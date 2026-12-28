@@ -1049,7 +1049,8 @@ that showed the record alone). Of `--full-text` (#567, `evidence_record`):
 `{"kind": "full-text", "passages": N, "sha256"}`, the hash (missing when N is
 0) from `QuoteCandidate.text_sha256`, set by `find_quote_candidates(
 keep_text=True)`, which writes the text beside the PDF (`write_pdf_text`) and
-takes the passages from it. A text search's: kind, query, groups
+takes the passages from it (a cache that cannot be written costs no passages:
+the text is then named by its hash and not kept, so a quote is "not checked"). A text search's: kind, query, groups
 (labels), fields, context,
 per_group, max_chars, then sha256 + passages (distinct shown) + counts,
 or `unknown` (reason). In `decision_verdict` via
