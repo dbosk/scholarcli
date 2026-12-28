@@ -744,7 +744,9 @@ check (`identities_agree`, session-integrity.md) reads both sides'
 years agree; and since #518 chains from a hash id whose rename recorded the
 paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
 `record_rename(session, old, new, was)`; `is_the_work_renamed`,
-`same_year`): before, an adoption from a hash id to a preprint 2+ years
+`same_year`; `HeldWorks.holder` asks it too since #984, so that a record of
+2022 that adopted a preprint of 2020 is known when a search returns it again):
+before, an adoption from a hash id to a preprint 2+ years
 apart, then any concurrent save, left two decisions that `sessions
 reconcile` does not fold. A rename without the year (older files, an older
 version's save drops the field, format not raised) still does. The field is
