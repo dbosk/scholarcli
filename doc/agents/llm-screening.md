@@ -582,6 +582,72 @@ for a session's records"): origin, rename and doubtful abstracts as
 `scholar enrich`. A held doubtful abstract is not chosen. Tests:
 `TestSynthesisKeepsItsLookups` (llm_review.nw),
 `test_llm_synthesize_keeps_its_lookups` (cli.nw).
+**An abstract that a model asks for (#844, llm_review.nw
+`sec:lookup-on-demand`, llmtools.nw `sec:llmtools-missing-abstract`, cli.nw
+`sec:cli-lookups-on-demand`).** The lookup above is up front and covers the run's
+papers. A model that asks for another one's abstract, or for one whose lookup
+failed, causes ONE lookup; one that never asks causes none.
+- *One object a run*: `LookupOnDemand(session, candidates=, save=, within=,
+  changed=, waits=)`; `look_up(decision, near=, asker=, turn=, tell=)`. Who comes
+  along: `riders_for(asked, candidates)` (no abstract, no completed lookup, a
+  DOI, the candidates' order), how many and at what cost: enrichment.md
+  "Riders". Order: `near` (the tools' scope: a section's papers, an agent's
+  papers), then `candidates`: the kept papers for a synthesis, the run's for a
+  classification (`classify_each_with_tools` sets them), else the session's by
+  status, kept first and discarded last.
+- *Where it is asked for*: `TurnTools.abstract_of(decision)`: `read_abstract`,
+  `search_text` of one paper with `abstract` in `fields`, and the first prompt of
+  a question (`question_prompt`; when it is sent, not when the pane opens). Not
+  by a search of every paper, nor by `label_examples`. A tool that shows an
+  abstract goes through it. What is said when there is none is
+  `review.why_no_abstract`: "none" only for a completed lookup, else "not known",
+  with the service that failed, or that this run looks none up; of a work found
+  by title without an abstract, that no other service was asked about its DOI
+  (the lookup does not go on to them, also on 43bc9b9). No tool's
+  docstring changed, so no version moved.
+- *Told that it is on offer*: `TurnTools.how_to_look_up(decision, call)` is in
+  the paper's line of the classifier's prompt with tools (for "[Not available]";
+  the model's own paper is looked up by `search_text` with `abstract` in
+  `fields`, never by `read_abstract`) and of a section's opening
+  (`read_abstract`), only where the run looks up and the paper has no completed
+  lookup. It is the paper's data: neither `classification_prompt_version` nor
+  `section_cache_key` has it (`test_where_a_prompt_names_the_lookup`,
+  `test_the_opening_of_a_section_names_the_lookup` with the key pinned).
+- *Recording and saving*: `apply_lookup`, copies through
+  `share_what_was_filled`, and `save()` before the model goes on
+  (`save_for_now`; in the TUI at the turn's or the review's end). `unsaved` says
+  why no save has the lookups yet: set before each save, cleared by its success,
+  or by `confirm_saved` where another save has them (`save` returned
+  `NOT_SAVED_YET`: the TUI, a server's recorder); a new place that saves later
+  must confirm. `closed()` tries once more at the end, but not after a Ctrl-C
+  while the save waited: the session is in a kept file then, which the closing
+  line names, and the interrupt goes on as a `KeyboardInterrupt` (as the
+  `SessionNotSaved` that it was, a tool or a question took it for a failure). What cannot be recorded is not looked up: no object
+  with `--no-enrich`, in a dry run, in `llm ask --read-only`; `scholar mcp` only
+  with `--fetch`. Ctrl-C loses the lookup under way. A failed lookup is not
+  repeated in the same turn of the same reader. A decision whose paper changed
+  meanwhile is left alone (`keep`).
+- *Threads*: requests in the asker's thread under `lock`, one lookup at a time;
+  a second asker chooses its riders after the wait. The session changes in
+  `within`: at once in a command, `ChatHost.on_app_thread` in the TUI (gives up
+  when the app is `ending`, else the two would wait for each other), under the
+  recorder's `writing` in the server. Lock order: lookups, recorder, readers.
+- *Ids*: `SessionTools.follow_ids` puts all that is held by paper id under the
+  new ids (after a lookup, at a turn's start; `moved` accumulates them;
+  `PaperTools.follow_others`, `WritingTools.follow_ids` for the citations); keys
+  stay, the old id still names the paper. Something new that holds paper ids in
+  these classes goes in there.
+- *Telling*: the watcher's `looking_up`, `looked_up(made)`; `lookups_line` at the
+  command's end (`utils.at_command_end`, so also after an error or Ctrl-C;
+  `lookups_for_model` in cli.nw makes the object for every command). None of the
+  words depends on a decision (`test_a_blind_asker_learns_nothing_from_a_lookup`).
+- *Record*: `abstracts_looked_up` in a decision's evidence and in a section's
+  record, only when there are any.
+- `NoEnrichOption` is one option for `rq`, `llm classify`, `synthesize`, `ask`,
+  `themes`, `sessions resume` (`decide -i` and `search --review` in their own
+  words): off up front and on demand.
+Tests: `TestLookupOnDemand` (llm_review.nw), `TestLookupsOnDemand` (cli.nw).
+
 **Records nobody could read (#404, llm_review.nw
 `sec:classify-needs-a-lookup`, cli.nw `sec:llm-classify-unread`).**
 After the run's own lookups (none with `--no-enrich`) a record with no
@@ -591,7 +657,7 @@ abstract (`has_abstract`: blank counts as none) and no completed lookup
 copy in the session counts, `unread_paper_ids`) is not sent unless
 `--full-text` gathered passages of it. Completed: `none-found`,
 `title-not-found`, `title-ambiguous`; not: `no-doi` (no title lookup
-made), `failed`, `none-asked`, no record. `fill_missing_abstracts`
+made), `failed`, `none-asked`, `partly-asked` (#844), no record. `fill_missing_abstracts`
 looks up only records WITHOUT a completed lookup (a completed record
 is kept as is and sent on its title) and makes the title lookup under
 `enrich.title_lookup_withheld(wanting, providers, asked, limit)`, the
@@ -2568,7 +2634,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   year, venue, DOI, status, labels with `label_kind`, `example_decider`,
   `example_reason`, confidence, full text, the start of the
   maintainer's note via `notes.get_note(paper, session)`),
-  `read_abstract(paper)` (whole up to `READ_PER_CALL`, charged, cut at
+  `read_abstract(paper)` (looked up when missing, #844; whole up to `READ_PER_CALL`, charged, cut at
   the budget), `read_note(paper, offset=0)`, `search_text(query, paper=None, fields,
   context, ...)` (#892, above), `outline(paper)`, `read_passage(paper, start, length)`,
   `read_section(paper, index)` (the paper's own methods via `on_paper`,
@@ -3064,6 +3130,14 @@ with tools": options, progress, the record file).
   `Turn`'s `tool_calls`/`read_characters` are the conversation's so
   far, and `WritingConversation.cost_line` counts `len(tools.calls)`,
   as the Total line and the record do, not the sum over turns.
+- **Papers that change in mid-run (#844, `sec:synthesis-follows-lookups`).**
+  A lookup on demand can change ids, years and abstracts. `follow_new_ids` puts
+  the citation keys under the new ids after each conversation; the keys
+  themselves stay for the run, also in the bibliography (`keys_beside`). A
+  section is cached under the key its papers give when it is accepted, and
+  all sections are put under their keys of now before the conclusion
+  (`keep_under_keys_of_now`), so the next run reuses them; not when a citation
+  key itself would be another now (a year was filled in).
 - **The stop.** No budget by default (maintainer's decision). After
   each model call (`model_call_done`), when that request's input
   tokens reach `CONTEXT_SHARE` (0.8) of the window

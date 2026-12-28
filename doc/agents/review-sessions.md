@@ -1777,6 +1777,21 @@ notice (needs 10). Tests: `TestTagMeaningBox.SMALL`,
 `test_a_screen_far_too_small_says_so`,
 `test_a_larger_screen_gets_the_chrome_back`.
 
+## Abstracts looked up for the model (#844)
+
+The first question about a paper without an abstract looks it up when it is
+sent, and the model's tools do when they are asked for one (llm-screening.md
+"An abstract that a model asks for"; tui.nw `sec:tui-lookups-on-demand`):
+`looks_up=` of `PaperReviewApp`, `DecisionApp`, `ThemesApp`, `run_review` (False
+by default; the commands pass `not no_enrich`). `ChatHost.on_app_thread(change)`
+is how a turn's thread has the session changed and waits: anything else a turn
+must wait for goes through it. No save inside a turn (0.9 s for 5,000 records, on
+the thread that draws): the review saves at its end, `decide -i` (`persist`) and
+`llm themes` (`save_lookups`) at the turn's end. `decide -i` reads the session
+again for each paper, so a lookup that ends after moving on is on an old session
+object, which is saved too (`save_lookups_left`). Each save confirms the lookups
+that it has (`confirm_saved`); without that the closing line says "not saved".
+
 ## The TUI's keys (#618)
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),

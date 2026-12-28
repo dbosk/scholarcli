@@ -257,7 +257,10 @@ told; `--by NAME` tells only what `decide -i --by NAME` would show, and
 decided paper under the `--by` name, and, as in `decide -i`, it ends
 that screener's blind screening: a later `sessions screen` by the same
 name is recorded as not blind;
-`llm classify --tools --doi ...` classifies named papers this way. A
+`llm classify --tools --doi ...` classifies named papers this way. When a
+model needs an abstract that is not stored, it is looked up then, together
+with as many other papers without one as fit in the same requests, and
+saved in the session (`--no-enrich`: never). A
 model reading with tools may also propose a new label with its meaning
 or leave you a note (about the paper or the review); they are saved in
 the session apart from the glossary (`llm ask --read-only` writes
@@ -473,7 +476,7 @@ labels are shown as you wrote them. Blind holds for agents that have no file
 or shell tools of their own: one with them can read the session's file, your
 notes and an earlier `--log`. Without `--blind` the choice of papers hides
 nothing: the labels' examples and counts are those of the whole review. It
-downloads a PDF only with `--fetch`. An agent whose model takes images can
+downloads a PDF, or looks up a missing abstract that an agent asks for, only with `--fetch`. An agent whose model takes images can
 look at pages of a PDF as they are printed (`page_image`, at most four a
 call), for a figure, a table, or a minus sign that the text has lost; each
 costs most models some 1,600 tokens for as long as it stays in the

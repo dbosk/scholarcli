@@ -58,7 +58,8 @@ counts the threads, abandoned ones included, and beyond `CALLS_RUNNING` (24)
 a call is answered "busy" at once. `PatternPool` bounds the processes of
 regular expressions (`PATTERNS_AT_ONCE` 8; an idle one makes room). A reader dropped during a call
 ends its pattern process when the call ends (`Reader.drop`). A call of a tool
-that is not offered is told and logged like any. Reading changes nothing in the session.
+that is not offered is told and logged like any. Reading changes nothing in the
+session, but for the abstracts looked up with `--fetch` (below).
 
 **Scope**: the kept papers; `--limit PATTERN` (`command_limit`), `--ids
 FILE` (`parse_screen_sheet`: a sheet or a list), both: the pattern selects
@@ -82,6 +83,24 @@ whole review). `everything_asked` in
 test_llmtools.py asks every method for everything and
 `session_with_secrets` plants the words; a new tool or a new thing that
 tells a verdict goes into both.
+
+**A missing abstract (#844, `sec:mcp-lookups`).** With `--fetch` (the help
+promises that no request is made without it) `read_abstract` looks a missing
+abstract up: the server's one `LookupOnDemand` (`SharedSession.lookups`;
+llm-screening.md "An abstract that a model asks for"), the papers served as
+riders. Agents take turns at it; the requests are made outside the recorder's
+lock, so a verdict is recorded meanwhile, and only apply and `refresh` (when an
+id changed) are under it. **An abstract looked up is saved in the session, also
+by a server whose agents only read**; `read_abstract` is announced as a read-only
+tool all the same, as the tools are that download a PDF into the cache. Every
+save is followed by `refresh` (it may bring in another process's rename), and a
+new reader's keys are made from the decisions (`keys_of`), not from `self.keys`. Saved by the recorder's thread at its next look
+(`save_lookups`, `looked_up`; in no journal), by a server without one at once
+(`save_lookups` in cli.nw): so a server that only reads saves with `--fetch`,
+opens the session for that, and its save takes up what others saved. The
+terminal tells of each lookup and of the sum at the end. After the stop nothing
+is kept. An agent that is refused a verdict for want of a lookup can ask for the
+abstract and then decide.
 
 **The library**: `mcp>=2.4,<3`, imported inside the functions that serve
 (some two seconds). `Server.streamable_http_app` does the protocol, the

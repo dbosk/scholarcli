@@ -1021,6 +1021,7 @@ next load renamed it without a word.
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
 | `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced); a dry run looks nothing up (#831) | abstract | at most 50 |
+| a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions([d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
 | TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
 | TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
@@ -1051,6 +1052,43 @@ every entry point on recorded HTTP answers, with request counts, and the
 held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `TestApplyLookup`,
 `TestKeepLookupOfPapers` (enrich.nw),
 `test_a_lookup_keeps_the_row_under_the_cursor` (tui.nw).
+
+**Riders: the room in one paper's requests (#844, enrich.nw `sec:riders`).**
+A lookup of the paper that a model asks for takes others along that lack an
+abstract, and none of them causes a request: every request holds the paper asked
+about, also when a batch fails (S2's `fetch_batch_about` halves it as the
+prefetch does, `S2_BATCH_TRIES` times at most, but sends only the half with that
+paper; the other half's riders get no record and can ride later; OpenAlex's is
+neither halved nor paged). `BatchRiders(papers, asked=,
+done=)` is passed to `look_up_papers`/`look_up_decisions` (`riders=`) and down to
+`enrich_paper`, which goes through its services as ever; right before it asks
+S2 or OpenAlex (`DOI_PREFETCH_PROVIDERS`) about its DOI, `ride()` sends that
+service's batch instead: the paper and as many riders as fit
+(`provider.doi_batch_size`: `S2_BATCH_MAX`, `OPENALEX_DOI_BATCH_SIZE`; never a
+literal). So "one request's worth" is each service's own, and a service that
+the asked paper does not need is not asked. No batch: the answer is cached, the
+asked paper was in that service's batch before (`done`), or no rider can come
+along (one paper alone gets the single lookup). A rider takes no place where it
+was asked before (`asked`), has got an abstract, or is cached (then its cached
+answer is used). Riders are filled from the batches' answers alone: they go
+through `enrich_paper` with `sources=` of `BatchAnswer`s, which hold an answer
+and can send nothing, so Crossref, Europe PMC, IEEE, WoS, Scopus and the title
+search are asked for the asked paper only. A paper without a DOI is searched by
+title and takes nobody along. OpenAlex: an asked paper that its batch has no
+work for is asked about once more alone (an absence is no answer,
+providers.md), so 2 requests. The providers' part: `batch_answers(dois, about)`,
+`has_answered_doi`, `batch_takes_doi` (providers.nw `sec:doi-batch-for-one`). In
+the `PaperLookup` the answered riders follow the papers; `rode` has their
+positions. A rider with an abstract is `found`; without one **`partly-asked`**,
+not completed (decision-checks.md); one whose text is doubtful gets none of it
+and is `partly-asked`; one that no batch answered gets no record. `found` speaks
+of the abstract alone: enrich selects by `needs_enrichment`, so a rider's
+`pdf_url` and keywords are looked up as before
+(`test_a_rider_loses_no_other_lookup`). Tests: `TestRiders`, with the fixture
+`abstract_services` (conftest, cache.nw `sec:abstract-services`: S2, OpenAlex,
+Crossref, Europe PMC at the HTTP adapter with recorded bodies; `sent` lists
+every request). Who asks, saves and tells: llm-screening.md "An abstract that a
+model asks for".
 
 Selection (#373, cli.nw `sec:enrich-selection`): `--top K`,
 `--min-providers N` (without `--pending-only` the tier can hold

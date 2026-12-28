@@ -123,7 +123,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NamedTuple
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 import hashlib
 import json
@@ -1239,6 +1239,7 @@ def _format_paper_to_classify(
     decision: ReviewDecision,
     index: int,
     quotes: list | None = None,
+    missing: str | None = None,
 ) -> str:
     """
     Format a paper for classification request.
@@ -1249,6 +1250,8 @@ def _format_paper_to_classify(
         quotes: Optional supporting passages from the paper's full text
             (QuoteCandidate objects with ``page`` and ``text``), shown so the
             LLM can classify on evidence beyond the abstract
+        missing: What is said of an abstract that is not there, when there is
+            more to say than that
 
     Returns:
         Formatted string representation
@@ -1273,7 +1276,7 @@ def _format_paper_to_classify(
             abstract = abstract[:MAX_ABSTRACT_CHARS] + TRUNCATION_MARK
         lines.append(f"Abstract: {abstract}")
     else:
-        lines.append("Abstract: [Not available]")
+        lines.append(f"Abstract: {missing or '[Not available]'}")
 
     if isinstance(quotes, GrepEvidence):
         lines.extend(quotes.prompt_lines())
@@ -1433,6 +1436,8 @@ def build_classification_prompt(
     hidden_tags: Collection[str] = (),
     read_with_tools: bool = False,
     labels: dict[str, tuple[str, str]] | None = None,
+    missing_abstract: Callable[[ReviewDecision], str | None] =
+    lambda decision: None,
 ) -> str:
     """
     Construct the LLM prompt for paper classification.
@@ -1460,6 +1465,8 @@ def build_classification_prompt(
         read_with_tools: The model reads the paper with tools
             (`llm classify --tools`): the closing guideline says so
             instead of naming supporting passages
+        missing_abstract: Gives what is said of a paper's abstract that is
+            not stored, or None for "[Not available]"
         labels: The labels offered by their declared kinds, label ->
             (kind, meaning), in the order shown (`offered_labels`); the
             prompt states the rules of the kinds, and the themes and
@@ -1540,7 +1547,8 @@ def build_classification_prompt(
     <<name the groups of a text search once>>
     for i, decision in enumerate(papers_to_classify):
         quotes = paper_quotes[i] if paper_quotes and i < len(paper_quotes) else None
-        sections.append(_format_paper_to_classify(decision, i, quotes))
+        sections.append(_format_paper_to_classify(
+            decision, i, quotes, missing_abstract(decision)))
         sections.append("")
 
     # Instructions
@@ -2870,6 +2878,639 @@ def without_downloads(options):
 @
 
 
+\subsubsection{The abstract that a model asks for}
+\label{sec:lookup-on-demand}
+
+The lookup above comes before the model is asked, and covers what the run is
+about.  A model that reads with tools (\cref{llmtools-module}) can ask for more:
+the abstract of another paper of the review, or one whose first lookup failed.
+It was told \enquote{no abstract is stored}, and wrote without it, though the
+services would have been asked by any other command
+(\url{https://github.com/dbosk/scholarcli/issues/844}).  Now the request is what
+starts the lookup, and a run whose model never asks looks nothing up.
+
+\paragraph{One lookup, and who comes along.}
+The paper asked about is looked up as by every other place
+([[look_up_decisions]]), and others ride along in its requests
+(\cref{sec:riders} in the enrichment module, which says how many and why they
+cause none).  Who they are is chosen here, by one function ([[riders_for]]): the
+candidates, in their order, that have no abstract, no completed lookup and a
+DOI.  The order matters when they are more than a request holds, and is that of
+how soon the model may want them: for a section of a synthesis its papers and
+then the other kept ones, for a classification the run's papers, for a question
+the session's, kept ones first and discarded ones last.  So the caller gives the
+order ([[candidates]], and [[near]] with each request).
+
+The choice is made anew for each request, after waiting for a lookup that is
+being made ([[lock]]): that one may have answered this paper too, and then
+nothing is asked.
+
+\paragraph{What is recorded, and when.}
+Everything, at once: [[apply_lookup]] writes on the decisions what every lookup
+writes, for the paper and for those that rode along and were answered, and the
+session is saved before the model goes on.  A Ctrl-C thus costs the lookup that
+it interrupts and nothing else; the answers that the services gave by then are in
+the providers' caches.  A save that is refused does not end the model's turn:
+the reason is kept ([[unsaved]]), and the next save of the session has the
+lookup.  Until a save has succeeded the lookup counts as not saved, whatever
+ends the save.  Where the save is made later by somebody else, by the review's
+end or a server's recorder, [[save]] says so ([[NOT_SAVED_YET]]), and whoever
+makes it confirms it ([[confirm_saved]]).  What cannot be recorded is not looked up, for the reason that a dry run
+looks nothing up (\cref{sec:dry-run-asks-nobody}): the same requests would be
+made again.  So there is no such object in a run that saves nothing, nor with
+[[--no-enrich]], and the tools then say that nobody has looked.
+
+\paragraph{Another thread.}
+A model's turn may run in a thread of its own, where the session must not be
+changed.  The requests are made in the turn's thread and change nothing;
+[[within]] is given what is to be done to the session, and runs it where that is
+allowed.  Between the two the session may have changed: a paper that got an
+abstract or was replaced meanwhile, or whose decision is gone, is left as it is
+([[keep]]).
+
+\paragraph{Failures.}
+A paper whose lookup failed can be asked about again, but not in the same turn
+of the same reader: a model that repeats its call would repeat the requests to a
+service that has just refused.  A lookup that breaks off with an error of ours is
+logged, and leaves the paper not looked up.
+
+<<llm review imports>>=
+import contextlib
+import itertools
+import threading
+<<llm review llm interaction>>=
+def riders_for(
+    asked: ReviewDecision, candidates: Iterable[ReviewDecision],
+) -> list[ReviewDecision]:
+    """The decisions that may be asked about in the requests that the lookup
+    of `asked` makes: those of `candidates`, in their order and one a paper,
+    without an abstract or a completed lookup, that have a DOI."""
+    from scholar.utils import derive_arxiv_doi
+
+    first: dict[str, ReviewDecision] = {}
+    candidates = list(candidates)
+    for decision in candidates:
+        first.setdefault(get_paper_id(decision.paper), decision)
+    own = get_paper_id(asked.paper)
+    return [
+        first[paper_id]
+        for paper_id in records_without_completed_lookup(candidates)[1]
+        if paper_id != own and (first[paper_id].paper.doi
+                                or derive_arxiv_doi(first[paper_id].paper))]
+
+
+class LookupOnDemand:
+    """The lookups of abstracts that the requests of a run's models cause.
+
+    `candidates()` gives the decisions that may be taken along, the ones
+    wanted soonest first; without it they are the session's, kept ones
+    first. `save()` saves the session and returns None, or why it could not,
+    or `NOT_SAVED_YET` when another save is to have the lookup, which is then
+    told to `confirm_saved`. `within(change)` runs a change of the session where the session may be
+    changed, and returns whether it was run. `changed(done, decisions)` is
+    told, there, of the `EnrichedDecisions` before the save. Without `waits` no service
+    in a cooldown is waited for. `papers` and `found` count the papers looked
+    up and those that got an abstract, `unsaved` says why no save has them
+    yet, `kept_aside` that a file of its own has them.
+    """
+
+    def __init__(self, session, *, save: Callable[[], str | None],
+                 candidates: Callable[[], Iterable] | None = None,
+                 within: Callable[[Callable[[], None]], bool] | None = None,
+                 changed: Callable[..., None] = lambda done, decisions: None,
+                 waits: bool = True):
+        self.session = session
+        self.save = save
+        self.candidates = candidates or self.by_status
+        self.within = within or run_at_once
+        self.changed = changed
+        self.waits = waits
+        self.lock = threading.Lock()
+        self.tried: dict[int, tuple] = {}
+        self.papers: set[int] = set()
+        self.found: set[int] = set()
+        self.unsaved: str | None = None
+        self.kept_aside = False
+
+    def by_status(self) -> list[ReviewDecision]:
+        """The session's decisions, kept ones first, discarded ones last."""
+        order = (DecisionStatus.KEPT, DecisionStatus.PENDING,
+                 DecisionStatus.DISCARDED)
+        return sorted(self.session.decisions,
+                      key=lambda d: order.index(d.status))
+
+    def look_up(self, decision: ReviewDecision, near=(), asker=None,
+                turn: int = 0,
+                tell: Callable[..., None] = lambda *event: None
+                ) -> dict | None:
+        """Look the abstract of `decision`'s paper up, unless that is done.
+
+        `near` are the decisions to take along before the `candidates`;
+        `asker` is who asks, for whom a lookup that failed is not repeated
+        in the same `turn`. `tell` is a watcher's: it is told "looking_up"
+        before the first request, and "looked_up" with what is returned:
+        when, the outcome, and how many other papers were looked up and got
+        an abstract. None when no lookup was made or kept.
+        """
+        with self.lock:
+            before = self.tried.get(id(decision))
+            if not self.is_wanted(decision) or (
+                    before is not None and before[0] is decision
+                    and before[1] is asker and before[2] == turn):
+                return None
+            self.tried[id(decision)] = decision, asker, turn
+            tell("looking_up")
+            riders = riders_for(decision, [*near, *self.candidates()])
+            given = [decision.paper, *(d.paper for d in riders)]
+            try:
+                lookup = self.ask(decision, riders)
+            except Exception as error:
+                logger.warning("The abstract of %s could not be looked up: "
+                               "%s", get_paper_id(decision.paper),
+                               type(error).__name__, exc_info=True)
+                return None
+            decisions = [decision, *(riders[i] for i in lookup.rode)]
+            papers = [given[0], *(given[i + 1] for i in lookup.rode)]
+            made: list[dict | None] = []
+            if not self.within(lambda: made.append(
+                    self.keep(decisions, papers, lookup))) or not made[0]:
+                return None
+            tell("looked_up", made[0])
+            return made[0]
+
+    def is_wanted(self, decision: ReviewDecision) -> bool:
+        """Whether a lookup of `decision`'s paper may find an abstract, and
+        can be recorded in the session."""
+        paper_id = get_paper_id(decision.paper)
+        copies = [d for d in list(self.session.decisions)
+                  if get_paper_id(d.paper) == paper_id]
+        return (any(copy is decision for copy in copies)
+                and bool(records_without_completed_lookup(copies)[1]))
+
+    def ask(self, decision: ReviewDecision, riders):
+        """Make the lookup, with room for `riders`; nothing is changed."""
+        from scholar.enrich import BatchRiders, look_up_decisions
+        from scholar.ratelimit import giving_up_at_once
+
+        with contextlib.nullcontext() if self.waits else giving_up_at_once():
+            return look_up_decisions(
+                [decision], ["abstract"], prefetch_for=[], riders=BatchRiders(
+                    [d.paper for d in riders],
+                    [services_asked_in_part(d) for d in riders],
+                    done=services_asked_in_part(decision)))
+
+    def keep(self, decisions, papers, lookup) -> dict | None:
+        """Write `lookup`, made of `papers`, on their `decisions` and those
+        of their copies, and save; what was looked up of the first, or None
+        when it changed meanwhile."""
+        from scholar.enrich import apply_lookup
+
+        held = list(self.session.decisions)
+        there = set(map(id, held))
+        stay = [
+            index for index, (decision, paper)
+            in enumerate(zip(decisions, papers))
+            if id(decision) in there and decision.paper is paper
+            and not has_abstract(paper)]
+        written = [decisions[index] for index in stay]
+        ids = {get_paper_id(d.paper) for d in written}
+        first = set(map(id, written))
+        copies = copies_by_paper_id([*written, *(
+            d for d in held
+            if id(d) not in first and get_paper_id(d.paper) in ids)], held)
+        shown = before_lookups(copies)
+        done = apply_lookup(self.session, written, lookup.only(stay))
+        share_what_was_filled(copies, shown)
+        got = [has_abstract(d.paper) for d in written]
+        self.papers |= first
+        self.found |= {id(d) for d, has in zip(written, got) if has}
+        self.changed(done, [d for held in copies.values() for d in held])
+        self.save_now()
+        if 0 not in stay:
+            return None
+        source = lookup.outcomes[0].abstract_from
+        return {
+            "paper_id": get_paper_id(written[0].paper), "at": lookup.at,
+            "outcome": written[0].abstract_lookup["outcome"],
+            **({"from": source} if source else {}),
+            "beside": len(got) - 1, "beside_found": sum(got[1:])}
+
+    def save_now(self) -> None:
+        """Save, and note in `unsaved` whether that is done. A Ctrl-C while
+        the save waited is raised as one, the session being kept aside."""
+        from scholar.review import SessionNotSaved
+
+        self.unsaved = NOT_SAVED_YET
+        try:
+            self.unsaved = self.save()
+        except SessionNotSaved as error:
+            self.unsaved = str(error).rstrip(".")
+            self.kept_aside = error.unsaved is not None
+            raise KeyboardInterrupt from error
+
+    def confirm_saved(self) -> None:
+        """Note that a save made elsewhere has the lookups."""
+        self.unsaved = None
+
+    def closed(self) -> str | None:
+        """Save once more what no save has taken, at the end of the run,
+        and return what the user is told (`lookups_line`)."""
+        from scholar.review import save_for_now
+
+        if self.unsaved is not None and not self.kept_aside:
+            self.unsaved = save_for_now(self.session, keep=True)
+        return lookups_line([self])
+
+
+NOT_SAVED_YET = "no save has taken it"
+
+
+def lookups_line(lookups: Iterable[LookupOnDemand]) -> str | None:
+    """What the user is told at the end of a run that made `lookups`; None
+    when no paper was looked up."""
+    papers = set().union(*(one.papers for one in lookups))
+    found = set().union(*(one.found for one in lookups))
+    if not papers:
+        return None
+    unsaved = next((one.unsaved for one in lookups if one.unsaved), None)
+    return (f"Looked up when the model asked for an abstract: {len(papers)} "
+            f"paper{'' if len(papers) == 1 else 's'}, of which {len(found)} "
+            "got one; " + ("saved in the session." if unsaved is None
+                           else f"not saved in the session: {unsaved}."))
+
+
+def run_at_once(change: Callable[[], None]) -> bool:
+    """Run `change` here: the `within` of a run whose only thread is this."""
+    change()
+    return True
+
+
+def looked_up_words(made: dict) -> str:
+    """What a lookup that `LookupOnDemand.look_up` returned came to."""
+    said = {"found": "found", "failed": "not every service answered"}.get(
+        made["outcome"], "none found")
+    if not made["beside"]:
+        return f"abstract looked up: {said}"
+    papers = "paper" if made["beside"] == 1 else "papers"
+    return (f"abstract looked up: {said}; {made['beside']} other {papers} in "
+            f"the same requests, of which {made['beside_found']} got one")
+@
+
+The tests ask the real services' clients, answered by recorded bodies
+([[abstract_services]], \cref{sec:abstract-services} in the cache chapter), and
+count the requests.  First the case of the issue: a session of 120 papers
+without an abstract, of which the model asks for three.  Semantic Scholar's
+batch holds all 120 and is sent once; it has none of them.  OpenAlex's holds
+fifty, so the first paper takes 49 others along.  The second was not among
+them, and takes the next 49.  The third was, and is asked about alone.
+The services that take one paper a request are asked about the papers that the
+model asked for, and no other.
+
+<<test functions>>=
+def without_abstracts(count, name="lacking", first=None, **fields):
+  """A saved session of `count` invented papers without an abstract; the
+  first of them is the paper `first`, if given."""
+  from scholar.review import save_session
+
+  session = ReviewSession(
+    query="q", providers=["p"], timestamp=datetime(2026, 12, 28),
+    name=name, research_context="Do novices misread recursion?",
+    decisions=[ReviewDecision(
+      paper=first if first and not n else Paper(
+        title=f"Lacking {n}", authors=["A. Exempel"], year=2024,
+        doi=f"10.5555/lacking-{n}"), provider="p", **fields)
+      for n in range(count)])
+  save_session(session)
+  return session
+
+
+def saved_lookups(name="lacking"):
+  """The lookup outcome of every paper of the saved session, by title."""
+  from scholar import isolated_registry
+  from scholar.review import load_session
+
+  with isolated_registry():
+    return {d.paper.title: (d.abstract_lookup or {}).get("outcome")
+            for d in load_session(name).decisions}
+
+
+def on_demand(session, **options):
+  """The run's lookups, saving as the commands do."""
+  from scholar.review import save_for_now
+
+  return LookupOnDemand(session, **{
+    "save": lambda: save_for_now(session), **options})
+
+
+def about(n, *names):
+  """The requests to the services `names` about the paper `n` alone."""
+  return [(name, f"10.5555/lacking-{n}") for name in names]
+
+
+class TestLookupOnDemand:
+  """The lookups that a model's request for an abstract causes (#844)."""
+
+  def test_three_of_a_hundred_and_twenty(self, abstract_services):
+    session = without_abstracts(120)
+    lookups = on_demand(session)
+    abstract_services.has("openalex", "10.5555/lacking-110",
+                          "10.5555/lacking-20")
+    made = [lookups.look_up(session.decisions[0])]
+    assert abstract_services.sent == [
+      ("s2", 120), ("openalex", 50),
+      *about(0, "openalex", "crossref", "europepmc")]
+    abstract_services.sent.clear()
+    made.append(lookups.look_up(session.decisions[110]))
+    assert abstract_services.sent == [("openalex", 50)]
+    abstract_services.sent.clear()
+    made.append(lookups.look_up(session.decisions[5]))
+    assert abstract_services.sent == about(
+      5, "openalex", "crossref", "europepmc")
+    assert [(m["outcome"], m["beside"], m["beside_found"]) for m in made] \
+      == [("none-found", 119, 1), ("found", 49, 0), ("none-found", 0, 0)]
+    first, second = [set(dois) for name, dois in abstract_services.batches
+                     if name == "openalex"]
+    assert not first & second
+    assert saved_lookups() == {
+      **{f"Lacking {n}": "partly-asked" for n in range(120)},
+      "Lacking 0": "none-found", "Lacking 5": "none-found",
+      "Lacking 110": "found", "Lacking 20": "found"}
+    assert lookups_line([lookups]) == (
+      "Looked up when the model asked for an abstract: 120 papers, of which "
+      "2 got one; saved in the session.")
+
+  def test_what_was_looked_up_is_not_asked_about_again(
+    self, abstract_services
+  ):
+    session = without_abstracts(3)
+    lookups = on_demand(session)
+    assert lookups.look_up(session.decisions[0])
+    abstract_services.sent.clear()
+    assert lookups.look_up(session.decisions[0]) is None
+    session.decisions[1].paper.abstract = "Text."
+    assert lookups.look_up(session.decisions[1]) is None
+    assert abstract_services.sent == []
+@
+
+A paper with a completed lookup, of this run or any other, is no rider, and
+neither is one without a DOI; [[near]] comes before the candidates, and a paper
+in both rides once.  A paper without a DOI that is asked about is searched by
+its title alone.  When that finds the work, the paper has another id, which is
+recorded, and the DOI causes no request of its own.
+
+<<test functions>>=
+  def test_who_rides_and_in_which_order(self):
+    session = without_abstracts(6)
+    asked, near, done, no_doi, has, last = session.decisions
+    done.abstract_lookup = {"at": "2026-12-01", "outcome": "none-found"}
+    no_doi.paper = Paper(title="No DOI", authors=["a"])
+    has.paper.abstract = "Text."
+    last.abstract_lookup = {"at": "2026-12-01", "outcome": "partly-asked"}
+    assert riders_for(asked, [near, *session.decisions]) == [near, last]
+    assert riders_for(asked, [last, *session.decisions]) == [last, near]
+
+  def test_kept_papers_ride_first(self):
+    session = without_abstracts(3)
+    pending, discarded, kept = session.decisions
+    discarded.status = DecisionStatus.DISCARDED
+    kept.status = DecisionStatus.KEPT
+    assert on_demand(session).by_status() == [kept, pending, discarded]
+
+  def test_a_title_search_and_nothing_else(self, abstract_services):
+    from scholar.review import load_session
+
+    session = without_abstracts(3)
+    asked = session.decisions[0]
+    asked.paper = Paper(title="ARRAY programming with NumPy.",
+                        authors=["C. R. Harwood"])
+    old = get_paper_id(asked.paper)
+    changes = []
+    made = on_demand(session, changed=lambda done, _: changes.extend(
+      done.changes)).look_up(asked)
+    assert abstract_services.sent == [("openalex", "title")]
+    assert (made["outcome"], made["beside"]) == ("found", 0)
+    assert made["paper_id"] == "doi:10.1038/s41586-020-2649-2"
+    assert session.renamed[old] == made["paper_id"]
+    assert [change.by_title for change in changes] == [True]
+    assert load_session("lacking").renamed[old] == made["paper_id"]
+@
+
+A service that fails in the middle of it: the paper asked about has a failed
+lookup, and the papers that nobody answered for have no record, so that both are
+looked up again.  The same reader is not answered by new requests in the same
+turn, and in the next one it is.
+
+<<test functions>>=
+  @pytest.mark.parametrize("failing, outcomes", [
+    ("openalex", ["failed", "partly-asked", "partly-asked"]),
+    ("s2", ["failed", "partly-asked", "partly-asked"]),
+    (None, ["none-found", "partly-asked", "partly-asked"]),
+  ])
+  def test_a_rate_limit_in_the_middle(self, abstract_services, failing,
+                                      outcomes):
+    session = without_abstracts(3)
+    if failing:
+      abstract_services.fails(failing, 429)
+    lookups, reader = on_demand(session, waits=False), object()
+    made = lookups.look_up(session.decisions[0], asker=reader, turn=1)
+    assert list(saved_lookups().values()) == outcomes
+    assert made["outcome"] == outcomes[0]
+    rode = {tuple(d.abstract_lookup["asked"]) for d in session.decisions[1:]}
+    assert rode == {tuple(name for name in ("s2", "openalex")
+                          if name != failing)}
+    abstract_services.sent.clear()
+    assert lookups.look_up(session.decisions[0], asker=reader, turn=1) is None
+    assert abstract_services.sent == []
+    if failing:
+      assert lookups.look_up(session.decisions[0], asker=reader, turn=2)
+
+  def test_nobody_answered(self, abstract_services):
+    session = without_abstracts(3)
+    abstract_services.fails("s2", 429)
+    abstract_services.fails("openalex", 429)
+    on_demand(session, waits=False).look_up(session.decisions[0])
+    assert list(saved_lookups().values()) == ["failed", None, None]
+@
+
+What the session may be found to have become when the answers come: a paper that
+was replaced, one that got an abstract by hand, one that is gone.  They stay as
+they are, and the others get what was found.
+
+<<test functions>>=
+  def test_what_changed_meanwhile_is_left(self, abstract_services):
+    from dataclasses import replace
+
+    session = without_abstracts(5)
+    asked, replaced, by_hand, gone, still = session.decisions
+    abstract_services.has("s2", *(f"10.5555/lacking-{n}" for n in range(5)))
+
+    def meanwhile(name, sent):
+      replaced.paper = replace(replaced.paper, venue="A new venue")
+      by_hand.paper.abstract = "Typed by the reviewer."
+      session.decisions.remove(gone)
+
+    abstract_services.before = meanwhile
+    made = on_demand(session).look_up(asked)
+    assert (made["outcome"], made["beside"]) == ("found", 1)
+    assert replaced.paper.venue == "A new venue"
+    assert replaced.abstract_lookup is None and gone.abstract_lookup is None
+    assert by_hand.paper.abstract == "Typed by the reviewer."
+    assert still.paper.abstract and asked.paper.abstract
+
+  def test_a_decision_that_the_session_lost_is_not_looked_up(
+    self, abstract_services
+  ):
+    """Folded into another, or of a session read before: what was found
+    could not be recorded."""
+    from scholar.review import load_session
+
+    session = without_abstracts(2)
+    lookups = on_demand(session)
+    before = session.decisions[0]
+    session.decisions[0] = ReviewDecision(paper=before.paper, provider="p")
+    other = load_session("lacking").decisions[1]
+    for lost in (before, other):
+      assert not lookups.is_wanted(lost)
+      assert lookups.look_up(lost) is None
+    assert abstract_services.sent == []
+
+  def test_a_copy_of_the_paper_gets_it_too(self, abstract_services):
+    session = without_abstracts(2)
+    first, other = session.decisions
+    copy = ReviewDecision(paper=first.paper, provider="q")
+    session.decisions.append(copy)
+    abstract_services.has("s2", "10.5555/lacking-0")
+    on_demand(session).look_up(copy)
+    assert abstract_services.sent == [("s2", 2)]
+    assert first.paper is copy.paper and first.paper.abstract
+    assert first.abstract_lookup == copy.abstract_lookup
+@
+
+A save that is refused is told and leaves the lookup in the session, and the
+next save has it.  Somebody who asks while a lookup is made waits for it, and
+when that has answered the second paper too, no request is made for it.
+
+<<test functions>>=
+  def test_a_refused_save_is_told(self, abstract_services):
+    session = without_abstracts(1)
+    lookups = on_demand(session, save=lambda: "held by process 1")
+    assert lookups.look_up(session.decisions[0])["outcome"] == "none-found"
+    assert lookups_line([lookups]).endswith(
+      "0 got one; not saved in the session: held by process 1.")
+    assert lookups.closed().endswith("0 got one; saved in the session.")
+    assert saved_lookups() == {"Lacking 0": "none-found"}
+
+  @pytest.mark.parametrize("second_found", [True, False])
+  def test_the_second_asker_chooses_after_the_wait(self, abstract_services,
+                                                   second_found):
+    import threading
+
+    session = without_abstracts(4)
+    first, second = session.decisions[:2]
+    if second_found:
+      abstract_services.has("s2", "10.5555/lacking-1")
+    lookups = on_demand(session)
+    started, answered = threading.Event(), threading.Event()
+
+    def slow(name, asked):
+      if not started.is_set():
+        started.set()
+        assert answered.wait(10)
+
+    abstract_services.before = slow
+    results = {}
+    askers = [threading.Thread(target=lambda d=d: results.update(
+      {d.paper.doi: lookups.look_up(d)}), daemon=True)
+      for d in (first, second)]
+    askers[0].start()
+    assert started.wait(10)
+    askers[1].start()
+    askers[1].join(0.2)
+    assert askers[1].is_alive() and len(abstract_services.sent) == 1
+    answered.set()
+    for asker in askers:
+      asker.join(10)
+      assert not asker.is_alive()
+    alone = [("s2", 4), ("openalex", 3 if second_found else 4),
+             *about(0, "openalex", "crossref", "europepmc")]
+    if second_found:
+      assert abstract_services.sent == alone
+      assert results["10.5555/lacking-1"] is None and second.paper.abstract
+    else:
+      assert abstract_services.sent == [
+        *alone, *about(1, "openalex", "crossref", "europepmc")]
+@
+
+What no save has confirmed is not told as saved.  A Ctrl-C can come while the
+save waits for the session's lock.  The review module then keeps the session in a
+file of its own, and says so in an error, which is an [[Exception]]: a tool
+would report it to the model, and a question as a failed request, and the run
+would go on.  So here it is the interrupt that it was again, and the closing
+line has the error's words, with the command that puts the file in.  Nothing is
+saved again behind the back of a user who has said stop.  Any other end of a save leaves the lookup in memory
+only, and it is saved at the end of the run.  A save that somebody else is to
+make later counts when it is made.
+
+<<test functions>>=
+  @pytest.mark.parametrize("ending", ["lock", "write", "fault"])
+  def test_a_save_that_was_interrupted(self, abstract_services, ending):
+    from scholar.review import SessionNotSaved, session_file_path
+
+    session = without_abstracts(1)
+    path = session_file_path(session)
+    error = {"lock": SessionNotSaved(
+      path, path.with_name("kept"), "interrupted while waiting for the lock",
+      cause="interrupted"), "write": KeyboardInterrupt(),
+      "fault": RuntimeError("a fault")}[ending]
+
+    def save():
+      raise error
+
+    lookups = on_demand(session, save=save)
+    with pytest.raises(RuntimeError if ending == "fault"
+                       else KeyboardInterrupt):
+      lookups.look_up(session.decisions[0])
+    assert "got one; not saved in the session: " in lookups_line([lookups])
+    said = lookups.closed()
+    if ending == "lock":
+      assert f"got one; not saved in the session: {error}" in said
+      assert "scholar sessions recover" in said
+    else:
+      assert said.endswith("got one; saved in the session.")
+    assert saved_lookups() == {
+      "Lacking 0": None if ending == "lock" else "none-found"}
+
+  def test_a_save_that_is_still_to_come(self, abstract_services):
+    session = without_abstracts(1)
+    lookups = on_demand(session, save=lambda: NOT_SAVED_YET)
+    lookups.look_up(session.decisions[0])
+    assert lookups_line([lookups]).endswith(
+      f"not saved in the session: {NOT_SAVED_YET}.")
+    lookups.confirm_saved()
+    assert lookups_line([lookups]).endswith("0 got one; saved in the session.")
+@
+
+A Ctrl-C during the lookup ends the run, as everywhere, with the session as it
+was and the lock free.
+
+<<test functions>>=
+  def test_an_interrupt_leaves_the_session_as_it_was(self, abstract_services):
+    session = without_abstracts(3)
+    lookups = on_demand(session)
+
+    def interrupted(name, asked):
+      if name == "openalex":
+        raise KeyboardInterrupt
+
+    abstract_services.before = interrupted
+    with pytest.raises(KeyboardInterrupt):
+      lookups.look_up(session.decisions[0])
+    assert set(saved_lookups().values()) == {None}
+    assert all(d.abstract_lookup is None for d in session.decisions)
+    assert lookups.lock.acquire(timeout=1)
+    assert lookups.closed() is None
+@
+
 \subsection{Main Classification Function}
 \label{sec:classify-papers-with-llm}
 
@@ -3138,6 +3779,8 @@ def classify_papers_with_llm(
             hidden_tags=excluded_folded,
             read_with_tools=tools is not None,
             labels=labels,
+            **({} if tools is None
+               else {"missing_abstract": tools.missing_abstract}),
         )
 
     prompt = prompt_for(to_classify, paper_quotes)
@@ -3762,7 +4405,10 @@ if paper_quotes is not None:
     gathered.update(zip(map(id, added), gather_evidence(added)))
     paper_quotes = [gathered[id(d)] for d in to_classify]
 <<llm review imports>>=
-from scholar.review import get_paper_id, records_without_completed_lookup
+from scholar.review import (
+    PARTLY_ASKED, get_paper_id, has_abstract,
+    records_without_completed_lookup, services_asked_in_part,
+)
 <<llm review llm interaction>>=
 class NoPaperToSend(ValueError):
     """No paper of a classifier run's selection can be sent to the model."""
@@ -3809,7 +4455,7 @@ the [[globals()]] seam of the other classifier tests; it records each
 prompt and answers every paper in it.  The records are invented, one
 for each state of the lookup record: an abstract, no record, and the
 outcomes [[none-found]], [[title-not-found]], [[failed]],
-[[none-asked]] and [[no-doi]].  Without lookups, only the readable and
+[[none-asked]], [[no-doi]] and [[partly-asked]].  Without lookups, only the readable and
 the settled ones reach the model, the others stay pending, and their
 ids are in [[unread]], on a dry run as well; [[without_abstract]]
 sends them all.
@@ -3826,7 +4472,8 @@ STATES = (("read", "An invented abstract on recursion.", None),
           ("title-not-found", None, "title-not-found"),
           ("failed", None, "failed"),
           ("none-asked", None, "none-asked"),
-          ("no-doi", None, "no-doi"))
+          ("no-doi", None, "no-doi"),
+          ("partly-asked", None, "partly-asked"))
 
 def _session(self, states=STATES):
   decisions = [
@@ -3888,13 +4535,15 @@ def test_only_readable_or_settled_records_are_sent(self, monkeypatch):
   assert self._titles(model.prompts[0]) == [
     "Work read", "Work none-found", "Work title-not-found"]
   expected = [f"doi:10.5555/unread-{name}"
-              for name in ("none", "failed", "none-asked", "no-doi")]
+              for name in ("none", "failed", "none-asked", "no-doi",
+                           "partly-asked")]
   assert unread == expected
   assert batch.unread == expected
   apply_llm_decisions(session, batch)
   assert [d.paper.title for d in session.decisions
           if d.status == DecisionStatus.PENDING] == [
-    "Work none", "Work failed", "Work none-asked", "Work no-doi"]
+    "Work none", "Work failed", "Work none-asked", "Work no-doi",
+    "Work partly-asked"]
 
 def test_a_dry_run_reports_them_too(self):
   unread = []
@@ -3904,7 +4553,7 @@ def test_a_dry_run_reports_them_too(self):
   )
   assert self._titles(prompt) == [
     "Work read", "Work none-found", "Work title-not-found"]
-  assert len(unread) == 4
+  assert len(unread) == 5
 
 def test_without_abstract_sends_them_all(self, monkeypatch):
   model = self._model(monkeypatch)
@@ -4314,17 +4963,21 @@ if set_apart_count:
 The outcomes on which nothing was asked are named by the function that
 writes them ([[abstract_lookup_outcome]] in the enrichment module):
 [[no-doi]] when the paper has no DOI and no lookup by title was made,
-[[none-asked]] when it has one and no source was asked.  Every other
-outcome asked a source, or settled the paper
+[[none-asked]] when it has one and no source was asked.  A paper that only rode
+along with another's lookup ([[partly-asked]], \cref{sec:riders} there) stands
+with these: no run has looked it up, and left out here it would be passed by
+every later run, as those with [[no-doi]] once were.  Every other
+outcome asked all sources, or settled the paper
 ([[COMPLETED_LOOKUP_OUTCOMES]]), which the walk's rule leaves out on its
 own.
 
 <<llm review llm interaction>>=
-NOTHING_ASKED_OUTCOMES = frozenset({"no-doi", "none-asked"})
+NOTHING_ASKED_OUTCOMES = frozenset({"no-doi", "none-asked", PARTLY_ASKED})
 
 
 def nothing_asked(abstract_lookup: dict | None) -> bool:
-    """Whether a record of an abstract lookup says nothing was asked.
+    """Whether a record of an abstract lookup says that no lookup of the
+    paper was made.
 
     True for no record at all, and for a record whose outcome is in
     `NOTHING_ASKED_OUTCOMES`.
@@ -4671,22 +5324,24 @@ def test_records_withheld_are_taken_again(self, monkeypatch):
 @
 
 A record with a DOI whose sources all declined ([[none-asked]]) is
-taken again as well; one whose lookup failed is not.
+taken again as well, and so is one that was asked about in another paper's
+batches only; one whose lookup failed is not.
 
 <<classify looks further test methods>>=
+@pytest.mark.parametrize("outcome", ["none-asked", "partly-asked"])
 def test_a_record_none_asked_is_taken_and_a_failed_one_not(
-    self, monkeypatch):
+    self, monkeypatch, outcome):
   asked = self._failing_lookup(monkeypatch)
   self._model(monkeypatch)
   with pytest.raises(NoPaperToSend):
     classify_papers_with_llm(
       self._session((("limited-1", None, None), ("limited-2", None, None),
                      ("failed", None, "failed"),
-                     ("none-asked", None, "none-asked"),
+                     (outcome, None, outcome),
                      ("unasked", None, None))),
       count=2, model_id="stub-model", require_examples=False,
     )
-  assert asked == ["Work limited-1", "Work limited-2", "Work none-asked",
+  assert asked == ["Work limited-1", "Work limited-2", f"Work {outcome}",
                    "Work unasked"]
 @
 
@@ -25913,7 +26568,9 @@ class SynthesisReading:
     model a dry run, which looks no model up, estimates for. With the group
     `propose` among those of `limits`, the run's models propose within
     `writes`, all together, and `wrote(proposed, noted)` is told what a
-    conversation put in the session, for the caller to save.
+    conversation put in the session, for the caller to save. `lookups` is
+    the run's `LookupOnDemand`, for an abstract that a model asks for and
+    that is not stored; None looks none up.
     """
 
     limits: object = None
@@ -25926,6 +26583,7 @@ class SynthesisReading:
     model_name: str | None = None
     writes: object = None
     wrote: Callable[[int, int], None] | None = None
+    lookups: LookupOnDemand | None = None
 
     def __post_init__(self) -> None:
         if self.writes is None:
@@ -25989,7 +26647,12 @@ then a short line
 per paper, the key the tools name it by, the citation to write, its
 title, first author, year and themes.  The abstracts are not in it:
 the model reads what it needs ([[read_abstract]], [[search_text]]),
-which is the point of the tools.  Everything taken from the session,
+which is the point of the tools.  A paper whose abstract is not stored, and
+which these tools can look up, has that said in its line
+([[how_to_look_up]], \cref{sec:llmtools-missing-abstract} in the tools'
+chapter), since the model could not know it.  The key of the cached section is
+made without these words, as it is without the frame: they name a day and a
+service, and what was looked up is in the papers.  Everything taken from the session,
 the names, meanings, reasons and the papers' records, stands in the
 frame, as the tools' answers do (\cref{sec:llmtools-frame}): a title or
 a meaning is data, not an instruction.
@@ -25998,9 +26661,10 @@ a meaning is data, not an instruction.
 def section_opening(theme, decisions, research_context: str,
                     citation_keys, output_format: str, session,
                     frame_id: str, *,
-                    beside: "SectionsBeside | None") -> str:
+                    beside: "SectionsBeside | None", tools=None) -> str:
     """The first turn of the conversation that writes `theme`'s section;
-    `beside`: the kinds of section of the run (`sections_beside`)."""
+    `beside`: the kinds of section of the run (`sections_beside`). With its
+    `tools` a paper whose abstract they can look up is said to be one."""
     from scholar.llmtools import framed
     from scholar.notes import get_paper_id
     from scholar.review import label_meaning
@@ -26033,12 +26697,15 @@ def section_opening(theme, decisions, research_context: str,
         paper = decision.paper
         cite = "" if output_format == "latex" else f", cite as {display}"
         themes = synthesis_themes(theme_kinds(session), decision.tags)
+        missing = tools.how_to_look_up(decision, "read_abstract") \
+            if tools is not None else None
         lines.append(
             f"- {key}{cite}: {paper.title}. "
             f"{(paper.authors or ['Unknown'])[0]}"
             f"{' et al.' if len(paper.authors) > 1 else ''}, "
             f"{paper.year or 'n.d.'}. "
-            f"Themes: {', '.join(themes) or 'none'}.")
+            f"Themes: {', '.join(themes) or 'none'}."
+            + (f" Abstract: {missing}." if missing else ""))
     return (f"The review's research question: {research_context}\n\n"
             f"{focus}\n{framed(chr(10).join(lines), frame_id)}\n\n"
             "Read what you need with the tools, write the section, and "
@@ -26176,9 +26843,11 @@ that the sections before it are kept; the command prints the cause.
 def write_section_with_tools(number, total, theme, decisions, *, session,
                              model, citation_keys, output_format,
                              reading: SynthesisReading, evidence: list,
-                             beside: "SectionsBeside | None"):
+                             beside: "SectionsBeside | None",
+                             held: dict[str, ReviewDecision]):
     """The section of `theme`, from the cache or written now; its key.
-    `beside`: the kinds of section of the run."""
+    `beside`: the kinds of section of the run; `held`: the decisions of
+    `citation_keys` by paper id (`follow_new_ids`)."""
     from scholar.llmtools import WritingConversation
     from scholar.notes import get_paper_id
 
@@ -26196,7 +26865,7 @@ def write_section_with_tools(number, total, theme, decisions, *, session,
     tools = tools_with(reading.for_model(model))
     opening = section_opening(theme, decisions, session.research_context,
                               citation_keys, output_format, session,
-                              tools.frame_id, beside=beside)
+                              tools.frame_id, beside=beside, tools=tools)
     reading.tell(f"Section {number}/{total}: {title} "
                  f"({len(decisions)} paper(s))")
     chat = WritingConversation(tools, model, opening,
@@ -26210,6 +26879,11 @@ def write_section_with_tools(number, total, theme, decisions, *, session,
             f"section {number} of {total} ({title}) was not written; the "
             f"{number - 1} section(s) before it are cached and the next "
             "run reuses them") from error
+    follow_new_ids(citation_keys, held)
+    key = section_cache_key(theme, decisions, tools_with(reading),
+                            session=session, model_id=model.model_id,
+                            citation_keys=citation_keys,
+                            output_format=output_format, beside=beside)
     <<keep the accepted section>>
     return result, key
 @
@@ -26228,13 +26902,15 @@ def section_tools(theme, decisions, session, citation_keys, output_format,
     from scholar.llmtools import SectionTools
     from scholar.notes import get_paper_id
 
-    return SectionTools(
+    tools = SectionTools(
         session, decisions, reading.limits,
         citations=synthesis_citations(citation_keys, output_format),
         output_format=output_format,
         keys={get_paper_id(d.paper): citation_keys[get_paper_id(d.paper)][1]
               for d in decisions},
         theme=theme, writes=reading.writes, **options)
+    tools.lookups = reading.lookups
+    return tools
 
 
 def section_cache_key(theme, decisions, tools, *, session, model_id,
@@ -26328,6 +27004,81 @@ def conversation_record(chat, *, title: str, group, papers) -> dict:
     }
 @
 
+\paragraph{Papers that change while the synthesis is written.}
+\label{sec:synthesis-follows-lookups}
+A model that asks for an abstract that is not stored has it looked up
+(\cref{sec:lookup-on-demand}), with the section's papers and then the other kept
+ones along.  That changes papers in the middle of the run, and three things that
+the run holds were made from the papers as they were.
+
+The citation keys are held by paper id.  A paper can get another id, the DOI
+that its title led to say, and the next section would find no key for it.  So
+after each conversation the keys are put under the ids of now
+([[follow_new_ids]]).  The keys themselves stay, though a lookup may have filled
+in the year that a key is made of: the sections written so far cite by them, and
+the bibliography must have what they cite.  The keys of the decision record's
+papers, which a \LaTeX{} synthesis has beside those of the cited ones
+(\cref{sec:synthesis-key-space}), are made at the end, since a save during the
+run can bring in papers of another process.  There too the cited ones keep what
+they are cited by, and no other paper gets one of those
+([[keys_beside]]).
+
+The cache's keys hash the papers of a section, their ids and abstracts among
+them (\enquote{The cache}, above).  A section kept under the key that its papers
+gave before the lookup would not be found by the next run, which would pay for it
+again.  So a section is kept under the key that its papers give when it is
+accepted.  A lookup of a later section can still change the papers of an earlier
+one, that rode along.  The earlier section was written without their abstracts,
+and that these came later leaves it as it is, for the reason that a full text
+that is cached later does (above): its model did not read them.  So before the
+conclusion is written every section of the run is kept under its key of now
+([[keep_under_keys_of_now]]).
+
+<<llm review synthesis>>=
+def follow_new_ids(keys: dict, held: dict[str, ReviewDecision]) -> None:
+    """Put `keys`, by paper id, under the ids that the decisions of `held`,
+    by the ids they had, have now; `held` too."""
+    now = {old: get_paper_id(decision.paper)
+           for old, decision in held.items()}
+    if all(old == new for old, new in now.items()):
+        return
+    for mapping in (keys, held):
+        entries = [(now.get(old, old), entry)
+                   for old, entry in mapping.items()]
+        mapping.clear()
+        for paper_id, entry in entries:
+            mapping.setdefault(paper_id, entry)
+
+
+def keys_beside(cited: dict, decisions, output_format: str) -> dict:
+    """The citation keys of `decisions` by paper id: those of `cited` as
+    they are, and for the others keys that none of these has."""
+    taken = {key for _, key in cited.values()}
+    keys = {}
+    for paper_id, (display, key) in _generate_all_citation_keys(
+            decisions, output_format).items():
+        if paper_id in cited:
+            keys[paper_id] = cited[paper_id]
+            continue
+        if key in taken:
+            free = next(f"{key}-{n}" for n in itertools.count(2)
+                        if f"{key}-{n}" not in taken)
+            display, key = display.replace(key, free), free
+        taken.add(key)
+        keys[paper_id] = display, key
+    return keys
+
+
+def keep_under_keys_of_now(section_keys: list[str], key_of) -> None:
+    """Keep each section of `section_keys` under `key_of(number)`, the key
+    that its papers give now, and put that in the list."""
+    for number, before in enumerate(section_keys):
+        now = key_of(number)
+        if now != before and before in SYNTHESIS_THEME_CACHE:
+            SYNTHESIS_THEME_CACHE[now] = SYNTHESIS_THEME_CACHE[before]
+            section_keys[number] = now
+@
+
 \paragraph{The conclusion.}  The conclusion is written after every
 section, with all the papers of the synthesis in its tools' scope, and
 cached as a section is; its key holds the sections' keys and their
@@ -26397,12 +27148,14 @@ def conclusion_tools(drafts, decisions, session, citation_keys,
     to `llmtools.ConclusionTools` (watcher, fetch, frame_id)."""
     from scholar.llmtools import ConclusionTools
 
-    return ConclusionTools(
+    tools = ConclusionTools(
         session, decisions, reading.limits,
         citations=synthesis_citations(citation_keys, output_format),
         output_format=output_format,
         keys={pid: bib for pid, (_, bib) in citation_keys.items()},
         drafts=drafts, writes=reading.writes, **options)
+    tools.lookups = reading.lookups
+    return tools
 
 
 def conclusion_cache_key(drafts, section_keys, tools, *, session,
@@ -28071,7 +28824,7 @@ def generate_literature_synthesis(
     bibtex_content = ""
     if output_format == "latex":
         key_space = _synthesis_key_space(session, kept_decisions)
-        all_keys = _generate_all_citation_keys(key_space, output_format)
+        all_keys = keys_beside(citation_keys, key_space, output_format)
         bibtex_content = _build_bibtex_content(key_space, all_keys)
 
         def cite_key(decision: ReviewDecision) -> str:
@@ -28276,18 +29029,30 @@ evidence = {
 theme_results = []
 theme_cache_keys = []
 beside = sections_beside(theme for _, theme, _, _ in theme_prompts)
+held = {get_paper_id(d.paper): d for d in reversed(kept_decisions)}
+if reading.lookups is not None:
+    reading.lookups.candidates = lambda: kept_decisions
 for number, (_, theme, group_decisions, _) in enumerate(theme_prompts, 1):
     result_of_section, section_key = write_section_with_tools(
         number, len(theme_prompts), theme, group_decisions,
         session=session, model=model, citation_keys=citation_keys,
         output_format=output_format, reading=reading,
-        evidence=evidence["sections"], beside=beside)
+        evidence=evidence["sections"], beside=beside, held=held)
     theme_results.append(result_of_section)
     theme_cache_keys.append(section_key)
+if reading.lookups is not None and reading.lookups.papers:
+    keep_under_keys_of_now(theme_cache_keys, lambda number: section_cache_key(
+        theme_prompts[number][1], theme_prompts[number][2],
+        section_tools(theme_prompts[number][1], theme_prompts[number][2],
+                      session, citation_keys, output_format, reading),
+        session=session, model_id=effective_model_id,
+        citation_keys=citation_keys, output_format=output_format,
+        beside=beside))
 conclusion_text, conclusion_key = write_conclusion_with_tools(
     theme_results, theme_cache_keys, kept_decisions, session=session,
     model=model, citation_keys=citation_keys, output_format=output_format,
     reading=reading, evidence=evidence)
+follow_new_ids(citation_keys, held)
 @
 
 \paragraph{Tests.}  The runs are scripted ([[ScriptedModel]] through

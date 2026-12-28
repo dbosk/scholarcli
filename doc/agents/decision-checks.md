@@ -543,7 +543,7 @@ thresholds (a test ties them to the constants).
 (dict or None): what `scholar enrich` found the last time it asked for
 the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
-none-found, failed, no-doi, none-asked, from
+none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous, partly-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
@@ -567,6 +567,15 @@ not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
 JSON key `title_lookup_none_taken` only when non-zero; a `found` record on
 a paper without an abstract, an unknown outcome, or no record →
 `no_record` ("no record of a lookup", never "never looked up").
+`partly-asked` (#844): the paper only rode along in another's lookup
+(enrichment.md "Riders"), `asked` names the services; part "N not every source
+asked" (`partly_asked`, JSON key only when non-zero), the enrich hint is given,
+and a verdict on the title alone is refused. In every merge it gives way to
+`found` and to a completed record whatever the times (`later_abstract_lookup`),
+and `llm_review.nothing_asked` counts it as not looked up, so a run takes it. A
+scholar from before (43bc9b9, tried) keeps the record through load and save and
+counts it as no record; its merge goes by time alone, so there a later
+`partly-asked` can replace a completed one.
 `doubtful` counts papers with an abstract that `abstract_doubt`
 (#287; never a hand-given text) doubts; the warning line, the
 `sessions show`/report sentence (", and d on a doubtful one") and the
@@ -686,7 +695,7 @@ lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
 (review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
 names per line; the one place to sort new outcomes; an outcome not
 listed counts as not settled). Refused: no record, unknown outcome,
-`found` on a record without an abstract, `failed`, `none-asked`, and
+`found` on a record without an abstract, `failed`, `none-asked`, `partly-asked`, and
 `no-doi` (since #373: no DOI and no lookup by title was made; the
 remedy command makes it for named papers).
 Own predicate `records_without_completed_lookup` (review.nw; paper count, ids in
