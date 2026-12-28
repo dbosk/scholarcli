@@ -80,7 +80,15 @@ id, so no rename and no version link is recorded (a later search must find
 that record as its own), and the note alone is moved after the save
 (`notes.move_note_of_version`; its search-decision records stay). Killed between
 the writes, or the notes lock refused: the version's note stays where it was and
-no later reconcile finds it. `store_record_of` also reads version-link DOIs (no session:
+no later reconcile finds it. **The same for a paper with a DOI whose title or
+first author changes** (#984, #987, review.nw `sec:notes-left-behind`): one
+function, `notes_left_behind(session, changed, noted)`, for the reconcile's
+reading (`read_papers_again`, into `strays`), a lookup that adopts a preprint or
+reads a name again (`apply_lookup`) and an append that replaces a published
+record by its preprint. The last two call `lead_notes_of_changed`, which only
+records the old hash as a rename and does not ask the other sessions
+(`ids_held_elsewhere` parses every file for a hash id): nothing is moved, and
+the next reconcile asks (`stranded_notes`: "left (shared)"). `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
