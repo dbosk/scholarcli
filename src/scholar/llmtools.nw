@@ -135,6 +135,8 @@ from scholar.llm_review import (
     select_grep_passages,
     source_value,
     usage_left_by_failure,
+    LookupOnDemand,
+    looked_up_words,
 )
 from scholar.review import (
     BUILTIN_LABEL_MEANINGS,
@@ -1156,7 +1158,7 @@ TOOL_TABLE = (
             blind=BLIND_IN_PART,
             hides="the decision, its reason, and the author's note",
             only_with={"paper": "review"}),
-    ToolRow("read_abstract", "read", writes=False, network=False,
+    ToolRow("read_abstract", "read", writes=False, network=True,
             blind=BLIND_OFFERED, only_with={"paper": "review"}),
     ToolRow("read_note", "review", writes=False, network=False,
             blind=BLIND_WITHHELD),
@@ -1224,7 +1226,8 @@ stand beside those of a paper (\cref{sec:llmtools-other-papers}).  So a tool
 is written once, and the reader of one paper has it with its group.
 
 The network's column says what \emph{may} happen: a reader's tool asks for a
-paper's PDF only when whoever started the reader allowed it ([[fetch]]).
+paper's PDF, or looks its abstract up, only when whoever started the reader
+allowed it ([[fetch]], [[lookups]]).
 
 <<llmtools definitions>>=
 def is_tool(owner, name: str) -> bool:
@@ -1566,13 +1569,15 @@ class TurnTools:
     have an order of its own (`tool_order`), and offers the tools of the
     class `beside` it too; the reader has the `groups` of the limits and may
     be `blind`. `not_in_prompt` names the tools whose matter the turn's prompt
-    lacks (`offered_names`)."""
+    lacks (`offered_names`). `lookups` looks up an abstract that is asked for
+    and not stored, when the run may; `looked_up` is what it did."""
 
     place: str | None = None
     beside: "type[TurnTools] | None" = None
     tool_order: tuple[str, ...] = ()
     not_in_prompt: tuple[str, ...] = ()
     blind = False
+    lookups: "LookupOnDemand | None" = None
 
     def __init__(
         self,
@@ -1594,6 +1599,7 @@ class TurnTools:
         self.unanswered: list = []
         self.turn = 0
         self.unreachable_read: PDFCacheUnreachable | None = None
+        self.looked_up: list[dict] = []
 
     @property
     def groups(self) -> tuple[str, ...]:
@@ -2585,6 +2591,8 @@ def search_text(
     if self.read_left() == 0:
         raise ToolInputError(self.budget_spent())
     lines = []
+    if "abstract" in options.fields:
+        self.abstract_of(self.decision)
     if "fulltext" in options.fields:
         self.reach_full_text()
     if "fulltext" in options.fields and not self.full_text.usable:
@@ -5170,7 +5178,8 @@ def examples_of_label(self, label: str, n: int) -> str:
 @
 
 <<describe one example of the label>>=
-abstract = example.paper.abstract or ""
+abstract = (example.paper.abstract if has_abstract(example.paper)
+            else f"none stored ({self.why_no_abstract(example)})")
 if len(abstract) > LABEL_EXAMPLE_ABSTRACT_CHARS:
     abstract = abstract[:LABEL_EXAMPLE_ABSTRACT_CHARS] + " [...]"
 lines += [
@@ -5181,7 +5190,7 @@ lines += [
     f"   Decided by: {example_decider(example, self.call_hidden(example))}",
     "   Reason: "
     f"{example_reason(example, self.call_hidden(example)) or 'none recorded'}",
-    f"   Abstract: {abstract or 'none stored'}",
+    f"   Abstract: {abstract}",
 ]
 <<llmtools definitions>>=
 def example_reason(decision, call_hidden: bool = False) -> str | None:
@@ -6913,7 +6922,9 @@ class TurnWatcher:
     conversation)` after each model call (the turn's and the paper's
     tallies are on them), `warning(text)`, `answer(turn, text)` and
     `fetching()` when a tool's call starts the download of the full
-    text, before any request.
+    text, before any request. `looking_up()` when an abstract that is not
+    stored is looked up, before any request, and `looked_up(made)` after it,
+    with what `LookupOnDemand.look_up` returned.
     """
 
     tool_call: Callable | None = None
@@ -6924,6 +6935,8 @@ class TurnWatcher:
     warning: Callable | None = None
     answer: Callable | None = None
     fetching: Callable | None = None
+    looking_up: Callable | None = None
+    looked_up: Callable | None = None
 
     def tell(self, event: str, *details) -> None:
         """Call the callback of `event`, if there is one."""
@@ -7233,6 +7246,7 @@ def line_watcher(show: Callable[[str], None]) -> TurnWatcher:
             f"    {images_text(number, tokens)}"),
         model_call=model_call,
         warning=lambda text: show(f"  warning: {text}"),
+        looked_up=lambda made: show(f"    {looked_up_words(made)}"),
     )
 @
 
@@ -8206,7 +8220,9 @@ class PaperConversation(ChosenTools):
     between two turns (`choose_groups`). A `blind` asker, or one from whom
     this paper's decision is kept, is given none that tells what others
     decided (`groups_given`). `texts` are full texts read so far, by paper
-    id, for the conversations of one session to share.
+    id, for the conversations of one session to share. `lookups` looks up an
+    abstract that is not stored when a question or a tool needs it; None looks
+    none up.
     """
 
     def __init__(
@@ -8232,6 +8248,7 @@ class PaperConversation(ChosenTools):
         blind: bool = False,
         texts: dict[str, object] | None = None,
         searches: SearchDesk | None = None,
+        lookups: LookupOnDemand | None = None,
     ):
         refuse_model_without_tools(model)
         self.blind = blind
@@ -8250,6 +8267,7 @@ class PaperConversation(ChosenTools):
             no_examples=no_examples, fetch=fetch, texts=texts,
         )
         self.tools.searches, self.tools.searcher = searches, self.model_id
+        self.tools.lookups = lookups
         self.limits = self.tools.limits
         self.begin_choice()
         self.written = (0, 0)
@@ -9474,7 +9492,10 @@ def question_prompt(
     stored: str | None = None,
 ) -> str:
     """The first turn of a question: the paper, its text, the review's
-    decision on it (`stored`, when told), the question."""
+    decision on it (`stored`, when told), the question. An abstract that is
+    not stored is looked up first, when the tools may."""
+    abstract = tools.abstract_of(tools.decision)
+    paper = tools.paper
     record = [f"Title: {paper.title}"]
     if paper.authors:
         record.append(f"Authors: {', '.join(paper.authors[:5])}")
@@ -9485,9 +9506,9 @@ def question_prompt(
     ):
         if value:
             record.append(f"{label}: {value}")
-    record.append(
-        f"Abstract: {(paper.abstract or 'none stored')[:MAX_ABSTRACT_CHARS]}"
-    )
+    record.append("Abstract: " + (
+        f"none stored ({tools.why_no_abstract(tools.decision)})"
+        if abstract is None else abstract[:MAX_ABSTRACT_CHARS]))
     sections = [
         "Answer a question about one paper of a systematic literature "
         "review. You can read the paper with the tools."
@@ -11747,7 +11768,9 @@ class ReadingWithTools:
     `fetch`: the run's `pdf.KnownLinkFetch`, which each paper's tools
     download a missing PDF with, or None to read the cache alone.
     `texts`: the full texts of the review's other papers that a
-    conversation read, which the later ones need not read again.
+    conversation read, which the later ones need not read again. `lookups`:
+    the run's `LookupOnDemand`, which takes the run's papers along first, or
+    None to look no abstract up.
     """
 
     model: object
@@ -11761,6 +11784,7 @@ class ReadingWithTools:
     confirmed_examples_only: bool = False
     fetch: object = None
     texts: dict = field(default_factory=dict)
+    lookups: LookupOnDemand | None = None
 
 
 def classify_each_with_tools(
@@ -11779,6 +11803,8 @@ def classify_each_with_tools(
 
     from scholar.llm_review import same_work_keys
 
+    if reading.lookups is not None:
+        reading.lookups.candidates = lambda: decisions
     batches, prompts, failed = [], [], []
     asked = 0
     run_works = set().union(*(same_work_keys(d.paper) for d in decisions))
@@ -11798,6 +11824,7 @@ def classify_each_with_tools(
             fetch=reading.fetch,
             blind=reading.screening,
             texts=reading.texts,
+            lookups=None if dry_run else reading.lookups,
         )
         if reading.starting is not None:
             reading.starting(decision, number, len(decisions))
@@ -13289,6 +13316,8 @@ class SessionTools(LabelTools):
         self.versions_told: set[str] = set()
         self.signs_told: set[str] = set()
         self.pages_seen: dict[str, list[dict]] = {}
+        self.scope_rides = True
+        self.moved: dict[str, str] = {}
 
     def as_dict(self) -> dict:
         """The tools and their limits as JSON-ready data, for a version."""
@@ -13506,6 +13535,8 @@ def tools_of(self, paper_id: str) -> PaperTools:
         tools.version_told = paper_id in self.versions_told
         tools.signs_told = paper_id in self.signs_told
         tools.turn = self.turn
+        tools.lookups, tools.looked_up = self.lookups, self.looked_up
+        tools.near_papers = self.near_papers
         self.paper_tools[paper_id] = tools
     return self.paper_tools[paper_id]
 
@@ -13527,6 +13558,7 @@ def start_turn(self) -> None:
     """Give a new turn its own budgets; in every paper's tools, the
     text read in earlier turns is free."""
     super().start_turn()
+    self.follow_ids()
     for paper_id, text in list(self.cached_texts.items()):
         if text.reason == CACHE_UNREACHABLE:
             self.cached_texts.pop(paper_id, None)
@@ -13560,6 +13592,8 @@ def on_paper(self, paper, name: str, **arguments):
     paper_id = self.paper_named(paper)
     tools = self.tools_of(paper_id)
     result = getattr(tools, name)(**arguments)
+    self.follow_ids()
+    paper_id = self.moved.get(paper_id, paper_id)
     result = tools.told_version(name, arguments, result)
     if tools.version_told:
         self.versions_told.add(paper_id)
@@ -14874,7 +14908,8 @@ lines.append("Note by the review's author: " + (
         if self.searches_all() else " (cut)")))
 @
 
-[[read_abstract]] returns the whole stored abstract.  The synthesis
+[[read_abstract]] returns the whole stored abstract, looked up first when
+the paper has none (\cref{sec:llmtools-missing-abstract}).  The synthesis
 cuts every abstract at 1,500 characters in its prompt; a model that
 asks for one abstract may have it whole, up to the [[READ_PER_CALL]]
 characters of one read, which no real abstract reaches but a record
@@ -14890,11 +14925,12 @@ def read_abstract(self, paper: str) -> str:
 
     paper: its key, as papers_by_theme lists it, or its paper id.
     """
-    paper_id = self.paper_named(paper)
-    abstract = self.by_id[paper_id].paper.abstract
-    if not abstract:
-        return framed(f"No abstract is stored for {self.keys[paper_id]}.",
-                      self.frame_id)
+    decision = self.by_id[self.paper_named(paper)]
+    abstract = self.abstract_of(decision)
+    if abstract is None:
+        key = self.keys[self.paper_named(paper)]
+        return framed(f"No abstract is stored for {key}: "
+                      f"{self.why_no_abstract(decision)}.", self.frame_id)
     if self.read_left() == 0:
         raise ToolInputError(self.budget_spent())
     shown = abstract[: min(self.read_left(), READ_PER_CALL)]
@@ -14907,6 +14943,395 @@ def read_abstract(self, paper: str) -> str:
         body += (f"\n(the rest is not shown: one call shows at most "
                  f"{READ_PER_CALL:,} characters)")
     return body
+@
+
+\subsection{An abstract that is not stored}
+\label{sec:llmtools-missing-abstract}
+
+A paper that comes from an index without abstracts has none until somebody
+looks it up, and until December 2026 a model that asked for it was told
+\enquote{No abstract is stored}
+(\url{https://github.com/dbosk/scholarcli/issues/844}).  It took that for a fact
+about the paper.  Now the request starts the lookup, when the run may make one
+([[lookups]], a [[LookupOnDemand]], \cref{sec:lookup-on-demand} in the LLM
+review module), and the tool answers from what it found.  Every tool that meets
+a missing abstract of the paper that it was asked about goes through
+[[abstract_of]]:
+\begin{itemize}
+\item [[read_abstract]];
+\item [[search_text]] in one paper, when it is to search the abstract, as it
+  downloads the full text that it is to search;
+\item a question about a paper, whose prompt shows the abstract
+  (\cref{sec:llmtools-ask}): the question is about this paper, and no tool
+  reads the abstract of the paper that a conversation is about.  The lookup is
+  made when the first question is sent, not when the conversation is opened.
+\end{itemize}
+Two do not.  A search of every paper asks for no paper in particular, and would
+look up a whole session; it says which abstracts are unknown.  And
+[[label_examples]] shows decided papers as examples of a label, whose abstracts
+nobody asked for.
+
+When there is still none, the answer says what is known of it
+([[why_no_abstract]], \cref{sec:why-no-abstract} in the review module), and in
+a run that looks nothing up, that it does not.  \enquote{None} is said of a
+completed lookup only.  Nothing in these words, or in the lines that tell the
+user of a lookup, speaks of a decision, so a blind reader is told the same.
+
+The papers in scope are the ones that the model may want next, so they come
+along first ([[near_papers]]).  The tools of the review's other papers beside
+one (\cref{sec:llmtools-other-papers}) say nothing there, since the run knows
+better what comes next: its own papers.
+
+What was looked up is kept for the record of the turn's result
+([[looked_up]], shared as the budget is).
+
+<<turn tools methods>>=
+def near_papers(self) -> list:
+    """The decisions that a lookup of an abstract takes along first."""
+    return []
+
+
+def abstract_of(self, decision) -> str | None:
+    """The abstract of `decision`'s paper, looked up when it has none and
+    the run may; None when there is none all the same."""
+    if not has_abstract(decision.paper) and self.lookups is not None \
+            and not self.stopped.is_set():
+        made = self.lookups.look_up(
+            decision, self.near_papers(), self.budget, self.turn,
+            self.watcher.tell)
+        if made is not None:
+            self.looked_up.append(made)
+        self.follow_ids()
+    return decision.paper.abstract if has_abstract(decision.paper) else None
+
+
+def why_no_abstract(self, decision) -> str:
+    """What the review knows of the missing abstract of `decision`'s
+    paper."""
+    return why_no_abstract(decision, self.lookups is not None)
+
+
+def follow_ids(self) -> None:
+    """Take up the ids that papers have got since; for tools that hold
+    papers by their ids."""
+<<llmtools imports>>=
+from scholar.review import has_abstract, why_no_abstract
+@
+
+\paragraph{Ids that change in mid-turn.}  A lookup can give a paper another id:
+the DOI of the work that its title matched, or the id that its title or first
+author's name gives once it is read right (\cref{sec:apply-lookup} in the
+enrichment module).  It can be the paper asked about or one that rode along.
+The session's tools hold papers by their ids: the scope, the keys, the texts,
+the spans read.  Left alone, they would tell the model an id that the session
+no longer has, and the record of what was read would name a paper that nobody
+finds.  So they are put under the new ids after a lookup and at the start of a
+turn ([[follow_ids]]), since a reviewer may enrich a paper between two turns.
+The key by which the model names the paper stays, and the old id goes on naming
+it, with the line that the paper has another one now ([[told_name]]).  A paper
+whose new id another one in scope has keeps its place under the old id: they are
+two entries of one paper then, as in a scope that began with two copies.
+
+<<session tools methods>>=
+def near_papers(self) -> list:
+    """The papers in scope, unless these tools stand beside a paper's."""
+    return list(self.by_id.values()) if self.scope_rides else []
+
+
+def follow_ids(self) -> None:
+    """Put what is held by paper ids under the ids of now."""
+    moved = {}
+    for old, decision in self.by_id.items():
+        new = get_paper_id(decision.paper)
+        if new != old and new not in self.by_id and new not in moved.values():
+            moved[old] = new
+    if not moved:
+        return
+    self.moved.update(moved)
+    for name in ("by_id", "keys"):
+        setattr(self, name, {moved.get(paper_id, paper_id): held for
+                             paper_id, held in getattr(self, name).items()})
+    for held in (self.paper_tools, self.cached_texts, self.found_before,
+                 self.searched, self.pages_seen):
+        for old, new in moved.items():
+            if old in held:
+                held[new] = held.pop(old)
+    for told in (self.versions_told, self.signs_told):
+        told.update([new for old, new in moved.items() if old in told])
+    for groups in (self.themes, self.inclusion_sections):
+        for label, ids in groups.items():
+            groups[label] = [moved.get(one, one) for one in ids]
+    for names in (self.named, self.former_names):
+        names.update({name: moved[paper_id] for name, paper_id
+                      in names.items() if paper_id in moved})
+    for old, new in moved.items():
+        for name in (old, old.removeprefix("doi:")):
+            self.named[name] = self.former_names[name] = new
+        for name in (new, self.by_id[new].paper.doi):
+            if name:
+                self.named.setdefault(name, new)
+@
+
+A model asks for an abstract that is not stored.  The papers in scope
+ride along, the answer is the abstract, and the turn's budget is charged
+for it.  A paper that no service has an abstract for is told as that, with the
+day, and is not asked about again; one whose service refused is told as not
+known.  In a run that looks nothing up no request is made.
+
+<<test functions>>=
+def reading_the_lacking(count, looks_up=True, **options):
+  """A session of `count` kept papers without an abstract, and the tools of
+  a model that reads them."""
+  from test_llm_review import on_demand, without_abstracts
+
+  session = without_abstracts(count, status=DecisionStatus.KEPT)
+  tools = SessionTools(session, frame_id="f1", keys={
+    d.paper.id: f"key{n}" for n, d in enumerate(session.decisions)})
+  tools.lookups = on_demand(session, **options) if looks_up else None
+  return session, tools
+
+
+def today():
+  from scholar.utils import utc_now_iso
+  return utc_now_iso()[:10]
+
+
+def test_an_abstract_is_looked_up_when_it_is_asked_for(abstract_services):
+  from test_enrich import REAL_ABSTRACT
+
+  session, tools = reading_the_lacking(3)
+  abstract_services.has("s2", "10.5555/lacking-1")
+  assert tools.read_abstract("key1") == framed(REAL_ABSTRACT, "f1")
+  assert tools.turn_read == len(REAL_ABSTRACT)
+  assert abstract_services.batches == [("s2", [
+    "10.5555/lacking-1", "10.5555/lacking-0", "10.5555/lacking-2"])]
+  abstract_services.sent.clear()
+  none = framed(f"No abstract is stored for key0: looked up on {today()}, and "
+                "no service has one.", "f1")
+  assert [tools.read_abstract("key0") for _ in range(2)] == [none, none]
+  assert abstract_services.sent == [
+    ("openalex", 2), *((name, "10.5555/lacking-0") for name in (
+      "openalex", "crossref", "europepmc"))]
+  assert [made["paper_id"] for made in tools.looked_up] == [
+    "doi:10.5555/lacking-1", "doi:10.5555/lacking-0"]
+
+
+def test_a_refusal_is_not_told_as_none(abstract_services):
+  _, tools = reading_the_lacking(1, waits=False)
+  abstract_services.fails("openalex", 429)
+  told = tools.read_abstract("key0")
+  assert told.startswith(framed(
+    f"No abstract is stored for key0: looked up on {today()}, but not every "
+    "service answered (openalex: ", "f1").rsplit("\n", 1)[0])
+  assert "so it is not known whether there is one." in told
+
+
+def test_a_run_that_looks_nothing_up_says_so(abstract_services):
+  _, tools = reading_the_lacking(2, looks_up=False)
+  assert tools.read_abstract("key0") == framed(
+    "No abstract is stored for key0: not looked up, so it is not known "
+    "whether there is one; this run looks none up.", "f1")
+  assert abstract_services.sent == [] and tools.looked_up == []
+@
+
+A search of one paper's abstract looks it up too, and a search of the full text
+alone does not; nor does one of every paper.
+
+<<test functions>>=
+def test_a_search_of_the_abstract_looks_it_up(abstract_services):
+  _, tools = reading_the_lacking(2)
+  abstract_services.has("s2", "10.5555/lacking-0", "10.5555/lacking-1",
+                        abstract="Novices traced the recursive calls of a "
+                        "small program by hand, and most of them lost the "
+                        "place to which a call returns when it is done.")
+  tools.search_text("recursive", "key0", ["fulltext"])
+  tools.search_text("recursive", None, ["title", "abstract"])
+  assert abstract_services.sent == []
+  found = tools.search_text("recursive", "key0", ["abstract"])
+  assert "**recursive** calls" in found
+  assert abstract_services.sent == [("s2", 2)]
+@
+
+A lookup that gives the paper asked about another id, in the middle of a
+conversation: the paper keeps its key, is told under its new id, and answers to
+both.  What was read of it before stays with it, and so does its theme.
+
+<<test functions>>=
+def test_a_paper_that_gets_another_id_in_mid_turn(abstract_services):
+  from test_llm_review import on_demand, without_abstracts
+
+  session = without_abstracts(2, status=DecisionStatus.KEPT,
+                              tags=["tracing"])
+  asked = session.decisions[0]
+  asked.paper = Paper(title="ARRAY programming with NumPy.",
+                      authors=["C. R. Harwood"])
+  old, new = asked.paper.id, "doi:10.1038/s41586-020-2649-2"
+  tools = SessionTools(session, frame_id="f1", themes={
+    "tracing": session.decisions})
+  tools.lookups = on_demand(session)
+  key = tools.keys[old]
+  with pytest.raises(ToolInputError):
+    tools.read_passage(key, 0)  # its full text is looked for, under its id
+  held = tools.paper_tools[old]
+  assert "NumPy" in tools.read_abstract(key)
+  assert tools.keys == {new: key, "doi:10.5555/lacking-1": tools.keys[
+    "doi:10.5555/lacking-1"]}
+  assert list(tools.by_id) == [new, "doi:10.5555/lacking-1"]
+  assert tools.paper_tools == {new: held}
+  assert tools.themes == {"tracing": [new, "doi:10.5555/lacking-1"]}
+  assert f"Paper id: {new}\n" in tools.paper_info(key)
+  for name in (old, new, new.removeprefix("doi:")):
+    assert tools.paper_named(name) == new
+  assert tools.guarded(tools.paper_info)(paper=old).startswith(
+    f'This paper has another id now: "{new}".\n')
+@
+
+A question about a paper without an abstract looks it up when it is sent, before
+the prompt is written, and not when the conversation is made.  The next question
+asks for nothing.  A paper whose title led to its DOI is shown with it.  A turn
+that was stopped before it began looks nothing up.
+
+<<test functions>>=
+def talk_of_the_lacking(count, steps, looks_up=True, name="lacking",
+                        **options):
+  """A conversation about the first of `count` papers without an abstract."""
+  from test_llm_review import on_demand, without_abstracts
+
+  session = without_abstracts(count, name)
+  model = ScriptedModel(steps)
+  return model, session, PaperConversation(
+    session, session.decisions[0], model, frame_id="f1", **{
+      "lookups": on_demand(session) if looks_up else None, **options})
+
+
+def test_a_question_looks_its_paper_up(abstract_services):
+  from test_enrich import REAL_ABSTRACT
+
+  abstract_services.has("s2", "10.5555/lacking-0")
+  model, _, talk = talk_of_the_lacking(3, ["One.", "Two."])
+  assert abstract_services.sent == []
+  assert talk.ask("Which language?").text == "One."
+  assert abstract_services.sent == [("s2", 3)]
+  assert f"\nAbstract: {REAL_ABSTRACT}\n" in model.prompts[0].prompt
+  talk.ask("Which course?")
+  assert abstract_services.sent == [("s2", 3)]
+
+
+@pytest.mark.parametrize("looks_up, words", [
+  (True, "looked up on {day}, and no service has one"),
+  (False, "not looked up, so it is not known whether there is one; this run "
+   "looks none up")])
+def test_a_question_is_told_what_is_known(abstract_services, looks_up, words):
+  model, _, talk = talk_of_the_lacking(2, ["One."], looks_up)
+  talk.ask("Which language?")
+  assert f"\nAbstract: none stored ({words.format(day=today())})\n" \
+    in model.prompts[0].prompt
+  assert bool(abstract_services.sent) == looks_up
+
+
+def test_a_question_names_the_doi_that_was_found(abstract_services):
+  model, session, talk = talk_of_the_lacking(1, ["One."])
+  session.decisions[0].paper = Paper(
+    title="ARRAY programming with NumPy.", authors=["C. R. Harwood"])
+  talk.ask("Which language?")
+  assert "\nDOI: 10.1038/s41586-020-2649-2\n" in model.prompts[0].prompt
+  assert abstract_services.sent == [("openalex", "title")]
+
+
+def test_a_stopped_question_looks_nothing_up(abstract_services):
+  model, _, talk = talk_of_the_lacking(2, [])
+  talk.stop()
+  assert talk.ask("Which language?").stopped
+  assert abstract_services.sent == [] and model.prompts == []
+@
+
+A blind asker is told the same whatever was decided on the paper and on those
+that rode along: the same prompt, and the same lines of the watcher.
+
+<<test functions>>=
+def test_a_blind_asker_learns_nothing_from_a_lookup(abstract_services):
+  from scholar.providers import get_provider
+
+  told = []
+  for verdicts in (["pending"] * 3, ["discarded", "kept", "discarded"]):
+    abstract_services.sent.clear()
+    lines = []
+    model, session, talk = talk_of_the_lacking(
+      3, ["One."], name=verdicts[0], watcher=line_watcher(lines.append),
+      blind=True, with_decision=False)
+    for decision, verdict in zip(session.decisions, verdicts):
+      decision.status = DecisionStatus(verdict)
+      decision.tags = [] if verdict == "pending" else ["a-label"]
+    for name in ("s2", "openalex"):
+      get_provider(name)._cache.clear()
+    talk.ask("Which language?")
+    told.append((model.prompts[0].prompt, lines,
+                 talk.tools.lookups.closing_line()))
+  assert told[0] == told[1]
+  assert ("    abstract looked up: none found; 2 other papers in the same "
+          "requests, of which 0 got one") in told[0][1]
+@
+
+A model that classifies a paper and may read the review asks for another
+paper's abstract.  The run's papers come along, not the review's, and the other
+paper keeps its key when it gets another id.  The words of the paper that was
+looked up are no words of the paper that is judged.
+
+<<test functions>>=
+def test_another_papers_abstract_takes_the_runs_papers_along(
+  abstract_services
+):
+  from test_llm_review import on_demand, without_abstracts
+
+  session = without_abstracts(5)
+  own, run, other, by_title, kept = session.decisions
+  own.paper.abstract = "Its own abstract."
+  for decision in (other, by_title, kept):
+    decision.status, decision.tags = DecisionStatus.KEPT, ["loops"]
+  session._cache.clear()
+  by_title.paper = Paper(title="ARRAY programming with NumPy.",
+                         authors=["C. R. Harwood"])
+  abstract_services.has("s2", "10.5555/lacking-1", "10.5555/lacking-2",
+                        "10.5555/lacking-4")
+  old = by_title.paper.id
+  model = ScriptedModel([
+    [call("list_papers")],
+    [call("read_abstract", paper="10.5555/lacking-2"),
+     call("read_abstract", paper=old)],
+    [call("list_papers"), call("read_abstract", paper=old)],
+    "It is."])
+  lookups = on_demand(session, candidates=lambda: [own, run])
+  talk = PaperConversation(session, own, model, WITH_REVIEW, frame_id="f1",
+                           lookups=lookups)
+  talk.ask("Is it like the others?")
+  assert abstract_services.sent == [("s2", 2), ("openalex", "title")]
+  assert abstract_services.batches == [
+    ("s2", ["10.5555/lacking-2", "10.5555/lacking-1"])]
+  assert run.paper.abstract and kept.paper.abstract is None
+  [before], [first, second], [after, again] = map(
+    tool_outputs, model.prompts[1:])
+  assert "This is from another paper of the review" in first
+  new = by_title.paper.id
+  assert new == "doi:10.1038/s41586-020-2649-2"
+  key = talk.tools.others.keys[new]
+  assert f"- {key} ({old}): " in before and f"- {key} ({new}): " in after
+  assert "NumPy" in second and "NumPy" in again
+  assert talk.tools.keys_given[new] == key
+  assert old not in talk.tools.keys_given
+  assert talk.tools.others_record()[key]["paper_id"] == new
+  assert talk.tools.texts() == []
+
+
+def test_a_run_of_classifications_gives_its_papers_as_riders():
+  from test_llm_review import on_demand, without_abstracts
+
+  session = without_abstracts(3)
+  reading = ReadingWithTools(model=ScriptedModel([]),
+                             lookups=on_demand(session))
+  classify_each_with_tools(session, session.decisions[1:], reading,
+                           dry_run=True, vocabulary={"supports-claim"},
+                           enrich_missing=False, without_abstract=True)
+  assert reading.lookups.candidates() == session.decisions[1:]
 @
 
 \subsection{The notes of the review's author}
@@ -15438,7 +15863,7 @@ def search_text(
         own = self.on_paper(paper, "search_text", **asked)
         options = search_options(**asked, process=self.patterns)
         return "\n".join([own] + self.search_notes(
-            [paper_id], options, SESSION_SEARCH_MAX_CHARS))
+            [self.paper_named(paper)], options, SESSION_SEARCH_MAX_CHARS))
     if not self.searches_all():
         raise ToolInputError("say with paper which paper to search")
     options = search_options(
@@ -16925,11 +17350,21 @@ def from_others(self, name: str, arguments: dict):
         self.others_named.add(paper_id)
         whose = f"another paper of the review, {others.keys[paper_id]}"
     result = getattr(others, name)(**arguments)
+    self.follow_others()
     if table_row(name).group not in ("read", "review"):
         return result
     return with_first_line(
         f"This is from {whose}, not from the paper you were asked about:",
         result)
+
+
+def follow_others(self) -> None:
+    """Keep what is held of the other papers under the ids of now."""
+    for old, new in self.others.moved.items():
+        if old in self.keys_given:
+            self.keys_given[new] = self.keys_given.pop(old)
+        if old in self.others_named:
+            self.others_named = self.others_named - {old} | {new}
 
 
 def other_papers(self) -> "SessionTools":
@@ -16944,7 +17379,10 @@ def other_papers(self) -> "SessionTools":
             excluded_tags=self.excluded_tags)
         self.others.turn = self.turn
         self.others.call_hidden = self.call_hidden
+        self.others.scope_rides = False
         self.refresh_others()
+    self.others.lookups = self.lookups
+    self.others.looked_up = self.looked_up
     return self.others
 
 
@@ -16952,6 +17390,8 @@ def refresh_others(self) -> None:
     """Take the papers that the reader may see now as the scope of the
     others' tools, when they are others than before."""
     others, own = self.others, self.own_works()
+    others.follow_ids()
+    self.follow_others()
     others.blind = others.no_examples = self.reads_blind
     seen = [d for d in self.session.kept_papers() if self.may_see(d, own)] \
         if "review" in self.groups else []
@@ -19844,6 +20284,7 @@ class ThemesConversation(ChosenTools):
     def __init__(self, session, model, limits: ToolLimits | None = None,
                  *, frame_id: str | None = None,
                  watcher: TurnWatcher | None = None, fetch=None,
+                 lookups: LookupOnDemand | None = None,
                  token_warning: int = PAPER_INPUT_TOKENS_WARNING):
         refuse_model_without_tools(model)
         self.session = session
@@ -19856,6 +20297,7 @@ class ThemesConversation(ChosenTools):
                                    frame_id=frame_id,
                                    watcher=self.watcher, fetch=fetch,
                                    writes=WriteBudget(kinds=("theme",)))
+        self.tools.lookups = lookups
         self.limits = self.tools.limits
         self.begin_choice()
         self.written = (0, 0)
@@ -21164,6 +21606,13 @@ the hashes alone ([[text_hashes]]) are what the synthesis's cache
 compares with the texts of a later run.
 
 <<writing tools methods>>=
+def follow_ids(self) -> None:
+    """See `SessionTools.follow_ids`; the citations follow too."""
+    super().follow_ids()
+    self.citations = {cited: self.moved.get(paper_id, paper_id)
+                      for cited, paper_id in self.citations.items()}
+
+
 def text_hashes(self) -> dict[str, str | None]:
     """Per paper whose full text the conversation read from, the
     sha256 of that text, or None when it had none usable."""
