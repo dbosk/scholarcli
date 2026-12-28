@@ -2017,6 +2017,11 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
 - No unescaped `~ = %` -> simple search = the list's `/`
   (`paper_matches`, moved here from tui.nw; tui imports it); `all`,
   `.`, `^` = `~A`.
+- What does not read is a `LimitError`, whatever it is (#900): a `!`
+  with nothing after it ("Nothing follows the ! at character N"), more
+  than `QUERY_MAX_DEPTH` (100) levels of `!` and `(`.
+  `test_a_random_pattern_reads_or_is_a_limit_error` tries 3000 seeded
+  random patterns; add a new atom's or operator's pieces there.
 - `~B QUERY` and `~E REGEX` (#892: the counterpart of `sessions grep
   -E`; the case is the text search's, none): `read_grep_options(...,
   fields=("fulltext",))` and `.search(passages=False)` on `cached_full_text(paper)` (no fetch, no extract:
