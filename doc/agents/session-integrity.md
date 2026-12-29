@@ -301,9 +301,11 @@ context (#107). `review.save_session` now:
   that does not fit, comes back as a paper of its own with a WARNING ("was in no
   decision after the changes of two processes were joined"), pending if its
   verdict stands where it had gone. No loss: a year that replaced a loaded one,
-  a DOI, and what this process loaded and holds no more. It never spoke in the
-  random histories with the rules as they are; it is there for the next wrong
-  rule. About 0.1 s at 20,000 records.
+  a DOI, and what this process loaded and holds no more. In random
+  histories it spoke twice in 2,100 with four spellings of the author and never
+  in 4,000 others, both times on a real loss: a reconcile had joined two
+  undated records to which this process gave two years
+  (`test_two_records_that_a_reconcile_joined_were_two_works`). About 0.1 s at 20,000 records.
   **Two DOIs for one record** (#1013, review.nw `sec:two-dois`,
   `are_two_dois`): both sides gave a record without a DOI one since the load,
   and they are not known as versions of one work. The last saver's DOI stands,
