@@ -325,7 +325,14 @@ context (#107). `review.save_session` now:
   with a merge-into-a-copy-and-restore probe (2,479 merges, the three
   differences all from that record; after the fix 2,720 merges, none). A pending decision marked
   `is_example` is not unscreened (`is_unscreened`), so it neither takes
-  the file's verdict as "added here" nor folds away. A file
+  the file's verdict as "added here" nor folds away. The label that a
+  chain gives (`chain_labels`: the values of `SNOWBALL_TAGS`) is nobody's
+  look: until December 2026 it counted as one, and a save of a chained
+  paper put a pending decision over the verdict that another process had
+  saved on it. Whether our decision gives a verdict is asked before the
+  histories are united (`unjudged`), since a decision with `resets` is not
+  unscreened. When not both processes decided the paper, the decision gets
+  the chain's labels of both. A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
   (`unite_dropped_copy`, retired into it; its `llm_refusal` comes

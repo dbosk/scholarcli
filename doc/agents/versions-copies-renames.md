@@ -529,7 +529,9 @@ copies). `scholar sessions reconcile S [--dry-run]`
 (`reconcile_session`) takes the session file lock (reentrant, so the
 inner `save_session` takes it again), loads fresh, folds every
 `foldable_copies` pair with `reconcile_copies` (an `is_unscreened` copy
--- pending, untagged, human, no confidence or `LLM_AUDIT_FIELDS` -- into
+-- pending, untagged but for a chain's own label (`chain_labels`, which goes
+along to a pending copy only, `unite_chain_labels`), human, no confidence or
+`LLM_AUDIT_FIELDS` -- into
 the other, or two equal decisions: `decision_state` includes source and
 audit fields, so a fold never relabels a source; not if both ids have
 notes; since #942 also a preprint's DOI copy, `_doi_copy_pairs` with
