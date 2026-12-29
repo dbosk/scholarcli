@@ -61,7 +61,8 @@ decision: `labels_removed` = `[{"label", "at", "because":
 "rejected"|"dropped", "by"?}]`: stored when any, united by merge and fold,
 NOT in `decision_state` (the tags are, so a process that had the session open
 takes the untagged file; one that decided the paper itself keeps its verdict
-and tags, the record stays). Shown by `sessions show` ("(X taken off DATE by
+and its other tags in either save order, the record stays; a label that
+verdict rests on stays too, with a WARNING: `carry_labels`, #1000). Shown by `sessions show` ("(X taken off DATE by
 NAME)", JSON `labels_removed`), not in the CSV. Left alone and listed
 (`label_is_needed`): a discard with no exclusion label left by the declared
 kinds (also when it had none before), a keep losing its only inclusion label,
