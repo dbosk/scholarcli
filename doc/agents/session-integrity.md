@@ -218,14 +218,21 @@ context (#107). `review.save_session` now:
   verdict). The join checks each identity pair (`identities_agree`):
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
-  paper, `test_a_target_renamed_again_still_leads_to_one`), or
+  paper, `test_a_target_renamed_again_still_leads_to_one`) or one recorded
+  year, both without one counting only when the rename leads to a DOI (to a
+  hash it is a name that a reconcile put right, which every process holds and
+  which says nothing of the work), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
-  versions-copies-renames.md; theoretical gaps: rule 4 relies on one
+  versions-copies-renames.md), or one id and one year (a venue put right on one
+  side is no other work); theoretical gaps: rule 4 relies on one
   identity implying one title-author key, rule 2 would accept a chain
-  from a DOI to a hash); one hash id is no agreement (namesakes; a
+  from a DOI to a hash; one hash id alone is no agreement (namesakes; a
   format-1 rewrite derives ids by file order and can swap two
-  namesakes', seeds 35/88). A refused pair is unpaired on both sides,
+  namesakes', seeds 35/88). A refused pair of which ours was the file's work
+  when it was loaded (a record without a year that two processes gave two) is
+  taken apart: versions-copies-renames.md, "One record that two processes
+  took for two works". Any other refused pair is unpaired on both sides,
   goes to the paper-id passes with its baseline key (`refused` keeps
   the key in `base_keys_by_id`, s88b), debug log only. It catches ids issued again after a format-1 interlude (a
   phase 2 reader re-derives and saves format 2; an earlier reader's
@@ -267,7 +274,8 @@ context (#107). `review.save_session` now:
   saved one). A saved one the file retired goes to the tombstones. A
   file decision whose identity our baseline holds and we do not is
   gone here (folded/dropped; a changed one with a warning). Only what
-  the join leaves goes to the old passes by paper id (state, then
+  the join leaves goes to the old passes by paper id, for a paper without a DOI
+  the `title_id`, since one side may have given it a name (state, then
   place; in both, two decisions with identities only if
   `plausibly_same_work`). A decision that answers for its own
   baseline key, whose loaded paper id (`base.decision_ids[key]`)
@@ -320,7 +328,15 @@ context (#107). `review.save_session` now:
   with a merge-into-a-copy-and-restore probe (2,479 merges, the three
   differences all from that record; after the fix 2,720 merges, none). A pending decision marked
   `is_example` is not unscreened (`is_unscreened`), so it neither takes
-  the file's verdict as "added here" nor folds away. A file
+  the file's verdict as "added here" nor folds away. The label that a
+  chain gives (`chain_labels`: the values of `SNOWBALL_TAGS`) is nobody's
+  look: until December 2026 it counted as one, and a save of a chained
+  paper put a pending decision over the verdict that another process had
+  saved on it. Whether our decision gives a verdict is asked before the
+  histories are united (`unjudged`), since a decision with `resets` is not
+  unscreened. When neither process decided the paper, the decision gets
+  the chain's labels of both (`unite_chain_labels`); a verdict gets none (a label more would differ
+  from the verdict that another window has open). A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
   (`unite_dropped_copy`, retired into it; its `llm_refusal` comes
@@ -759,9 +775,16 @@ context (#107). `review.save_session` now:
   scholar sessions recover <kept>". It used to replace the file (the
   unreadable bytes survived one save in the `.bak`). A missing file is
   created as before. **Format marker**: every save writes
-  `"format": SESSION_FORMAT` (= 2 since #495 phase 2:
+  `"format": format_needed(session)`: 2 (since #495 phase 2:
   `decision_id` per decision, `retired_decisions`; 1 before; first
-  key); no key = 1;
+  key), or 3 = `SESSION_FORMAT` when a paper has the name of a namesake
+  (`Paper.namesake`, versions-copies-renames.md "Namesakes"; #949). The version
+  before drops the name, gives two such papers of years at most 1 apart the
+  paper of the first at its load and would write that (run, December 2026), so
+  it must not save the file; it reads it, and every other file stays 2, byte for
+  byte. A kept file with a named paper is 3 as well. `sessions recover` of a file
+  that the version before kept (format 2, names dropped) loses no paper, but can
+  leave a pending double of the first for the reconcile. No key = 1;
   `file_format_of` rejects a non-int, `True`, < 1 (unreadable).
   `ReviewSession._file_format` (not persisted). Re-read format >
   `SESSION_FORMAT` → refused, `cause="newer-format"` ("was written by a

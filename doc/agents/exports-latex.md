@@ -296,7 +296,7 @@ sheet (refused, status 2). Each document says it is a selection:
   body of a `\section{Selection}` before the lists.
 - Audit table (`build_audit_table_latex(selection=)`, review.nw "A
   table of a selection"): rows = the whole table's rows (built from
-  all copies, `audit_work_key`) of the works with a selected copy;
+  all copies) that hold a selected copy (`AuditRow.paper_ids`);
   the screening and hand-added sentences get the decisions of those
   works only; searches, dates, samples stay the session's. Caption:
   template `caption_selected` ("Hit list" / "Träfflista", not "Full
@@ -1027,7 +1027,7 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   without title and DOI and counts unparsable blocks (stderr), and
   `match_cited_entries(entries, session)` reuses the sessions check's
   lookup (`matching_entries` over `session_match_index`: DOI incl.
-  version-link DOIs, else `audit_work_key` under `plausibly_same_work`;
+  version-link DOIs, else `audit_work_key` under `none_tells_apart`;
   failing both, a second chance, #272: `match_loose_title` on
   `loose_title` (a trailing edition phrase `, 2nd edition`/`(3rd rev.
   ed.)`/`second edition`: digit ordinals of any size, word ordinals
@@ -1038,16 +1038,22 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   entries' optional third element, read by `edition_number`, else its
   title's phrase (`entry_edition`), must equal an edition the session
   title names, one side alone matches, candidates naming the entry's
-  edition drop those naming none; still `plausibly_same_work`,
+  edition drop those naming none; still `none_tells_apart`,
   author-less records by title, else same surname; candidates that
   differ in (named edition, surname) → no match,
-  `CitedEntry.ambiguous`, else all their work keys. An entry naming an
+  `CitedEntry.ambiguous`, else all of them. An entry naming an
   edition that the first lookup found only by title on records naming
   no or another edition takes the records naming that edition
   (`same_edition=True`) when there are any; a DOI match stands;
   `audit_work_key` and `sessions check` deliberately unchanged)
-  → `CitedEntry.works` (work keys) → `collect_audit_rows(...,
-  cited_works=)` → `audit_reason(..., cited=True/False)` per copy
+  → `CitedEntry.works` (the paper ids of the matched decisions; work keys
+  until December 2026, which marked the row of a namesake too, #949) →
+  `collect_audit_rows(..., cited_works=)`: a row is cited when one of its
+  `AuditRow.paper_ids` is; ask rows by these ids, never by `audit_work_key`.
+  Of namesakes (several rows of one work key) `cited_namesake` takes the one
+  matched by DOI, else the one of the nearest year; an entry that fits
+  several alike cites none (`CitedEntry.namesakes`, named on stderr, counted
+  as "that could be several of its works", not as "not in the session") → `audit_reason(..., cited=True/False)` per copy
   (None = the kept rule). Copies are still ranked on the screening's order
   (`audit_reason(cited=None)`), so the citation never changes which
   copy gives the row. Kept/pending + cited → order 0 (`\emph{cited}` +

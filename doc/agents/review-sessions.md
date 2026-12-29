@@ -52,8 +52,8 @@ used is restored, so a record whose paper an earlier branch caught
 not plausibly its work (`is_record_namesake`; no id comparison, since
 a record can rebuild with a DOI) leaves the record's decision as the
 restore makes it (`restored_decision`, added by that branch since the
-restore skips returned ids) and is noted in its `same_id_copies`, no
-search link. A DOI paper under its own DOI is never a namesake.
+restore skips returned ids) and gets a pending decision of its own (no
+search link on the record's). A DOI paper under its own DOI is never a namesake.
 Record fields → decision: `decision_from_record` (restore too; an
 unknown source string stays an `is_unknown` pseudo-member); a record
 without a provider gets provider `previous`, like its paper's sources

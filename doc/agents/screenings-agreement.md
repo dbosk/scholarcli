@@ -919,7 +919,7 @@ screeners)} over records screened twice, `screen_sample` (the one
   rows)`, in `build_audit_table_latex`'s `databases` join after
   `cited_rule`, i.e. after the reason/confidence sentence and the cited
   rule, before "Databases searched"). Counts unique hits by the rows'
-  `work` (`audit_work_key`; a work is screened twice when any copy is;
+  `paper_ids` (a work is screened twice when any copy is;
   total = rows); without `rows` it counts records. en: "k of N hits
   were/was screened a second time (c by <a language model / an agent /
   a human / n agents>, <ground>; …)." (grounds: "blind by
