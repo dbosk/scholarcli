@@ -393,8 +393,8 @@ context (#107). `review.save_session` now:
   record as it first was, `as_first_recorded`, so one that another process
   holds uncorrected is the same); added when the same screener changed their
   mind and the source was wrong; in the snapshots among the screenings; and in
-  the `X_reviewed` source of a person's review of the call. The outcome is that of the relabel and the
-  verdict in sequence, but a person's verdict over a supposed person's stays
+  the `X_reviewed` source of a person's review of the call. The outcome is that
+  of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
   `human` (in sequence it is the review of a machine's call). `sessions show`
   does not call the new verdict relabelled (`relabel_after_reset`). The lighter
   side's labels are carried one by one
