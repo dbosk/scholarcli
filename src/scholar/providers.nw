@@ -1925,33 +1925,17 @@ page.
 A local variable for each such reading would mend what was found, but the next
 reader of an attribute would have the same fault.
 
-So each thread has its own values.
+So each thread has its own values ([[PerThread]], \cref{sec:per-thread} in the
+utilities).
 An answer is asked for and read in one thread: the readers are
 [[chain_answer]] and the providers' own methods, which start no thread.
-What no thread has set is [[None]], as after a complete answer.
-An [[__init__]] of a subclass of [[threading.local]] \enquote{will be called
-each time the local object is used in a separate thread}
-(\url{https://docs.python.org/3/library/threading.html}, read 2026-12-30), so
-that every thread gets a dictionary of its own.
-The keys are weak, so that a provider that a test makes is not kept.
+What a thread has not set is [[None]], as after a complete answer.
+Within one thread the next question still overwrites the answer to the last,
+so [[chain_answer]] reads it right after each call.
 [[related_fresh]] stays a plain attribute: only [[sessions chain]] sets it,
 which asks in one thread.
 
 <<provider registry>>=
-class PerThread(threading.local):
-    """An attribute whose value each thread has for itself; None in a
-    thread that has not set it."""
-
-    def __init__(self):
-        self.values = weakref.WeakKeyDictionary()
-
-    def __get__(self, provider, owner=None):
-        return self if provider is None else self.values.get(provider)
-
-    def __set__(self, provider, value):
-        self.values[provider] = value
-
-
 class RelatedOutcome:
     """What a provider with citation methods says of its last answer, to
     the thread that asked for it; see `ChainAnswer`."""
@@ -1960,8 +1944,7 @@ class RelatedOutcome:
     last_related_total = PerThread()
     last_related_shortfall = PerThread()
 <<imports>>=
-import threading
-import weakref
+from scholar.utils import PerThread
 @
 
 What one thread sets, another does not see, in every provider that follows
@@ -19042,7 +19025,8 @@ class TestWosChainOutcome:
       failed = chain_answer(provider, "10.1/broken", "citations")
     assert failed.failed and failed.error
     with patch("requests.get",
-               return_value=self._reply({"Data": {}})):
+               return_value=self._reply(
+                 {"Data": {}, "QueryResult": {"RecordsFound": 0}})):
       missing = chain_answer(provider, "10.1/absent", "citations")
     assert missing.failed and missing.error == WOS_NO_RECORD_FOR_DOI
 @
@@ -20920,8 +20904,8 @@ A command that follows citations does not read the cache
 ([[related_fresh]], \cref{sec:chain-answers}): what it records is said
 to have been asked on the day of the round.
 A DOI for which no record is found is a failure too
-([[WOS_NO_RECORD_FOR_DOI]]): the lookup of the record's id cannot tell
-a DOI that Web of Science does not hold from an answer that is no answer.
+([[WOS_NO_RECORD_FOR_DOI]]), and an answer that is no answer has its own
+reason (\cref{sec:wos-uid-for-doi}).
 The Starter API has no such methods: with only its key the methods
 raise [[NotImplementedError]], which [[chain_answer]] reports as a
 failure, and the command offers Web of Science only with the Expanded
@@ -20952,9 +20936,7 @@ WOS_PAGE_FILLED = (
     f"Web of Science's method reads one page of {WOS_RELATED_PAGE} "
     "records and this one is full; more may follow"
 )
-WOS_NO_RECORD_FOR_DOI = (
-    "no Web of Science record found for the DOI, or its lookup failed"
-)
+WOS_NO_RECORD_FOR_DOI = "no Web of Science record found for the DOI"
 <<wos extended methods>>=
 def get_related_records(self, uid: str, limit: int = 10) -> list[Paper]:
     """
@@ -21297,6 +21279,11 @@ does, and the citation methods then answer with
 (\cref{sec:chain-answers}).
 A request that failed leaves its own reason in [[last_related_error]], which
 they keep.
+So does an answer that neither holds a record nor states a total, by the rule
+that the search follows for each page of either tier
+([[require_an_answer]], \cref{sec:unreadable-answers}).
+It used to be taken for a DOI without a record, which is no fault and so left
+no warning, and beside another provider's 0 an empty list was stored.
 
 <<wos extended methods>>=
 def _get_uid_for_doi(self, doi: str) -> str | None:
@@ -21328,7 +21315,7 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
                 },
             )
             response.raise_for_status()
-            data = response.json()
+            data = answer_object(response)
 
             # Use safe_get_nested to handle cases where intermediate fields are strings.
             records = safe_get_nested(
@@ -21336,6 +21323,8 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
             )
             if not isinstance(records, list):
                 records = [records] if isinstance(records, dict) else []
+            require_an_answer(
+                records, safe_get_nested(data, "QueryResult", "RecordsFound"))
             if records and isinstance(records[0], dict):
                 record = records[0]
                 if work_under_doi(self._convert_expanded_hit(record), doi):
@@ -21351,9 +21340,10 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
                 },
             )
             response.raise_for_status()
-            data = response.json()
+            data = answer_object(response)
 
             hits = data.get("hits", [])
+            require_an_answer(hits, safe_get_nested(data, "metadata", "total"))
             if hits and isinstance(hits[0], dict):
                 if work_under_doi(self._convert_starter_hit(hits[0]), doi):
                     return hits[0].get("uid")
@@ -21431,6 +21421,23 @@ class TestWosUidChecksTheDoi:
       answer = chain_answer(provider, self.ASKED, "citations")
     assert answer.failed and answer.error == WOS_NO_RECORD_FOR_DOI
     assert answer.papers == [] and get.call_count == 1
+
+  @pytest.mark.parametrize("body, warnings", [
+    (None, 1), ({}, 1), ({"error": "Internal error"}, 1),
+    ({"QueryResult": {"RecordsFound": 0}, "metadata": {"total": 0}}, 0)])
+  @pytest.mark.parametrize("tier", ["starter", "expanded"])
+  def test_no_answer_is_not_no_record(self, tier, body, warnings, caplog):
+    """An unreadable answer is a failure, which warns once; a total of 0
+    is an answer."""
+    provider = WebOfScienceProvider(**{
+      "starter_api_key": None, "expanded_api_key": None,
+      f"{tier}_api_key": "k"})
+    with patch("requests.get", return_value=self.reply(body)) as get:
+      assert provider._get_uid_for_doi(self.ASKED) is None
+    assert get.call_count == 1
+    assert provider.last_related_error == (
+      str(UnreadableAnswer()) if warnings else None)
+    assert [r.levelname for r in caplog.records] == ["WARNING"] * warnings
 @
 
 <<wos extended methods>>=
@@ -33973,28 +33980,32 @@ def test_the_first_page(self, name, direction, last, ask_in_turn):
             or answer.error == WOS_NO_RECORD_COUNT)
 @
 
-A look-up of OpenAlex's source work is no page, but it ends a chain in the same
-way.
+A look-up of the source work, OpenAlex's or Web of Science's, is no page, but
+it ends a chain in the same way, with one warning.
 
 <<pages without their list test methods>>=
 @pytest.mark.parametrize("last", NO_PAGES)
-def test_the_source_work(self, last, ask_in_turn):
+@pytest.mark.parametrize("name", ["openalex", "wos"])
+def test_the_source_work(self, name, last, ask_in_turn, caplog):
   answer, sent = ask_in_turn(
-    "openalex", lambda provider: chain_answer(
+    name, lambda provider: chain_answer(
       provider, CHAIN_DOI, "references"), [NO_PAGES[last]])
   assert answer.failed and sent == 1
   assert (NOWHERE.fullmatch(answer.error) if last == "a redirect to nowhere"
-          else answer.error == str(UnreadableAnswer("OpenAlex")))
+          else "not a list of results" in answer.error)
+  assert [r.levelname for r in caplog.records
+          if r.levelname != "INFO"] == ["WARNING"]
 @
 
-A 404 after a page is a failure as well, and the list is not whole.
+A 404 after a page is a failure as well, with its warning, and the list is not
+whole.
 
 <<pages without their list test methods>>=
 @pytest.mark.parametrize("limit", [100, None])
 @pytest.mark.parametrize("direction", ["citations", "references"])
 @pytest.mark.parametrize("title, came", [("First", 1), (None, 0)])
 def test_a_404_on_a_later_page(
-    self, direction, limit, title, came, ask_in_turn):
+    self, direction, limit, title, came, ask_in_turn, caplog):
   [first] = CHAIN_PAGES["s2", direction]
   [item] = first["data"]
   [(name, work)] = item.items()
@@ -34003,6 +34014,7 @@ def test_a_404_on_a_later_page(
     "s2", self.asking(direction, limit),
     [(200, page), (404, {"error": "Paper not found"})])
   assert (len(papers), error, sent) == (came, "HTTP 404", 2)
+  assert "WARNING" in [record.levelname for record in caplog.records]
   assert dict(PROVIDERS["s2"]._cache) == {}
 @
 
@@ -34280,6 +34292,7 @@ def test_what_the_providers_say(
     assert str(unknown.value) == (
       f"no provider gave this paper's {relation}"
       + (f" ({told})" if told else ""))
+    assert told or unknown.value.fault  # nobody was there to ask
 
 def test_a_withheld_list_beside_a_failure(self, monkeypatch):
   """Then the notice is not all there is to say."""

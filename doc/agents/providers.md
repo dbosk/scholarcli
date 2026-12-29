@@ -630,7 +630,8 @@ passes; a miss (cached by IEEE) only when none does. WoS's
 `_get_uid_for_doi` (the UID behind `sessions chain`/TUI citations)
 applies the same check through the tier's converter: a record under
 another DOI or none gives no UID, so the chain answer fails with
-`WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`). The Expanded
+`WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`); an answer without a
+record or a total is a failed lookup, in both tiers (#1007). The Expanded
 converter reads only identifier type `doi`; which other types carry a
 DOI is undocumented (swagger lists none), so a record with only e.g.
 `xref_doi` is now refused: left until a recorded record shows one. By
@@ -798,9 +799,9 @@ withheld, or no provider knows the paper, which S2 and WoS log as info too).
 Each provider is asked through `chain_answer(..., limit)` (a limited call
 leaves `related_fresh` alone). The TUI's `G` can ask for two papers at once,
 so the three `last_related_*` attributes below are kept per thread
-(`PerThread` in the mixin `RelatedOutcome`, `sec:answers-per-thread`): set and
-read them in the thread that asked, and give a new provider with citation
-methods the mixin. Works with neither title nor DOI are no zero either.
+(`PerThread` of utils.nw in the mixin `RelatedOutcome`,
+`sec:answers-per-thread`): set and read them in the thread that asked, right
+after the call, and give a new provider with citation methods the mixin. Works with neither title nor DOI are no zero either.
 "No record" (the three constants) is neither failure nor zero; a provider
 that declines counts as absent. Works from one provider while another
 failed are merged and stored without a mark. They include
