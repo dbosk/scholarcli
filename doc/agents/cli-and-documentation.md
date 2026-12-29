@@ -127,7 +127,8 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   (404) or one without a DOI. A service's name stands for its missing
   recordings, a recording's own name asks again, and the last line is the
   command for what is missing: all runs together send at most 12, unless a
-  request failed. Only `arxiv-search.xml` exists so far, and
+  request failed. Only `arxiv-search.xml` exists so far
+  (`literate AND programming`, the first lesson's query, #991), and
   `arxiv_answer` replays it; OpenAlex (6 requests), Crossref (5) and S2 (1)
   need the maintainer's word, and their stand-ins are still made by hand.
   `test_a_service_still_answers_in_the_recorded_shape` (`--run-live`, one

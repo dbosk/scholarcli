@@ -676,6 +676,25 @@ candidate commands) still comes first when the provider names a search
 nothing changed there. `sessions show`: "Added by hand: N" (papers)
 only when N > 0; JSON per decision `origins` when non-empty.
 
+**The records that an added work may be confused with (#1001).**
+`lookalikes(decisions, paper)` (review.nw, after `add_found_work`): the
+papers with the title and first author of the work, as they are read today
+(`hash_as_read`) or by their letters alone (`copy_key`: `audit_work_key`, None
+for a title without a letter; the key of `possible_copies` too, so what that
+lists after the add is named at the add: a colon for a full stop, an accent,
+DBLP's homonym number), unless both have a DOI, each with its sentence. A DOI on
+one side, or another way of writing it (another `hash_as_read`), and years at
+most one apart or missing: "A record has its title and
+first author, and may be the same work: ID (year, venue)." Otherwise "A
+record that is taken for another work ...": said so, and not that it is
+another work, since a year may be wrong (#1004). Used where the asker is told
+of an added work: `sessions add`, the answer of `add_work` (in the frame), the
+person asked before the add (`WorkPlan.lines`) and told after it
+(`AddedWork.words`), and the terminal's line (`added_search_line`). Not in
+the news that other agents get of it (`searches_news`), nor for a chain or a
+search, which add many works at once: `possible_copies` lists those of the
+whole session.
+
 The tool `add_work` (#953) goes through the same `work_by_doi` and
 `save_work` (searching.nw `sec:save-work`). Its entry has `via` (`scholar
 mcp` ...), which only a model's or an agent's has: `origin_description` says

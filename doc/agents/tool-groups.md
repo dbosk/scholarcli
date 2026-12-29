@@ -147,6 +147,7 @@ application) does it, and `tools.searcher` is who asks.
 - *One known work*: `add_work(doi, why)` -> `plan_work`, `carry_out_work`,
   through `sessions add`'s `work_by_doi` and `save_work` (search-records.md,
   "Works found outside the searches"). By DOI only; tries and checks show DOIs.
+  The records that it may be confused with are named (`lookalikes`, #1001).
   `titles_asked_for`: a query of phrases of `TITLE_WORDS` 5 or more words that
   stand in a found title gets the hint, in the try and before the add.
 - *Shown first* (`what_speaks_against`): the first `add_search` adds nothing
