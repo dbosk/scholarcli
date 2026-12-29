@@ -447,7 +447,8 @@ provider sets `last_retries`. `Search.execute` (and `rq`) read them via
 the search output (`# Results: failed (...)` in CSV, the table, JSON),
 `sessions show` ("Queries by provider:") and the report's provider table
 show "failed". S2 and IEEE set the generic `SEARCH_CUT_SHORT` in the
-`cacheable=False` branch when an HTTP request failed; every other
+`cacheable=False` branch when an HTTP request failed (not when a redirect
+to another host was refused for the key's sake, #992); every other
 failure has its reason (WoS: always, from `_tier_failure`). A new
 provider should give reasons.
 
@@ -1217,7 +1218,13 @@ counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
 (`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
-providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
+providers are not listed), `implicit-or` (`IMPLICIT_OR`: arxiv, #991;
+evidence: the title of arXiv's answer to the plain words on 2026-12-28,
+`all:literate OR all:programming`, kept in query.nw's
+`ARXIV_READ_PLAIN_WORDS`, 93,791 papers against 230 with `AND`; its manual
+is silent, and a phrase beside a word was not asked; the row's fact is
+`side_by_side_or`, which `adjacent-or` quotes as
+"otherwise"), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
 S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
