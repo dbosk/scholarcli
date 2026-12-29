@@ -494,9 +494,24 @@ too, not the last page: S2's readers all go through `s2_page(data,
 total=None)` (`[]` only when the total is 0), OpenAlex's references are
 read inside `openalex_answer()`, and WoS's one-page citing works and
 references through `wos_only_page`. Papers of the pages before are kept,
-`N, incomplete (reason)`. S2's description says neither that `data` may be
-absent or null nor what an uncited paper gets; both recorded pages hold
-it. `TestPagesWithoutTheirList` runs every chain at the HTTP adapter.
+`N, incomplete (reason)`. `TestPagesWithoutTheirList` runs every chain at
+the HTTP adapter.
+
+**Lists that the publisher withholds (#1007, providers.nw
+`sec:s2-withheld`).** S2 answers 200 with `data: null` and a notice
+("... elided by the publisher: {'references'}.") for many papers'
+references, fewer citations (three public GitHub projects report it, named
+in the prose; no recording of ours). Until #1007 that was a cached 0.
+`s2_related_page(data, relation)` raises `ListWithheld` when the page has no
+works and `s2_withholds` finds a notice naming THIS list in any string
+outside `data` (its place is undocumented): "the publisher withholds this
+paper's references from Semantic Scholar", a failed answer, not cached,
+logged at info, not asked again in the run. `fetch_references`/
+`fetch_citations` use the other providers' lists, and raise `ListWithheld`
+when none has any, so the TUI says it and enrichment leaves the list
+unknown. Empty lists cached by older versions are not believed: S2's new
+ones are under `(relation, S2_EMPTY_LISTS, id, limit)`, and the enrichment
+cache names its own in `found_empty` (`EMPTY_LISTS`, enrich.nw).
 
 `TestNoFalseZeros` runs every registered provider (plus `s2 bulk`, `wos
 expanded`, `scopus standard`) through `Search.execute` with real
@@ -824,8 +839,7 @@ request is no page of `CHAIN_PAGE_CAP`; the last page asks only what
 the limit leaves; cache keys hold the limit, so entries for the limits
 None and 100 hit as before; size of a 1000-page with abstracts
 not recorded); a 404 reads as
-`S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
-[] = 0). WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
+`S2_RELATED_NOT_FOUND` (failed) and is NOT cached. WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
 2026-12-02: `/citing` and `/references` page by `count` 0-100 and
 `firstRecord` 1-100000, `QueryResult.RecordsFound` is the total, no
 cursor): `limit=None` (`_all_wos_related`/`_wos_related_pages`) asks

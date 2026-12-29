@@ -3545,6 +3545,14 @@ its papers, and nothing in the file tells it from a service's.  To drop all
 those files would cost every paper's references and citations again, a request
 for each list and each paper in it.
 
+An empty list from before is not read, though.
+Until \url{https://github.com/dbosk/scholarcli/issues/1007} a list that the
+publisher withholds from Semantic Scholar was read as an empty one
+(\cref{sec:s2-withheld} in the providers chapter), and nothing in the file
+tells the two apart.
+So the file names the lists that were found empty since, in
+[[EMPTY_LISTS]], and any other empty list is asked for again.
+
 One file holds both lists, so a list is added by reading the file and writing
 it again.  Two processes that look up one paper, one its references and the
 other its citations, take turns ([[file_lock]], one lock for the directory,
@@ -3598,9 +3606,10 @@ def _load_cached_enrichment(
         Tuple of (references, citations), each may be None if not cached.
     """
     data = _cached_enrichment_data(paper)
+    empty = data.get(EMPTY_LISTS) or ()
     try:
         refs, cites = (
-            None if data.get(name) is None
+            None if not data.get(name) and name not in empty
             else [Paper.from_dict(p) for p in data[name]]
             for name in ("references", "citations")
         )
@@ -3631,13 +3640,16 @@ def _save_cached_enrichment(
         if papers is not None
     }
     with file_lock(_get_enrichment_cache_dir() / ENRICHMENT_CACHE_LOCK_NAME):
+        held = _cached_enrichment_data(paper)
+        empty = {*(held.get(EMPTY_LISTS) or ()), *fetched}
         data = {
-            **_cached_enrichment_data(paper),
+            **held,
             "paper_id": get_paper_id(paper),
             "title": paper.title,  # For debugging/inspection
             "doi": paper.doi,
             **fetched,
         }
+        data[EMPTY_LISTS] = sorted(name for name in empty if not data.get(name))
         try:
             atomic_write_text(
                 _enrichment_cache_file(paper),
@@ -3647,6 +3659,7 @@ def _save_cached_enrichment(
             logger.warning(f"Failed to save enrichment cache: {e}")
 <<constants>>=
 ENRICHMENT_CACHE_LOCK_NAME = "fetched"
+EMPTY_LISTS = "found_empty"  # names the lists stored empty since #1007
 <<enrichment cache imports>>=
 from scholar.utils import atomic_write_text, file_lock
 @
@@ -3823,6 +3836,45 @@ class TestEnrichmentCache:
         assert _load_cached_enrichment(paper)[0][0].title == "Fetched"
 @
 
+An empty list that this version stored is read as one; one from before is
+asked for again, and a list with papers from before is read as it is.
+
+<<test functions>>=
+def test_an_empty_list_from_before_is_asked_for_again(tmp_path, monkeypatch):
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  paper = Paper(title="Withheld", authors=["A"], doi="10.5555/withheld")
+  held = {"references": [], "citations": [{"title": "Cites", "authors": []}]}
+  _enrichment_cache_file(paper).write_text(json.dumps(held))
+  refs, cites = _load_cached_enrichment(paper)
+  assert refs is None and [p.title for p in cites] == ["Cites"]
+  _save_cached_enrichment(paper, None, [])
+  assert _load_cached_enrichment(paper) == (None, [])
+  _save_cached_enrichment(paper, [], None)
+  assert _load_cached_enrichment(paper) == ([], [])
+
+
+@pytest.mark.parametrize("list_name", ["references", "citations"])
+def test_a_withheld_list_stays_unknown(
+  list_name, tmp_path, monkeypatch, caplog
+):
+  """Neither stored as empty nor a warning for each paper."""
+  from scholar.providers import ListWithheld
+
+  def withheld(doi):
+    raise ListWithheld(list_name)
+
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  for name in ("references", "citations"):
+    monkeypatch.setattr(f"scholar.providers.fetch_{name}",
+                        withheld if name == list_name else lambda doi: [])
+  paper = Paper(title="Withheld", authors=["A"], doi="10.5555/withheld")
+  found = _fetch_refs_cites(paper)
+  other = {"references": "citations", "citations": "references"}[list_name]
+  assert getattr(found, list_name) is None and getattr(found, other) == []
+  assert list_name not in json.loads(_enrichment_cache_file(paper).read_text())
+  assert not [r for r in caplog.records if r.levelname == "WARNING"]
+@
+
 A real second process adds the citations while this one, which has read the
 file, is about to add the references.  It has to wait, and both lists are in
 the file then.  And a reader that has opened the file keeps the text it has
@@ -3951,6 +4003,11 @@ cached, we use them directly. After fetching from the API, we save each list to
 the cache at once (\cref{sec:enrichment-cache}), so future requests for the
 same paper are instant.
 
+A list that the publisher withholds, and that no provider has, stays unknown
+([[None]]) and is not cached.
+That is no fault, and it can be so for many papers of a session, so it is
+logged as information, not as a warning for each.
+
 Since [[Paper]] is a dataclass, we use [[replace()]] from the [[dataclasses]]
 module to create updated copies. This avoids reconstructing the entire object
 when only one field changes, making the code more readable and maintainable.
@@ -3973,7 +4030,9 @@ def _fetch_refs_cites(
     Returns:
         A new Paper with references and citations populated.
     """
-    from scholar.providers import fetch_references, fetch_citations
+    from scholar.providers import (
+        ListWithheld, fetch_citations, fetch_references,
+    )
 
     def looked_up(papers: list[Paper]) -> list[Paper]:
         lookup = look_up_papers(papers, title_lookup=False, prefetch_for=[])
@@ -4005,6 +4064,8 @@ def _fetch_refs_cites(
                 _save_cached_enrichment(paper, refs, None)
                 result = replace(result, references=refs)
                 logger.info(f"Found {len(refs)} references")
+            except ListWithheld as withheld:
+                logger.info(f"{result.title_preview()}: {withheld}")
             except Exception as e:
                 logger.warning(f"Failed to fetch references: {e}")
 
@@ -4022,6 +4083,8 @@ def _fetch_refs_cites(
                 _save_cached_enrichment(paper, None, cites)
                 result = replace(result, citations=cites)
                 logger.info(f"Found {len(cites)} citations")
+            except ListWithheld as withheld:
+                logger.info(f"{result.title_preview()}: {withheld}")
             except Exception as e:
                 logger.warning(f"Failed to fetch citations: {e}")
 
