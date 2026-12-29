@@ -621,8 +621,10 @@ source id as of then: printing resolves it (`current_paper_id`).
 `add_found_work(session, paper, origin, provider=HAND_PROVIDER)`: a
 work `find_session_work` finds (`matching_entries` over
 `session_match_index`, DOI match preferred; an authorless paper also by
-title alone, guarded by `plausibly_same_work`) only gets the entry,
-and its DOI or year where the record has none;
+title alone; where only one of the two names an author the years must be
+equal or one missing: versions-copies-renames.md, "Namesakes") only gets the
+entry, and its DOI or year where the record has none (a first year is told
+with the citation keys it moves);
 else (also for a namesake, a DOI-less work with the title and first author
 of a held one, which gets an id of its own by `with_own_id`; `sessions add`
 then names the other: versions-copies-renames.md, "Namesakes") a

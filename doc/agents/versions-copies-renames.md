@@ -231,7 +231,10 @@ sessions, made in memory, not by the merge.
   different ones (`venues_of_two_works`, asked alone too); the same record that
   a search returns again must find itself. When only one of two names an author
   nothing is sure (`one_work_for_sure`): a chain counts the paper as
-  `title_only`, the check finds it by title. A
+  `title_only`, the check finds it by title, and `sessions add` (whose user is
+  told) joins them only when the title tells and the years are equal or one is
+  missing (`sure_title_match(person_told=True)`; a year apart is a second,
+  pending record), and never gives a DOI to a record that names nobody. A
   reconcile therefore folds bare records one year apart when they are pending or
   decided alike; two verdicts are listed.
 - **A missing field is an answer to the rule.** So ask it only of whole
@@ -265,7 +268,21 @@ sessions, made in memory, not by the merge.
   work gets another id than that work had.
 - A held record without a year gets that of the first record it is joined to,
   by `sessions add` and a chain too (`take_year`): else it would take every
-  work of its title.
+  work of its title. That changes its citation key, and can take the key of
+  another kept paper, so whoever gives a paper its first year notes it
+  (`change_paper`, `note_first_year`), and `told_renames` tells it with the
+  keys that moved (`told_years`; keys are not stored, #993).
+- **The record that was renamed comes again** while a namesake holds its id
+  with a name: `HeldWorks.left_its_id` asks the rename before the namesake
+  gets the paper, by the nearer year.
+- **One record that two processes took for two works** (review.nw
+  `sec:split-from-record`): the merge takes our decision apart
+  (`split_from_record`). The record, with its identity, verdict and
+  corrections of it, is the work of who saved first; the other work gets a
+  pending decision with what this process added for it. Only a verdict given
+  here after the load (`verdict_since`) goes with the work that was shown. Also
+  when the file's decision retired ours. A pending copy of the record's work
+  that this process had added is joined with it (`join_new_copies`).
 - **Two under one plain hash** (files from before, two processes that each
   added the first): `name_works` at the load and in the merge; the one in the
   file, or first in it, keeps the id. The file's name wins for a pair

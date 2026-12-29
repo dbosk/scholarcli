@@ -226,7 +226,10 @@ context (#107). `review.save_session` now:
   identity implying one title-author key, rule 2 would accept a chain
   from a DOI to a hash; one hash id alone is no agreement (namesakes; a
   format-1 rewrite derives ids by file order and can swap two
-  namesakes', seeds 35/88). A refused pair is unpaired on both sides,
+  namesakes', seeds 35/88). A refused pair of which ours was the file's work
+  when it was loaded (a record without a year that two processes gave two) is
+  taken apart: versions-copies-renames.md, "One record that two processes
+  took for two works". Any other refused pair is unpaired on both sides,
   goes to the paper-id passes with its baseline key (`refused` keeps
   the key in `base_keys_by_id`, s88b), debug log only. It catches ids issued again after a format-1 interlude (a
   phase 2 reader re-derives and saves format 2; an earlier reader's
