@@ -332,7 +332,7 @@ context (#107). `review.save_session` now:
   saved on it. Whether our decision gives a verdict is asked before the
   histories are united (`unjudged`), since a decision with `resets` is not
   unscreened. When neither process decided the paper, the decision gets
-  the chain's labels of both; a verdict gets none (a label more would differ
+  the chain's labels of both (`unite_chain_labels`); a verdict gets none (a label more would differ
   from the verdict that another window has open). A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
