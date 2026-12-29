@@ -290,6 +290,9 @@ sessions, made in memory, not by the merge.
   is asked by the reconcile's functions: `report_keys(session, papers)` takes
   the papers as they were, by the `id()` of their decision, then
   `report_keys_since`.
+- `sessions add` of a work with a DOI beside a record without a year adds it,
+  as a chain and a search do (`sure_title_match`): it used to answer
+  "held" and to lose the DOI.
 - **The record that was renamed comes again** while a namesake holds its id
   with a name: `HeldWorks.left_its_id` asks the rename before the namesake
   gets the paper, by the nearer year.
