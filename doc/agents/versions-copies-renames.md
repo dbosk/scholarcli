@@ -264,7 +264,8 @@ changes nothing. **No id moves at a load.**
   `sec:recorded-surnames`). `authors` and `surnames` travel together
   (`merge_with`, `PAPER_FIELD_GROUPS`); an append keeps the stored surname
   (`keeping_surname` in `change_paper`), a fold and the search time's
-  deduplication take the full one (`with_full_surnames`), scholar.nw
+  deduplication take the full one (`with_full_surnames`), and so does a union
+  of the copies of one id (`copy_unions`: load, reconcile), scholar.nw
   `sec:surname-of-two`. Whoever wants a surname calls
   `author_surname(name, paper.surnames)`; `Paper.id` does not read it. Written
   only when there are any. Known limits: a scholar from before drops the field
@@ -292,21 +293,21 @@ changes nothing. **No id moves at a load.**
   a decoded name or a fold moves the letter of other papers. The synthesis
   orders its keys alike but counts a paper held twice once, and a report of a
   `--limit` selection gives letters among the selected only (the line says so).
-  Papers that got one id are united at once (`united_copies` in
-  `read_again_and_fold`), as the next load would: a year filled then changed
-  keys untold. `names-csv` = `ReconcileOutcome.papers_told`: every paper put
-  right, then kept ones whose key alone changes; `status` is kept, discarded or pending
-  (before the run). A discarded one has its key in the report, letter included,
-  a pending one the key without letter (`PaperPutRight.keys`). All kept ones
-  are printed, no limit. Those whose old key names another paper afterwards
-  (`ReportKey.holder`,
-  kept or discarded) come first, with a line "KEY now names another paper:
-  TITLE" ("would name" in a dry run) and `old_key_now_names` in `names-csv`.
+  Papers that got one id are united at once (`unite_papers` in
+  `read_again_and_fold`), and again after folds, as the next load would: a year
+  or surname filled then changed keys untold. `names-csv` =
+  `ReconcileOutcome.papers_told`: every paper put right, then kept ones whose key
+  alone changes; `status` is kept, discarded or pending (before the run). A
+  discarded one has its key in the report, letter included, a pending one the
+  key without letter (`PaperPutRight.keys`). All kept ones are printed, no
+  limit. Those whose old key names another paper afterwards
+  (`ReportKey.holder`, kept or discarded) come first, with a line "KEY now names
+  another paper: TITLE" ("would name" in a dry run) and `old_key_now_names` in `names-csv`.
   In 263
   sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
   keys, two of them of kept papers. With letters and folds (trial of a reconcile
-  of each of 264 sessions, 2026-12-28): 118 of 30,159 kept papers in 42 sessions
-  get another key, 107 by the letter alone; 24 old keys (6 sessions) are then
+  of each of 264 sessions, 2026-12-28): 121 of 30,159 kept papers in 42 sessions
+  get another key, 107 by the letter alone; 27 old keys (7 sessions) are then
   another kept paper's, 6 a discarded one's; no key changes at the next load.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
