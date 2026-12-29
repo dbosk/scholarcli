@@ -1047,6 +1047,9 @@ DOI): only `scholar enrich` and `scholar verify` make it.
 second screen's copy groups, `PaperTools.paper` is a property of the
 decision, `keeping_the_row` keeps the TUI's cursor. `G` on a paper whose
 lookup has not ended is refused (`app.looking_up`, by paper id).
+Its notice names what was gained, else what is missing, and why a list of
+references or citations is unknown (`LookupOutcome.lists_unknown`, from
+`ListUnknown.why`); "already enriched" only when nothing is missing.
 Tests: `TestEveryLookupRecordsTheSame` (cli.nw `sec:enrich-one-path`:
 every entry point on recorded HTTP answers, with request counts, and the
 held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `TestApplyLookup`,

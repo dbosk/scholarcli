@@ -794,6 +794,9 @@ list only when a provider answered none and no provider failed
 (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
 or its kind `ListWithheld` when the publisher's notice is the only failure:
 the TUI says it, enrichment stores nothing (warning; info when withheld).
+Each provider is asked through `chain_answer(..., limit)` (a limited call
+leaves `related_fresh` alone), which reads the reason right after the call:
+the attributes are shared by the threads of the TUI's `G`.
 "No record" (the three constants) is neither failure nor zero; a provider
 that declines counts as absent. Works from one provider while another
 failed are merged and stored without a mark. They include
@@ -844,7 +847,9 @@ request is no page of `CHAIN_PAGE_CAP`; the last page asks only what
 the limit leaves; cache keys hold the limit, so entries for the limits
 None and 100 hit as before; size of a 1000-page with abstracts
 not recorded); a 404 reads as
-`S2_RELATED_NOT_FOUND` (failed) and is NOT cached. WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
+`S2_RELATED_NOT_FOUND` (failed) and is NOT cached; a 404 on a LATER page
+is `HTTP 404`, incomplete, not cached (#1007).
+WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
 2026-12-02: `/citing` and `/references` page by `count` 0-100 and
 `firstRecord` 1-100000, `QueryResult.RecordsFound` is the total, no
 cursor): `limit=None` (`_all_wos_related`/`_wos_related_pages`) asks
