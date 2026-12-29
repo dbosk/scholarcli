@@ -280,7 +280,12 @@ sessions, made in memory, not by the merge.
   (`split_from_record`). The record, with its identity, verdict and
   corrections of it, is the work of who saved first; the other work gets a
   pending decision with what this process added for it. Only a verdict given
-  here after the load (`verdict_since`) goes with the work that was shown. Also
+  here after the load (`verdict_since`) goes with the work that was shown. The
+  snapshots among the screenings and the records in the history go by the
+  verdict they hold (`verdict_mark`): the one that the record had when it was
+  loaded is no screening of the other work, and one given here since is no
+  history of the record. The id that the record was loaded with stays the
+  record's, so stored chains, samples and notes never move to the other work. Also
   when the file's decision retired ours. A pending copy of the record's work
   that this process had added is joined with it (`join_new_copies`).
 - **Two under one plain hash** (files from before, two processes that each
