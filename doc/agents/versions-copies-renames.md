@@ -690,7 +690,17 @@ under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
 links, provider and metadata go to the target: gaps by `merge_version_of`,
 and since #971 what this process changed on the copy goes where the target
-still has the value the copy was loaded with, `with_changes_of`).
+still has the value the copy was loaded with, `with_changes_of`). A DOI
+that this process found for the copy goes to the target (#1002,
+`settle_found_doi`, review.nw `sec:doi-of-a-dropped-copy`) when the target
+has none and is still the same work (`one_work_for_sure` of the two without
+the DOI, `known_id=True`): the target is renamed (`record_rename`), with
+`fields_of_the_standing`. A preprint's DOI beside a published venue becomes a
+link (`with_preprint`). Otherwise a WARNING names the DOI and the paper, and the
+copy goes in as it was loaded (but for an abstract by hand). A DOI another
+decision holds is not given twice, and what was found with it goes to the target
+under the same condition. No verdict moves. Before, the DOI was on
+no paper, unsaid. Tests `TestADoiFoundForAFoldedCopy`.
 A decision with no entry of its own in this process's baseline
 (`baseline_key is None`: one the merge added from the file in this
 save, which is read without a baseline, or one this process added since

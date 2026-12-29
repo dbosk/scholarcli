@@ -332,11 +332,49 @@ context (#107). `review.save_session` now:
   chain gives (`chain_labels`: those of `CHAIN_LABEL_DIRECTIONS`) is nobody's
   look: until December 2026 it counted as one, and a save of a chained
   paper put a pending decision over the verdict that another process had
-  saved on it. Whether our decision gives a verdict is asked before the
-  histories are united (`unjudged`), since a decision with `resets` is not
-  unscreened. When neither process decided the paper, the decision gets
-  the chain's labels of both (`unite_chain_labels`); a verdict gets none (a label more would differ
-  from the verdict that another window has open). A file
+  saved on it. **A label is no verdict** (#1000, review.nw
+  `sec:a-label-is-no-verdict`, chunk "settle what each side decided and
+  labelled"): the merge weighs what each side changed since the load
+  (`weight_of_change`; a paper added here is compared with an untouched
+  decision), from the least: 0 labels only (`is_label_change`: labels gone
+  from a decided paper count only with a record in `labels_removed`),
+  `NO_VERDICT` (a machine's record, a reason or the example mark on a
+  pending paper), `VOIDED`, `SAME_VERDICT` (something else about the loaded
+  verdict: a source put right, the example mark), `RESET`, `VERDICT`
+  (`verdict_since`; or one without a time, as `sessions decide` without a
+  reason leaves it, whose side has a new record that the loaded verdict was
+  taken back or replaced, `takes_back`: any new record will not do, since a
+  merge puts others' there; the record's source may be one that a relabel
+  since the load gave). The
+  heavier stands whoever saves first, on a tie ours.
+  `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
+  `sessions relabel` saved last still puts the old verdict back over a new
+  one, with the warning). The lighter side's labels are carried one by one
+  against the loaded ones (`carry_labels`): an exclusion label on a keep or
+  a second category is left out, a label the verdict rests on stays, each
+  with a WARNING, as when a label goes off a verdict given or changed
+  meanwhile (it names the paper, the label, who took it off, and `sessions
+  decide --tag`, which gives a rejected label again too; the file cannot
+  tell a label typed again from one left over from the load); a reset's
+  empty labels take none off; a chain's labels go
+  to pending papers only. A plain reset stands over the verdict it saw; a
+  verdict given since stands over it, both orders, with a WARNING. A
+  **declared redo** also voids a verdict from at or before its time whose
+  side does not have the redo (`redos_over`: one given with the redo in
+  front of it stands whatever the times say, as with `mark-redo
+  --include-replaced`; only the lighter side is voided) and that the redo
+  could have reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
+  asks too: no person's or confirmed verdict but the redo asker's own; a
+  verdict without a time stands; the WARNING says why): `void_verdict` puts
+  it in `resets` as the
+  redo itself would have. The example mark of a pending paper does not go
+  over to a verdict, nor does a reason or another note put on it without a
+  decision (`notes_not_kept`; `resets` holds verdicts taken back only, so the
+  WARNING has the whole text). Until
+  #1000 any change of ours beat the file's verdict: a label saved last put
+  the paper back to pending. `yield_to_hands_on_copies` uses
+  `is_label_change` too. Tests `TestALabelIsNoVerdict` (every pair, both
+  orders). A file
   decision new to us, under a paper id we renamed a decision to, that
   gives no verdict (`gives_no_verdict`) is absorbed into ours
   (`unite_dropped_copy`, retired into it; its `llm_refusal` comes
@@ -353,8 +391,8 @@ context (#107). `review.save_session` now:
   people decided, both names set), at the time of the later of the two
   verdicts; also an agent's own other verdict, and a named human's own when
   it is the later (the earlier is dropped, as in sequence); not when
-  `record_verdicts` has it (same status, screener and time; a tag may
-  differ, unless the verdict has no time). An agent's `agent_evidence` is
+  `record_verdicts` or a reset has it (same status, screener and time; a tag
+  may differ, unless the verdict has no time). An agent's `agent_evidence` is
   dropped unsaid by a scholar of fc2477e or older that saves the session. It
   is no part of `decision_verdict` either: when two processes give a paper the
   same verdict, one without a reason but with `--searched`, the saver's
@@ -386,8 +424,8 @@ context (#107). `review.save_session` now:
   `mark-redo` or `withdraw-decision` saved after another process's
   decision kept the stale verdict, with the warning
   (`TestAMarkIsNoVerdict` in review.nw). The file's side is judged
-  without its marks too (#737, chunk "take the file's verdict or warn
-  of two"): a process that decides while the file only gained a mark
+  without its marks too (#737): a process that decides while the file
+  only gained a mark
   keeps its verdict with no warning; until #737 it logged the
   "decided by another process" warning, though nothing was
   overwritten. The file's verdict is compared with ours as well as
