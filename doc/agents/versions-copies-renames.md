@@ -898,7 +898,8 @@ the moved id: the join's check refuses a wrong move at every other
 holder, and no named case needs them. The join's agreement
 check (`identities_agree`, session-integrity.md) reads both sides'
 `renamed`: chains from a DOI, or two renames from one id where the
-years agree; and since #518 chains from a hash id whose rename recorded the
+years agree (or, years apart, from the id this decision was loaded under, one
+recorded year, #1012); and since #518 chains from a hash id whose rename recorded the
 paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
 `record_rename(session, old, new, was)`; `is_the_work_renamed`,
 `same_year`; `HeldWorks.holder` asks it too since #984, so that a record of

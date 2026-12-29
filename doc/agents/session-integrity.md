@@ -221,7 +221,9 @@ context (#107). `review.save_session` now:
   paper, `test_a_target_renamed_again_still_leads_to_one`) or one recorded
   year, both without one counting only when the rename leads to a DOI (to a
   hash it is a name that a reconcile put right, which every process holds and
-  which says nothing of the work), or
+  which says nothing of the work) and only from the id that *this* decision was
+  loaded under (#1012: the rename of the record of 2022, whose name a reconcile
+  put right, made the undated record's 2018 and 2022 one work), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
   versions-copies-renames.md), or one id and one year (a venue put right on one
@@ -289,7 +291,19 @@ context (#107). `review.save_session` now:
   pending verdict (survivor counted unchanged by its d: key) and its
   retired identity, no warning; c9cdce8 made the same pairing but its
   paper-id base key counted ours as changed. A decision paired there or by
-  `pair_renamed_file_copies` takes the file's identity (above). Paired
+  `pair_renamed_file_copies` takes the file's identity (above).
+  **No record is lost** (#1012, review.nw `sec:no-record-lost`,
+  `keep_lost_records`, last in the merge of the decisions): each record that
+  the file or this process held is looked for in the result, by identity, then
+  retirement, then renames and folds of its id. One that is nowhere, or that got
+  its first year since the load, has no DOI and went into a decision of a year
+  that does not fit, comes back as a paper of its own with a WARNING ("was in no
+  decision after the changes of two processes were joined"), pending if its
+  verdict stands where it had gone. No loss: a year that replaced a loaded one,
+  a DOI, and what this process loaded and holds no more. It never spoke in the
+  random histories with the rules as they are; it is there for the next wrong
+  rule. About 0.1 s at 20,000 records.
+  Paired
   decisions unite their providers (`united_providers`). A decision
   added here (no baseline state, session with a baseline) that gives
   no verdict counts as unchanged: the file copy's verdict is taken.
