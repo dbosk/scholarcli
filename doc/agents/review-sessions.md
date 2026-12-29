@@ -1080,7 +1080,8 @@ command is given is folded first (#815), so `drop Supports-Claim` drops
 `supports-claim` and `kind LOOPS --clear` clears `loops` (the hints to
 the glossary's spelling, PR #794 review N10, are gone). `kind X --clear` works on a kind left
 without a meaning by a merge (the "no meaning" refusal is for a kind
-given only; `test_a_kind_without_a_meaning_is_cleared`). On load
+given only; `test_a_kind_without_a_meaning_is_cleared`), and on one left on a
+label that can have none (`outside_label_kinds`, #1003). On load
 (`folded_label_kinds`) two stored spellings of one label that disagree
 are both kept as written, a conflict (above; agreeing ones fold), and a
 default's own kind, folded or written, is dropped (never stored). Refusals, nothing
