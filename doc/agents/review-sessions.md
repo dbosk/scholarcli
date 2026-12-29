@@ -719,9 +719,10 @@ synthesis, `decision_reason_counts`, `example_candidates`,
 `match_work`'s category). `chain_labels` is the other half. It is still
 stored, shown (`sessions show`, TUI, CSV), searched (`~Y snowball`,
 `papers_with_tag`), completed for `--untag`, counted under `chain` in
-`label_uses` ("Given by a chain" in the listing by use). A verdict
-replaces it with its own labels, so it never answers "did a chain add
-this paper": `chain_added(decision)` does (provider `snowball` among the
+`label_uses` ("Given by a chain" in the listing by use). A
+classification and the TUI's quick keep drop it (`sessions decide` keeps
+it), so it does not answer "did a chain add this paper":
+`chain_added(decision)` does (provider `snowball` among the
 providers, or the label; a chain's origins alone are not enough, a held
 paper that a chain found again gets them too), and
 `chain_directions(decision)` says in which direction (the label, else

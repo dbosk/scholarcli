@@ -1326,10 +1326,10 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   old rounds). The table counts the papers each round added; the list
   "Papers Added via Snowballing" counts the kept ones that a chain added
   (`chain_added`, `chain_directions`, review.nw `sec:chain-added`; from
-  the label alone until #1003, and a verdict removes the label): a work
-  found both ways under both directions, one whose direction the record
-  no longer tells under "Direction not recorded", one that a search or a
-  person had found before not at all. No new table.
+  the label alone until #1003, and a classification or a quick keep
+  drops the label): a work found both ways under both directions, one
+  whose direction the record no longer tells under "Direction not
+  recorded", one that a search or a person had found before not at all. No new table.
 - Works added by hand (#380, `sessions add`, review.nw `sec:origins`):
   counted beside the snowballed ones, never in a table. Report: one
   sentence (`hand_added_sentence`, papers by id with a `hand` entry,
