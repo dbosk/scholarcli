@@ -349,7 +349,9 @@ context (#107). `review.save_session` now:
   (`stamp_verdict`), so the limits named here for a verdict without one hold
   for old verdicts only; two given in the same second still look alike, and a
   relabelled one is under its old source's field and has no time for
-  `verdict_since`. The
+  `verdict_since`. Two processes that give the same
+  bare verdict (a machine's, no reason, no name, same evidence) gave one
+  (`repeated_verdict`): the later time stands, no warning, no history. The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
   `sessions relabel` saved last still puts the old verdict back over a new
@@ -400,9 +402,9 @@ context (#107). `review.save_session` now:
   dropped unsaid by a scholar of fc2477e or older that saves the session. It
   is no part of `decision_verdict` either: when two processes gave a paper the
   same verdict without a time, one with `--searched`, the saver's
-  decision stands, and with it the saver's evidence, or none (#542); with
-  their times (#1008) they are two verdicts, and the other is kept with its
-  evidence, as with a reason. Which one
+  decision stood, and with it the saver's evidence, or none (#542); with
+  their times (#1008) two on different evidence are two verdicts, and the
+  other is kept with its evidence, as with a reason. Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
   recovery, `scholar mcp` and both TUIs, for the model's answers to `m`).

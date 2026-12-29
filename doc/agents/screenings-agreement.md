@@ -686,7 +686,12 @@ llmtools; re-review S2 of 981594b): a verdict of a decision (origin decision:
 cleared, snapshot or live) whose own `at` is strictly after any
 screening's `recorded_at`, the screener's own included (an
 adjudication, a redo, the TUI blind review's confirmation after the
-human's blind verdict; same second -> kept unless the screening is the decider's own; no `at` -> kept). The screener's earlier
+human's blind verdict; same second -> kept unless the screening is the
+decider's own; no `at` -> kept. Since #1008 only old verdicts have no `at`: a
+bare `sessions decide --source agent|llm` after a screening has its time and is
+informed, so `sessions agreement` leaves it out where it counted one before;
+test `test_a_verdict_without_a_reason_is_placed_by_its_time`). The
+screener's earlier
 verdicts still count, so a settled conflict stays a conflict, counted
 as resolved (`TestBlindReview.test_a_blind_verdict_is_a_conflict_until_confirmed`). Latest per screener =
 last in that list. `pair_verdicts(verdicts, a, b)` = the two latest
