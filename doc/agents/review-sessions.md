@@ -231,8 +231,21 @@ and the LLM rows count the classifier's calls alone,
 Labels come from `review.DECISION_SOURCE_LABELS` /
 `decision_source_items` (decided papers only).
 
+**Every verdict has its time (#1008, review.nw `sec:time-of-a-verdict`).**
+`stamp_verdict(decision, at=None)` stores it in the field of the source's
+owner (`human_decided_at`, `agent_decided_at`, `llm_decided_at`), with or
+without a reason or a name. It is the only function that assigns these fields
+(`test_only_stamp_verdict_stores_the_time_of_a_verdict`); its callers are
+`record_verdicts`, `record_human_decision` and `apply_llm_decisions`. Before,
+`sessions decide` gave a machine's verdict a time only with a reason. Older
+verdicts stay without one; nothing fills it in. A time is no record of a
+reason, a name or evidence: ask those fields. Copies are compared by
+`copy_verdict`, which leaves out the time of a machine's verdict with neither
+a reason nor a name, so two copies that an agent kept in two runs still fold.
+
 **Agent reasons (#249).** `ReviewDecision` has an agent trace,
-`agent_reason`, `agent_by`, `agent_decided_at` (UTC ISO), named once in
+`agent_reason`, `agent_by`, `agent_decided_at` (UTC ISO, for every
+verdict since #1008, see below), named once in
 `review.AGENT_AUDIT_FIELDS` (`agent_audit_of`; load, `decision_state`,
 concurrent merge and `is_unscreened` use it; the append keeps the
 decision whole; saved only when set, `agent_audit_data`) and

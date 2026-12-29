@@ -237,10 +237,11 @@ The CSV adds `human_decided_at, human_decided_via,
 human_by` after `agent_decided_at`. The audit table and its caption
 are deliberately unchanged: they neither count nor mention the
 records (tested byte-identical). Copies are compared by
-`decision_verdict` (= `decision_state` without `HUMAN_AUDIT_FIELDS`;
-LLM/agent fields stay in) in `_fold_direction`, `same_id_pairs` and
-`_decided_pairs` (alike/conflicting), so two copies a human decided
-alike at two moments still fold, are no alike pair and need no
+`copy_verdict` (`decision_verdict`, i.e. `decision_state` without
+`HUMAN_AUDIT_FIELDS`; LLM/agent fields stay in, but not the time of a
+verdict without reason and name, #1008) in `_fold_direction`,
+`same_id_pairs` and `_decided_pairs` (alike/conflicting), so two copies
+a human decided alike at two moments still fold, are no alike pair and need no
 `--all-copies`; a fold keeps the newer record (`newer_human_record`:
 by `human_decided_at`, a record beats none; the fold also carries both copies' `abstract_set` records). `decision_state` (merge,
 baseline, `pair_with_file`, `apply_tombstones`) keeps the record: those
