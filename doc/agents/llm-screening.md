@@ -3194,8 +3194,12 @@ with tools": options, progress, the record file).
   double marks; ``` ``...'' ``` too. The words are read back first
   (`latex_words`): `\%`, `\&`, `\#`, `\$`, `\_`, `\textasciicircum{}` as
   their characters, `~` as a space, `\ldots{}`, `\dots{}` and
-  `\textelp{}` as an ellipsis; a quotation that still holds `\`, `{` or
-  `}` is refused: "quote the words without LaTeX markup". Code and
+  `\textelp{}` as an ellipsis, `\"` as an accent and never as a quotation
+  mark (two umlauts were a quotation, one hid the made-up one after it); a
+  quotation that still holds `\`, `{` or `}` is refused: "quote the words
+  without LaTeX markup". A quotation not found as written is looked for
+  once more with `--` and `---` read as a dash (`as_dashes`,
+  `not_of_paper`), never at first: a paper may hold ` -- `. Code and
   addresses are blanked before quotations and keys are read
   (`latexprose.without_verbatim`: `\verb`, `\lstinline`, `\mintinline`,
   `\url`, `\path`, `\nolinkurl`, the first argument of `\href`, the
@@ -3226,12 +3230,17 @@ with tools": options, progress, the record file).
   and the summary too, goes through `latexprose.prose_problems(text,
   comments=False)`, the tokeniser of the document's guard: a bare
   special character outside math, alignments, names and code, every bare
-  `%` (it drops the rest of its line in silence), an unclosed brace,
-  math or `\verb`, `\verb` inside an argument. Equal problems are told
-  once with all their places. A pair of `$` around prose reads as math
-  and passes. Not checked: the plain synthesis (`--no-tools`) and the
-  report abstract, which a plain request writes. The title is LaTeX, so
-  the appendix on the reading prints it unescaped.
+  `%` (it drops the rest of its line in silence; "write \%, or leave the
+  comment out"), an unclosed brace, bracket, math or `\verb`, `\verb`
+  inside an argument, an environment or display math not ended, not begun
+  or crossed (`comments=False` only: a documentation chunk may end a list
+  of another), `\url|..|` and `\nolinkurl|..|` with a special character
+  (hyperref takes braces only). Equal problems are told once with all
+  their places (`with_places`). A pair of `$` around prose reads as math
+  and passes, and so do TeX's own errors (an unknown command, a double
+  subscript, text before `\item`, a blank line in display math). The
+  guideline names the packages of `LATEX_PACKAGES`; a test holds the two
+  together.
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain

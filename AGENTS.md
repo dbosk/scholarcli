@@ -69,7 +69,7 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/searching.nw` | Literate source for running and adding searches |
 | `src/scholar/toolgroups.py` | The groups of tools, the places that give them, `--tool-groups` and its settings (#913) |
 | `src/scholar/toolgroups.nw` | Literate source for the groups of tools |
-| `src/scholar/latexprose.py` | The special characters of LaTeX prose: the tokeniser of the document's guard and of the check of a LaTeX synthesis (#834) |
+| `src/scholar/latexprose.py` | The special characters of LaTeX prose: the tokeniser of the document's guard and of the check of a LaTeX synthesis, and `escape_bare` (#834) |
 | `src/scholar/latexprose.nw` | Literate source for the tokeniser |
 | `src/scholar/llmtools.py` | A model that reads one paper with tools (#564) |
 | `src/scholar/llmtools.nw` | Literate source for the model with tools |
@@ -375,7 +375,8 @@ outside a `\newcommand`-family body, `&` outside an alignment
 environment, `_`/`^` outside math, inline math not closed in its
 paragraph, `}` without `{` or `{` not closed in its chunk, `%` right
 after a number (`50%`: the rest of the line is silently dropped), a
-`[[` never closed, and `\verb` (or a `#`/`%` in `\url`, `\path`,
+`[[` never closed, display math not closed, `\url|..|` with a special
+character (hyperref takes braces only), and `\verb` (or a `#`/`%` in `\url`, `\path`,
 `\href`, `\mintinline`) inside another command's braced argument.
 Legitimate places it knows: code chunks, `[[...]]` quotes (also over
 line ends), `verbatim`/`minted`/`lstlisting` and kin, `\verb`,
