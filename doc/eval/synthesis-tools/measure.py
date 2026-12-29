@@ -77,7 +77,7 @@ from pathlib import Path
 
 TOOLS_ONLY = {"--max-read": 1, "--max-tool-calls": 1,
               "--context-window": 1, "--no-fetch": 0, "--prices": 1}
-REFUSAL_KINDS = ("citation", "quotation", "title", "empty")
+REFUSAL_KINDS = ("citation", "quotation", "latex", "title", "empty")
 
 
 def split_options(options: list[str]) -> tuple[list[str], list[str]]:
