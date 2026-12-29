@@ -301,12 +301,16 @@ context (#107). `review.save_session` now:
   that does not fit, comes back as a paper of its own with a WARNING ("was in no
   decision after the changes of two processes were joined"), pending if its
   verdict stands where it had gone. No loss: a year that replaced a loaded one,
-  a DOI, and what this process loaded and holds no more. In random
-  histories it spoke twice in 2,100 with four spellings of the author and never
-  in 4,000 others, both times on a real loss: a reconcile had joined two
-  undated records to which this process gave two years
-  (`test_two_records_that_a_reconcile_joined_were_two_works`). About
-  0.1 s at 20,000 records.
+  a DOI, and what this process loaded and holds no more. Before it adds, it
+  looks for the work by title and first author among all decisions, those with
+  a DOI too (`decisions_by_title`), and then asks `find_session_work` (2-3 s at
+  20,000 records, so last); if only that names a decision, it warns ("unless it
+  is the work of") and adds nothing. The first version looked past the
+  decisions with a DOI and doubled a paper
+  (`test_a_work_that_the_file_has_under_a_doi_is_no_loss`). A real loss that it
+  catches: a reconcile joined two undated records to which this process gave
+  two years (`test_two_records_that_a_reconcile_joined_were_two_works`). About
+  0.1 s at 20,000 records when nothing is to be looked for.
   **Two DOIs for one record** (#1013, review.nw `sec:two-dois`,
   `are_two_dois`): both sides gave a record without a DOI one since the load,
   and they are not known as versions of one work. The last saver's DOI stands,
