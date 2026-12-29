@@ -555,8 +555,9 @@ kept); a zero whose re-run failed counts under "failed again". The
 empty-selection line says "failed or found nothing" with `--zeros`.
 The dry run's label and `sessions show`'s hits carry
 `marked_outcome_label` (cli.nw): `zero_hits_mark` (review.nw) appends
-"(from cache, 2026-12-04)" / "(from cache, fetch date unknown)" or
-"(not cached: <reason>)" to a zero without error (not merged); for a
+"(from cache, 2026-12-04)" / "(from cache, fetch date unknown)" to a zero
+without error (not merged; the reason of one that was not cached is in the
+label already, `answer_note`); for a
 fresh zero of a registered daily-quota provider `zero_quota_doubt`
 asks `limiter.quota_doubt(fetched_at or searched_at)` and the mark is
 "(quota refused that day: <reason>)" (the issue's case: zero at 14:05,

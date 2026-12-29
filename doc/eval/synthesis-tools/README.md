@@ -104,7 +104,7 @@ It writes:
 The table has a row per conversation of the run with tools (its tokens,
 cost, model and tool calls, full texts read and how many of them only
 the retry's User-Agent could download, refused submissions by
-kind: citation, quotation, title, empty, where "quotation" also counts
+kind: citation, quotation, latex (what LaTeX would read wrongly), title, empty, where "quotation" also counts
 LaTeX markup inside a quotation and a quoting command the check cannot
 read; whether it was told to submit, and why),
 the abstract's request, the run's total with the estimate's floor and

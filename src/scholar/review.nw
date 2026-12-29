@@ -102,7 +102,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Sequence
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 import glob
 import json
 import logging
@@ -117,12 +117,14 @@ from scholar.scholar import VERSION_FIELDS
 from scholar.scholar import filters_key, filter_flags
 from scholar.scholar import hits_label, result_outcome, result_via
 from scholar.scholar import search_hits_label, hits_shortfall, stopped_short
+from scholar.scholar import failed_outright
 from scholar.scholar import result_order, ORDER_DATE, ORDER_RELEVANCE
 from scholar.scholar import parts_returning, result_total, result_dates
 from scholar.scholar import result_not_cached
 from scholar.scholar import answer_places, places_in_parts
 from scholar.scholar import RANKED_PROVIDERS, is_ranked_provider
 from scholar.notes import (
+    FormerIds,
     get_paper_id, get_query_hash, get_data_dir,
     load_search_decisions,
     migrate_paper_id,
@@ -135,7 +137,7 @@ from scholar.utils import (
     arxiv_doi_from_url, clean_metadata_text, clean_paper_text, derive_arxiv_doi,
     author_surname, given_name_first, hash_as_read, legacy_hash_paper_id,
     split_name_suffix,
-    strip_dblp_homonym_number,
+    strip_dblp_homonym_number, WHOLE_CHARACTERS,
     atomic_write_text, atomic_write_pieces,
     backup_path, ensure_room, file_lock, json_file_pieces,
     json_file_members, load_json_file, lock_path, LOCK_TIMEOUT, LockNotTaken,
@@ -8233,8 +8235,8 @@ def later_abstract_lookup(
         return theirs
     ended = {"found", *COMPLETED_LOOKUP_OUTCOMES}
     for one, other in ((ours, theirs), (theirs, ours)):
-        if one.get("outcome") == PARTLY_ASKED \
-                and other.get("outcome") in ended:
+        if lookup_outcome(one) == PARTLY_ASKED \
+                and lookup_outcome(other) in ended:
             return other
     if str(theirs.get("at") or "") > str(ours.get("at") or ""):
         return theirs
@@ -8245,9 +8247,62 @@ def services_asked_in_part(decision) -> tuple[str, ...]:
     """The services that were asked for the abstract of `decision`'s paper
     in other papers' lookups, when its record says no more than that."""
     record = decision.abstract_lookup
-    if not isinstance(record, dict) or record.get("outcome") != PARTLY_ASKED:
+    if lookup_outcome(record) != PARTLY_ASKED:
         return ()
     return tuple(record.get("asked") or ())
+@
+
+\paragraph{A record of a DOI that nobody was asked about.}
+\label{sec:lookup-outcome}
+Until December 2026 a lookup by title ended with the DOI it found, and called
+that [[none-found]] (\url{https://github.com/dbosk/scholarcli/issues/988},
+\cref{sec:doi-by-title} in the enrichment module).  Such a record is what
+[[partly-asked]] says: one service was asked, and had no abstract.  So
+[[lookup_outcome]] reads it as that, and whoever asks for the outcome of a
+record asks there: the next lookup asks the other services, the counts do not
+say that every source was asked, and a merge prefers a lookup that did ask.
+The record itself is not changed, and neither is a verdict given meanwhile.
+
+<<review data structures>>=
+def lookup_outcome(record) -> str | None:
+    """The outcome of `record`, an `abstract_lookup`, or None when it is none.
+
+    `none-found` by an older Scholar for a work found by title, whose DOI no
+    service was asked about (no `doi_asked`), reads as `partly-asked`."""
+    if not isinstance(record, dict):
+        return None
+    outcome = record.get("outcome")
+    if outcome == "none-found" and record.get("by") == "title" \
+            and record.get("doi") and not record.get("doi_asked"):
+        return PARTLY_ASKED
+    return outcome
+@
+
+Each reader is given such a record, and the same one with the mark:
+
+<<test functions>>=
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_doi_that_nobody_was_asked_about(asked):
+  """A lookup that did ask wins over it, though it is older (#988)."""
+  record = {"at": "2026-12-01", "outcome": "none-found", "by": "title",
+            "asked": ["openalex"], "doi": "10.5555/found",
+            **({"doi_asked": True} if asked else {})}
+  assert lookup_outcome(record) == ("none-found" if asked else "partly-asked")
+  decision = ReviewDecision(
+    paper=Paper(title="Found by title", authors=["A"]), provider="p",
+    status=DecisionStatus.DISCARDED, tags=["t"], abstract_lookup=record)
+  gap = abstract_gap([decision])
+  assert (gap.none_found, gap.partly_asked) == (asked, not asked)
+  assert services_asked_in_part(decision) == (() if asked else ("openalex",))
+  assert records_without_completed_lookup([decision])[1] == (
+    [] if asked else [decision.paper.id])
+  whole = {"at": "2026-11-01", "outcome": "none-found", "asked": ["s2"]}
+  part = {"at": "2026-12-02", "outcome": "partly-asked", "asked": ["s2"]}
+  for mine, other, stands in (
+      (record, whole, record if asked else whole),
+      (record, part, record if asked else part)):
+    assert later_abstract_lookup(mine, other) is stands
+    assert later_abstract_lookup(other, mine) is stands
 @
 
 Two copies of a work become one decision in several ways: a fold joins them
@@ -8267,20 +8322,60 @@ author spelled another way are the same question.  Until
 while a save united the records by their time alone, or left out the dropped
 copy's, by the kind of copy it dropped.
 
+What a record was made for is not always the id that its decision has now.  A
+paper gets a DOI by an adoption or an append, with no new lookup, and its
+[[no-doi]] then counted as an answer for the DOI
+(\url{https://github.com/dbosk/scholarcli/issues/984}).  So the record names the
+paper as it was looked up ([[paper_id]], \cref{sec:enrich-lookup-record} in the
+enrichment module), and [[lookup_made_for]] reads it.  A lookup by title whose
+DOI the services were asked about was made for both, the title and the DOI.  One
+that found the abstract tells where the text came from that its decision holds,
+so it is that decision's record under any id: a lookup may find the text and
+adopt a preprint at once, and a save that then merges with another's keeps it.
+A lookup can also give the paper a DOI without asking about it: that of a
+preprint it adopts, or the one that its title led to, when nobody else was
+asked.  Its record is what is known of the decision, whatever it found, and must
+not be lost when another process saved meanwhile.  So it names the id with that
+DOI too ([[paper_id_after]]), and stands under both.  The second id is written
+only when nobody was asked about it, so such records can be told from the others.
+An older record names nothing: it was made without a DOI when its outcome says
+so, and else we go by the id of its decision, as before.
+
 <<review data structures>>=
+MADE_WITHOUT_A_DOI = frozenset({"no-doi", "title-not-found", "title-ambiguous"})
+
+
+def lookup_made_for(paper_id: str, record: dict) -> set[str]:
+    """The ids that `record`, the `abstract_lookup` of a decision whose paper
+    has the id `paper_id`, is an answer for; of a paper without a DOI that an
+    older Scholar did not name, the empty id."""
+    looked_up = record.get("paper_id") or (
+        "" if record.get("outcome") in MADE_WITHOUT_A_DOI else paper_id)
+    made_for = {looked_up, record.get("paper_id_after") or looked_up}
+    if record.get("doi_asked"):
+        made_for.add(f"doi:{Paper._normalize_doi(record['doi'])}")
+    if record.get("outcome") == "found":
+        made_for.add(paper_id)
+    return made_for
+
+
 def lookup_that_stands(
     kept_id: str, *copies: tuple[str, dict | None]
 ) -> dict | None:
     """The abstract lookup record that a decision keeps, of those of the
     `copies` that became it, given as `(paper id, record)`: the latest one
     made for `kept_id`, the id of its paper, or, when that is no DOI, made
-    without a DOI."""
+    without a DOI (`lookup_made_for`)."""
     has_doi = kept_id.startswith("doi:")
-    record = None
-    for paper_id, lookup in copies:
-        if paper_id == kept_id or not (has_doi or paper_id.startswith("doi:")):
-            record = later_abstract_lookup(record, lookup)
-    return record
+    standing = None
+    for paper_id, record in copies:
+        if not isinstance(record, dict):
+            continue
+        asked = lookup_made_for(paper_id, record)
+        if kept_id in asked or not (
+                has_doi or all(i.startswith("doi:") for i in asked)):
+            standing = later_abstract_lookup(standing, record)
+    return standing
 @
 
 \paragraph{A verdict on the full text.}
@@ -8511,7 +8606,7 @@ def abstract_gap(decisions, evidence_of=standing_evidence) -> AbstractGap:
             continue
         counts["without"] += 1
         record = decision.abstract_lookup
-        outcome = record.get("outcome") if isinstance(record, dict) else None
+        outcome = lookup_outcome(record)
         evidence = evidence_of(decision)
         if reads_full_text(evidence):
             searched = (evidence.get("kind") or "grep") == "grep"
@@ -8711,7 +8806,7 @@ class TestAbstractLookupRecord:
     winner = whole if stands or in_part_at < whole["at"] else part
     assert later_abstract_lookup(part, whole) is winner
     assert later_abstract_lookup(whole, part) is winner
-    paper_id = "doi:10.5555/x"
+    paper_id = "hash:x"  # a lookup by title is no answer for a DOI
     assert lookup_that_stands(
       paper_id, (paper_id, part), (paper_id, whole)) is winner
 
@@ -8972,6 +9067,83 @@ class TestAbstractLookupOfADroppedCopy:
     assert lookup_that_stands(doi, (doi, early), (doi, late)) is late
     assert lookup_that_stands(bare, (bare, early), (doi, late)) is early
     assert lookup_that_stands(bare, (bare, early), ("hash:b", late)) is late
+
+  @pytest.mark.parametrize("record, kept", [
+    ({"outcome": "no-doi"}, False), ({"outcome": "title-not-found"}, False),
+    ({"outcome": "none-found"}, True),
+    ({"outcome": "none-found", "paper_id": "hash:a"}, False),
+    ({"outcome": "none-found", "paper_id": "doi:10.5555/other"}, False),
+    ({"outcome": "failed", "paper_id": f"doi:{DOI}"}, True),
+    ({"outcome": "found", "paper_id": "doi:10.5555/other"}, True),
+    ({"outcome": "none-found", "paper_id": "doi:10.5555/other",
+      "paper_id_after": f"doi:{DOI}"}, True),
+    ({"outcome": "none-found", "paper_id": "doi:10.5555/other",
+      "paper_id_after": "doi:10.5555/third"}, False),
+    ({"outcome": "none-found", "paper_id": "hash:a", "by": "title",
+      "doi": DOI.upper(), "doi_asked": True}, True)])
+  @pytest.mark.parametrize("earlier", [None, FAILED])
+  def test_a_record_made_for_another_id(self, record, kept, earlier):
+    """The decision has the DOI by now; the record was made for what it says
+    (#984). The copy joined has an earlier record for the DOI, or none."""
+    record = {"at": "2026-12-28", **record}
+    target, copy = [
+      ReviewDecision(paper=Paper(**self.WORK, doi=self.DOI), provider="dblp",
+                     abstract_lookup=lookup) for lookup in (record, earlier)]
+    unite_dropped_copy(target, copy)
+    assert target.abstract_lookup == (record if kept else earlier)
+    if record.get("by") == "title" or "paper_id_after" in record:
+      looked_up = record["paper_id"]
+      assert lookup_that_stands(
+        looked_up, (looked_up, record), (looked_up, None)) is record
+
+  @pytest.mark.parametrize("ours_first", [True, False])
+  @pytest.mark.parametrize("change", ["adopts", "title"])
+  @pytest.mark.parametrize("outcome, answer", [
+    ("none-found", {}), ("failed", {"failed": {"s2": "HTTP 429"}}),
+    ("partly-asked", {"batches_only": True})])
+  def test_a_lookup_that_changes_the_id_is_kept(
+    self, tmp_path, monkeypatch, outcome, answer, change, ours_first
+  ):
+    """Another process gives a verdict meanwhile, and saves before or after
+    the lookup's save."""
+    from scholar.enrich import LookupOutcome, PaperLookup, apply_lookup
+    from scholar.scholar import isolated_registry
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    paper = Paper(**self.WORK, doi=None if change == "title" else self.DOI)
+    left = replace(paper) if change == "title" else Paper(
+      **{**self.WORK, "title": "Its preprint"},
+      doi="10.48550/arXiv.2001.00002", published_versions=[{"doi": self.DOI}])
+    if change == "title":
+      answer = {**answer, "title_lookup": "matched", "title_doi": self.DOI}
+      if outcome == "none-found":
+        outcome = "partly-asked"
+        answer["batches_only"] = True
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["p"], timestamp=datetime(2026, 12, 28),
+        name="s", decisions=[ReviewDecision(paper=paper, provider="p")]))
+    sessions = []
+    for _ in range(2):
+      with isolated_registry():
+        sessions.append(load_session("s"))
+    ours, theirs = sessions
+    apply_lookup(ours, ours.decisions, PaperLookup(
+      before=[replace(paper)], after=[left], fields=["abstract"],
+      judged=[True], lacked=[True], at="2026-12-28T10:00:00+00:00",
+      outcomes=[LookupOutcome(["s2"], paper_id=paper.id, **answer)]))
+    now = ours.decisions[0].paper.id
+    assert now != paper.id
+    theirs.decisions[0].status = DecisionStatus.KEPT
+    theirs.decisions[0].tags = ["ml"]
+    for session in sessions if ours_first else reversed(sessions):
+      with isolated_registry():
+        save_session(session)
+    with isolated_registry():
+      [decision] = load_session("s").decisions
+    assert (decision.paper.id, decision.tags) == (now, ["ml"])
+    record = decision.abstract_lookup
+    assert record and record["outcome"] == outcome
+    assert (record["paper_id"], record["paper_id_after"]) == (paper.id, now)
 @
 
 \paragraph{A completed lookup.}
@@ -8993,7 +9165,9 @@ in one place, as the two of the lookup by title were
 (\url{https://github.com/dbosk/scholarcli/issues/373}).
 \begin{description}
 \item[ [[none-found]] ] completed: every source asked answered, and
-  none had an abstract; another run asks the same sources.
+  none had an abstract; another run asks the same sources.  An older
+  Scholar's, for a DOI that it found by title and asked nobody about, counts as
+  [[partly-asked]] (\cref{sec:lookup-outcome}).
 \item[ [[title-not-found]], [[title-ambiguous]] ] completed: the
   paper has no DOI and was looked up by its title, and no work of that
   title was found, or none could be taken with certainty
@@ -9054,7 +9228,7 @@ def records_without_completed_lookup(
 
     The list holds, in order, the ids of the papers that have no
     abstract and no completed lookup: no decision of the paper holds a
-    lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`. A
+    lookup record whose `lookup_outcome` is in `COMPLETED_LOOKUP_OUTCOMES`. A
     paper held twice counts once. For verdicts about to be given,
     `evidence_of(decision)` is the record of what was read for each: a
     paper whose full text was (`reads_full_text`) is not listed.
@@ -9068,8 +9242,7 @@ def records_without_completed_lookup(
             or has_abstract(decision.paper)
             or (evidence_of is not None
                 and reads_full_text(evidence_of(decision)))
-            or (isinstance(record, dict)
-                and record.get("outcome") in COMPLETED_LOOKUP_OUTCOMES)
+            or lookup_outcome(record) in COMPLETED_LOOKUP_OUTCOMES
         )
     return len(settled), [
         paper_id for paper_id, done in settled.items() if not done
@@ -9083,11 +9256,13 @@ abstract, and writes so
 (\url{https://github.com/dbosk/scholarcli/issues/844}).  What the review knows
 is one of three things: every service was asked and none has one, a service did
 not answer, or nobody has asked them all.  A paper without a DOI is a case of
-its own: it is looked up by its title, and when the work that this finds has no
-abstract there, the lookup is completed although no other service was asked
-about the work's DOI.  That is said, and never that no service has one.  Whoever tells a model of a missing
-abstract says which ([[why_no_abstract]]), by the record of the lookup.  A
-service that did not answer is named with the reason that it gave.
+its own: it is looked up by its title, and then by the DOI of the work that
+this finds.  A work without a DOI ends the lookup with the one service that was
+asked.  So the services asked are named, and it is not said that no service has
+an abstract; nor that somebody was asked about the DOI, when only the service
+that found it was.  Whoever tells a model of a missing abstract says which
+([[why_no_abstract]]), by the record of the lookup.  A service that did not
+answer is named with the reason that it gave.
 
 <<review data structures>>=
 def why_no_abstract(decision, looks_up: bool = True) -> str:
@@ -9096,13 +9271,15 @@ def why_no_abstract(decision, looks_up: bool = True) -> str:
     looked up; `looks_up` False adds that the run asks no service."""
     record = decision.abstract_lookup
     record = record if isinstance(record, dict) else {}
-    outcome, day = record.get("outcome"), str(record.get("at") or "")[:10]
+    outcome, day = lookup_outcome(record), str(record.get("at") or "")[:10]
     if outcome == "none-found" and record.get("by") == "title":
-        asked = ", ".join(record.get("asked") or ()) or "the service asked"
-        said = f"{asked} has no abstract of the work found"
+        names = record.get("asked") or ()
+        asked = ", ".join(names) or "the service asked"
         return f"looked up on {day}, by its title" + (
-            f"; {said}, {record['doi']}, and no other service was asked "
-            "about that DOI" if record.get("doi") else f", and {said}")
+            f" and by the DOI found, {record['doi']}, and none of the "
+            f"services asked has an abstract ({asked})"
+            if record.get("doi") and len(set(names)) > 1
+            else f", and {asked} has no abstract of the work found")
     if outcome in COMPLETED_LOOKUP_OUTCOMES:
         return f"looked up on {day}, " + {
             "title-not-found": "by its title, and no such work was found",
@@ -9134,9 +9311,17 @@ def why_no_abstract(decision, looks_up: bool = True) -> str:
   ({"outcome": "title-ambiguous"}, False,
    "looked up on 2026-12-28, by its title, and no one work was surely it"),
   ({"outcome": "none-found", "by": "title", "doi": "10.5555/found",
+    "doi_asked": True, "asked": ["openalex", "s2", "crossref"]}, True,
+   "looked up on 2026-12-28, by its title and by the DOI found, "
+   "10.5555/found, and none of the services asked has an abstract "
+   "(openalex, s2, crossref)"),
+  ({"outcome": "none-found", "by": "title", "doi": "10.5555/found",
     "asked": ["openalex"]}, True,
-   "looked up on 2026-12-28, by its title; openalex has no abstract of the "
-   "work found, 10.5555/found, and no other service was asked about that DOI"),
+   "not looked up at every service, so it is not known whether there is one"),
+  ({"outcome": "none-found", "by": "title", "doi": "10.5555/found",
+    "doi_asked": True, "asked": ["openalex"]}, True,
+   "looked up on 2026-12-28, by its title, and openalex has no abstract of "
+   "the work found"),
   ({"outcome": "none-found", "by": "title", "asked": ["openalex"]}, True,
    "looked up on 2026-12-28, by its title, and openalex has no abstract of "
    "the work found"),
@@ -9218,10 +9403,15 @@ providers before they reach the session, and which provider's abstract
 the merged paper kept is not known there.  Only an abstract that
 [[search --enrich]] then looked up has one.
 
+An abstract with half a character has the digest of its reading
+(\cref{sec:whole-characters} in the utilities module), so the repair of
+that character is no change of the abstract.
+
 <<review data structures>>=
 def abstract_digest(text: str) -> str:
     """A short digest of an abstract, to tell whether it changed."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(
+        text.encode("utf-8", WHOLE_CHARACTERS)).hexdigest()[:16]
 
 
 def note_fetched_abstract(
@@ -15387,6 +15577,8 @@ class SearchRecord:
     its year filter having removed every result that was read; or an
     answer that lacks papers its provider lists, which the label shows
     (``None``: cached, or no reason given).
+    ``incomplete`` says that every request was answered and ``error`` is
+    what the answer lacks, so that it has not failed without papers either.
     ``group`` names the group of searches the search belongs to, such
     as the searches for counter-evidence (``None``: in no group).
     ``added`` is what a reader should know of how the search came into
@@ -15415,6 +15607,7 @@ class SearchRecord:
     not_cached: str | None = None
     group: str | None = None
     added: dict | None = None
+    incomplete: bool = False
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -15581,13 +15774,17 @@ key, the query, the provider and the filters key joined by the unit
 separator, which none of them contains.  Seven digits, as a short
 commit hash has, keep the listing narrow; a caller may give any prefix
 of at least [[RECORD_ID_MIN_PREFIX]] digits, and a prefix that two
-records share is refused rather than resolved.
+records share is refused rather than resolved.  A query may hold half a
+character: nobody types one, but an agent's search comes to [[scholar mcp]]
+as JSON, which can.  It is hashed as the whole character that stands for it
+(\cref{sec:whole-characters}), so every other id is the one it was.
 
 <<search record properties>>=
 @property
 def record_id(self) -> str:
     """A short id of the search: a digest of its key, stable across runs."""
-    digest = hashlib.sha256("\x1f".join(self.key).encode("utf-8"))
+    digest = hashlib.sha256(
+        "\x1f".join(self.key).encode("utf-8", WHOLE_CHARACTERS))
     return digest.hexdigest()[:RECORD_ID_LENGTH]
 <<review imports>>=
 import hashlib
@@ -15704,6 +15901,15 @@ class TestRecordIdAndNote:
     assert first.record_id == hashlib.sha256(
       "\x1f".join(first.key).encode("utf-8")
     ).hexdigest()[:7]
+
+  def test_half_a_character_in_a_query_has_an_id(self):
+    """The ids of queries without one are pinned: files name them."""
+    assert SearchRecord("loops", "openalex").record_id == "53fcae6"
+    assert SearchRecord("caf\u00e9 \U0001f9ee", "dblp",
+                        {"year": "2020"}).record_id == "0e46792"
+    half = SearchRecord("loops \ud83e", "openalex")
+    whole = SearchRecord("loops \ufffd", "openalex")
+    assert half.record_id == whole.record_id
 
   def test_prefix_lookup(self):
     records = [SearchRecord("q", "dblp"), SearchRecord("r", "dblp")]
@@ -15885,6 +16091,7 @@ def stored_search_record(rec: dict) -> SearchRecord:
         not_cached=rec.get("not_cached") or None,
         group=rec.get("group") or None,
         added=rec.get("added") or None,
+        incomplete=rec.get("incomplete") is True,
     )
 
 
@@ -16203,7 +16410,8 @@ class TestUnprovenZeros:
         assert zero_hits_mark(doubted) == ""
         filtered = self._record(not_cached="none of the 5 results read is "
                                            "from the years asked for")
-        assert zero_hits_mark(filtered) == filtered.not_cached
+        assert zero_hits_mark(filtered) == ""
+        assert search_outcome_label(filtered) == f"0 ({filtered.not_cached})"
 
     def test_arxiv_with_a_year_filter_in_its_own_words(self):
         filtered = self._record(filters={"year": "2020-2024"})
@@ -16270,7 +16478,7 @@ def search_source_date(record: SearchRecord) -> str | None:
     None for a search that failed outright or was skipped, since the
     database answered nothing.
     """
-    if record.error and not record.hits:
+    if failed_outright(record):
         return None
     if record.fetched_at:
         return record.fetched_at[:10]
@@ -16281,7 +16489,7 @@ def search_source_date(record: SearchRecord) -> str | None:
 
 def answered_records(records: list[SearchRecord]) -> list[SearchRecord]:
     """The records whose search did not fail outright (or was skipped)."""
-    return [r for r in records if not (r.error and not r.hits)]
+    return [r for r in records if not failed_outright(r)]
 @
 
 <<test functions>>=
@@ -16374,14 +16582,16 @@ class TestRecordDates:
 
 \paragraph{Which zeros to doubt.}
 A zero is the one answer nobody checks again.  Two kinds of zero are
-worth a second look, and the views say so on the zero itself:
+worth a second look, and the label or [[sessions show]] says so on the zero
+itself:
 one served from the cache, which may have been cached on a day when
 the provider's quota ran out
 (\url{https://github.com/dbosk/scholarcli/issues/453}), and one that
 the provider did not cache because its quota was refused or spent that
 day ([[not_cached]], \cref{sec:doubtful-zeros} in the providers
-chapter).  (arXiv has no such quota and gives the reason of a zero
-that its year filter made there; the mark is then that reason alone.)
+chapter).  The reason of the second is part of the label
+([[answer_note]], \cref{sec:search-hits-label} in the [[scholar]] module),
+so every view has it, and only the first needs a mark.
 A third kind is the zero of the issue itself: fetched
 fresh, and cached, at 14:05, an hour before the quota was refused at
 15:05.  Its record says neither, since nothing was known when it was
@@ -16391,8 +16601,7 @@ function, [[quota_doubt]], which the command line answers from the
 limiter ([[zero_quota_doubt]], \cref{sec:sessions-show-zeros} in
 the command-line chapter).  It gives the words: \enquote{from cache,
 2026-12-04} (the fetch date, or \enquote{fetch date unknown} for an
-answer cached before dates were kept), \enquote{not cached: daily
-quota exhausted (IEEE) at 15:05 UTC}, or \enquote{quota refused that
+answer cached before dates were kept), or \enquote{quota refused that
 day: daily quota exhausted (IEEE) at 15:05 UTC}.  The dates label says when the
 cached answer was fetched as well; the mark repeats the date on the
 count because the count is what a reader scans.  A count above zero,
@@ -16405,20 +16614,15 @@ in this way, and the others say what they are already.
 def zero_hits_mark(record: SearchRecord, quota_doubt=None) -> str:
     """Why to doubt a zero-hit answer, e.g. "from cache, 2026-12-04".
 
-    "not cached: <reason>" for a zero its provider did not cache. For
-    a fresh zero, `quota_doubt(record)` (when given) may name a refusal
+    For a fresh zero, `quota_doubt(record)` (when given) may name a refusal
     of its provider's quota on the same day: "quota refused that day:
     <reason>". "" for a count above zero, a failure, a merged record,
-    a zero whose label has its doubt (`unproven_zero`), or a fresh zero
-    without such a reason.
+    a zero whose label has its doubt (`unproven_zero`) or its reason
+    (`not_cached`), or a fresh zero without such a reason.
     """
     if (record.hits != 0 or record.error or record.is_merged
-            or unproven_zero(record)):
+            or record.not_cached or unproven_zero(record)):
         return ""
-    if record.not_cached and record.provider == "arxiv":
-        return record.not_cached
-    if record.not_cached:
-        return f"not cached: {record.not_cached}"
     if record.from_cache:
         fetched = (record.fetched_at or "")[:10]
         return f"from cache, {fetched or 'fetch date unknown'}"
@@ -16443,9 +16647,10 @@ class TestZeroHitsMark:
         assert zero_hits_mark(record(from_cache=True)) == (
             "from cache, fetch date unknown"
         )
-        assert zero_hits_mark(record(not_cached="daily quota spent")) == (
-            "not cached: daily quota spent"
-        )
+        doubted = record(not_cached="daily quota spent", from_cache=True)
+        assert zero_hits_mark(doubted) == ""
+        assert search_outcome_label(doubted) == (
+            "0 (not cached: daily quota spent)")
         assert zero_hits_mark(record(from_cache=False)) == ""
         assert zero_hits_mark(record(hits=3, from_cache=True)) == ""
         assert zero_hits_mark(record(error="HTTP 503", from_cache=True)) \
@@ -17165,6 +17370,7 @@ def add_query_provider_pair(
     order: str | None = None,
     not_cached: str | None = None,
     group: str | None = None,
+    incomplete: bool = False,
 ) -> None:
     """
     Record a search unless a record with its key is already present.
@@ -17185,7 +17391,7 @@ def add_query_provider_pair(
         total=total, total_estimated=total_estimated,
         searched_at=searched_at, fetched_at=fetched_at,
         from_cache=from_cache, via=via, order=order,
-        not_cached=not_cached, group=group,
+        not_cached=not_cached, group=group, incomplete=incomplete,
     ))
 
 def add_search_record(self, record: SearchRecord) -> None:
@@ -17440,6 +17646,7 @@ for holder, form in sorted(
     held = holder if held is None else held
     if holder is held:
         held_works.take_doi(held, form)
+        held_works.take_year(held, form)
         matcher.add(held)
         existing_ids.add(get_paper_id(held.paper))
 if held is not None:
@@ -18911,6 +19118,7 @@ def create_review_session(
                 order=result_order(part),
                 not_cached=result_not_cached(part),
                 group=group,
+                incomplete=getattr(part, "incomplete", False) is True,
             )
 
     # Merge with previous session's searches (if any), preserving their filters
@@ -18941,6 +19149,7 @@ def create_review_session(
     <<convert search results to decisions>>
     <<point links at the records that replaced theirs>>
     supersede_merged_records(session)
+    lead_notes_of_changed(session, adopted)
     <<keep the lookups made of the results>>
     <<take the session as built as the baseline>>
     
@@ -18995,7 +19204,8 @@ def test_the_lookup_of_a_result_is_kept_under_the_stored_id(
   [decision] = create_review_session(
     [replace(result, lookup=lookup)], "q").decisions
   assert decision.paper.id != paper.id
-  assert decision.abstract_lookup == {"at": lookup.at, "outcome": "no-doi"}
+  assert decision.abstract_lookup == {
+    "at": lookup.at, "outcome": "no-doi", "paper_id": lookup.before[0].id}
 @
 
 When the same query is searched again on the same provider with the
@@ -19051,7 +19261,10 @@ a comparison does not depend on the order of the arguments, except
 between records whose keys are equal.  The key is, in order of weight:
 \begin{description}
 \item[Answered] An answer, also a partial one, beats a failure
-  outright ([[failed_outright]]).
+  outright, and an answer in part that left no paper is between the two: it
+  is no failure, but must not take the place of papers that an earlier
+  run found ([[failed_outright]], \cref{sec:answered-in-part} in the
+  [[scholar]] module).
 \item[Width] The wider limit wins, no limit ([[None]] or 0) the widest
   (\cref{sec:wider-record}).  A legacy record's limit is unknown, not
   unlimited, so it ranks below every known limit: a re-run that
@@ -19070,7 +19283,8 @@ or the session would date the search to the older run although it was
 run again since.  The count cannot rank above the date for partial
 answers and below it for complete ones either: any such mix makes the
 circle above possible again, which no key can express.  So a newer
-answer always replaces an older one of the same scope, complete or not,
+answer with papers, or a zero, always replaces an older one of the same
+scope, complete or not,
 and shows its own outcome; a newer partial answer reads
 \enquote{incomplete}, which is what the latest search was.  That holds
 also when the newer partial answer is smaller than what the session
@@ -19108,15 +19322,12 @@ for i, current in enumerate(session.search_records):
         if current.key != record.key:
             replaced_links[current.key] = record.key
 <<review session functions>>=
-def failed_outright(record: SearchRecord) -> bool:
-    """Whether the search failed without a single paper."""
-    return bool(record.error) and not record.hits
-
-
 def record_rank(record: SearchRecord) -> tuple:
     """The sort key by which a session keeps one of two records.
 
     `(answered, width, searched_at, hits, complete)`: higher is better;
+    `answered` is 0 for a failed search, 1 for one answered in part that
+    left no paper, 2 for the others;
     a legacy record's width, an unknown run time and an unknown hit
     count rank lowest.
     """
@@ -19124,7 +19335,8 @@ def record_rank(record: SearchRecord) -> tuple:
         float("-inf") if record.is_legacy else search_width(record.limit)
     )
     return (
-        0 if failed_outright(record) else 1,
+        0 if failed_outright(record)
+        else 1 if record.error and not record.hits else 2,
         width,
         record.searched_at or "",
         -1 if record.hits is None else record.hits,
@@ -19165,6 +19377,13 @@ class TestPreferredRecord:
         new = self._r(hits=3, searched_at="2026-11-01T00:00:00+00:00")
         assert preferred_record(old, new) is new
         assert preferred_record(new, old) is new
+        short = self._r(hits=0, error="3 not found", incomplete=True,
+                        searched_at="2026-11-01T00:00:00+00:00")
+        for a, b in [(failed, short), (short, failed)]:
+            assert preferred_record(a, b) is short
+        for other in (old, answer, partial, self._r(hits=0)):
+            assert preferred_record(short, other) is other
+            assert preferred_record(other, short) is other
         tie, same = self._r(hits=1), self._r(hits=1)
         assert preferred_record(tie, same) is tie
         assert preferred_record(same, tie) is same
@@ -19223,6 +19442,54 @@ class TestPreferredRecord:
         assert preferred_record(current, legacy) is current
         failed = self._r(limit=5, hits=0, error="HTTP 503")
         assert preferred_record(failed, legacy) is legacy
+@
+
+A search whose shortfall left no paper (\cref{sec:answered-in-part} in the
+[[scholar]] module) must come back from the file as it was, and count as an
+incomplete search and not as a failed one: the database was searched.
+A scholar from before the field drops it when it saves the session, and
+\enquote{failed}, with the reason, is what every version shows from then on.
+
+<<test functions>>=
+class TestIncompleteZeroInASession:
+  """A search answered in part, with no paper, is no failure (#934)."""
+
+  SHORT = "3 not found in arXiv's list"
+
+  def session(self, tmp_path, monkeypatch, forget):
+    from scholar.scholar import SearchResult
+
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    session = create_review_session([
+      SearchResult("q", "arxiv", "t", [], error=self.SHORT, incomplete=True),
+      SearchResult("q", "dblp", "t", [Paper(title="T", authors=["A B"])]),
+    ], "q")
+    session.name = "short"
+    save_session(session)
+    path = tmp_path / "review_sessions" / "short.json"
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"incomplete"') == 1  # only where it is true
+    if forget:
+      path.write_text(text.replace('"incomplete": true', '"other": true'),
+                      encoding="utf-8")
+    return load_session("short")
+
+  @pytest.mark.parametrize("forget, label, counts", [
+    (False, "0, incomplete (3 not found in arXiv's list)", (0, 1)),
+    (True, "failed (3 not found in arXiv's list)", (1, 0))])
+  def test_the_file_the_caption_and_the_report(
+      self, forget, label, counts, tmp_path, monkeypatch):
+    from scholar.scholar import search_hits_label
+
+    session = self.session(tmp_path, monkeypatch, forget)
+    record = next(r for r in session.search_records if r.provider == "arxiv")
+    assert record.incomplete is not forget
+    assert search_hits_label(record) == label
+    [tally] = audit_search_shortfalls([record]).values()
+    assert tally[:2] == counts
+    generate_latex_report(session, tmp_path / "r.tex")
+    report = (tmp_path / "r.tex").read_text(encoding="utf-8")
+    assert ("Not searched: arxiv" in report) is forget
 @
 
 \paragraph{A failed re-run and a record without an outcome}
@@ -19346,14 +19613,14 @@ def session_preferred_record(
 ) -> SearchRecord:
     """Of two records of one search, the one a session keeps.
 
-    `preferred_record`, except that a run that failed outright replaces
+    `preferred_record`, except that a run with an error and no papers replaces
     a record without a recorded outcome when the session has no papers
     that the record's run may have returned (`record_may_have_answered`
     with the session's `links` and `provider_names`).
     """
     kept = preferred_record(a, b)
     other = b if kept is a else a
-    if (outcome_unknown(kept) and failed_outright(other)
+    if (outcome_unknown(kept) and other.error and not other.hits
             and not record_may_have_answered(kept, links, provider_names)):
         return other
     return kept
@@ -19427,6 +19694,15 @@ class TestFailedRerunReplacesUnknownOutcome:
         assert self._dblp(load_session("unknown-190")) == [
             (0, self.FAILURE),
         ]
+
+    def test_an_answer_in_part_replaces_it_too(self):
+        """Without a paper it is no failure, and is no evidence either."""
+        from dataclasses import replace
+        short = replace(self._failed(), incomplete=True)
+        links = {("q", "dblp", "")}
+        for a, b in [(short, self._unknown()), (self._unknown(), short)]:
+            assert session_preferred_record(a, b, set(), set()) is short
+            assert session_preferred_record(a, b, links, set()) is not short
 
     def test_record_with_evidence_is_kept(self):
         for evidence in ("linked", "named"):
@@ -21301,7 +21577,7 @@ for paper, links, found_by_provider in returned:
     <<give the paper to the decision that holds its work>>
 
     existing = decision_lookup.get(paper_id)
-    if existing is not None and not is_same_id_namesake(
+    if existing is not None and not among_several and not is_same_id_namesake(
             paper, existing.paper):
         old = existing.paper
         try:
@@ -21328,8 +21604,9 @@ for paper, links, found_by_provider in returned:
         if replaced is not None:
             break
     if replaced is not None:
-        change_paper(
-            session, replaced, merge_version_of(paper, replaced.paper))
+        published = replaced.paper
+        change_paper(session, replaced, merge_version_of(paper, published))
+        adopted.append((published, replaced.paper))
         decision_lookup.pop(old_id)
         decision_lookup[paper_id] = replaced
         held_works.add(replaced)
@@ -21345,7 +21622,8 @@ for paper, links, found_by_provider in returned:
             paper, previous_decisions
         )
 
-    if prev_dec and is_same_id_namesake(paper, prev_dec.paper):
+    if prev_dec and (among_several
+                     or is_same_id_namesake(paper, prev_dec.paper)):
         place(prev_dec)
         prev_dec = None
     if prev_dec is None and is_record_namesake(paper, prev_record):
@@ -21550,10 +21828,10 @@ class HeldWorks:
     def under_its_id(self, paper: Paper) -> ReviewDecision | None:
         """The decision that holds the work `paper` under the id it has, or
         that id with a name, or None."""
-        there = [held for held in self.titles.get(get_paper_id(paper), ())
-                 if plausibly_same_work(paper, held.paper)]
+        there = self.titles.get(get_paper_id(paper), ())
         place = work_among(paper, [held.paper for held in there])
-        return None if place is None else there[place]
+        return None if place is None or not plausibly_same_work(
+            paper, there[place].paper) else there[place]
 
     def left_its_id(
         self, paper: Paper, held: ReviewDecision
@@ -21735,6 +22013,57 @@ def decisions_by_id(
 from collections.abc import Iterable
 @
 
+A paper is known again under a former id when the session's record of the
+rename says so ([[is_the_work_renamed]], \cref{sec:session-renames}), whatever
+year the paper has by now.  A record of 2022 that adopted an arXiv preprint of
+2020 has the preprint's year, and until December 2026 the search that had
+found the record brought it a second time, as a new, pending decision
+(\url{https://github.com/dbosk/scholarcli/issues/984}).  The year of the
+rename still tells a namesake: a work of the same title and first author, but
+of another year than the record had, gets a decision of its own.
+
+<<test functions>>=
+class TestARecordFoundAgainAfterAnAdoption:
+  """The rename's own year leads to the decision (#984)."""
+
+  RECORD = dict(title="Tracing loops by hand", authors=["Ada Lovelace"])
+
+  @pytest.fixture(autouse=True)
+  def _own_data(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  @pytest.mark.parametrize("way", ["search", "add", "chain"])
+  @pytest.mark.parametrize("year,decisions", [(2022, 1), (2015, 2)])
+  def test_the_record_joins_the_preprint(self, way, year, decisions):
+    from scholar.scholar import SearchResult, isolated_registry
+    with isolated_registry():
+      session = ReviewSession(
+        query="q", providers=["dblp"], timestamp=datetime(2026, 12, 28),
+        name="adopted", decisions=[ReviewDecision(
+          paper=Paper(**self.RECORD, year=2022), provider="dblp",
+          tags=["ml"], status=DecisionStatus.DISCARDED)])
+      change_paper(session, session.decisions[0], Paper(
+        title="Following loops", authors=["Ada Lovelace"], year=2020,
+        doi="10.48550/arXiv.2001.00002"))
+      save_session(session)
+    with isolated_registry():
+      returned = Paper(**self.RECORD, year=year)
+      if way == "search":
+        session = create_review_session([SearchResult(
+          query="q", provider="dblp", timestamp="t", papers=[returned])],
+          "q", "adopted")
+      else:
+        session = load_session("adopted")
+        if way == "add":
+          add_found_work(session, returned, hand_origin("A tip", "t"))
+        else:
+          session.add_papers_from_snowball([returned], "references", ["x"])
+      assert len(session.decisions) == decisions
+      [adopted] = [d for d in session.decisions if d.paper.doi]
+      assert adopted.status == DecisionStatus.DISCARDED
+      assert adopted.paper.year == 2020
+@
+
 \paragraph{The renames are told.}
 \label{sec:told-renames}
 A search that is added used to say how many papers the session holds, and
@@ -21808,10 +22137,12 @@ first paper, and LaTeX says nothing.  Nothing in a session records a key
 (\url{https://github.com/dbosk/scholarcli/issues/993}), so whoever gives a paper
 its first year has to say so, with the keys of all kept papers that it moved.
 A letter depends on the kept papers before it in the session (a search puts
-what it found last), so the keys are made twice for all of them, with the papers as they were and as they are, and only when a
-paper got a year.  The reconcile compares the keys before and after for the
-same reason ([[report_keys]] and [[report_keys_since]] on the branch of
-\url{https://github.com/dbosk/scholarcli/issues/987}), to be one with this.
+what it found last), so the keys are made twice for all of them, with the
+papers as they were and as they are, and only when a paper got a year.  Whose
+key changed is what the reconcile asks too, and both ask the same functions
+([[report_keys]] and [[report_keys_since]], \cref{sec:read-again}): the one
+difference is that the reconcile takes the keys before it changes anything,
+while here the papers have changed already, and are given as they were.
 
 <<review session functions>>=
 def told_years(session: ReviewSession) -> list[str]:
@@ -21826,20 +22157,18 @@ def told_years(session: ReviewSession) -> list[str]:
     dated = [d for d in session.decisions if id(d) in before]
     if not dated:
         return []
-    kept = [d for d in session.decisions if d.status == DecisionStatus.KEPT]
-    old_keys = assign_cite_keys([before.get(id(d), d.paper) for d in kept])
-    new_keys = assign_cite_keys([d.paper for d in kept])
     lines = ["1 paper of the review had no year and has one now:"
              if len(dated) == 1 else
              f"{len(dated)} papers of the review had no year and have one now:"]
     lines += [f"  {d.paper.year}: {d.paper.title}" for d in dated]
-    for decision, old, new in zip(kept, old_keys, new_keys):
-        if old != new:
+    for told in report_keys_since(session, report_keys(session, before)):
+        if told.changed:
+            old, new = told.keys
             lines.append(
-                f"  The citation key of {decision.paper.title!r} is {new} "
+                f"  The citation key of {told.new.title!r} is {new} "
                 f"now, and was {old}"
                 + (", which is the key of another paper now."
-                   if old in new_keys else "."))
+                   if told.holder else "."))
     return lines
 @
 
@@ -21863,6 +22192,7 @@ held_works = HeldWorks(
     [paper for paper, _, _ in returned],
 )
 placed = {id(d) for d in session.decisions}
+adopted: list[tuple[Paper, Paper]] = []
 
 
 def place(decision: ReviewDecision) -> None:
@@ -21879,12 +22209,21 @@ def loaded_under(paper_id: str) -> ReviewDecision | None:
     if loaded is None or get_paper_id(loaded.paper) != paper_id:
         return None
     return loaded
+@
+
+Several records can have the id that a returned paper has without its name.
+Then only [[HeldWorks]] can choose among them, and when it finds that none is
+the work, that answer stands: the record under the id is not asked again.  It
+was, and a record without a year took the work of 2010 and with it the id of
+that of 2014.
 
 <<give the paper to the decision that holds its work>>=
 first = decision_lookup.get(paper_id) or loaded_under(paper_id)
 holder = None
-if first is None or not plausibly_same_work(paper, first.paper) or (
-        not paper.doi and len(held_works.titles.get(paper_id, ())) > 1):
+among_several = (
+    not paper.doi and len(held_works.titles.get(paper_id, ())) > 1)
+if (first is None or among_several
+        or not plausibly_same_work(paper, first.paper)):
     holder = held_works.holder(paper)
 elif paper_id not in decision_lookup:
     holder = held_works.holder_put_right(paper)
@@ -24135,6 +24474,60 @@ class TestNamesakes:
       "1 paper of the review had no year and has one now:",
       "  2020: Tracing loops by hand"]
 
+  @pytest.mark.parametrize("names", [
+    ("Ada Lovelace",) * 3,
+    ("Lovelace, Ada", "Ada Love&#108;ace", "Ada Lovelace")])
+  @pytest.mark.parametrize("order", [
+    (0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)])
+  def test_a_record_without_a_year_vouches_for_one_work(self, names, order):
+    """It may be of 2014 or of 2018, which makes these no one work, also when
+    they meet under one id by their names being read."""
+    self._save(*(replace(self._paper(year), authors=[name])
+                 for year, name in zip(
+                   [[None, 2014, 2018][place] for place in order], names)))
+    reconcile_session(self.NAME)
+    ids = {d.paper.year: d.paper.id for d in self._load().decisions}
+    assert ids[2014] != ids[2018]
+    assert title_id(ids[2014]) == title_id(ids[2018])
+
+  @pytest.mark.parametrize("first", [2020, 2024])
+  def test_a_namesake_with_a_doi_reads_no_note_of_the_other(self, first):
+    """The plain hash is the id that the work of 2020 had, also when neither
+    has it any more."""
+    from scholar.notes import get_note, save_note
+    self._save(self._paper(2020), self._paper(2024))
+    save_note(self._load().decisions[0].paper, "Read in 2020.")
+    for year in (first, 4044 - first):
+      session = self._load()
+      [decision] = [d for d in session.decisions if d.paper.year == year]
+      change_paper(session, decision,
+                   replace(decision.paper, doi=f"10.5555/{year}"))
+      save_session(session)
+    session = self._load()
+    notes = {d.paper.doi: get_note(d.paper, session)
+             for d in session.decisions}
+    assert notes["10.5555/2020"].note == "Read in 2020."
+    assert notes["10.5555/2024"] is None
+
+  @pytest.mark.parametrize("bring", ["add", "chain", "search"])
+  def test_the_plain_id_does_not_change_hands(self, bring):
+    """A search can put the record without a year under the id of the work of
+    2014, and then bring that of 2010."""
+    self._save(replace(self._paper(None), authors=["Lovelace, Ada"]),
+               self._paper(2014))
+    self._bring(bring, self._paper(None), self._paper(2010))
+    held = {d.paper.year: d.paper.id for d in self._load().decisions}
+    assert held[2014] == self._paper().id
+    assert held[2010] != held[2014]
+
+  @pytest.mark.parametrize("held", ["Ada Lovelace", "Lovelace, Ada"])
+  @pytest.mark.parametrize("bring", ["add", "chain", "search"])
+  def test_the_first_work_dates_a_record_of_an_old_reading(self, bring, held):
+    self._save(replace(self._paper(None), authors=[held]))
+    self._bring(bring, self._paper(2010))
+    assert [d.paper.year for d in self._bring(
+      bring, self._paper(2018)).decisions] == [2010, 2018]
+
   def test_a_first_year_of_a_paper_that_is_gone_is_not_told(self):
     """A save can drop the copy that got it into another."""
     self._save(self._paper(None))
@@ -24802,9 +25195,13 @@ What becomes of such a note depends on the key ([[lead_stray_notes]]).
   no later reconcile finds it: the fold is made and nothing names the key any
   more.  [[scholar notes]] lists it under the version's DOI.
 \end{description}
-In both cases the note stays, and nothing is recorded, when another session
-reads it under that key ([[ids_held_elsewhere]]); the reconcile then says that
-it is shared.
+In both cases the note stays where it is when another session reads it under
+that key ([[ids_held_elsewhere]]), and the reconcile says that it is shared.
+A legacy hash is recorded all the same.  Until December 2026 it was not, and the
+note was gone from this session: the paper no longer says which hash it had, so
+nothing here showed the note, and the next reconcile did not find it either.
+With the record both sessions read the one note, and [[stranded_notes]] asks the
+others whenever there is a move to make.
 
 <<review session functions>>=
 def lead_stray_notes(
@@ -24813,23 +25210,23 @@ def lead_stray_notes(
     """Record the keys of the `strays` that `reconcile_copies` found as
     renames where they are ids that the work had, for `move_stranded_notes`.
 
-    Returns `(key, id of the paper that stays, shared)` for the others:
-    `shared` when another session reads the note under the key, so that it
-    is to stay, else the DOI of a version whose note is to be moved once
-    `session` is saved (`move_note_of_version`).
+    Returns `(key, id of the paper that stays, shared)` for the others, the
+    DOIs of versions: `shared` when another session reads the note under the
+    key, so that it is to stay, else it is to be moved once `session` is saved
+    (`move_note_of_version`).
     """
-    leads = {key: current_paper_id(session, paper_id)
-             for key, (_, paper_id) in strays.items()}
-    if not leads:
-        return []
-    shared = ids_held_elsewhere(session, leads)
-    left = []
-    for key, (paper, _) in strays.items():
-        if key in shared or key.startswith("doi:"):
-            left.append((key, leads[key], key in shared))
+    versions = {}
+    for key, (paper, paper_id) in strays.items():
+        paper_id = current_paper_id(session, paper_id)
+        if key.startswith("doi:"):
+            versions[key] = paper_id
         else:
-            record_rename(session, key, leads[key], replace(paper, doi=None))
-    return left
+            record_rename(session, key, paper_id, replace(paper, doi=None))
+    if not versions:
+        return []
+    shared = ids_held_elsewhere(session, versions)
+    return [(key, paper_id, key in shared)
+            for key, paper_id in versions.items()]
 <<review imports>>=
 from scholar.notes import move_note_of_version
 @
@@ -25112,14 +25509,13 @@ def stranded_notes(
     held = {get_paper_id(d.paper) for d in session.decisions}
     found = []
     for old_id in {**session.renamed, **session.folded}:
-        old_text = notes.get(old_id)
-        if old_text is None or old_id in held:
+        if old_id not in notes or old_id in held:
             continue
         new_id = current_paper_id(session, old_id, held)
         if new_id not in held:
             continue
-        <<decide what the reconcile does with the note of [[old_id]]>>
-        found.append((old_id, new_id, action))
+        move, _ = note_move_to_make(notes, made_from, old_id, new_id)
+        found.append((old_id, new_id, STRANDED_NOTE_ACTIONS[move]))
     if found:
         elsewhere = ids_held_elsewhere(
             session, {old: new for old, new, _ in found})
@@ -25128,18 +25524,65 @@ def stranded_notes(
     return found
 @
 
-<<decide what the reconcile does with the note of [[old_id]]>>=
-kept_text = notes.get(new_id)
-if kept_text is None:
-    action = "move"
-elif (old_id, new_id) in made_from:
-    action = "join"
-else:
+What becomes of one note is asked twice: by this list, and by a dry run, which
+moves nothing and says what a run would do ([[planned_note_moves]]).  Until
+December 2026 a dry run said nothing of notes, although they are what a
+reconcile changes for all sessions
+(\url{https://github.com/dbosk/scholarcli/issues/984}).  Two notes can go to
+one paper: the first is moved there and the second joined to it.  So the dry
+run lets each note find the notes as the one before would have left them.
+
+<<review session functions>>=
+STRANDED_NOTE_ACTIONS = {
+    NoteMove.MOVED: "move", NoteMove.JOINED: "join",
+    NoteMove.KEPT_APART: "by hand",
+}
+
+
+def note_move_to_make(
+    notes: dict[str, str], made_from: Collection[tuple[str, str]],
+    old_id: str, new_id: str,
+) -> tuple[NoteMove, str]:
+    """What moving the note of `old_id` to `new_id` would do to `notes`, the
+    texts by id: moved, joined or kept apart, and the text that `new_id` then
+    has. `made_from` is that of `stranded_notes`."""
+    old_text, kept_text = notes[old_id], notes.get(new_id)
+    if kept_text is None:
+        return NoteMove.MOVED, old_text
+    if (old_id, new_id) in made_from:
+        return NoteMove.JOINED, kept_text
     try:
-        join_notes(kept_text, old_text, old_id)
-        action = "join"
+        return NoteMove.JOINED, join_notes(kept_text, old_text, old_id)
     except NoteJoinConflict:
-        action = "by hand"
+        return NoteMove.KEPT_APART, kept_text
+
+
+def planned_note_moves(
+    session: ReviewSession, others: list[tuple[str, str, bool]]
+) -> list[tuple[str, str, NoteMove]]:
+    """The moves of notes that a reconcile of `session` would make, as it is
+    after the folds: those of `move_stranded_notes`, then those of `others`,
+    what `lead_stray_notes` returned. Nothing is written; none, with a
+    warning, when the notes file cannot be read."""
+    try:
+        notes, made_from = load_note_texts(), load_made_from()
+    except NotesFileError as error:
+        logger.warning("%s; what becomes of the notes is not known", error)
+        return []
+    planned = [
+        (old_id, new_id, action == "shared")
+        for old_id, new_id, action in stranded_notes(session, notes, made_from)
+    ]
+    moves = []
+    for old_id, new_id, shared in planned + others:
+        move = NoteMove.SHARED
+        if not shared:
+            move, text = note_move_to_make(notes, made_from, old_id, new_id)
+            if move is not NoteMove.KEPT_APART:
+                del notes[old_id]
+                notes[new_id] = text
+        moves.append((old_id, new_id, move))
+    return moves
 <<review imports>>=
 from scholar.notes import (
     NoteJoinConflict, join_notes, load_made_from, load_note_texts,
@@ -25182,16 +25625,45 @@ def locked_session(
 @dataclass
 class ReconcileOutcome:
     """What a reconcile did beside the folds, for the caller to say: the
-    papers whose title or names it put right, those it left as they are
-    since another record has the id they would get (`read_papers_again`) with
-    a person keeps the two apart, and
-    how many decided pairs wait for a person after it, with two verdicts and
-    with one verdict and two sets of labels."""
+    papers whose title or names it put right, the citation keys in a report,
+    before and after, of the kept papers and of the discarded ones put right
+    (`report_keys_since`), the papers it left as they are since a person
+    keeps them apart from the record that has the id they would get
+    (`read_papers_again`), and how many decided pairs wait for a person after
+    it, with two verdicts and with one verdict and two sets of labels."""
 
     put_right: "list[PaperPutRight]" = field(default_factory=list)
+    report_keys: "list[ReportKey]" = field(default_factory=list)
     left: "list[PaperPutRight]" = field(default_factory=list)
     two_verdicts: int = 0
     other_labels: int = 0
+
+    @property
+    def changed_keys(self) -> "list[ReportKey]":
+        """The kept papers that have another citation key, first those whose
+        old key names another paper now."""
+        return [told for told in self.papers_told
+                if told.status == DecisionStatus.KEPT and told.changed]
+
+    @property
+    def papers_told(self) -> "list[ReportKey]":
+        """The papers put right, and after them the kept ones that only have
+        another citation key; but first of all the kept ones whose old key
+        names another paper now. One that waits is in no report: its keys are
+        without a letter (`PaperPutRight.keys`)."""
+        reported = {id(told.decision): told for told in self.report_keys}
+        told = []
+        for change in self.put_right:
+            known = reported.pop(id(change.decision), None)
+            told.append(
+                replace(known, old=change.old, new=change.new) if known
+                else ReportKey(change.decision, DecisionStatus.PENDING,
+                               change.old, change.new, change.keys))
+        told += [
+            other for other in reported.values()
+            if other.status == DecisionStatus.KEPT and other.changed]
+        return sorted(told, key=lambda one: not (
+            one.status == DecisionStatus.KEPT and one.holder))
 
 
 def reconcile_session(
@@ -25210,7 +25682,9 @@ def reconcile_session(
     except those another session holds (`move_stranded_notes`), whose
     outcomes are added to `note_moves`
     when it is given. With `dry_run`, does the same in memory and writes
-    nothing. Returns the `(old id, new id)` of each fold (to be) made;
+    nothing; `note_moves` gets what would become of the notes
+    (`planned_note_moves`). Returns the `(old id, new id)` of each fold (to
+    be) made;
     `made`, when given, gets what each joined (`CopyFold`), and `outcome`
     the rest.
     `name` is a session argument (`resolve_session_argument`).
@@ -25225,7 +25699,13 @@ def reconcile_session(
         raise FileNotFoundError(f"Session not found: {name}")
     outcome = ReconcileOutcome() if outcome is None else outcome
     if dry_run:
-        return read_again_and_fold(session, outcome, made=made, trial=True)
+        strays = {}
+        folds = read_again_and_fold(
+            session, outcome, made=made, trial=True, strays=strays)
+        if note_moves is not None:
+            note_moves.extend(planned_note_moves(
+                session, lead_stray_notes(session, strays)))
+        return folds
     with locked_session(session) as session:
         strays = {}
         folds = read_again_and_fold(session, outcome, made=made, strays=strays)
@@ -25243,6 +25723,15 @@ def reconcile_session(
     return folds
 
 
+def unite_papers(session: ReviewSession) -> None:
+    """Let the decisions of `session` on copies of one work under one id share
+    what is known of it, as after a load (`united_copies`)."""
+    papers = united_copies([d.paper for d in session.decisions])
+    for decision, paper in zip(session.decisions, papers):
+        decision.paper = paper
+    session._invalidate_cache()
+
+
 def read_again_and_fold(
     session: ReviewSession, outcome: ReconcileOutcome, *,
     made: "list[CopyFold] | None", trial: bool = False,
@@ -25255,16 +25744,28 @@ def read_again_and_fold(
     that were left are tried again until that changes nothing. Then the
     decided pairs are counted that no reconcile joins, since only a person
     can say what holds.
+
+    Papers that got one id share what is known of them at once, as after the
+    next load (`unite_papers`), so that the folds and the citation keys told
+    are those of the session as it will be read. So do the copies that stay
+    beside one that a fold gave something.
     """
     folds: list[tuple[str, str]] = []
+    keys_before = report_keys(session)
     while True:
         put_right, outcome.left = read_papers_again(session, strays)
+        if put_right:
+            unite_papers(session)
         made_now = reconcile_copies(
             session, trial=trial, made=made, strays=strays)
+        if made_now:
+            unite_papers(session)
         outcome.put_right += put_right
         folds += made_now
         if not (outcome.left and (put_right or made_now)):
             break
+    outcome.report_keys = report_keys_since(
+        session, keys_before, {id(c.decision) for c in outcome.put_right})
     decided = _decided_pairs(session)
     outcome.two_verdicts = sum(
         one.status != other.status for one, other in decided)
@@ -25339,15 +25840,130 @@ The command says how many were left, and so does [[sessions show]]
 ([[apply_lookup]] in the enrichment module), and so does a returned paper that
 would put a stored one right ([[HeldWorks.holder_put_right]]).
 
+\paragraph{What a person has to know.}
+A document can cite a paper by the key of its first author's surname and the
+year.  A name turned round keeps its key (\cref{sec:recorded-surnames} in the
+utilities module), a name decoded does not (\cref{sec:names-decoded} there): in
+December 2026, 66 decisions of the maintainer's sessions had such a name, two of
+them kept.  So the command counts the keys that change, names those of kept
+papers, and has both keys in its list of every paper.
+
+The key in the bibliography of a report has a letter when another paper has the
+same name and year, by the order of the papers
+(\cref{sec:cite-keys}).  So a kept paper can get another key although nothing of
+it changed: \enquote{Vi\~nas} decoded takes [[viñas2026]] from the kept paper of
+another Vi\~nas that follows it, which becomes [[viñas2026a]], and a fold of two
+kept copies frees a letter for those after them.  Whoever is told only of the
+decoded name goes on citing the other paper by a key that is now the first one's.
+In a trial of a reconcile of each of the maintainer's 264 sessions in December
+2026, 121 of 30\,159 kept papers got another key, in 42 sessions: 14 by a name
+decoded or by the name or year of a copy, and 107 by the letter alone.  In 27
+cases, in 7 sessions, the old key was another kept paper's afterwards, and in 6
+a discarded one's.  Those are the harmful ones: the document has the key, finds
+it in the new bibliography, and cites the wrong work.  So they come first and
+say which paper the key names now ([[holder]]), also when that is a discarded
+one, which the bibliography has too.
+The keys of the kept papers are therefore taken from the report's own assignment
+([[report_keys]]), before and after, and compared.  A paper is followed by the
+identity of its decision, through the folds ([[retired_target]],
+\cref{sec:retired-decisions}): its id is not enough, since a namesake can hold it.
+A review cites the kept papers, so a discarded one is told of only when it is
+put right itself, but then with its key in the report, letter included: whoever
+replaces the keys in a document by the list must not find there the key of a
+kept paper for another one.  One that waits for a verdict is in no report.  The
+list says which is which ([[status]]).  Two other exports can give another
+letter: a synthesis counts a paper once that the session holds twice
+(\cref{sec:synthesis-key-space} in the LLM review module), and a report of a
+selection ([[--limit]]) gives letters among the selected alone, which the
+command says.
+
+The keys must be those of the session as the next command reads it.  A load
+unites the papers of one id ([[unite_papers]],
+\cref{sec:copies-on-reload}), and two kept copies that got one id here, but stay
+two decisions for their labels, are such papers: the one without a year gets the
+other's, and with it another key.  Until this was done at once, six kept papers
+in four of the maintainer's sessions would have got another key at the next load
+with nobody told, and some copies were folded only by a second reconcile.  A
+fold has the same effect: the copy that stays gets the surname recorded for the
+one that goes, and a third copy, which has its id but another label, got it only
+at the next load.
+
+<<review session functions>>=
+@dataclass(frozen=True)
+class ReportKey:
+    """The citation key of a paper in a report before and after a reconcile,
+    letter included, with the paper as it was and as it is, the decision that
+    was made on it and its `status` before. `holder` is the decision on
+    another paper that has the old key now, if any."""
+
+    decision: ReviewDecision
+    status: DecisionStatus
+    old: Paper
+    new: Paper
+    keys: tuple[str, str]
+    holder: ReviewDecision | None = None
+
+    @property
+    def changed(self) -> bool:
+        """Whether a document that cites the paper needs another key."""
+        return self.keys[0] != self.keys[1]
+
+
+def report_keys(
+    session: ReviewSession, papers: Mapping[int, Paper] | None = None,
+) -> list[tuple[ReviewDecision, DecisionStatus, Paper, str]]:
+    """The decisions of `session` that a report lists, in the session's order,
+    each with its status and its paper as they are now, and the citation key
+    that the report gives it (`generate_latex_report`). `papers`, by the
+    `id()` of their decisions, stand in for those that changed."""
+    papers = papers or {}
+    keys = report_cite_keys(report_order(session.decisions), papers)
+    return [(d, d.status, papers.get(id(d), d.paper), keys[id(d)])
+            for d in session.decisions if id(d) in keys]
+
+
+def report_keys_since(
+    session: ReviewSession,
+    before: list[tuple[ReviewDecision, DecisionStatus, Paper, str]],
+    also: Collection[int] = (),
+) -> list[ReportKey]:
+    """The keys of the kept papers `before`, as `report_keys` gave them, beside
+    those of now, and who has a key that its paper lost; so too for the
+    decisions whose `id()` is in `also`. A decision folded into another has
+    the key of that one."""
+    listed = report_keys(session)
+    now = {id(d): (paper, key) for d, _, paper, key in listed}
+    holders = {key: d for d, _, _, key in listed}
+    held = {d.decision_id: d for d in session.decisions}
+    followed = []
+    for decision, status, old, key in before:
+        if status != DecisionStatus.KEPT and id(decision) not in also:
+            continue
+        standing = decision if id(decision) in now else retired_target(
+            session, decision, held)
+        if standing is not None and id(standing) in now:
+            new, new_key = now[id(standing)]
+            followed.append(ReportKey(
+                decision, status, old, new, (key, new_key),
+                holders.get(key) if key != new_key else None))
+    return followed
+@
+
+That there is something to put right was said by the reconcile alone, which
+nobody runs without a reason.  [[sessions show]] says it now
+(\url{https://github.com/dbosk/scholarcli/issues/987}), by reading the papers
+as the reconcile would ([[papers_to_put_right]]).
+
 <<review session functions>>=
 @dataclass(frozen=True)
 class PaperPutRight:
     """A paper whose title, venue or names were read again: as it was, and
     as it is, or would be when it was left as it was, for the reason
-    `refused` (`reading_refused`)."""
+    `refused` (`reading_refused`). `decision` is the one made on it."""
 
     old: Paper
     new: Paper
+    decision: ReviewDecision = field(repr=False, compare=False)
     refused: str | None = None
 
     @property
@@ -25365,6 +25981,13 @@ class PaperPutRight:
         """Whether the title or the venue was put right."""
         return (self.old.title, self.old.venue) != (
             self.new.title, self.new.venue)
+
+    @property
+    def keys(self) -> tuple[str, str]:
+        """Its citation keys before and after, without the letter that tells
+        two papers with one key apart (`cite_key_base`); those in a report are
+        in `ReconcileOutcome.report_keys`."""
+        return cite_key_base(self.old), cite_key_base(self.new)
 
 
 KEPT_APART_FROM_IT = "kept apart"
@@ -25410,6 +26033,17 @@ def papers_left_as_stored(
     return left
 
 
+def papers_to_put_right(
+    session: ReviewSession, left: list[tuple[ReviewDecision, str]]
+) -> list[ReviewDecision]:
+    """The decisions of `session` whose title, venue or names a reconcile
+    puts right; `left` are its `papers_left_as_stored`."""
+    staying = {id(decision) for decision, _ in left}
+    return [
+        d for d in session.decisions if id(d) not in staying
+        and clean_paper_text(d.paper, abstract=False) is not d.paper]
+
+
 def read_papers_again(
     session: ReviewSession,
     strays: "dict[str, tuple[Paper, str]] | None" = None,
@@ -25442,7 +26076,7 @@ def read_papers_again(
         return [], []
     put_right, left = [], []
     for decision, read in readings:
-        change = PaperPutRight(decision.paper, read)
+        change = PaperPutRight(decision.paper, read, decision)
         if change.new_id:
             there = holders.setdefault(title_id_of(read), [])
             refused = reading_refused(session, change.old, read, there)
@@ -25482,19 +26116,214 @@ if renames:
 
 <<find the notes under the old hashes of papers with a DOI>>=
 if strays is not None:
+    strays.update(notes_left_behind(
+        session, [(change.old, change.new) for change in put_right], noted))
+@
+
+\paragraph{A note under the hash of an old title or name.}
+\label{sec:notes-left-behind}
+A paper with a DOI has no old id when its title or its first author changes,
+yet its note can lie under the hash of the two, from when it had no DOI.
+Three things change them: the reconcile above, a lookup, which reads names and
+titles in the same way ([[apply_lookup]] in the enrichment module), and the
+adoption of a preprint that has another title, by a lookup or by an append.
+Until December 2026 only the reconcile asked for the note.  After the others
+nothing showed it any more, and no reconcile found it either, since the paper
+no longer said which hash it had had
+(\url{https://github.com/dbosk/scholarcli/issues/984},
+\url{https://github.com/dbosk/scholarcli/issues/987}).
+So all of them ask one function, [[notes_left_behind]].  A key that a decision
+of the session holds, or reads its notes under, is that decision's; one that
+the session leads elsewhere stays, and so does the note of a paper that a
+person keeps apart.
+
+What is done with the notes differs in one point.  The reconcile moves notes,
+which takes them from the other sessions that read them, so it asks these
+first ([[lead_stray_notes]]).  A lookup and an append move nothing.  They only
+record the hash as an old id of the paper ([[lead_notes_of_changed]]), by which
+this session finds the note while every other session still finds it where it is
+(\cref{sec:notes-paper-keys} in the notes chapter).  The question of the other
+sessions comes with the next reconcile, which asks it of every old id
+([[stranded_notes]]).  To ask it here would mean to parse every session file,
+over a minute for the maintainer's 263, while somebody waits for an abstract.
+
+<<review session functions>>=
+def notes_left_behind(
+    session: ReviewSession, changed: Iterable[tuple[Paper, Paper]],
+    noted: Collection[str],
+) -> dict[str, tuple[Paper, str]]:
+    """The notes that no paper of `session` reads any more since those with a
+    DOI among the `changed`, pairs of a paper as it was and as it is, have
+    another title or first author. By the hash of the old ones: the paper as
+    it was and its id now, as `lead_stray_notes` takes them. `noted` are the
+    ids that have a note."""
     found = {
-        key: change for change in put_right if change.old.doi
-        and (key := legacy_hash_paper_id(
-            change.old.title, change.old.authors)) in noted
-        and key not in held and key not in session.folded
-        and key not in session.renamed
-        and not keeps_apart(session, key, get_paper_id(change.new))
+        key: (old, get_paper_id(new)) for old, new in changed if old.doi
+        and (key := legacy_hash_paper_id(old.title, old.authors)) in noted
+        and key not in session.folded and key not in session.renamed
+        and not keeps_apart(session, key, get_paper_id(new))
     }
-    read_by_others = found and {
-        key for d in session.decisions for key in paper_keys(d.paper)}
-    strays.update(
-        (key, (change.old, get_paper_id(change.new)))
-        for key, change in found.items() if key not in read_by_others)
+    if not found:
+        return {}
+    read = {key for d in session.decisions for key in paper_keys(d.paper)}
+    return {key: stray for key, stray in found.items() if key not in read}
+
+
+def lead_notes_of_changed(
+    session: ReviewSession, changed: Iterable[tuple[Paper, Paper]]
+) -> None:
+    """Record the hashes that `notes_left_behind` finds as former ids of their
+    papers, by which `session` finds the notes. None is moved, and nothing is
+    recorded, with a warning, when the notes file cannot be read."""
+    changed = [
+        (old, new) for old, new in changed if old.doi
+        and legacy_hash_paper_id(old.title, old.authors)
+        != legacy_hash_paper_id(new.title, new.authors)
+    ]
+    if not changed:
+        return
+    try:
+        noted = load_note_texts().keys()
+    except NotesFileError as error:
+        logger.warning(
+            "%s; a note of a paper whose title or names changed may be out "
+            "of view", error)
+        return
+    strays = notes_left_behind(session, changed, noted)
+    for key, (paper, paper_id) in strays.items():
+        record_rename(session, key, paper_id, replace(paper, doi=None))
+@
+
+The test changes the paper in each of the ways: a lookup that adopts a preprint
+of another title or reads the name again, as [[apply_lookup]] is given them,
+and a search whose answer names the paper as the published version of its
+preprint.  The note is in view before and after, and the next reconcile moves
+it to the paper, or leaves it when another session reads it, which then reads
+it still.
+
+<<test functions>>=
+class TestNotesLeftBehind:
+  """A paper takes the note under its old hash along (#984, #987)."""
+
+  STORED = Paper(title="Tracing loops by hand", authors=["Lovelace, Ada"],
+                 year=2021, doi="10.5555/journal")
+  PREPRINT = dict(title="Following loops", authors=["Ada Lovelace"],
+                  year=2020, doi="10.48550/arXiv.2001.00002")
+  TEXT, KEY = "Read before the DOI.", replace(STORED, doi=None).id
+
+  @pytest.fixture(autouse=True)
+  def _own_data(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+
+  def _save(self, name="mine", *others):
+    from scholar.scholar import isolated_registry
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="q", providers=["wos"], timestamp=datetime(2026, 12, 28),
+        name=name, decisions=[ReviewDecision(
+          paper=replace(paper), provider="wos", status=DecisionStatus.KEPT)
+          for paper in (self.STORED, *others)]))
+
+  def _change(self, way):
+    """The session as the change of its paper leaves it, saved."""
+    from scholar.scholar import SearchResult, isolated_registry
+    from scholar.utils import clean_paper_text
+    with isolated_registry():
+      preprint = Paper(**self.PREPRINT, published_versions=[
+        {"doi": self.STORED.doi}])
+      if way == "search":
+        session = create_review_session([SearchResult(
+          query="again", provider="arxiv", timestamp="t",
+          papers=[preprint])], "q", "mine")
+      else:
+        from scholar.enrich import LookupOutcome, PaperLookup, apply_lookup
+        session = load_session("mine")
+        read = clean_paper_text(session.decisions[0].paper)
+        apply_lookup(session, session.decisions[:1], PaperLookup(
+          before=[read], after=[preprint if way == "adoption" else read],
+          fields=["abstract"], judged=[False], lacked=[True],
+          outcomes=[LookupOutcome(asked=["s2"])], at="2026-12-28"))
+      save_session(session)
+      return load_session("mine")
+
+  @pytest.mark.parametrize("way", ["adoption", "reading", "search"])
+  @pytest.mark.parametrize("elsewhere", [False, True])
+  def test_the_note_stays_in_view(self, way, elsewhere):
+    from scholar.notes import get_note, invalidate_notes_cache, save_note
+    self._save()
+    if elsewhere:
+      self._save("other")
+    save_note(replace(self.STORED, doi=None), self.TEXT)
+    session = self._change(way)
+    [decision] = session.decisions
+    assert decision.paper.authors == ["Ada Lovelace"]
+    assert (decision.paper.title == self.STORED.title) == (way == "reading")
+    assert get_note(decision.paper) is None
+    assert get_note(decision.paper, session).note == self.TEXT
+    assert session.renamed[self.KEY] == decision.paper.id
+    assert session.renamed_years[self.KEY] == 2021
+    moves = []
+    reconcile_session("mine", note_moves=moves)
+    left = elsewhere and way != "reading"  # the other reads the DOI too
+    assert moves == [(self.KEY, decision.paper.id,
+                      NoteMove.SHARED if left else NoteMove.MOVED)]
+    invalidate_notes_cache()
+    assert get_note(decision.paper, session).note == self.TEXT
+    if elsewhere:
+      assert get_note(self.STORED).note == self.TEXT
+
+  @pytest.mark.parametrize("name", ["Lovelace, Ada", "Mu&ntilde;oz, Ana"])
+  def test_a_note_shared_with_a_paper_without_a_doi(self, name):
+    """The reconcile reads the name again; the other session holds the paper
+    under the key.  The note is in view in both, now and at the next one."""
+    from scholar.notes import get_note, invalidate_notes_cache, save_note
+    from scholar.scholar import isolated_registry
+    stored = replace(self.STORED, authors=[name])
+    bare = replace(stored, doi=None)
+    for session, paper in (("mine", stored), ("other", bare)):
+      self.STORED = paper
+      self._save(session)
+    save_note(bare, self.TEXT)
+    for dry_run in (True, False, True, False):
+      moves = []
+      with isolated_registry():
+        reconcile_session("mine", dry_run=dry_run, note_moves=moves)
+      assert moves == [(bare.id, stored.id, NoteMove.SHARED)]
+      for session in ("mine", "other"):
+        invalidate_notes_cache()
+        with isolated_registry():
+          held = load_session(session)
+          assert get_note(held.decisions[0].paper, held).note == self.TEXT
+
+  @pytest.mark.parametrize("why", [
+    "no note", "a namesake", "kept apart", "folded into another"])
+  @pytest.mark.parametrize("way", ["adoption", "reading", "search"])
+  def test_nothing_is_recorded(self, way, why):
+    from scholar.notes import save_note
+    namesake = replace(self.STORED, doi=None, year=1999)
+    another = Paper(title="Another", authors=["B"], doi="10.5555/another")
+    self._save("mine", *([namesake] if why == "a namesake" else [another]))
+    if why == "folded into another":
+      session = load_session("mine")
+      session.folded = {self.KEY: another.id}
+      save_session(session)
+    if why != "no note":
+      save_note(namesake, self.TEXT)
+    if why == "kept apart":
+      session = load_session("mine")
+      session.kept_apart = {"k": {"papers": [self.KEY, (
+        self.STORED if way == "reading" else Paper(**self.PREPRINT)).id]}}
+      save_session(session)
+    assert self.KEY not in self._change(way).renamed
+
+  def test_an_unreadable_notes_file_stops_no_lookup(self, caplog):
+    from scholar.notes import get_data_dir
+    self._save()
+    (get_data_dir() / "paper_notes.json").write_text("{", encoding="utf-8")
+    session = self._change("reading")
+    assert session.decisions[0].paper.authors == ["Ada Lovelace"]
+    assert self.KEY not in session.renamed
+    assert "may be out of view" in caplog.text
 @
 
 Let's verify it on invented pairs, one of each kind that the maintainer's
@@ -25530,21 +26359,24 @@ class TestReadPapersAgain:
     with isolated_registry():
       return load_session(self.NAME)
 
-  def _reconcile(self, **options):
+  def _reconcile(self, note_moves=None):
     """The folds made and the `ReconcileOutcome`, a dry run being equal."""
     from scholar.scholar import isolated_registry
     path = session_file_path(self._load())
     before = path.read_bytes()
     runs = []
     for dry_run in (True, False):
-      outcome, made = ReconcileOutcome(), []
+      outcome, made, moves = ReconcileOutcome(), [], []
       with isolated_registry():
         folds = reconcile_session(
-          self.NAME, dry_run=dry_run, outcome=outcome, made=made, **options)
+          self.NAME, dry_run=dry_run, outcome=outcome, made=made,
+          note_moves=moves)
       if dry_run:
         assert path.read_bytes() == before
-      runs.append((folds, outcome, made))
+      runs.append((folds, outcome, made, moves))
     assert repr(runs[0]) == repr(runs[1])
+    if note_moves is not None:
+      note_moves += runs[1][3]
     with isolated_registry():
       again = ReconcileOutcome()
       assert reconcile_session(self.NAME, outcome=again) == []
@@ -26191,7 +27023,8 @@ def test_a_note_that_another_session_reads_stays(self, key, elsewhere):
   assert reconcile_session(self.NAME, note_moves=moves)
   assert moves == [(key, self.LINKING.id, NoteMove.SHARED)]
   assert self._noted() == {key: self.TEXT}
-  assert load_session(self.NAME).renamed == {}
+  assert load_session(self.NAME).renamed == (
+    {key: self.LINKING.id} if key.startswith("hash:") else {})
   other = load_session("elsewhere")
   assert get_note(other.decisions[0].paper, other).note == self.TEXT
 
@@ -26302,6 +27135,42 @@ def test_a_note_that_the_survivor_reads_needs_no_rename(self):
         for paper in (self.LINKING, self.PREPRINT)]))
     reconcile_session(self.NAME)
     assert load_session(self.NAME).renamed == {}
+
+@pytest.mark.parametrize("case", [
+  "moved", "joined", "by hand", "hash", "version", "two notes", "shared"])
+def test_a_dry_run_says_what_becomes_of_the_notes(self, case):
+  """The dry run lists the moves that the real one then makes (#984)."""
+  from scholar.notes import save_note
+  from scholar.scholar import isolated_registry
+
+  if case in ("moved", "joined"):
+    self._stale_note(new_text="Of the plain name." * (case == "joined"))
+    expected = [NoteMove.MOVED if case == "moved" else NoteMove.JOINED]
+  elif case == "by hand":
+    block = "=== provenance: k ===\nCLAIM: Loops\nQUOTE (p.3): {}\n"
+    self._stale_note(old_text=block.format("a"), new_text=block.format("b"))
+    expected = [NoteMove.KEPT_APART]
+  elif case == "shared":
+    self._folded_note(elsewhere=True)
+    expected = [NoteMove.SHARED]
+  else:
+    self._other_note(self.OTHER_KEYS[case == "version"])
+    expected = [NoteMove.MOVED]
+    if case == "two notes":
+      save_note(Paper(title="Early", authors=["A"], doi="10.5555/early"),
+                "Of the early version.")
+      expected = [NoteMove.MOVED, NoteMove.JOINED]
+  path = session_file_path(load_session(self.NAME))
+  before, noted = path.read_bytes(), self._noted()
+  runs = []
+  for dry_run in (True, False):
+    if not dry_run:
+      assert (path.read_bytes(), self._noted()) == (before, noted)
+    runs.append([])
+    with isolated_registry():
+      reconcile_session(self.NAME, dry_run=dry_run, note_moves=runs[-1])
+  assert runs[0] == runs[1]
+  assert [move for *_, move in runs[0]] == expected
 
 def test_an_edited_note_is_not_listed_again(self):
   from scholar.notes import save_note
@@ -27059,7 +27928,7 @@ def copy_note_lost_on_drop(
     copy: ReviewDecision,
     target: ReviewDecision | None,
     noted: set[str],
-    former: dict[str, list[str]],
+    former: FormerIds,
     held: set[str],
 ) -> bool:
     """Whether dropping stale `copy` would put one of its notes out of
@@ -27088,7 +27957,7 @@ target's former ids too, after those it had; the lookup then runs as
 
 <<the note [[target]] would show once [[copy]] is dropped>>=
 target_id = get_paper_id(target.paper)
-after = dict(former)
+after = FormerIds(former)
 after[target_id] = [
     *former.get(target_id, ()), copy_id, *former.get(copy_id, ()),
 ]
@@ -28871,17 +29740,17 @@ note is its own.  A chain that ends at an id no decision holds is left out too, 
 [[stranded_notes]] leaves it: there is no paper to show its note for.
 
 <<review session functions>>=
-def former_paper_ids(session: ReviewSession) -> dict[str, list[str]]:
+def former_paper_ids(session: ReviewSession) -> FormerIds:
     """The ids `session` held each of its papers under before.
 
     Maps a held id to the ids that the renames and folds lead to it
     (`current_paper_id`), in the order of the maps. An id a decision
     still holds is no former id.
     """
+    former = FormerIds()
     if not session.folded and not session.renamed:
-        return {}
+        return former
     held = {get_paper_id(d.paper) for d in session.decisions}
-    former: dict[str, list[str]] = {}
     for old_id in {**session.renamed, **session.folded}:
         new_id = current_paper_id(session, old_id, held)
         if new_id != old_id and new_id in held:
@@ -33461,7 +34330,10 @@ del papers_as_stored
 unions of its id, [[None]] for an ambiguous copy, and the paper it is
 to hold; [[united_copies]] gives only the papers.  The classifier
 groups the copies it shows by the same rule (\cref{sec:classify-copies}
-in the LLM review module).
+in the LLM review module).  A union takes the surname that a provider set apart
+from whichever copy has it, as a fold does (\cref{sec:surname-of-two} in the
+scholar module): the copies are one paper with one citation key, and the
+earliest copy, which may lack it, is not the one to say which.
 
 <<review session functions>>=
 def copy_unions(papers: list[Paper]) -> list[tuple[int | None, Paper]]:
@@ -33470,8 +34342,8 @@ def copy_unions(papers: list[Paper]) -> list[tuple[int | None, Paper]]:
     Under each paper id a paper joins the union, one per work, it may be
     a copy of (`plausibly_same_work` against the union so far; any
     copy under a DOI id), or starts one. Each union is one `Paper`: its
-    earliest copy, empty fields filled from the later ones in order
-    (`paper_merged_from` without a baseline). A paper that may be a
+    earliest copy, empty fields and unrecorded surnames filled from the
+    later ones in order (`union_with`). A paper that may be a
     copy of more than one union is in none. Returns, for each paper,
     its union's number among the unions of its id (0 for the first) and
     that union's paper; `None` and the paper itself for one in none.
@@ -33486,6 +34358,15 @@ def copy_unions(papers: list[Paper]) -> list[tuple[int | None, Paper]]:
         if numbers[index] is not None else (None, papers[index])
         for index, paper_id in enumerate(ids)
     ]
+
+
+def union_with(union: Paper, paper: Paper, paper_id: str) -> Paper:
+    """`union` with what its copy `paper` adds, both under `paper_id`: the
+    empty fields, and the surnames recorded for its authors
+    (`with_full_surnames`)."""
+    return with_full_surnames(
+        paper_merged_from(union, paper, None,
+                          one_work=paper_id.startswith("doi:")), paper)
 
 
 def united_copies(papers: list[Paper]) -> list[Paper]:
@@ -33513,10 +34394,7 @@ for index, (paper, paper_id) in enumerate(zip(papers, ids)):
         held.append(paper)
         indices.append([index])
     elif len(fits) == 1:
-        held[fits[0]] = paper_merged_from(
-            held[fits[0]], paper, None,
-            one_work=paper_id.startswith("doi:"),
-        )
+        held[fits[0]] = union_with(held[fits[0]], paper, paper_id)
         indices[fits[0]].append(index)
 @
 
@@ -33550,7 +34428,7 @@ for paper_id, held in unions.items():
         if (paper_id, k) in lost:
             union = papers[indices[0]]
             for index in indices[1:]:
-                union = paper_merged_from(union, papers[index], None)
+                union = union_with(union, papers[index], paper_id)
             held[k] = union
         for index in indices:
             numbers[index] = len(kept)
@@ -35356,6 +36234,68 @@ class TestSaveThatCannotBeWritten:
       assert load_session("held").decisions[0].paper.abstract \
         == "Cut in half: \ud83e"
 
+  @staticmethod
+  def _with_half_characters(tmp_path, monkeypatch):
+    """The file of a session of a paper without a DOI whose every text
+    holds half an emoji."""
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    return save_session(ReviewSession(
+      query="q", providers=["wos"], timestamp=datetime(2026, 12, 28),
+      name="held", research_context="Do \ud83e help?",
+      decisions=[ReviewDecision(
+        paper=Paper(title="Half \ud83e an emoji", authors=["Ada L\ud83eve"],
+                    abstract="Cut in half: \ud83e", venue="V\ud83e",
+                    keywords=["K\ud83e"],
+                    url="https://example.org/\ud83e"),
+        provider="wos", status=DecisionStatus.KEPT, tags=["loops"])]))
+
+  @pytest.mark.parametrize("name,format_type", [
+    ("r.csv", "csv"), ("r", "latex"), ("t.tex", "table"),
+    ("s", "screen-sheet"), ("a", "all")])
+  def test_a_lone_surrogate_in_a_title_stops_nothing(
+    self, tmp_path, monkeypatch, name, format_type
+  ):
+    """A paper without a DOI, known by such a title, is saved, read and
+    exported, and the reading rewrites nothing (#885)."""
+    from typer.testing import CliRunner
+    from scholar.cli import app
+    from scholar.scholar import isolated_registry
+    path = self._with_half_characters(tmp_path, monkeypatch)
+    written = path.read_bytes()
+    (tmp_path / "out").mkdir()
+    assert rb"Half \ud83e an emoji" in written
+    with isolated_registry():
+      again = load_session("held")
+      result = CliRunner().invoke(app, [
+        "sessions", "export", "held", "-f", format_type, "-o",
+        str(tmp_path / "out" / name)] + (
+          ["--batch-size", "10"] if format_type == "screen-sheet" else []))
+    assert again.decisions[0].paper.id == Paper(
+      title="Half \ufffd an emoji", authors=["Ada L\ufffdve"]).id
+    assert result.exit_code == 0, result.output
+    texts = [file.read_text(encoding="utf-8")
+             for file in (tmp_path / "out").iterdir()]
+    assert texts and any("Half" in text for text in texts)
+    assert path.read_bytes() == written
+
+  @pytest.mark.parametrize("command", [
+    ["sessions", "show", "held"], ["sessions", "show", "held", "-f", "json"],
+    ["sessions", "grep", "held", "emoji", "--in", "title", "--no-fetch"],
+    ["llm", "synthesize", "held", "--dry-run", "--no-enrich", "--no-tools"],
+    ["llm", "synthesize", "held", "--dry-run", "--no-enrich"]])
+  def test_a_lone_surrogate_is_printed_as_a_replacement(
+    self, tmp_path, monkeypatch, command
+  ):
+    """Standard output takes no half character either (#885)."""
+    from typer.testing import CliRunner
+    from scholar.cli import app
+    from scholar.scholar import isolated_registry
+    self._with_half_characters(tmp_path, monkeypatch)
+    with isolated_registry():
+      result = CliRunner().invoke(app, command)
+    assert result.exit_code == 0, result.exception
+    assert "Half" in result.output
+
   def test_a_value_json_cannot_hold_undoes_the_merge(
     self, tmp_path, monkeypatch
   ):
@@ -35473,6 +36413,7 @@ data = {
             **({"not_cached": r.not_cached} if r.not_cached else {}),
             **({"group": r.group} if r.group else {}),
             **({"added": r.added} if r.added else {}),
+            **({"incomplete": True} if r.incomplete else {}),
         }
         for r in session.search_records
     ],
@@ -54546,12 +55487,8 @@ did.  Each text keeps its name, [[title]], [[abstract]] or
 <<review quote check>>=
 def checked_quotes(reason: str | None) -> list[tuple[str, list[str]]]:
     """The quotes of `reason` long enough to check, with folded parts."""
-    checked = []
-    for quote in quotes_in_reason(reason):
-        folded = normalized_for_quotes(quote)
-        if _is_long_enough(folded):
-            checked.append((quote, _parts_of(folded)))
-    return checked
+    return [(quote, quote_parts(quote)) for quote in quotes_in_reason(reason)
+            if is_checked_quote(quote)]
 
 
 def _named_texts(paper, extra_texts=()) -> list[tuple[str, str]]:
@@ -59898,6 +60835,245 @@ class TestNonLatinText:
       assert escape_latex(text) == expected
 @
 
+\subsubsection{A model's \LaTeX}
+\label{sec:mended-latex}
+
+The escapers above take plain text.
+A synthesis holds \LaTeX{} that a model wrote, and of what an escaper does it
+needs two things only, where it is wrong: the escape of a special character
+that stands bare (\cref{sec:latex-escaped-bare}), and another writing for a
+character that pdf\LaTeX{} cannot set.
+The check of a submission (\cref{sec:llmtools-writing-check}) sees the first
+kind and lets the second pass, since a quotation is the paper's own words:
+\enquote{$\alpha$ $\le$ .05} comes with the paper's Greek letter and the
+paper's sign, which stop the build.
+[[mend_latex]] does both, for every piece of a model's \LaTeX, however it was
+written, when a document is put together.
+
+Whatever is right stays as it was written.
+So the text is not given to [[_escape_chars]] whole: it would write the dashes
+and quotation marks anew that pdf\LaTeX{} sets as they are, drop a euro sign,
+which it does not know, and take an [[&]] and what follows it for an HTML
+entity.
+It gets the words that hold a character that cannot be set, the whole word
+because an accent of its own belongs to the letter before it.
+Several such words with nothing but blanks and punctuation between them are
+one run, as a phrase in another script is one
+(\cref{sec:non-latin-text}), but a run does not reach over markup, a bracket
+or the end of a line.
+A word right after a backslash is a command and stays out.
+
+In math the characters are written anew too, since they stop the build there
+as well, and [[\ensuremath]] is as good in math as outside.
+Code, an address, a name and the definition of a macro are left alone.
+What [[_escape_chars]] has no writing for, a star, it leaves out, as it does
+in a title.
+In a title that is decoration; here it may be a sign of a quotation, so each
+is named, with whatever else is left that may stop the build.
+
+A text may be such that reading it fails, as 2,000 citations each in the note
+of the next do, by Python's limit on recursion.
+A synthesis is put together at the end of a run that is paid for, so whatever
+goes wrong here must not end it: the text goes in as the model wrote it, and
+that is told like the rest.
+
+Beyond the Latin letters pdf\LaTeX{} does set some characters, those in the
+encoding files of \cref{sec:non-latin-text}.
+We compiled each that the four files declare, Cyrillic among them, under T1
+in a synthesis's packages; [[PDFLATEX_SETS]] holds the ones without an error,
+and a test compiles them again.
+
+<<review report generation>>=
+PDFLATEX_SETS = frozenset(
+    "\u02c6\u02c7\u02d8\u02d9\u02db\u02dc\u02dd\u0e3f\u1e02\u1e03\u1e0d"
+    "\u1e1e\u1e1f\u1e20\u1e21\u1e25\u1e30\u1e31\u1e37\u1e43\u1e45\u1e47"
+    "\u1e5b\u1e63\u1e6d\u1e8e\u1e8f\u1e90\u1e91\u1e9e\u1ef2\u1ef3\u200c"
+    "\u2010\u2011\u2012\u2013\u2014\u2015\u2016\u2018\u2019\u201a\u201c"
+    "\u201d\u201e\u2020\u2021\u2022\u2026\u2030\u2031\u2039\u203a\u203b"
+    "\u203d\u2044\u204e\u2052\u20a1\u20a4\u20a6\u20a9\u20ab\u20ac\u20b1"
+    "\u2103\u2116\u2117\u211e\u2120\u2122\u2126\u2127\u212e\u2190\u2191"
+    "\u2192\u2193\u2329\u232a\u2422\u2423\u25e6\u25ef\u266a\u27e8\u27e9"
+    "\u3008\u3009\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06\ufeff")
+IN_ONE_RUN = re.compile(r"[ !'()*+,./0-9:;?`-]*")
+
+
+def pdflatex_cannot_set(char: str) -> bool:
+    """Whether `char` stops pdfLaTeX under T1."""
+    return char not in PDFLATEX_SETS and (
+        ord(char) > LATEX_LATIN_CUTOFF or _t1_unset(char))
+
+
+class MendedLatex(NamedTuple):
+    """A model's LaTeX after `mend_latex`: how many characters of it were
+    written anew, and what is left that may stop pdfLaTeX or was left out,
+    each in words."""
+
+    text: str
+    count: int
+    left: list[str]
+
+
+def mend_latex(text: str) -> MendedLatex:
+    """A model's LaTeX `text` with its bare special characters escaped and
+    the characters that pdfLaTeX cannot set written so that it can.
+
+    What is right is not changed, and nothing in code, an address or a name.
+    A text that cannot be read comes back as it is, named in `left`.
+    """
+    try:
+        return _mended(text)
+    except Exception as error:
+        return MendedLatex(text, 0, [
+            f"it could not be read ({type(error).__name__}) and is left as "
+            "the model wrote it"])
+
+
+def _mended(text: str) -> MendedLatex:
+    text, count = escape_bare(text)
+    read = without_comments(text)
+    problems = list(prose_problems(read, comments=False,
+                                   unset=pdflatex_cannot_set))
+    left = with_places(read, [p for p in problems if not p.character])
+    unset = sorted(p.offset for p in problems if p.character)
+    runs = _runs_around(text, unset)
+    <<name the characters that have no writing>>
+    for start, end in reversed(runs):
+        text = (text[:start] + _escape_chars(text[start:end], {})
+                + text[end:])
+    return MendedLatex(text, count + len(unset), left)
+
+
+def _runs_around(text: str, offsets: list[int]) -> list[tuple[int, int]]:
+    """The words of `text` that hold the characters at `offsets`, those with
+    only blanks and punctuation between them as one run."""
+
+    def of_word(char):
+        return char.isalnum() or unicodedata.category(char)[0] == "M"
+
+    runs: list[tuple[int, int]] = []
+    for offset in offsets:
+        start, end = offset, offset + 1
+        while start and of_word(text[start - 1]):
+            start -= 1
+        if "\\" in text[max(0, start - 2):start]:
+            start = offset
+        while end < len(text) and of_word(text[end]):
+            end += 1
+        if runs and (start <= runs[-1][1]
+                     or IN_ONE_RUN.fullmatch(text, runs[-1][1], start)):
+            start = runs.pop()[0]
+        runs.append((start, end))
+    return runs
+
+
+<<name the characters that have no writing>>=
+lost = [char for start, end in runs
+        for kind, piece, beyond in split_nonlatin(text[start:end])
+        if kind == NONLATIN_SYMBOLS
+        for char, far in zip(piece, beyond) if far]
+if lost:
+    left.append(", ".join(f'"{char}" (U+{ord(char):04X})'
+                          for char in dict.fromkeys(lost))
+                + ": left out, since pdfLaTeX has no such character")
+<<review imports>>=
+from typing import NamedTuple
+
+from scholar.latexprose import (
+    escape_bare, prose_problems, with_places, without_comments,
+)
+@
+
+The right texts of the review of a model's \LaTeX{} (\cref{latexprose-module})
+come out as they went in, to the character, and each kind of a character is
+written anew where it stands wrong, in a word, a phrase, math, a heading, a
+cell and a quotation.
+
+<<test functions>>=
+from test_latexprose import RIGHT_TEXTS
+
+
+@pytest.mark.parametrize("text", RIGHT_TEXTS)
+def test_right_latex_is_not_mended(text):
+  assert mend_latex(text) == (text, 0, [])
+
+
+@pytest.mark.parametrize("text, mended, count", [
+  ("\\blockcquote{a_b}{\u03b1 \u2264 .05 \u2212 minus}",
+   r"\blockcquote{a_b}{\ensuremath{\alpha} \ensuremath{\le} .05 - minus}", 3),
+  ("50% of \u201cR&D\u201d \u2013 \u20ac5, \u03b1 \u2013 \u2265 3.",
+   "50\\% of \u201cR\\&D\u201d \u2013 \u20ac5, \\ensuremath{\\alpha} \u2013 "
+   "\\ensuremath{\\ge} 3.", 4),
+  ("$\u03b1 \u2264 x_1$ and x\u2081 of loop_var",
+   r"$\ensuremath{\alpha} \ensuremath{\le} x_1$ and x\textsubscript{1} of "
+   r"loop\_var", 4),
+  ("\\subsection{\u4e2d\u6587 \u4e2d Python}\n\u4e2d & {\u4e2d}\u4e2d",
+   "\\subsection{\\scholarnonlatin{\u4e2d\u6587 \u4e2d} Python}\n"
+   "\\scholarnonlatin{\u4e2d} \\& {\\scholarnonlatin{\u4e2d}}"
+   "\\scholarnonlatin{\u4e2d}", 7),
+  ("\\begin{description}\\item[\u4e2d] \u4e2d\\end{description}",
+   "\\begin{description}\\item[\\scholarnonlatin{\u4e2d}] "
+   "\\scholarnonlatin{\u4e2d}\\end{description}", 2),
+  ("\u5b66Mac \\ldots\u4e2d, Le\u0301on, \\itshape\u0127al",
+   "\\scholarnonlatin{\u5b66}\\scholarnonlatinsep{}Mac "
+   "\\ldots\\scholarnonlatin{\u4e2d}, L\u00e9on, "
+   "\\itshape\\scholarnonlatin{\u0127al}", 4),
+])
+def test_a_models_latex_is_mended(text, mended, count):
+  assert mend_latex(text) == (mended, count, [])
+  assert mend_latex(text.replace("\u4e2d", "x")).left == []
+
+
+def test_what_cannot_be_mended_is_named():
+  open_brace = r"The \emph{loop here."
+  assert mend_latex(open_brace) == (open_brace, 0, [
+    'a brace opened here is not closed: at "The \\emph{loop here."'])
+  in_code = "The \\verb|\u03b1| and \\url{https://x.org/\u03b1}."
+  assert mend_latex(in_code) == (in_code, 0, [
+    "a character that cannot be set, in code, which is left as it is: at "
+    '"The \\verb|\u03b1| and \\url{https://x.org/\u03b1}."'])
+  assert mend_latex("p \u2a7d .05 \u2605 \u2a7d") == ("p  .05  ", 3, [
+    '"\u2a7d" (U+2A7D), "\u2605" (U+2605): left out, since pdfLaTeX has no '
+    "such character"])
+  assert mend_latex("Of it.\n% \u03b1 & {\nNext.") == (
+    "Of it.\n% \u03b1 & {\nNext.", 0, [])
+
+
+def test_a_text_that_cannot_be_read_is_left_as_it_is():
+  text = "50% of " + r"\cite[" * 2000 + "x" + "]" * 2000
+  assert mend_latex(text) == (text, 0, [
+    "it could not be read (RecursionError) and is left as the model wrote it"])
+
+
+@pytest.mark.latex
+def test_pdflatex_sets_what_is_not_mended(tmp_path):
+  """Every character of PDFLATEX_SETS, and no other of the files."""
+  missing = _missing_tools("pdflatex", "kpsewhich")
+  if missing:
+    pytest.skip(f"not installed: {', '.join(missing)}")
+  declared = set()
+  for name in ["t1enc.dfu", "ts1enc.dfu", "omsenc.dfu", "utf8enc.dfu"]:
+    path = subprocess.run(["kpsewhich", name], capture_output=True,
+                          text=True).stdout.strip()
+    declared |= {chr(int(code, 16)) for code in re.findall(
+      r"DeclareUnicodeCharacter\{([0-9A-Fa-f]+)\}",
+      Path(path).read_text(encoding="latin-1"))
+      if int(code, 16) > LATEX_LATIN_CUTOFF}
+  assert PDFLATEX_SETS <= declared
+  chars = sorted(declared)
+  (tmp_path / "c.tex").write_text("\n".join([
+    r"\documentclass{article}", STANDALONE_FONTENC,
+    *[line for line in LATEX_PACKAGES if "cite" not in line
+      and "bib" not in line], r"\begin{document}", "%",
+    *[f"x{char}x\n" for char in chars], r"\end{document}"]))
+  subprocess.run(["pdflatex", "-interaction=nonstopmode", "c"], cwd=tmp_path,
+                 capture_output=True, timeout=120)
+  log = (tmp_path / "c.log").read_text(errors="replace")
+  first = (tmp_path / "c.tex").read_text().split("\n").index("%") + 2
+  failed = {chars[(int(line) - first) // 2]
+            for line in re.findall(r"^l\.(\d+) x", log, re.M)}
+  assert failed == declared - PDFLATEX_SETS
+@
+
 \subsection{Markdown and heading levels}
 
 The research context is written by the user in Markdown, so it goes
@@ -61323,9 +62499,30 @@ report's tables into a synthesis would have failed on [[\checkmark]] and
 of error. [[enumitem]] is loaded although nothing here uses it, to keep
 existing output unchanged.
 
+[[amsmath]] is there for the synthesis: a model that writes a formula writes
+[[align]], [[cases]] and [[\text]], and without the package each of them
+stopped a document that was paid for.
+It is loaded before [[hyperref]], which defines the environment
+[[equation]] itself when it does not find the package (its documented
+source, \texttt{hyperref-patches.pdf}).
+The guideline of a synthesis names the packages of this list
+(\cref{sec:llmtools-synthesis}), so that a model does not use another's
+commands; no more are loaded for it.
+
+[[csquotes]] sets the quotations of a synthesis, which are written with
+its [[\blockcquote]]; without it a synthesis that quoted did not compile
+(\url{https://github.com/dbosk/scholarcli/issues/834}).  It is loaded
+before [[biblatex]], which uses its quotation marks for titles when it is
+there (the manual of biblatex, \enquote{Recommended Packages}).  Its
+citations are
+[[\cite]]'s by default, which in the style we load has no parentheses,
+so that the author's name ran on after the quotation; [[\parencite]] is
+set in its place.
+
 <<review report generation>>=
 LATEX_PACKAGES: list[str] = [
     r"\usepackage[utf8]{inputenc}",
+    r"\usepackage{amsmath}",
     r"\usepackage[colorlinks=true,allcolors=blue]{hyperref}",
     r"\usepackage{enumitem}",
     r"\usepackage{longtable}",
@@ -61333,8 +62530,20 @@ LATEX_PACKAGES: list[str] = [
     r"\usepackage{array}",
     r"\usepackage{amssymb}",
     r"\usepackage{graphicx}",
+    r"\usepackage{csquotes}",
     r"\usepackage[backend=biber,style=authoryear]{biblatex}",
+    r"\SetCiteCommand{\parencite}",
 ]
+@
+
+The order and the citation are held without a build, since the tests that
+run \LaTeX{} are not in every run.
+
+<<test functions>>=
+def test_csquotes_is_loaded_with_its_citation_in_parentheses():
+  text = "\n".join(LATEX_PACKAGES)
+  assert text.index("{csquotes}") < text.index("{biblatex}") \
+    < text.index(r"\SetCiteCommand{\parencite}")
 @
 
 \paragraph{Defining the macro for text in other scripts}
@@ -61977,10 +63186,28 @@ whereas a paper-id map would silently drop one and biber would then
 reject the duplicate entry key.
 
 <<review report generation>>=
-def report_cite_keys(decisions: list[ReviewDecision]) -> dict[int, str]:
-    """Map `id(decision)` to a unique citation key for each decision."""
-    keys = assign_cite_keys([d.paper for d in decisions])
+def report_cite_keys(
+    decisions: list[ReviewDecision], papers: Mapping[int, Paper] | None = None,
+) -> dict[int, str]:
+    """Map `id(decision)` to a unique citation key for each decision, by its
+    paper or the one that `papers` has for it."""
+    papers = papers or {}
+    keys = assign_cite_keys([papers.get(id(d), d.paper) for d in decisions])
     return {id(d): key for d, key in zip(decisions, keys)}
+@
+
+The keys go by the order of the decisions, so whoever wants the key that a paper
+has in a report needs the report's order: the kept papers and then the discarded
+ones, each in the order of the session.  A kept paper's key thus depends on the
+kept papers before it alone.  The report and the reconcile, which tells whose key
+changes (\cref{sec:read-again}), take the order from here.
+
+<<review report generation>>=
+def report_order(decisions: list[ReviewDecision]) -> list[ReviewDecision]:
+    """Those of `decisions` that a report lists, in the order in which it
+    gives them their citation keys."""
+    return [d for status in (DecisionStatus.KEPT, DecisionStatus.DISCARDED)
+            for d in decisions if d.status == status]
 @
 
 The synthesis resolves the other way, by paper id, after collapsing
@@ -64223,6 +65450,14 @@ document.  The counts include who decided
 ([[decision_sources_sentence]]), since otherwise the counts would mix
 human and machine decisions without saying so.
 
+The research question is the first line of the context as the author wrote
+it, for a person and a model to read, so it is escaped here as it is in the
+report's body.  Raw, its [[%]] hid the rest of the paragraph, counts and
+all, and its [[&]] stopped the build.  So are the names of the databases,
+with the reasons why some did not answer, which are the providers' words;
+the other sentences are ours, and those that quote a session escape it
+themselves.  A question ends in its own mark and gets no full stop after it.
+
 <<review report generation>>=
 def build_review_report_abstract(
     session: ReviewSession, selection=None
@@ -64236,8 +65471,9 @@ def build_review_report_abstract(
 
     context = (session.research_context or "").strip()
     if context:
-        first = context.splitlines()[0].strip()
-        lead = first.rstrip(".") + "."
+        first = escape_latex(context.splitlines()[0].strip())
+        lead = first if first.endswith(("?", "!")) else (
+            first.rstrip(".") + ".")
     else:
         lead = "This report documents a systematic literature review session."
 
@@ -64249,17 +65485,18 @@ def build_review_report_abstract(
             f"{retired_databases_text(session)}."
         )
     else:
-        providers = searched_providers_text(session) or "no database"
+        providers = escape_latex(searched_providers_text(session)) \
+            or "no database"
         summary = (
             f"{lead} The search covered {providers} and yielded {total} "
             f"papers {counts}."
         )
     not_searched = unsearched_text(session)
     if not_searched:
-        summary += f" Not searched: {not_searched}."
+        summary += f" Not searched: {escape_latex(not_searched)}."
     unrecorded = unrecorded_text(session)
     if unrecorded:
-        summary += f" Outcome not recorded: {unrecorded}."
+        summary += f" Outcome not recorded: {escape_latex(unrecorded)}."
     retired = len(retired_records(session.search_records))
     if retired and not all_searches_retired(session):
         summary += " " + audit_retired_count(retired, AUDIT_STRINGS["en"])
@@ -64286,6 +65523,41 @@ def build_review_report_abstract(
         summary += " " + report_selection_sentence(selection)
 
     return summary
+@
+
+The question and the providers' words come out as they were written, in the
+abstract as in the body, and only a sentence gets a full stop.
+
+<<test functions>>=
+class TestReportAbstractIsEscaped:
+  """What people and providers wrote is text in the abstract, not LaTeX."""
+
+  def _abstract(self, context):
+    session = ReviewSession(
+      query="q", providers=["openalex"], timestamp=datetime(2026, 12, 28),
+      research_context=context, search_records=[
+        SearchRecord("q", "openalex", hits=1),
+        SearchRecord("q", "db_x", hits=0, error="db_x: 50% & #1"),
+        SearchRecord("q", "y_z", hits=0, error=""),
+        SearchRecord("q", "u_v", hits=None),
+      ])
+    return build_review_report_abstract(session)
+
+  def test_nothing_is_raw(self):
+    from scholar.latexprose import prose_problems
+
+    abstract = self._abstract("Do 50% of R&D_x use #1 tools?\nMore.")
+    assert abstract.startswith(
+      r"Do 50\% of R\&D\_x use \#1 tools? The search covered ")
+    assert r"50\% \& \#1" in abstract
+    assert r"Outcome not recorded: u\_v." in abstract
+    assert list(prose_problems(abstract, comments=False)) == []
+
+  @pytest.mark.parametrize("context, lead", [
+    ("Loops.", "Loops. The"), ("Loops", "Loops. The"),
+    ("Loops!", "Loops! The"), ("Loops?", "Loops? The")])
+  def test_one_mark_ends_the_question(self, context, lead):
+    assert self._abstract(context).startswith(lead)
 @
 
 The [[.bib]] file is written in both modes: a fragment cannot embed its
@@ -64357,9 +65629,7 @@ def generate_latex_report(
             and a section Selection say so.
     """
     listed = session.decisions if selection is None else selection.decisions
-    decisions = [d for d in listed if d.status == DecisionStatus.KEPT] + [
-        d for d in listed if d.status == DecisionStatus.DISCARDED
-    ]
+    decisions = report_order(listed)
     keys = report_cite_keys(decisions)
 
     def cite_key(decision: ReviewDecision) -> str:
@@ -64367,7 +65637,7 @@ def generate_latex_report(
 
     bib_path = output_path.with_suffix(".bib")
     bib_text = build_report_bibtex(decisions, cite_key)
-    bib_path.write_text(bib_text)
+    bib_path.write_text(bib_text, errors=WHOLE_CHARACTERS)
 
     body = build_review_provenance_latex(session)
     if selection is not None:
@@ -64397,7 +65667,7 @@ def generate_latex_report(
             bib_text=bib_text,
         )
 
-    output_path.write_text("\n".join(lines))
+    output_path.write_text("\n".join(lines), errors=WHOLE_CHARACTERS)
 @
 
 Let's verify both modes, pinning the default so that a future change
@@ -70714,10 +71984,10 @@ def audit_search_shortfalls(
                     tally[3] += 1
                     if not record.hits:
                         tally[5] += 1
-            elif (record.error and record.hits) or stopped_short(record):
-                tally[1] += 1
-            elif record.error:
+            elif failed_outright(record):
                 tally[0] += 1
+            elif record.error or stopped_short(record):
+                tally[1] += 1
             elif hits_shortfall(record):
                 tally[8] += 1
             elif search_was_capped(record):
@@ -70946,9 +72216,22 @@ class TestAuditDatabasesFailures:
             "1 av 2 sökfrågor)."
         )
 
-    def test_missing_papers_are_noted(self):
+    @pytest.mark.parametrize("fields", [
+        {"hits": 259, "not_cached": "1 not found"},
+        {"hits": 0, "not_cached": "250 of 252 listed, before the year "
+                                  "filter: the last 2 places of arXiv's "
+                                  "list stayed empty"},
+    ], ids=["papers", "none left"])
+    def test_missing_papers_are_noted(self, fields):
+        filtered = SearchRecord(
+            "q", "arxiv", hits=0,
+            not_cached="none of the 5 results read is from the years asked "
+                       "for")
+        assert audit_databases_sentence(
+            [], AUDIT_STRINGS["en"], [filtered]
+        ) == "Databases searched: arXiv."
         records = [
-            SearchRecord("q1", "arxiv", hits=259, not_cached="1 not found"),
+            SearchRecord("q1", "arxiv", **fields),
             SearchRecord("q2", "arxiv", hits=3, total=3),
         ]
         assert audit_databases_sentence(
@@ -72889,7 +74172,7 @@ def generate_audit_table(
         comments=[f"Session: {session.name or session.query}"],
         nonlatin_marker=AUDIT_STRINGS[lang]["nonlatin"],
     )
-    output_path.write_text("\n".join(lines) + "\n")
+    output_path.write_text("\n".join(lines) + "\n", errors=WHOLE_CHARACTERS)
 @
 
 \paragraph{Long reasons.}
@@ -83247,7 +84530,8 @@ def generate_csv_report(
         return ""
 
     records = LinkedRecords(session)
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
+    with open(output_path, "w", newline="", encoding="utf-8",
+              errors=WHOLE_CHARACTERS) as f:
         writer = csv.writer(f)
         if spreadsheet_safe:
             writer = SpreadsheetSafeWriter(writer, CSV_NUMERIC_COLUMNS)

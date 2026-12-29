@@ -41,7 +41,9 @@ former ids (`review.former_paper_ids(session)`: held id -> ids the
 renamed/folded maps lead to it via `current_paper_id`; a held id is
 never a former id since `current_paper_id` returns it as it is, dead
 ends excluded (tested); imported lazily by notes); a DOI paper's
-legacy hash; `version_link_dois`; duplicates dropped. With a session
+legacy hash, unless the session leads that id to another paper
+(`FormerIds.led`: a DOI paper showed the note of its namesake, whose hash it
+was); `version_link_dois`; duplicates dropped. With a session
 (or `held`) no key but paper.id may be an id another decision of the
 session holds (fix round: a DOI-less namesake's hash = the DOI paper's
 legacy hash, or a wrong version link, showed that paper's note here and
@@ -74,13 +76,23 @@ note only under the copy's id → fold, then `move_stranded_notes`; a
 note under a joined copy's legacy hash or version DOI that the survivor
 does not read (#502; `reconcile_copies(..., strays=)`, `lead_stray_notes`; only
 where a note lies under it, no other decision here holds or reads it, and nobody
-keeps it apart): a hash is recorded as a rename (with its year) and
-`move_stranded_notes` takes the note along; a version's DOI is another record's
+keeps it apart): a hash is recorded as a rename (with its year), also when
+another session reads the note under it, and
+`move_stranded_notes` takes the note along or says "shared" (without the record
+the note was out of view here for good); a version's DOI is another record's
 id, so no rename and no version link is recorded (a later search must find
 that record as its own), and the note alone is moved after the save
 (`notes.move_note_of_version`; its search-decision records stay). Killed between
 the writes, or the notes lock refused: the version's note stays where it was and
-no later reconcile finds it. `store_record_of` also reads version-link DOIs (no session:
+no later reconcile finds it. **The same for a paper with a DOI whose title or
+first author changes** (#984, #987, review.nw `sec:notes-left-behind`): one
+function, `notes_left_behind(session, changed, noted)`, for the reconcile's
+reading (`read_papers_again`, into `strays`), a lookup that adopts a preprint or
+reads a name again (`apply_lookup`) and an append that replaces a published
+record by its preprint. The last two call `lead_notes_of_changed`, which only
+records the old hash as a rename and does not ask the other sessions
+(`ids_held_elsewhere` parses every file for a hash id): nothing is moved, and
+the next reconcile asks (`stranded_notes`: "left (shared)"). `store_record_of` also reads version-link DOIs (no session:
 no renames). Without a session (`prov import`, `prov export`; `notes show` matches a raw id): keys 1, 3, 4.
 `migrate_paper_id` has ONE caller left: `move_stranded_notes`
 (`sessions reconcile`, checks `ids_held_elsewhere`, kept by the
@@ -244,6 +256,9 @@ sessions, made in memory, not by the merge.
 - **The choice**, `work_among(paper, papers)`: the rule is not transitive
   (2021 fits 2020 and 2022). Equal year, the nearer year, a missing one; then
   equal venue (before the nearer year among equal ones), then session order.
+  Not a record without a year when another record without a DOI under the same
+  id is another work: it cannot tell for which of them it stands. So give
+  `work_among` ALL records of the title, not only the ones that fit.
 - **The id.** The first work a session holds has `hash:X` for good, also after
   it got a DOI or was folded; one that comes after it has `Paper.namesake`,
   stored, and the id `hash:X-NAME`: the year, `-thesis`, or for a title that
@@ -271,7 +286,10 @@ sessions, made in memory, not by the merge.
   work of its title. That changes its citation key, and can take the key of
   another kept paper, so whoever gives a paper its first year notes it
   (`change_paper`, `note_first_year`), and `told_renames` tells it with the
-  keys that moved (`told_years`; keys are not stored, #993).
+  keys that moved (`told_years`; keys are not stored, #993). Whose key changed
+  is asked by the reconcile's functions: `report_keys(session, papers)` takes
+  the papers as they were, by the `id()` of their decision, then
+  `report_keys_since`.
 - **The record that was renamed comes again** while a namesake holds its id
   with a name: `HeldWorks.left_its_id` asks the rename before the namesake
   gets the paper, by the nearer year.
@@ -339,8 +357,10 @@ changes nothing. **No id moves at a load.**
   `sec:recorded-surnames`). `authors` and `surnames` travel together
   (`merge_with`, `PAPER_FIELD_GROUPS`); an append keeps the stored surname
   (`keeping_surname` in `change_paper`), a fold and the search time's
-  deduplication take the full one (`with_full_surnames`), scholar.nw
-  `sec:surname-of-two`. Whoever wants a surname calls
+  deduplication take the full one (`with_full_surnames`), and so does a union
+  of the copies of one id (`copy_unions`: load, reconcile), scholar.nw
+  `sec:surname-of-two`; loading alone changed no citation key by it in the
+  maintainer's 264 sessions (30,159 kept papers, 2026-12-29). Whoever wants a surname calls
   `author_surname(name, paper.surnames)`; `Paper.id` does not read it. Written
   only when there are any. Known limits: a scholar from before drops the field
   when it saves (the key is then made of the last word; no id moves); a paper
@@ -352,10 +372,43 @@ changes nothing. **No id moves at a load.**
   nothing after its comma stays as stored, so that its key (`adalovelace2020`)
   stays, and is no copy of a returned "Ada Lovelace". Reading a file drops what
   is no surname of an author (`surnames_of_authors`).
+- **Names are decoded as titles are** (#987, utils.nw `sec:names-decoded`):
+  `author_as_read` = `given_name_first(decoded_name(name))`, in
+  `clean_paper_text` and `hash_as_read`: LaTeX, entities, mojibake; a recorded
+  surname is decoded along. This one does change the citation key
+  (`vintildeas2026` -> `viñas2026`; decided 2026-12-28: no broken surname is
+  recorded to keep it), so the reconcile and its dry run count the keys that
+  change and name EVERY kept paper whose key does (`print_changed_keys`), and
+  `names-csv` has `old_key` and `new_key`, with a row for each kept paper whose
+  key alone changes. The keys are the report's, letter included
+  (`report_keys` = `report_cite_keys(report_order(decisions))` before and
+  after, `report_keys_since`; a decision is followed by its identity through
+  the folds):
+  a decoded name or a fold moves the letter of other papers. The synthesis
+  orders its keys alike but counts a paper held twice once, and a report of a
+  `--limit` selection gives letters among the selected only (the line says so).
+  Papers that got one id are united at once (`unite_papers` in
+  `read_again_and_fold`), and again after folds, as the next load would: a year
+  or surname filled then changed keys untold. `names-csv` =
+  `ReconcileOutcome.papers_told`: every paper put right, then kept ones whose key
+  alone changes; `status` is kept, discarded or pending (before the run). A
+  discarded one has its key in the report, letter included, a pending one the
+  key without letter (`PaperPutRight.keys`). All kept ones are printed, no
+  limit. Those whose old key names another paper afterwards
+  (`ReportKey.holder`, kept or discarded) come first, with a line "KEY now names
+  another paper: TITLE" ("would name" in a dry run) and `old_key_now_names` in `names-csv`.
+  In 263
+  sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
+  keys, two of them of kept papers. With letters and folds (trial of a reconcile
+  of each of 264 sessions, 2026-12-28): 121 of 30,159 kept papers in 42 sessions
+  get another key, 107 by the letter alone; 27 old keys (7 sessions) are then
+  another kept paper's, 6 a discarded one's; no key changes at the next load.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
-  only); last how many decided pairs wait for a person.
+  only); last how many decided pairs wait for a person. `sessions show` says
+  that there is something to put right (#987, `papers_to_put_right`, JSON
+  `to_put_right`: ids).
 - Dry runs on copies (2026-12-28): 92,551 decisions (abstracts taken out):
   15,549 papers put right, 3,257 ids, 5,827 folds (5,544 of them foldable
   before), 15 left, 47 s, the run 102 s; it was 648 s until
@@ -615,7 +668,10 @@ under old ids not checked: ...", exit 0. `sessions reconcile` prints
 "Notes under old ids: X moved, Y joined, Z kept apart" (+ "(join those
 by hand: scholar notes)", + ", K left (shared)", + ", N left for the
 next run (notes locked)")
-from `reconcile_session(..., note_moves=list)`. Tests
+from `reconcile_session(..., note_moves=list)`; with `--dry-run` "Notes under
+old ids would be: ..." (#984, `planned_note_moves`: the texts change in memory
+from note to note, so that a second note to one paper is joined, as in the run;
+`note_move_to_make` decides for both). Tests
 `TestStrandedNotes`, `TestShowStrandedNotes`.
 `--dry-run` runs `reconcile_copies` in memory without saving, so it
 lists exactly what a real run folds. Each fold leaves a tombstone in `ReviewSession.folded` (`{old_id: new_id}`,
@@ -830,7 +886,9 @@ check (`identities_agree`, session-integrity.md) reads both sides'
 years agree; and since #518 chains from a hash id whose rename recorded the
 paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
 `record_rename(session, old, new, was)`; `is_the_work_renamed`,
-`same_year`): before, an adoption from a hash id to a preprint 2+ years
+`same_year`; `HeldWorks.holder` asks it too since #984, so that a record of
+2022 that adopted a preprint of 2020 is known when a search returns it again):
+before, an adoption from a hash id to a preprint 2+ years
 apart, then any concurrent save, left two decisions that `sessions
 reconcile` does not fold. A rename without the year (older files, an older
 version's save drops the field, format not raised) still does. The field is

@@ -21,6 +21,7 @@ SRC_TEX+=	../src/scholar/query.tex
 SRC_TEX+=	../src/scholar/textsearch.tex
 SRC_TEX+=	../src/scholar/searching.tex
 SRC_TEX+=	../src/scholar/toolgroups.tex
+SRC_TEX+=	../src/scholar/latexprose.tex
 SRC_TEX+=	../src/scholar/llmtools.tex
 SRC_TEX+=	../src/scholar/mcpserver.tex
 SRC_TEX+=	../src/scholar/cli.tex
