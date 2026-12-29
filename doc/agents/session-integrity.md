@@ -218,11 +218,12 @@ context (#107). `review.save_session` now:
   verdict). The join checks each identity pair (`identities_agree`):
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
-  paper, `test_a_target_renamed_again_still_leads_to_one`) or one recorded
+  paper, "Two DOIs for one record" below) or one recorded
   year, both without one counting only when the rename leads to a DOI (to a
   hash it is a name that a reconcile put right, which every process holds and
   which says nothing of the work) and only from the id that *this* decision was
-  loaded under (#1012: the rename of the record of 2022, whose name a reconcile
+  loaded under, or that led to it when that was a DOI (#1012: the rename of
+  the record of 2022, whose name a reconcile
   put right, made the undated record's 2018 and 2022 one work), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
@@ -303,6 +304,20 @@ context (#107). `review.save_session` now:
   a DOI, and what this process loaded and holds no more. It never spoke in the
   random histories with the rules as they are; it is there for the next wrong
   rule. About 0.1 s at 20,000 records.
+  **Two DOIs for one record** (#1013, review.nw `sec:two-dois`,
+  `are_two_dois`): both sides gave a record without a DOI one since the load,
+  and they are not known as versions of one work. The last saver's DOI stands,
+  with all that its lookup brought (`paper_of_a_pair` is not asked;
+  `abstract_fetched` of that side only, and no `abstract_lookup` when the paper
+  has no abstract, so that the next lookup asks). What the other lookup brought
+  is not taken over; verdicts, labels, reasons and an abstract given by hand
+  are. `warn_of_lost_doi` names the paper, both DOIs, `scholar sessions add S
+  --doi LOSING --found-via WHERE` (no command changes a stored DOI) and, when a
+  note was written under the losing DOI, `scholar notes show` with that id. The
+  losing DOI leads nowhere, so that the other work can be added later; what
+  led to it (a hash, a tombstone, a kept-apart pair) leads to the DOI that
+  stands (`test_a_target_renamed_again_still_leads_to_one`). Tests
+  `TestTwoDoisForOneRecord`.
   Paired
   decisions unite their providers (`united_providers`). A decision
   added here (no baseline state, session with a baseline) that gives

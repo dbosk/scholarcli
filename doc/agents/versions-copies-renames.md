@@ -1014,7 +1014,9 @@ id, else ours. Both decisions stay (neither is a loaded copy), are
 foldable, and reconcile leaves one under the adopted DOI; samples stay
 on the adopted id. Real-subprocess tests in both orders; the
 three-session case (a target renamed again by a third loader) in
-`test_a_target_renamed_again_still_leads_to_one`.
+`test_a_target_renamed_again_still_leads_to_one`. Since #1013 the merge first
+leads the ids of a record that got two DOIs past the losing one, so that this
+does not chain two DOIs (session-integrity.md, "Two DOIs for one record").
 `settle_rename_cycles` (after the merge's union) drops the entry of a
 pair `a -> b`, `b -> a` that leads away from the held id, so a rename
 back leaves no cycle on disk.
