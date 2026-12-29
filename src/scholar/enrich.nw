@@ -1549,6 +1549,7 @@ def enrich_paper(
     riders: "BatchRiders | None" = None,
     sources: Mapping[str, object] | None = None,
     title_match: "TitleMatch | None" = None,
+    doi_held: Callable[[str, Paper, str], bool] | None = None,
 ) -> Paper:
     """
     Enrich a paper by fetching missing fields from other providers.
@@ -1593,6 +1594,9 @@ def enrich_paper(
             configured services; a name that is not in it is not asked.
         title_match: What the search for the title of the paper found, when
             it has been made.
+        doi_held: Whether another record has the DOI that the title led to,
+            given the paper's id, the paper and the DOI (`dois_held_in`), so
+            that the paper will not get it; None when it will.
 
     Returns:
         A new Paper with enriched fields, or the original if enrichment
@@ -1706,7 +1710,9 @@ def enrich_paper(
         <<note the outcome of the open-access lookup>>
 
     # Still no PDF: try to adopt a preprint version instead.
-    if "pdf_url" in fields and not (result.pdf_url or doi_by_title):
+    if "pdf_url" in fields and not result.pdf_url and (
+            not doi_by_title or doi_held is not None
+            and doi_held(get_paper_id(paper), result, doi_by_title)):
         replacement = preprint.find_preprint(
             result, search=preprint_search,
             failed=outcome.preprint_failed if outcome is not None else None,
@@ -2765,9 +2771,18 @@ batches and its riders (\cref{sec:riders}).  Afterwards the DOI is taken off
 again, since giving it is [[apply_lookup]]'s, which may not give it.  Whether
 the paper is open access, and whether a preprint of it is to be adopted, is
 asked by the next run, as before: an adoption changes the paper's id, and two
-changes of one id in one lookup would leave the first untold.  A preprint found
-by its title now ([[--preprint-search]]) would even lose the DOI, which has been
-taken off the paper that it takes the place of.
+changes of one id in one lookup would leave the first untold.  A preprint
+adopted now, found by its title ([[--preprint-search]]) or by a link of the
+record, would even lose the DOI, which has been taken off the paper that it
+takes the place of.
+
+When another record of the session has the DOI, though, the paper does not get
+it, in this run or a later one (\cref{sec:title-doi}), and waiting would keep
+the preprint away for good.  Then it is adopted at once ([[doi_held]]).  The
+preprint that takes the paper's place does not name the DOI as that of its
+published version ([[published_versions]]): the adoption knows only of a DOI
+that the paper had.  The record of the lookup names it, with [[paper_id_after]]
+for the preprint.
 
 OpenAlex is not asked again.  What it answered to the title is the very work,
 and its answer to the DOI would be the same.
@@ -3290,6 +3305,10 @@ class TestDoiFoundByTitle:
       "asked": ["openalex", *asked], "by": "title", "doi": self.DOI,
       "doi_asked": True}
     paper = lookup.after[0]
+    given = abstract_lookup_record(
+      replace(paper, doi=self.DOI), lookup.outcomes[0], "t",
+      judge_abstract=True)
+    assert "paper_id_after" not in given  # the services were asked about it
     assert bool(paper.abstract) == (outcome == "found")
     assert (paper.doi, paper.id) == (None, lookup.before[0].id)
     assert lookup.outcomes[0].abstract_from == (
@@ -3324,6 +3343,40 @@ class TestDoiFoundByTitle:
       ["abstract", "pdf_url"], preprint_search=True)
     assert lookup.outcomes[0].title_doi == (self.DOI if held else None)
     assert sought == ([] if held else [True])
+
+  @pytest.mark.parametrize("holder, adopted", [
+    (None, False), ("another record", True), ("the paper, renamed", False),
+    ("a namesake, renamed", True)])
+  def test_a_held_doi_keeps_no_preprint_away(
+    self, abstract_services, monkeypatch, holder, adopted
+  ):
+    """The DOI is not given when another record has it, now or by a later
+    run, so the preprint is adopted at once."""
+    from datetime import datetime
+    from scholar.preprint import _adopt
+    from scholar.review import ReviewDecision, ReviewSession
+    preprint = Paper(title=self.TITLE, authors=["C. R. Harwood"], year=2020,
+                     doi="10.5555/preprint", pdf_url="https://p.example/1")
+    monkeypatch.setattr("scholar.preprint.find_preprint",
+                        lambda paper, **options: _adopt(paper, preprint))
+    abstract_services.titled(self.TITLE, self.DOI, pdf=False)
+    paper = Paper(title=self.TITLE, authors=["C. R. Harwood"])
+    papers = [paper] + ([] if holder is None else [Paper(
+      title=self.TITLE, authors=["Clara Harwood"], doi=self.DOI,
+      year=1990 if "namesake" in holder else 2020)])
+    session = ReviewSession(
+      query="q", providers=["p"], timestamp=datetime(2026, 12, 29),
+      decisions=[ReviewDecision(paper=p, provider="p") for p in papers])
+    if holder and "renamed" in holder:
+      session.renamed[paper.id] = f"doi:{self.DOI}"
+    enrich_decisions(session, session.decisions[:1],
+                     ["abstract", "pdf_url"], preprint_search=True)
+    now, record = (session.decisions[0].paper,
+                   session.decisions[0].abstract_lookup)
+    assert now.doi == (preprint.doi if adopted else self.DOI)
+    assert (record["doi"], record["doi_asked"]) == (self.DOI, True)
+    assert record.get("paper_id_after") == (now.id if adopted else None)
+    assert not now.published_versions and "doi_held" not in record
 
   def test_a_service_that_fails(self, abstract_services):
     abstract_services.titled(self.TITLE, self.DOI)
@@ -4752,6 +4805,7 @@ def enrich_papers(
     prefetch_for: Sequence[tuple[Paper, bool]] | None = None,
     fetch_refs_cites: bool = False,
     riders: "BatchRiders | None" = None,
+    doi_held: Callable[[str, Paper, str], bool] | None = None,
 ) -> list[Paper]:
     """
     Enrich multiple papers.
@@ -4777,6 +4831,8 @@ def enrich_papers(
             each paper's references and citations.
         riders: Passed through to `enrich_paper`: papers to ask about in
             the requests that `papers` need.
+        doi_held: Passed through to `enrich_paper`: whether another record
+            has the DOI found by a title.
 
     Returns:
         List of enriched papers in the same order.
@@ -4813,6 +4869,7 @@ def enrich_papers(
             title_lookup=title_lookup,
             riders=riders,
             **({"title_match": matches[i]} if i in matches else {}),
+            **({"doi_held": doi_held} if doi_held is not None else {}),
         )
         if outcomes is not None:
             outcomes.append(outcome)
@@ -6542,7 +6599,8 @@ def enrich_decisions(
     """
     decisions = list(decisions)
     return apply_lookup(
-        session, decisions, look_up_decisions(decisions, fields, **options)
+        session, decisions,
+        look_up_decisions(session, decisions, fields, **options)
     )
 @
 
@@ -6726,16 +6784,49 @@ def given_paper(paper: Paper) -> Paper:
 
 
 def look_up_decisions(
-    decisions, fields: list[str] | None = None, **options
+    session, decisions, fields: list[str] | None = None, **options
 ) -> PaperLookup:
-    """`look_up_papers` of the papers of `decisions`, an abstract given
-    by hand not judged; the decisions are not changed."""
+    """`look_up_papers` of the papers of `decisions`, those of `session`, an
+    abstract given by hand not judged and a DOI that another record has known
+    for one (`dois_held_in`); nothing is changed."""
     from scholar.review import hand_given_abstract
 
     return look_up_papers(
         [decision.paper for decision in decisions], fields,
-        judged=[not hand_given_abstract(d) for d in decisions], **options
+        judged=[not hand_given_abstract(d) for d in decisions],
+        doi_held=dois_held_in(session), **options
     )
+
+
+def dois_held_in(session) -> Callable[[str, Paper, str], bool]:
+    """A function that says whether a DOI, found by the title of a paper of
+    `session`, is another record's (`held_by_another`), given the paper's id,
+    the paper and the DOI. It reads the ids of the session when first asked."""
+    held: dict[str, Paper] = {}
+
+    def is_held(paper_id: str, paper: Paper, doi: str) -> bool:
+        if not held:
+            held.update({get_paper_id(d.paper): d.paper
+                         for d in list(session.decisions)})
+        return held_by_another(session, held, paper_id, paper,
+                               get_paper_id(replace(paper, doi=doi)))
+
+    return is_held
+
+
+def held_by_another(
+    session, held: Mapping[str, Paper], paper_id: str, paper: Paper,
+    new_id: str,
+) -> bool:
+    """Whether `new_id`, the id of the DOI found by the title of `paper`, is
+    another record's of `session`; `held` are its papers by id. The renames
+    may send `paper_id` to it already: then it is the paper's own, unless the
+    years say that the record there is a namesake."""
+    from scholar.review import years_agree
+
+    return new_id in held and not (
+        session.renamed.get(paper_id) == new_id
+        and years_agree(paper, held[new_id]))
 @
 
 \subsection{Writing the lookup on the decisions}
@@ -7032,6 +7123,9 @@ enrichment changed the id itself, by adopting a preprint: the preprint's
 DOI stands.  (An id that only follows from a name put right is the paper's
 own.)  The ids of the session are read only for a batch with a
 DOI to give, since reading them costs a hash per paper without a DOI.
+Whether a DOI is held is one question ([[held_by_another]]), which the lookup
+asks too, before it leaves a preprint for the next run
+(\cref{sec:doi-by-title}).
 
 A DOI held by a decision that holds the paper itself is another matter.
 Two decisions can hold one paper under one hash id, and those are one
@@ -7072,7 +7166,6 @@ DOI; the session's rules know that case
 first_given: set[int] = set()
 copies_given: set[int] = set()
 if any(o.title_doi for o in lookup.outcomes):
-    from scholar.review import years_agree
     from scholar.scholar import plausibly_same_work
 
     held = {get_paper_id(d.paper): d.paper for d in session.decisions}
@@ -7094,10 +7187,8 @@ if any(o.title_doi for o in lookup.outcomes):
             continue
         with_doi = replace(paper, doi=found)
         new_id = get_paper_id(with_doi)
-        own_doi = copy_of is not None or (
-            session.renamed.get(get_paper_id(old)) == new_id
-            and years_agree(paper, held.get(new_id, paper)))
-        if new_id in held and not own_doi:
+        if copy_of is None and held_by_another(
+                session, held, get_paper_id(old), paper, new_id):
             done.held[index] = with_doi
             continue
         papers[index] = with_doi
@@ -7218,6 +7309,14 @@ class TestLookUpDecisions:
       paper=Paper(title=title, authors=["Ada Lovelace"], **fields),
       provider="m")
 
+  @staticmethod
+  def _session(*decisions):
+    from datetime import datetime
+    from scholar.review import ReviewSession
+
+    return ReviewSession(query="q", providers=["m"], decisions=[*decisions],
+                         timestamp=datetime(2026, 12, 29))
+
   @pytest.mark.parametrize("answered", [True, False])
   def test_the_paper_given_is_not_cleaned_in_place(self, monkeypatch,
                                                    answered):
@@ -7225,7 +7324,8 @@ class TestLookUpDecisions:
     decision = self._decision("Loops &amp; recursion", venue="J &amp; K",
                               doi="10.5555/entity" if answered else None)
     paper, paper_id = decision.paper, decision.paper.id
-    lookup = look_up_decisions([decision], ["abstract"], title_lookup=False)
+    lookup = look_up_decisions(
+        self._session(decision), [decision], ["abstract"], title_lookup=False)
     assert decision.paper is paper
     assert (paper.title, paper.venue) == ("Loops &amp; recursion",
                                           "J &amp; K")
@@ -7242,7 +7342,8 @@ class TestLookUpDecisions:
   ):
     self._answers(monkeypatch, None)
     decision = self._decision("Loops", doi="10.5555/plain")
-    [after] = look_up_decisions([decision], ["abstract"]).after
+    [after] = look_up_decisions(
+        self._session(decision), [decision], ["abstract"]).after
     assert after is decision.paper
 
   def test_the_decisions_stay_as_they_were(self, monkeypatch):
@@ -7254,7 +7355,8 @@ class TestLookUpDecisions:
     hand = self._decision("A paper", doi="10.5555/hand")
     set_abstract([hand], "Short, by hand.", "Crossref",
                  "2026-12-21T09:00:00+00:00")
-    lookup = look_up_decisions([doubtful, hand], ["abstract"])
+    lookup = look_up_decisions(
+        self._session(doubtful, hand), [doubtful, hand], ["abstract"])
     assert provider.asked == ["10.5555/doubtful"]
     assert (lookup.judged, lookup.lacked) == ([True, False], [True, False])
     assert [p.abstract for p in lookup.after] == [
@@ -7275,7 +7377,8 @@ class TestLookUpDecisions:
     provider = self._answers(monkeypatch)
     decisions = [self._decision(title)
                  for title in ("One", "Two", "Two")]
-    lookup = look_up_decisions(decisions, ["abstract"], **options)
+    lookup = look_up_decisions(
+        self._session(*decisions), decisions, ["abstract"], **options)
     assert len(set(provider.titles)) == asked
     assert (lookup.titles_wanted, lookup.titles_withheld) == (2, withheld)
 @

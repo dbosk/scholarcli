@@ -992,7 +992,7 @@ leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 fields, **options)` is what every place that looks up a session's
 records calls; it never chooses the decisions, saves or prints (#844
 will hand it one request's worth). Two halves:
-`look_up_decisions(decisions, ...)` / `look_up_papers(papers, ...)`
+`look_up_decisions(session, decisions, ...)` / `look_up_papers(papers, ...)`
 asks and returns a `PaperLookup` (`before`, `after`, `outcomes`,
 `judged`, `lacked`, `at`, `titles_wanted`, `titles_withheld`), changing
 nothing (safe in a thread); `apply_lookup(session, decisions, lookup)`
@@ -1021,8 +1021,8 @@ next load renamed it without a word.
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
 | `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced); a dry run looks nothing up (#831) | abstract | at most 50 |
-| a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions([d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
-| TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
+| a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions(session, [d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
+| TUI `G` | `look_up_decisions(session, [d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
 | TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
 | `sessions add --doi`, the tool `add_work` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `work_by_doi`, `keep_lookup_of_papers` after `add_found_work` in `save_work` (both searching.nw) | all but pdf_url | has a DOI |
@@ -1159,6 +1159,11 @@ reader of an outcome goes through that function; the record and verdicts stay
 (2026-12-28: 46 such in 15 of 263 sessions, 34 of them `doi_held`).
 No preprint is sought for a paper whose DOI was found by title in this run
 (`doi_by_title`), also with `--preprint-search`: the adoption would drop the DOI.
+Unless another record holds the DOI (`doi_held=`, `dois_held_in(session)`, given
+by `look_up_decisions`; the one rule is `held_by_another`, which `apply_lookup`
+asks too): the paper never gets it, so the preprint is adopted at once. Its
+`published_versions` does not name that DOI; the lookup's record does (`doi`,
+with the preprint's id in `paper_id_after`).
 Every record names the paper as it was looked up (`paper_id`, #984), and by
 `paper_id_after` a DOI that the lookup gave it and asked nobody about. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
