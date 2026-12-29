@@ -793,7 +793,8 @@ providers.nw `sec:chain-answers`, `sec:openalex-chain`.
 list only when a provider answered none and no provider failed
 (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
 or its kind `ListWithheld` when the publisher's notice is the only failure:
-the TUI says it, enrichment stores nothing (warning; info when withheld).
+the TUI says it, enrichment stores nothing (warning; info without a `fault`:
+withheld, or no provider knows the paper, which S2 and WoS log as info too).
 Each provider is asked through `chain_answer(..., limit)` (a limited call
 leaves `related_fresh` alone), which reads the reason right after the call:
 the attributes are shared by the threads of the TUI's `G`.
