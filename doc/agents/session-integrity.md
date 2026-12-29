@@ -341,7 +341,9 @@ context (#107). `review.save_session` now:
   `NO_VERDICT` (a machine's record, a reason or the example mark on a
   pending paper), `VOIDED`, `SAME_VERDICT` (something else about the loaded
   verdict: a source put right, the example mark), `RESET`, `VERDICT`
-  (`verdict_since`). The heavier stands whoever saves first, on a tie ours.
+  (`verdict_since`, or a reset or replaced verdict in the side's history that
+  was not loaded: `sessions decide` without a reason keeps no time). The
+  heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
   `sessions relabel` saved last still puts the old verdict back over a new
   one, with the warning). The lighter side's labels are carried one by one
