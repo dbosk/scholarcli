@@ -1218,7 +1218,11 @@ counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
 (`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
-providers are not listed), `provider-code` (`PROVIDER_CHECKS`:
+providers are not listed), `implicit-or` (`IMPLICIT_OR`: arxiv, #991;
+evidence: the title of the recorded feed, `all:literate OR
+all:programming`; its manual is silent, and a phrase beside a word was not
+asked; the row's fact is `side_by_side_or`, which `adjacent-or` quotes as
+"otherwise"), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
 S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
