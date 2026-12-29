@@ -361,7 +361,9 @@ its misses by itself: only a 404, no empty page. A miss kept before #465 has
 no date and stays. A doubted
 zero is not removed from the cache (writes never remove entries); it stays doubted
 while the refusal of its day is remembered. `start_answer` resets
-`last_not_cached`; `search_provider` copies it to
+`last_not_cached`; one that the provider set before `cache_answer` is what
+the answer lacks, is kept with it as the fact `lacks` and comes back with
+the cached answer (#934). `search_provider` copies it to
 `SearchResult.not_cached` (`provider_not_cached`, str or None), the
 session keeps it on `SearchRecord.not_cached` (saved only when set).
 

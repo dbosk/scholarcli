@@ -512,9 +512,26 @@ ones included, from the body) are counted against the places read; a gap
 is looked for once, by a page around that border, and what it finds goes
 to its place in the order. What stays missing, and entries without a date,
 go to `not_cached` and so into every label (`hits_shortfall`; under a year
-filter with the numbers from before it); such an answer is not cached. It
+filter with the numbers from before it). An answer that lacks only undated
+entries is cached with that reason (the fact `lacks`, #934); one with lost
+papers is not cached. It
 is an error, for `sessions retry`, only if arXiv's total changed meanwhile
-or more than max(2, min(10, 1 %)) papers were lost. A page of known papers
+or more than max(2, min(10, 1 %)) papers were lost. If the year filter then
+leaves nothing, `last_incomplete` makes it "0, incomplete (...)", not
+"failed" (search-records.md). A page after the last one read that stays
+empty at all attempts is taken for the end of the list when no more than
+that many places are left (`ArxivReading.ends_here`; "the last N places of
+arXiv's list stayed empty"), and only if it was asked for at `_reached`:
+an empty page over places read before (the overlap, or a page that went
+back) is a fault and an error, however few are left. A 5xx at place `ARXIV_MOST_RESULTS` = 30,000 or later (the
+manual's limit) ends incomplete with "so make it narrower"
+(`sec:arxiv-deepest`). A query of more than `ARXIV_LONG_QUERY` = 800
+characters begins
+with pages of 50 (`sec:arxiv-long-query`, five requests measured with
+`doc/eval/provider-pages/arxiv_length.py`). Whether the other providers
+that page by places (S2 relevance, WoS, Scopus, IEEE, OpenAlex without a
+key) keep their order is not measured: `doc/eval/provider-pages/order.py`
+does it, 6 requests each; DBLP keeps it. A page of known papers
 is asked for in another size; `ArxivReading.spent` bounds the pages.
 Cache keys end in
 `ARXIV_OVERLAP_KEY`; older answers are served only if they were one page. An unreadable answer (any page) is asked again ONCE, and over all
