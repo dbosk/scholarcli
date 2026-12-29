@@ -63,13 +63,17 @@ plugins honour is unverified (their code not read): make no claim.
   redirected to another host, port or scheme (requests'
   `should_strip_auth`; http to https at the standard ports goes on).
   Never pass a key past `network.get`/`post`/a `ScholarSession`. A key is
-  any header not in `KEYLESS_HEADERS` (so a new provider's is covered; a
-  new harmless header must be added there), but an `Authorization` from
-  the user's `.netrc`, or a parameter in `params=` named as in
+  any header not in `KEYLESS_HEADERS` (so a new provider's is covered; the
+  list has only what is sent today, and a new harmless header such as
+  `Range` must be added there), except an `Authorization` that requests
+  makes itself from a login in the address or the user's `.netrc`
+  (`logins_requests_sends`), or a parameter in `params=` named as in
   `KEY_NAMES` (not one in the URL itself: a PDF link's `token` is the
-  publisher's). Without a key redirects are followed as before
+  publisher's; the registry tests fail for a provider with another name).
+  An empty `Location` leads nowhere and is not refused. Without a key redirects are followed as before
   (downloads, login hosts and their cookies). The text names the two
-  hosts by scheme, host and port only, and is the recorded reason of the
+  hosts by scheme, host and port only and what was taken for a key by name
+  ("(header x-api-key)"), and is the recorded reason of the
   search or lookup (`request_failure_reason` passes it on). Tests:
   conftest's `two_servers` (`RedirectingServer`), and
   `TestKeysStayWithTheService` (providers.nw) over the registry: search,
