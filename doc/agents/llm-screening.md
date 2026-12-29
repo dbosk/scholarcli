@@ -328,7 +328,8 @@ A record whose category does not fit its status (a human's "supports,
 excluded", or a pre-#177 leftover) is no example, though (#255,
 llm_review.nw
 `sec:example-category`): `get_example_decisions` leaves out every
-candidate (`example_candidates`: tagged, kept/discarded, confirmed, or
+candidate (`example_candidates`: with a label other than a chain's (#1003),
+kept/discarded, confirmed, or
 unreviewed with `--include-llm-examples`) whose `audit_category` (last
 category tag) is not in `STATUS_CATEGORIES[status]`
 (`category_contradicts_status`), before the sort and the cut to
@@ -408,7 +409,8 @@ expected, the screen stays open.
   answers are cached, so none given under the old wording can be
   served.
 - **Coined themes become listed ones**: themes come from the session's
-  decisions (`_collect_available_tags`), so a theme coined in one run is
+  decisions (`_collect_available_tags`, without the labels of a chain,
+  #1003), so a theme coined in one run is
   listed in the next ("Other labels in use (no declared kind)",
   `TestCoinedThemesAreListedNextRun`). Within a plain run the lists are
   built once per batch (`prompt_for`, retry included): no paper of it
@@ -2770,7 +2772,8 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   (kinds = `theme_kinds(session)`, in which a label the author rejected is
   no theme, #922, review-sessions.md "A rejected label is no theme")
   never a category (`AUDIT_CATEGORIES`, by name, as the audit Themes
-  column), a note or the mark (`outside_label_kinds`). So inclusion and
+  column), a note, the mark or the label of a chain
+  (`outside_label_kinds`). So inclusion and
   exclusion labels (`computable-data`, `supports-claim`, a session's
   own) make no section; before, every tag did.
 - **Undeclared labels** are read as themes (old sessions), and
@@ -3003,7 +3006,8 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   does not take, or to `UNTHEMED_TITLE` ("Papers without a theme",
   folded); themes not a non-empty list; `""` (the papers without
   a theme); a label that is no theme (`no_theme_kind`: "a category",
-  "one of Scholar's notes or the mark", "an inclusion label (a
+  "one of Scholar's notes, the mark or the label of a chain",
+  "an inclusion label (a
   criterion)", "an exclusion label", else `THEME_NAMES`); a theme in
   two sections; two sections at one position; empty `why`. A theme
   named twice in one section is taken once; labels are folded to the

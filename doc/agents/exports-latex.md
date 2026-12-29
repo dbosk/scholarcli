@@ -625,7 +625,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   as the criterion whatever `--theme` says, until its kind is declared.
   Undeclared labels: `audit_guessed_criterion` = the old rule (last tag
   of a discard without category, note or declared exclusion label) over
-  labels WITHOUT a kind, skipping the mark; the export warns once:
+  labels WITHOUT a kind, skipping the mark and the label of a chain
+  (`given_labels`, #1003); the export warns once:
   "audit table for S: N label(s) have no declared kind and are taken as
   exclusion criteria: a, b; declare each with `scholar sessions labels
   S kind LABEL KIND`, or, for a label without a meaning, `scholar
@@ -746,8 +747,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   `AUDIT_ORDER_PENDING` (#777 open for discards); a pending record still
   reads "pending, unclassified". Note rows keep
   their notes; only Scholar's notes are notes (`audit_note_tags`) and
-  only they are lent. Themes (`audit_theme_tags`: not a category, note
-  or the mark; criteria included; `reason_tags` is defined through it;
+  only they are lent. Themes (`audit_theme_tags`: not a category, note,
+  the mark or the label of a chain; criteria included; `reason_tags` is
+  defined through it;
   `audit_themes_cell`): the themes of the copy that gives the row plus
   those of the copies in `REVIEWED_BY_A_HUMAN` whose status equals the
   row's (maintainer 2026-12-16; the first version's union of every copy
@@ -929,7 +931,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   the claim", order 1). *Kept* (order 0, `AUDIT_ORDER_CITED`, which
   holds the cited rows with `--cited-from`) = a keep by a decision
   of ANY source (since #782; until then only `human`, `llm_reviewed`,
-  `agent_reviewed`) with no tags or any tag that is not a note
+  `agent_reviewed`) with no tags or any tag that is not a note (the label
+  of a chain is not counted, #1003)
   (`audit_keep_reading` -> `AUDIT_READS_KEPT`; it does not take
   `--theme`), label `\emph{kept}` (sv `\emph{behållen}`;
   `audit_keep_label` removed in #793 phase 4) + ": category",
