@@ -69,6 +69,8 @@ Providers self-register via `register_provider()` at module load time.
 | `src/scholar/searching.nw` | Literate source for running and adding searches |
 | `src/scholar/toolgroups.py` | The groups of tools, the places that give them, `--tool-groups` and its settings (#913) |
 | `src/scholar/toolgroups.nw` | Literate source for the groups of tools |
+| `src/scholar/latexprose.py` | The special characters of LaTeX prose: the tokeniser of the document's guard and of the check of a LaTeX synthesis, and `escape_bare` (#834) |
+| `src/scholar/latexprose.nw` | Literate source for the tokeniser |
 | `src/scholar/llmtools.py` | A model that reads one paper with tools (#564) |
 | `src/scholar/llmtools.nw` | Literate source for the model with tools |
 | `src/scholar/mcpserver.py` | `scholar mcp`: the tools served to agents over MCP (#893), and what they decide and propose (#911) |
@@ -365,13 +367,16 @@ U+2028, U+FEFF and the like in code chunks as Python escapes
 most non-Latin tests already did; name them in the prose if the reader
 needs to know; (c) a TeX special character standing bare in the prose
 of a documentation chunk or of `doc/scholar.tex`/`doc/introduction.tex`
-(`documentation_problems`, a small tokeniser over whole chunks, since
+(`documentation_problems`, over whole chunks with the small tokeniser
+`latexprose.prose_problems`, which the check of a LaTeX synthesis shares,
+since
 quotes run over line ends; `doc/preamble.tex` is left out): `#`
 outside a `\newcommand`-family body, `&` outside an alignment
 environment, `_`/`^` outside math, inline math not closed in its
 paragraph, `}` without `{` or `{` not closed in its chunk, `%` right
 after a number (`50%`: the rest of the line is silently dropped), a
-`[[` never closed, and `\verb` (or a `#`/`%` in `\url`, `\path`,
+`[[` never closed, display math not closed, `\url|..|` with a special
+character (hyperref takes braces only), and `\verb` (or a `#`/`%` in `\url`, `\path`,
 `\href`, `\mintinline`) inside another command's braced argument.
 Legitimate places it knows: code chunks, `[[...]]` quotes (also over
 line ends), `verbatim`/`minted`/`lstlisting` and kin, `\verb`,
@@ -385,7 +390,7 @@ verbatim in a bracketed argument (`\item[...]`), undefined macros.
 Weaving a file without error proves nothing: noweave runs no TeX
 (#318/#319 written bare stopped the book after the changed files wove
 cleanly). New environments or commands with verbatim or name
-arguments go in the lists in cli.nw `sec:woven-document`. The full
+arguments go in the lists in `latexprose.nw`. The full
 build is `make -C doc check
 LATEXFLAGS="-shell-escape -interaction=nonstopmode"` (between 7 and
 26 minutes on the machines tried, longer under load; 2692 pages at

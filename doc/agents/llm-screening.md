@@ -3037,7 +3037,10 @@ llm_review.nw `sec:synthesis-sections-use`; review.nw
   per inclusion section (#860), then "papers without a theme (N
   papers)" last; a stale section holding no kept theme is not
   offered); without one (or with `--ignore-grouping`) it is per theme
-  as before. **`--suggest-groups` (#833)** = `llm themes` then the
+  as before. Ctrl-C there exits 130 and nothing ticked exits 1, both
+  before a model is asked (#839; `ask()` gives None and `[]`, and None
+  means every theme to `_resolve_themes`' caller).
+  **`--suggest-groups` (#833)** = `llm themes` then the
   synthesis: refused (exit 2) with `--dry-run` or `--ignore-grouping`
   and without a terminal; runs `discuss_grouping` with the analytic
   model (`--model-analytic`, else `-m`), the themes' limits (40 calls,
@@ -3190,12 +3193,73 @@ with tools": options, progress, the record file).
   `\textquote` and `\blockquote` (star, bracketed arguments, spaces
   before the brace) are read with matched braces, an inner one becomes
   single marks (dropped by the folding), the outer one typographic
-  double marks; ``` ``...'' ``` too; a quotation that still holds `\`,
-  `{`, `}` or `~` is refused: "quote the words without LaTeX markup".
-  csquotes' other quoting commands (`LATEX_OTHER_QUOTING`: foreign,
-  hyphen, hybrid and the `cquote` forms; names read in csquotes.sty)
-  are refused: "a quotation the check cannot read; quote with
-  \enquote{...}".
+  double marks; ``` ``...'' ``` too. The words are read back first
+  (`latex_words`): `\%`, `\&`, `\#`, `\$`, `\_`, `\textasciicircum{}` as
+  their characters, `~` as a space, `\ldots{}`, `\dots{}` and
+  `\textelp{}` as an ellipsis, `\"` as an accent and never as a quotation
+  mark (two umlauts were a quotation, one hid the made-up one after it); a
+  quotation that still holds `\`, `{` or `}` is refused: "quote the words
+  without LaTeX markup". A quotation not found as written is looked for
+  once more with `--` and `---` read as a dash (`as_dashes`,
+  `not_of_paper`), never at first: a paper may hold ` -- `. Code and
+  addresses are blanked before quotations and keys are read
+  (`latexprose.without_verbatim`: `\verb`, `\lstinline`, `\mintinline`,
+  `\url`, `\path`, `\nolinkurl`, the first argument of `\href`, the
+  verbatim environments), NOT `\texttt`, which is prose in another font;
+  the refusals name `\verb|...|` for code.
+  **LaTeX quotes with `\blockcquote[page]{key}{exact words}`** (#834,
+  maintainer's decision; `source_quotations`): its key is a citation
+  (`citations_in`), its words must be in a text of THAT paper, whatever
+  their number (`texts_quoted`: record, text read, and in the conclusion
+  that paper's `\blockcquote`s in the drafts read). Several keys: the
+  words must be of EVERY paper named, else "not the words of a text of B
+  ...; name only A". A bare `%`, `&`, `#`, `$`, `_` or `^` in the words is
+  refused with the form to write, wrong words in the same answer. Marked words without
+  a source (`\enquote`, `\textquote`, `\blockquote`, ``` ``...'' ```,
+  `"..."`) of three words or more that some scoped paper has
+  (`papers_quoted`) are refused with both ways out: the `\blockcquote`
+  with the paper's key, or, a term, no marks or `\emph`. Allowed: a
+  scoped paper's whole title (`known_title_key`), fewer than three
+  words, the drafts' own words in the conclusion. `\textcquote`,
+  csquotes' other commands (`LATEX_OTHER_QUOTING`: foreign, hyphen,
+  hybrid and the other `cquote` forms; names read in csquotes.sty) and a
+  `\blockcquote` without a key are refused: "a quotation the check
+  cannot read; quote with \blockcquote[page]{key}{exact words}".
+  Markdown has none of this. `WRITING_FORMATS["latex"]` is part of
+  `writing_tools_version`, so LaTeX sections cached before #834 are
+  written anew; the estimate and `--dry-run` count them (same keys).
+  **LaTeX prose** (`latex_problems`, kind "latex"): each field, the title
+  and the summary too, goes through `latexprose.prose_problems(text,
+  comments=False)`, the tokeniser of the document's guard: a bare
+  special character outside math, alignments, names and code, every bare
+  `%` (it drops the rest of its line in silence; "write \%, or leave the
+  comment out"), an unclosed brace, bracket, math or `\verb`, `\verb`
+  inside an argument, an environment or display math not ended, not begun
+  or crossed (`comments=False` only: a documentation chunk may end a list
+  of another), `\url|..|` and `\nolinkurl|..|` with a special character
+  (hyperref takes braces only). Equal problems are told once with all
+  their places (`with_places`). A pair of `$` around prose reads as math
+  and passes, and so do TeX's own errors (an unknown command, a double
+  subscript, text before `\item`, a blank line in display math). The
+  guideline names the packages of `LATEX_PACKAGES`; a test holds the two
+  together.
+  **Mending at the assembly** (`mended_texts` in llm_review.nw, called by
+  `_assemble_latex_synthesis`; `review.mend_latex`): sections with their
+  headings, conclusion and report abstract, from tools, `--no-tools` and
+  the cache alike, so nobody is asked again. Bare specials are escaped
+  (`latexprose.escape_bare`, again and again until none is reported), and
+  characters that pdfLaTeX cannot set (`pdflatex_cannot_set`:
+  `PDFLATEX_SETS`, `T1_UNSET_RANGES`) go through `_escape_chars`, word by
+  word, in math too. Right text comes out as it went in; code, addresses,
+  names and macro definitions are never changed. A `%` that begins its
+  line, ends it, or stands after markup of a named list (`AFTER_MARKUP`:
+  `\begin{..}`, `\toprule`, `\\` and a blank) is a comment and stays, but
+  not after a number (`is_comment`). A text whose reading fails goes in as
+  it is, with a warning: a paid run must not end there.
+  Said in one warning with the count, and one per text and problem for
+  what may still stop the build (an open brace, a character left out). The caches keep what the model wrote. The appendix on the
+  reading mends its titles the same way. The check does NOT refuse a
+  character that pdfLaTeX cannot set: a quotation is the paper's words.
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain

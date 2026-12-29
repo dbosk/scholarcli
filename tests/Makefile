@@ -20,6 +20,7 @@ TESTS+=		test_textsearch.py
 TESTS+=		test_limit.py
 TESTS+=		test_searching.py
 TESTS+=		test_toolgroups.py
+TESTS+=		test_latexprose.py
 TESTS+=		test_llmtools.py
 TESTS+=		test_mcpserver.py
 TESTS+=		test_pdf.py
@@ -29,6 +30,7 @@ TESTS+=		test_lessonseed.py
 
 CONFIG+=	conftest.py
 CONFIG+=	tutorial_standins.py
+CONFIG+=	tutorial_recordings.py
 
 .PHONY: all clean distclean test
 
@@ -100,6 +102,9 @@ test_searching.py: ../src/scholar/searching.nw
 test_toolgroups.py: ../src/scholar/toolgroups.nw
 	notangle -R"test [[toolgroups.py]]" $< | cpif $@
 
+test_latexprose.py: ../src/scholar/latexprose.nw
+	notangle -R"test [[latexprose.py]]" $< | cpif $@
+
 test_llmtools.py: ../src/scholar/llmtools.nw
 	notangle -R"test [[llmtools.py]]" $< | cpif $@
 
@@ -121,6 +126,10 @@ test_tutorials.py: ../src/scholar/tutorials/walks.nw
 # The process that stands in for scholar in the walks of the lessons.
 tutorial_standins.py: ../src/scholar/tutorials/walks.nw
 	notangle -R"[[tutorial_standins.py]]" $< | cpif $@
+
+# Records the services' answers for the walks, and compares their shapes.
+tutorial_recordings.py: ../src/scholar/tutorials/walks.nw
+	notangle -R"[[tutorial_recordings.py]]" $< | cpif $@
 
 conftest.py: ../src/scholar/cache.nw
 	notangle -R"[[conftest.py]]" $< | cpif $@
