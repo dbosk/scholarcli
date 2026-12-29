@@ -376,9 +376,22 @@ context (#107). `review.save_session` now:
   merge puts others' there; the record's source may be one that a relabel
   since the load gave). The
   heavier stands whoever saves first, on a tie ours.
-  `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
-  `sessions relabel` saved last still puts the old verdict back over a new
-  one, with the warning). The lighter side's labels are carried one by one
+  `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
+  source put right beside a new verdict** (#1014, review.nw
+  `sec:source-beside-verdict`) is none: a side that only relabelled
+  (`only_the_source`; labels may have changed too, not the example mark) gives
+  way in both orders, with one INFO line. `correct_replaced_verdict` puts the
+  source right where the old verdict went: in its reset record, which keeps
+  what it said under `before_relabel` and the time under `relabelled_at`
+  (`with_source_put_right`; `reset_key` and `unmarked_state` compare such a
+  record as it first was, `as_first_recorded`, so one that another process
+  holds uncorrected is the same); added when the same screener changed their
+  mind; in the snapshots among the screenings; and in the `X_reviewed` source
+  of a person's review of the call. The outcome is that of the relabel and the
+  verdict in sequence, but a person's verdict over a supposed person's stays
+  `human` (in sequence it is the review of a machine's call). `sessions show`
+  does not call the new verdict relabelled (`relabel_after_reset`). The lighter
+  side's labels are carried one by one
   against the loaded ones (`carry_labels`): an exclusion label on a keep or
   a second category is left out, a label the verdict rests on stays, each
   with a WARNING, as when a label goes off a verdict given or changed
