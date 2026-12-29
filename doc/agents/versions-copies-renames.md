@@ -266,7 +266,8 @@ changes nothing. **No id moves at a load.**
   (`keeping_surname` in `change_paper`), a fold and the search time's
   deduplication take the full one (`with_full_surnames`), and so does a union
   of the copies of one id (`copy_unions`: load, reconcile), scholar.nw
-  `sec:surname-of-two`. Whoever wants a surname calls
+  `sec:surname-of-two`; loading alone changed no citation key by it in the
+  maintainer's 264 sessions (30,159 kept papers, 2026-12-29). Whoever wants a surname calls
   `author_surname(name, paper.surnames)`; `Paper.id` does not read it. Written
   only when there are any. Known limits: a scholar from before drops the field
   when it saves (the key is then made of the last word; no id moves); a paper
