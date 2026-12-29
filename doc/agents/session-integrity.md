@@ -344,7 +344,8 @@ context (#107). `review.save_session` now:
   (`verdict_since`; or one without a time, as `sessions decide` without a
   reason leaves it, whose side has a new record that the loaded verdict was
   taken back or replaced, `takes_back`: any new record will not do, since a
-  merge puts others' there). The
+  merge puts others' there; the record's source may be one that a relabel
+  since the load gave). The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
   `sessions relabel` saved last still puts the old verdict back over a new
