@@ -3005,6 +3005,10 @@ The limiter's refusal ([[RateLimited]]) gives its own reason and is not
 logged again, since the limiter has said it; pages that ended early
 ([[PagingIncomplete]]) give theirs; any other failure is logged and
 gives its text.
+Semantic Scholar and IEEE keep a generic reason for a request that failed
+(\cref{sec:provider-protocol}), but not for a redirect that was refused for
+the sake of the key (\cref{sec:keyed-redirects}): only its text says that
+the service, and not the network, is to be looked at.
 Web of Science is the exception, because its two tiers also serve the
 lookups by DOI: a tier keeps its reason to itself ([[_tier_failure]]),
 and the search records it.
@@ -5575,7 +5579,8 @@ def _search_uncached(
 
         logger.debug(f"semantic_scholar: Retrieved {len(papers)} papers")
         return papers, total, True
-    except (RateLimited, UnreadableAnswer) as e:
+    except (RateLimited, UnreadableAnswer,
+            network.RedirectRefused) as e:
         search_failed(self, e)
         return papers, total, False
     except requests.exceptions.HTTPError as e:
@@ -5719,7 +5724,8 @@ def _search_bulk(
                 break
             params["token"] = token
         return papers, total, True
-    except (RateLimited, UnreadableAnswer) as e:
+    except (RateLimited, UnreadableAnswer,
+            network.RedirectRefused) as e:
         search_failed(self, e)
         return papers, total, False
     except requests.exceptions.HTTPError as e:
@@ -9015,7 +9021,8 @@ def _snippet_search(self, query: str, limit: int):
         if not isinstance(snippets, list):
             raise UnreadableAnswer()
         return s2_snippet_works(snippets, limit, fetched_at), True
-    except (RateLimited, UnreadableAnswer) as e:
+    except (RateLimited, UnreadableAnswer,
+            network.RedirectRefused) as e:
         search_failed(self, e)
         return RankedPapers(), False
     except requests.exceptions.HTTPError as e:
@@ -23246,7 +23253,8 @@ def _search_uncached(
         )
         <<name the quota's doubt in a short IEEE answer>>
         return all_papers, self._short_answer is None
-    except (RateLimited, UnreadableAnswer) as e:
+    except (RateLimited, UnreadableAnswer,
+            network.RedirectRefused) as e:
         search_failed(self, e)
         return all_papers, False
     except requests.exceptions.HTTPError:
@@ -33089,6 +33097,242 @@ def test_the_snippet_search_has_no_false_zero(kind, monkeypatch):
                       lambda *args, **kwargs: http_answer(answers.pop(0)))
   assert provider.search("query") == [] and provider.last_error
   assert provider.search("query") == [] and provider.last_error is None
+@
+
+\section{Keys stay with the service}
+\label{sec:keys-stay-with-the-service}
+
+A request that carries a key follows no redirect to another host.
+The network module has the rule and the reasons
+(\cref{sec:keyed-redirects}); here every registered provider is held to it,
+in all that it asks a service.
+The providers are the registry's, as in \cref{sec:no-false-zeros}, so that
+one added later is asked too.
+
+The requests are real, to two local servers (\cref{sec:two-servers}): one
+stands in for every service and redirects whatever it is asked, the other
+is [[other.example]] and notes what comes.
+[[requests]] sees the services' own addresses, since the stand-in below it
+([[HTTPAdapter]]) changes them only for the time of the sending.
+The log is read at the level of [[scholar -vv]], where [[urllib3]] writes
+down each address, IEEE's key and all, if nobody hides it.
+
+[[KEYLESS_PROVIDERS]] are those that have no key to send.
+Every other provider must be seen to send the key to its service: a new one
+whose key the fixture does not know of then fails here, instead of passing
+as a provider without one.
+
+<<test functions>>=
+KEYLESS_PROVIDERS = {"arxiv", "dblp", "hal"}
+SECRET = "SECRETKEY123"
+
+
+@pytest.fixture
+def keyed_providers(two_servers, monkeypatch, caplog):
+  "The registered providers with invented keys, asking two local servers."
+  from urllib.parse import urlsplit
+
+  service, other = two_servers
+  service.default = (302, f"http://other.example:{other.port}/x")
+  service.timeout = 5
+  real_send = requests.adapters.HTTPAdapter.send
+
+  def send(adapter, request, **kwargs):
+    asked = request.url
+    parts = urlsplit(asked)
+    server = other if parts.hostname == "other.example" else service
+    origin = f"{parts.scheme}://{parts.netloc}"
+    request.url = server.base + asked[len(origin):]
+    try:
+      response = real_send(
+        adapter, request, **{**kwargs, "timeout": service.timeout})
+    finally:
+      request.url = asked
+    response.url = asked
+    return response
+
+  monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+  monkeypatch.setattr(time, "sleep", lambda seconds: None)
+  monkeypatch.setitem(PROVIDERS, "wos", WebOfScienceProvider(
+    starter_api_key=SECRET, expanded_api_key=None))
+  monkeypatch.setitem(pyalex.config, "api_key", SECRET)
+  for provider in PROVIDERS.values():
+    for attribute in ("api_key", "inst_token"):
+      if hasattr(provider, attribute):
+        monkeypatch.setattr(provider, attribute, SECRET)
+  caplog.set_level(logging.DEBUG)
+  service.other = other
+  return service
+
+
+def key_stayed(name, service, said, caplog):
+  "Check what the servers got, and `said`, the outcome in words."
+  sent = SECRET in repr(service.requests)
+  assert sent == (name not in KEYLESS_PROVIDERS)
+  assert SECRET not in repr(service.other.requests) + caplog.text + str(said)
+  if sent:
+    assert service.other.requests == []
+    assert f" redirects to http://other.example:{service.other.port};" in said
+  else:
+    assert service.other.requests
+
+
+class TestKeysStayWithTheService:
+  "No provider's key goes to the host of a redirect (#992)."
+
+  <<kept key test methods>>
+@
+
+A search that is redirected failed, with the two hosts in its reason, and
+is asked again the next time.
+A search is one request then: the redirect is not tried again.
+Web of Science's Expanded tier is the exception, since its search goes on
+to the Starter tier when it fails.
+
+<<kept key test methods>>=
+@pytest.mark.parametrize("way", SEARCH_WAYS)
+def test_a_search(self, way, keyed_providers, caplog, monkeypatch):
+  name, _, variant = way.partition(" ")
+  if variant == "standard":
+    monkeypatch.setenv("SCOPUS_VIEW", "standard")
+  if variant == "expanded":
+    monkeypatch.setitem(PROVIDERS, "wos", WebOfScienceProvider(
+      starter_api_key=None, expanded_api_key=SECRET))
+  limit = UNLIMITED_PROVIDER_LIMIT if way == "s2 bulk" else 3
+  for times in (1, 2):
+    [result] = Search("query").execute([name], limit=limit)
+    assert result.papers == [] and result.error
+    assert search_hits_label(result).startswith("failed (")
+    assert SECRET not in repr(result)
+    if name not in KEYLESS_PROVIDERS:
+      key_stayed(name, keyed_providers, result.error, caplog)
+      assert len(keyed_providers.requests) == times
+  key_stayed(name, keyed_providers, result.error, caplog)
+@
+
+Semantic Scholar's snippet search (\cref{sec:s2-snippets}) is no
+registered provider, since it checks a session's searches and is not one of
+them, so it has a test of its own.
+
+<<kept key test methods>>=
+def test_the_snippet_search(self, keyed_providers, caplog):
+  provider = SemanticScholarSnippetSearch(api_key=SECRET)
+  assert provider.search("query") == []
+  key_stayed("s2", keyed_providers, provider.last_error, caplog)
+  assert dict(provider._cache) == {}
+@
+
+The same for a look-up by DOI, for the citations and references of a work
+and for the health check, for the providers that have them.
+arXiv looks up only its own DOIs, and a provider that does not serve
+citations says so without a request.
+
+<<kept key test methods>>=
+@pytest.mark.parametrize("name", [
+  name for name in sorted(PROVIDERS)
+  if hasattr(PROVIDERS[name], "get_paper_by_doi")])
+def test_a_lookup(self, name, keyed_providers, caplog):
+  provider = PROVIDERS[name]
+  doi = ARXIV_TEST_DOI if name == "arxiv" else "10.1109/l992"
+  before = dict(provider._cache)
+  assert provider.get_paper_by_doi(doi) is None
+  assert dict(provider._cache) == before
+  key_stayed(name, keyed_providers, provider.last_lookup_error, caplog)
+
+@pytest.mark.parametrize("direction", ["citations", "references"])
+@pytest.mark.parametrize("name", [
+  name for name in sorted(PROVIDERS)
+  if hasattr(PROVIDERS[name], "get_paper_citations")])
+def test_a_chain(self, name, direction, keyed_providers, caplog):
+  answer = chain_answer(PROVIDERS[name], "10.1109/l992", direction)
+  assert answer.papers == [] and answer.error
+  if answer.error.startswith("not supported"):
+    assert keyed_providers.requests == []
+  else:
+    key_stayed(name, keyed_providers, answer.error, caplog)
+
+@pytest.mark.parametrize("name", sorted(PROVIDERS))
+def test_a_health_check(self, name, keyed_providers, caplog):
+  health = check_provider(PROVIDERS[name])
+  if name not in KEYLESS_PROVIDERS:
+    assert health.status == HEALTH_NETWORK_ERROR
+  key_stayed(name, keyed_providers, health.message, caplog)
+@
+
+The batches that OpenAlex and Semantic Scholar send before the look-ups
+fail quietly, and leave the DOIs to the single look-ups.
+Semantic Scholar's is asked for in smaller batches first, as after any
+failure (\cref{sec:s2-batch-shrink}), which are refused like the first.
+OpenAlex's report of the budget is the one request with OpenAlex's key in
+the address; it fails quietly too.
+
+<<kept key test methods>>=
+@pytest.mark.parametrize("name", ["openalex", "s2"])
+def test_a_batch(self, name, keyed_providers, caplog):
+  dois = [f"10.1109/l992.{i}" for i in range(8)]
+  assert PROVIDERS[name].prefetch_dois(dois) == 0
+  key_stayed(name, keyed_providers, caplog.text, caplog)
+
+def test_the_budget(self, keyed_providers, caplog):
+  assert PROVIDERS["openalex"].budget() is None
+  [(target, _)] = keyed_providers.requests
+  assert target.startswith("/rate-limit?api_key=" + SECRET)
+  assert keyed_providers.other.requests == []
+  assert SECRET not in caplog.text
+@
+
+Semantic Scholar without a key is one of the requests that go on: what the
+other host answers is read as the service's, as it was.
+
+<<kept key test methods>>=
+def test_without_a_key_the_redirect_is_followed(
+    self, keyed_providers, monkeypatch):
+  provider = PROVIDERS["s2"]
+  monkeypatch.setattr(provider, "api_key", None)
+  assert provider.get_paper_by_doi("10.1109/l992") is None
+  assert len(keyed_providers.other.requests) == 1
+@
+
+IEEE's key is in the address, and the address is in many a message.
+So IEEE is asked in every way, and fails in every way we know of, and the
+key is in none of what scholar says or keeps.
+An answer that comes too late is a real one, given up on after a fifth of a
+second; the refused connection is a server that is gone.
+
+<<kept key test methods>>=
+@pytest.mark.parametrize("failure", [
+  "redirect", "within the host", 400, 401, 403, 404, 429, 500, 503,
+  "timeout", "refused", "unreadable",
+])
+def test_ieee_never_tells_its_key(self, failure, keyed_providers, caplog):
+  service = keyed_providers
+  if failure == "within the host":
+    service.default = (302, f"/again?apikey={SECRET}")
+  elif failure == "unreadable":
+    service.default = (200, None)
+  elif isinstance(failure, int):
+    service.default = (failure, None)
+  elif failure == "timeout":
+    service.timeout = 0.2
+    service.ready.clear()
+  elif failure == "refused":
+    service.close()
+  provider = PROVIDERS["ieee"]
+  [result] = Search("query").execute(["ieee"], limit=3)
+  assert result.papers == [] and result.error
+  said = [repr(result),
+          search_hits_label(result)]
+  ratelimit.reset_state("ieee")
+  assert provider.get_paper_by_doi("10.1109/l992") is None
+  said.append(provider.last_lookup_error)
+  ratelimit.reset_state("ieee")
+  said.append(repr(check_provider(provider)))
+  assert all(said)
+  assert SECRET not in "".join(said) + caplog.text
+  if failure != "refused":
+    assert SECRET in repr(service.requests)
+  if failure != "timeout":  # its message has no address
+    assert "apikey=[redacted]" in caplog.text
 @
 
 \section{Lookup outcomes across providers}

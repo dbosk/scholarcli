@@ -55,6 +55,30 @@ plugins honour is unverified (their code not read): make no claim.
   pyalex release removes it while a proxy is set). Every provider uses
   these, `DBLPProvider` included (search pages and probe call
   `network.post`, #94).
+- **A key stays with its service** (#992, network.nw
+  `sec:keyed-redirects`, with the table of what each request carries):
+  `request_options` adds a response hook, before the caller's own, that
+  raises `RedirectRefused` (a `RequestException`, not a
+  `ConnectionError`, so nothing retries it) when a request with a key is
+  redirected to another host, port or scheme (requests'
+  `should_strip_auth`; http to https at the standard ports goes on).
+  Never pass a key past `network.get`/`post`/a `ScholarSession`. A key is
+  any header not in `KEYLESS_HEADERS` (so a new provider's is covered; a
+  new harmless header must be added there), but an `Authorization` from
+  the user's `.netrc`, or a parameter in `params=` named as in
+  `KEY_NAMES` (not one in the URL itself: a PDF link's `token` is the
+  publisher's). Without a key redirects are followed as before
+  (downloads, login hosts and their cookies). The text names the two
+  hosts by scheme, host and port only, and is the recorded reason of the
+  search or lookup (`request_failure_reason` passes it on). Tests:
+  conftest's `two_servers` (`RedirectingServer`), and
+  `TestKeysStayWithTheService` (providers.nw) over the registry: search,
+  lookup, citations, health check; a provider without a key goes in
+  `KEYLESS_PROVIDERS`. snowball has httpx clients of its own, which
+  follow no redirects.
+- **Log lines of urllib3**: at `-vv` it logs every address (IEEE's
+  `apikey`), so `redact_record` filters its loggers (`URLLIB3_LOGGERS`)
+  through `redact_secrets`.
 - **Reporting**: `scholar providers check` prints `Route: direct` or
   `Route: proxy <scheme://host:port> (<source>)` (credentials redacted)
   above the table; `--show-ip` adds the exit IP from api.ipify.org (only

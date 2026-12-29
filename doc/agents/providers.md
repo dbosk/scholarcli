@@ -447,7 +447,8 @@ provider sets `last_retries`. `Search.execute` (and `rq`) read them via
 the search output (`# Results: failed (...)` in CSV, the table, JSON),
 `sessions show` ("Queries by provider:") and the report's provider table
 show "failed". S2 and IEEE set the generic `SEARCH_CUT_SHORT` in the
-`cacheable=False` branch when an HTTP request failed; every other
+`cacheable=False` branch when an HTTP request failed (not when a redirect
+to another host was refused for the key's sake, #992); every other
 failure has its reason (WoS: always, from `_tier_failure`). A new
 provider should give reasons.
 
