@@ -3250,10 +3250,12 @@ with tools": options, progress, the record file).
   `PDFLATEX_SETS`, `T1_UNSET_RANGES`) go through `_escape_chars`, word by
   word, in math too. Right text comes out as it went in; code, addresses,
   names and macro definitions are never changed. A `%` that begins its
-  line or ends it (not after a number) is a comment and stays
-  (`is_comment`). Said in one warning with the count, and one per text and
-  problem for what may still stop the build (an open brace, a character
-  left out). The caches keep what the model wrote. The appendix on the
+  line, ends it, or stands after markup of a named list (`AFTER_MARKUP`:
+  `\begin{..}`, `\toprule`, `\\` and a blank) is a comment and stays, but
+  not after a number (`is_comment`). A text whose reading fails goes in as
+  it is, with a warning: a paid run must not end there.
+  Said in one warning with the count, and one per text and problem for
+  what may still stop the build (an open brace, a character left out). The caches keep what the model wrote. The appendix on the
   reading mends its titles the same way. The check does NOT refuse a
   character that pdfLaTeX cannot set: a quotation is the paper's words.
   `submit_section(title, section, summary, abstract, subquestions)`: a
