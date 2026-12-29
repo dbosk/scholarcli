@@ -361,7 +361,9 @@ context (#107). `review.save_session` now:
   verdict without a time stands; the WARNING says why): `void_verdict` puts
   it in `resets` as the
   redo itself would have. The example mark of a pending paper does not go
-  over to a verdict, with a WARNING. Until
+  over to a verdict, nor does a reason or another note put on it without a
+  decision (`notes_not_kept`; `resets` holds verdicts taken back only, so the
+  WARNING has the whole text). Until
   #1000 any change of ours beat the file's verdict: a label saved last put
   the paper back to pending. `yield_to_hands_on_copies` uses
   `is_label_change` too. Tests `TestALabelIsNoVerdict` (every pair, both
