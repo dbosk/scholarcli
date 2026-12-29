@@ -70,8 +70,9 @@ plugins honour is unverified (their code not read): make no claim.
   (`logins_requests_sends`), or a parameter in `params=` named as in
   `KEY_NAMES` (not one in the URL itself: a PDF link's `token` is the
   publisher's; the registry tests fail for a provider with another name).
-  An empty `Location` leads nowhere and is not refused. Without a key redirects are followed as before
-  (downloads, login hosts and their cookies). The text names the two
+  An empty `Location` leads nowhere and is not refused. Without a key
+  redirects are followed as before (downloads, login hosts and their
+  cookies). The text names the two
   hosts by scheme, host and port only and what was taken for a key by name
   ("(header x-api-key)"), and is the recorded reason of the
   search or lookup (`request_failure_reason` passes it on). Tests:
