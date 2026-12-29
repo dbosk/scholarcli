@@ -448,9 +448,9 @@ the search output (`# Results: failed (...)` in CSV, the table, JSON),
 `sessions show` ("Queries by provider:") and the report's provider table
 show "failed". S2 and IEEE set the generic `SEARCH_CUT_SHORT` in the
 `cacheable=False` branch when an HTTP request failed (not when a redirect
-to another host was refused for the key's sake, #992); every other
-failure has its reason (WoS: always, from `_tier_failure`). A new
-provider should give reasons.
+to another host was refused for the key's sake, #992, or led nowhere,
+#1007: `network.RedirectFailed`); every other failure has its reason
+(WoS: always, from `_tier_failure`). A new provider should give reasons.
 
 **No false zeros (#921, providers.nw `sec:unreadable-answers`,
 `sec:no-false-zeros`).** A zero is recorded only when the service said
@@ -486,6 +486,17 @@ it. Four pieces, all shared:
   limiter's reason while it refuses, else `NO_ANSWER`. So a path that
   forgets `last_error` fails instead of giving 0; a whole answer that is
   not cached must call `answer_taken`.
+
+**Pages without their list (#1007, providers.nw
+`sec:pages-without-a-list`, with the table of every paged reader).** A
+page of status 200 without its list is an unreadable answer, on a chain
+too, not the last page: S2's readers all go through `s2_page(data,
+total=None)` (`[]` only when the total is 0), OpenAlex's references are
+read inside `openalex_answer()`, and WoS's one-page citing works and
+references through `wos_only_page`. Papers of the pages before are kept,
+`N, incomplete (reason)`. S2's description says neither that `data` may be
+absent or null nor what an uncited paper gets; both recorded pages hold
+it. `TestPagesWithoutTheirList` runs every chain at the HTTP adapter.
 
 `TestNoFalseZeros` runs every registered provider (plus `s2 bulk`, `wos
 expanded`, `scopus standard`) through `Search.execute` with real
@@ -835,7 +846,8 @@ dropped as before and, with no limit, said as a shortfall ("k of n
 cited references have no title and were left out"; a limited call says
 nothing). A limited call (TUI, enrich) is one
 page as before: a full page of 100 is `WOS_PAGE_FILLED` (also from the
-cache). No UID = `WOS_NO_RECORD_FOR_DOI`. Starter: NotImplementedError
+cache). No UID = `WOS_NO_RECORD_FOR_DOI`, but the request's own reason
+when the lookup of the UID failed (#1007). Starter: NotImplementedError
 (failed). Tests `TestWosChainPaging` replay two recorded citing pages
 (2026-12-02, source 10.1038/nature14539, RecordsFound 56691, trimmed to
 3 records, page size patched to 3) with `strict_replies` and real
