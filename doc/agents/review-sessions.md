@@ -245,7 +245,9 @@ a reason nor a name (`without_bare_times`), of the verdict that stands and of
 those in the `trace`s of its `resets`. So two copies that an agent kept in two
 runs still fold, also after a person, another machine or a reset took both in
 one run; two resets at two moments still tell copies apart. The fold keeps the
-later time (`later_verdict`); the survivor keeps its own history.
+later one whole (`later_verdict`), its time with its `agent_evidence`, as a
+repeat by `sessions decide` does; evidence that is dropped is one line of
+information in the log. The survivor keeps its own history.
 
 **Agent reasons (#249).** `ReviewDecision` has an agent trace,
 `agent_reason`, `agent_by`, `agent_decided_at` (UTC ISO, for every

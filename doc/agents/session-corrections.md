@@ -206,11 +206,12 @@ nothing. A machine `decide` (with `--force` over a human/reviewed
 decision) calls `clear_human_record`, after `replaced_verdict` has
 kept the human's verdict with the set fields under `"human"` in a
 `REPLACED_NOTE` reset record (#718, see screenings-agreement.md);
-`relabel_source` clears the target machine's time when it has no reason or name
-beside it, since it is an earlier call's and not the relabelled verdict's
-(#1008; with a person's decision, or a verdict with a time of its own; the call's time stays in
-`resets`, a person's time is not put there); it clears the human record and
-keeps the set fields as `"human"` in its relabel record (key absent
+`relabel_source` clears a machine's time when it has no reason or name beside
+it and is an earlier call's, not the relabelled verdict's (#1008): both
+machines' from a person's source, else the target's when the verdict has a time
+of its own under its old source (so a relabel can be taken back; the call's
+time stays in `resets`, a person's time is not put there); it clears the human
+record and keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset takes unreviewed decisions, which have
 none, and since #739 a human's batch taken back by its decider, whose
 record it clears and keeps under `"human"`; a later human decision overwrites it (time included), and
