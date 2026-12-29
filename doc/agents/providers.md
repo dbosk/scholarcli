@@ -788,16 +788,19 @@ form documented for it).
 ## Citation answers (`chain_answer`, #377)
 
 providers.nw `sec:chain-answers`, `sec:openalex-chain`.
-`fetch_citations`/`fetch_references` (TUI, enrich; one function,
-`fetch_related`) keep their habits: limit 100, providers merged. An empty
-list only when a provider answered none and no provider failed
-(`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
+`fetch_citations`/`fetch_references` (the TUI's `a`, `A` and `G`, never
+`scholar enrich`; one function, `fetch_related`) keep their habits: limit
+100, providers merged. An empty list only when a provider answered none and
+no provider failed (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
 or its kind `ListWithheld` when the publisher's notice is the only failure:
 the TUI says it, enrichment stores nothing (warning; info without a `fault`:
 withheld, or no provider knows the paper, which S2 and WoS log as info too).
 Each provider is asked through `chain_answer(..., limit)` (a limited call
-leaves `related_fresh` alone), which reads the reason right after the call:
-the attributes are shared by the threads of the TUI's `G`.
+leaves `related_fresh` alone). The TUI's `G` can ask for two papers at once,
+so the three `last_related_*` attributes below are kept per thread
+(`PerThread` in the mixin `RelatedOutcome`, `sec:answers-per-thread`): set and
+read them in the thread that asked, and give a new provider with citation
+methods the mixin. Works with neither title nor DOI are no zero either.
 "No record" (the three constants) is neither failure nor zero; a provider
 that declines counts as absent. Works from one provider while another
 failed are merged and stored without a mark. They include
