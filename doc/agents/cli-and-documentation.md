@@ -247,8 +247,9 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   on the seed: `llm context`, `scholar mcp` served twice (default: the
   five kept papers; `--limit '~s pending' --tool-groups
   read,review,propose --decide --blind`: six, each option paired in the
-  text with the line it adds; the walk types both under `timeout -s INT
-  8` and lists the shown commands as `not_typed`), `llm status`, the
+  text with the line it adds; the walk types both as shown, and the
+  stand-in presses Ctrl-C once the server answers,
+  `stop_servers_once_ready`, #1009), `llm status`, the
   agent's proposals (accept `feedback`, reject the near copy with
   `reject guided-walk --untag`, #919, which also takes it off the
   agent's paper and changes no verdict; a wrong accept is mended with
