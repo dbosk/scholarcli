@@ -3241,6 +3241,21 @@ with tools": options, progress, the record file).
   subscript, text before `\item`, a blank line in display math). The
   guideline names the packages of `LATEX_PACKAGES`; a test holds the two
   together.
+  **Mending at the assembly** (`mended_texts` in llm_review.nw, called by
+  `_assemble_latex_synthesis`; `review.mend_latex`): sections with their
+  headings, conclusion and report abstract, from tools, `--no-tools` and
+  the cache alike, so nobody is asked again. Bare specials are escaped
+  (`latexprose.escape_bare`, again and again until none is reported), and
+  characters that pdfLaTeX cannot set (`pdflatex_cannot_set`:
+  `PDFLATEX_SETS`, `T1_UNSET_RANGES`) go through `_escape_chars`, word by
+  word, in math too. Right text comes out as it went in; code, addresses,
+  names and macro definitions are never changed. A `%` that begins its
+  line or ends it (not after a number) is a comment and stays
+  (`is_comment`). Said in one warning with the count, and one per text and
+  problem for what may still stop the build (an open brace, a character
+  left out). The caches keep what the model wrote. The appendix on the
+  reading mends its titles the same way. The check does NOT refuse a
+  character that pdfLaTeX cannot set: a quotation is the paper's words.
   `submit_section(title, section, summary, abstract, subquestions)`: a
   title equal to a theme label is refused (`title_needs_improvement`);
   `subquestions` sent as a string is a list of one. Replaces the plain
