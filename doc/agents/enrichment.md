@@ -1544,7 +1544,8 @@ line, a table fragment, ... Flag, never drop.
   it, a front-matter word followed by "by" + a capitalised name is a
   heading again ("Foreword by the editors ... argues" stays prose). Not covered: free-form statements, an
   article's opening paragraph, non-English boilerplate. 10,000
-  abstracts of ~1,000 characters take about 0.2 s (test allows 1 s).
+  abstracts of ~1,000 characters take about 0.2 s (the test compares with
+  collapsing the white space of the same texts: at most 25 times that).
 - **enrich** (`sec:replace-doubtful-abstract`): `needs_enrichment(p,
   fields, judge_abstract=False)`, `enrich_paper(..., judge_abstract=
   False)`, `enrich_papers(..., judge_abstracts=[bool per paper])`.
