@@ -286,21 +286,28 @@ changes nothing. **No id moves at a load.**
   change and name EVERY kept paper whose key does (`print_changed_keys`), and
   `names-csv` has `old_key` and `new_key`, with a row for each kept paper whose
   key alone changes. The keys are the report's, letter included
-  (`kept_keys` = `report_cite_keys(report_order(decisions))` before and after,
-  `kept_keys_since`; a decision is followed by its identity through the folds):
+  (`report_keys` = `report_cite_keys(report_order(decisions))` before and
+  after, `report_keys_since`; a decision is followed by its identity through
+  the folds):
   a decoded name or a fold moves the letter of other papers. The synthesis
   orders its keys alike but counts a paper held twice once, and a report of a
-  `--limit` selection gives letters among the selected only. Of papers not kept
-  the key without letter is compared (`PaperPutRight.keys`). All are printed, no
-  limit. Those whose old key names another paper afterwards (`KeptKey.holder`,
+  `--limit` selection gives letters among the selected only (the line says so).
+  Papers that got one id are united at once (`united_copies` in
+  `read_again_and_fold`), as the next load would: a year filled then changed
+  keys untold. `names-csv` = `ReconcileOutcome.papers_told`: every paper put
+  right, then kept ones whose key alone changes; `status` is kept, discarded or pending
+  (before the run). A discarded one has its key in the report, letter included,
+  a pending one the key without letter (`PaperPutRight.keys`). All kept ones
+  are printed, no limit. Those whose old key names another paper afterwards
+  (`ReportKey.holder`,
   kept or discarded) come first, with a line "KEY now names another paper:
   TITLE" ("would name" in a dry run) and `old_key_now_names` in `names-csv`.
   In 263
   sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
   keys, two of them of kept papers. With letters and folds (trial of a reconcile
-  of each of 264 sessions, 2026-12-28): 109 of 30,159 kept papers in 40 sessions
-  get another key, 104 by the letter alone; 23 old keys (5 sessions) are then
-  another kept paper's.
+  of each of 264 sessions, 2026-12-28): 118 of 30,159 kept papers in 42 sessions
+  get another key, 107 by the letter alone; 24 old keys (6 sessions) are then
+  another kept paper's, 6 a discarded one's; no key changes at the next load.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV
