@@ -218,7 +218,10 @@ context (#107). `review.save_session` now:
   verdict). The join checks each identity pair (`identities_agree`):
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
-  paper, `test_a_target_renamed_again_still_leads_to_one`), or
+  paper, `test_a_target_renamed_again_still_leads_to_one`) or one recorded
+  year, both without one counting only when the rename leads to a DOI (to a
+  hash it is a name that a reconcile put right, which every process holds and
+  which says nothing of the work), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
   versions-copies-renames.md), or one id and one year (a venue put right on one
