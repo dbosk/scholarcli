@@ -305,7 +305,8 @@ context (#107). `review.save_session` now:
   histories it spoke twice in 2,100 with four spellings of the author and never
   in 4,000 others, both times on a real loss: a reconcile had joined two
   undated records to which this process gave two years
-  (`test_two_records_that_a_reconcile_joined_were_two_works`). About 0.1 s at 20,000 records.
+  (`test_two_records_that_a_reconcile_joined_were_two_works`). About
+  0.1 s at 20,000 records.
   **Two DOIs for one record** (#1013, review.nw `sec:two-dois`,
   `are_two_dois`): both sides gave a record without a DOI one since the load,
   and they are not known as versions of one work. The last saver's DOI stands,
@@ -379,17 +380,20 @@ context (#107). `review.save_session` now:
   since the load gave). The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
-  source put right beside a new verdict** (#1014, review.nw
-  `sec:source-beside-verdict`) is none: a side that only relabelled
-  (`only_the_source`; labels may have changed too, not the example mark) gives
-  way in both orders, with one INFO line. `correct_replaced_verdict` puts the
-  source right where the old verdict went: in its reset record, which keeps
-  what it said under `before_relabel` and the time under `relabelled_at`
-  (`with_source_put_right`; `reset_key` and `unmarked_state` compare such a
+  correction beside a new verdict** (#1014, review.nw
+  `sec:source-beside-verdict`) is none: a side that only relabelled or set or
+  cleared the example mark (`only_corrected`; labels may have changed too)
+  gives way in both orders, with one INFO line for a relabel, and a WARNING for
+  a mark, which the new verdict does not get. A reason, a confidence, a time or
+  labels gone without a record are a verdict still, since only who decides
+  writes them. `correct_replaced_verdict` corrects the old verdict where it
+  went: in its reset record, which keeps what it said under `first_recorded`
+  and the time of a relabel under `relabelled_at`
+  (`corrected_reset`; `reset_key` and `unmarked_state` compare such a
   record as it first was, `as_first_recorded`, so one that another process
   holds uncorrected is the same); added when the same screener changed their
-  mind; in the snapshots among the screenings; and in the `X_reviewed` source
-  of a person's review of the call. The outcome is that of the relabel and the
+  mind and the source was wrong; in the snapshots among the screenings; and in
+  the `X_reviewed` source of a person's review of the call. The outcome is that of the relabel and the
   verdict in sequence, but a person's verdict over a supposed person's stays
   `human` (in sequence it is the review of a machine's call). `sessions show`
   does not call the new verdict relabelled (`relabel_after_reset`). The lighter
