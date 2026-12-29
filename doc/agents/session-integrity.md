@@ -347,13 +347,19 @@ context (#107). `review.save_session` now:
   one, with the warning). The lighter side's labels are carried one by one
   against the loaded ones (`carry_labels`): an exclusion label on a keep or
   a second category is left out, a label the verdict rests on stays, each
-  with a WARNING; a reset's empty labels take none off; a chain's labels go
+  with a WARNING, as when a label goes off a verdict given or changed
+  meanwhile (it names the paper, the label, who took it off, and `sessions
+  decide --tag`, which gives a rejected label again too; the file cannot
+  tell a label typed again from one left over from the load); a reset's
+  empty labels take none off; a chain's labels go
   to pending papers only. A plain reset stands over the verdict it saw; a
   verdict given since stands over it, both orders, with a WARNING. A
-  **declared redo** also voids a verdict from at or before its time that it
-  could have reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
+  **declared redo** also voids a verdict from at or before its time whose
+  process had not seen the redo (`redos_over`) and that the redo could have
+  reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
   asks too: no person's or confirmed verdict but the redo asker's own; a
-  verdict without a time stands): `void_verdict` puts it in `resets` as the
+  verdict without a time stands; the WARNING says why): `void_verdict` puts
+  it in `resets` as the
   redo itself would have. The example mark of a pending paper does not go
   over to a verdict, with a WARNING. Until
   #1000 any change of ours beat the file's verdict: a label saved last put
