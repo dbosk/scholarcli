@@ -337,7 +337,9 @@ unchanged.
   `own_text(text)`: the text without its reference list (appendices after it
   stay; `reference_span(text, begins_a_list)`: only a heading with an entry-like
   line or a year among the next `LIST_LINES` = 8 lines, so not one in a table of
-  contents) and without running heads (lines of 2 to `HEAD_WORDS` = 30 words
+  contents; stricter rules were measured and not taken, #987, 2026-12-28,
+  `doc/eval/contents-heading/measure.py`: no contents line is taken for the list
+  in 10,625 cached texts, and the best rule made 4 of them worse) and without running heads (lines of 2 to `HEAD_WORDS` = 30 words
   among the first or last `HEAD_LINES` = 3 lines of a page, in the same place
   on `HEAD_PAGES` = 2 pages or more); for the rule on
   what a quote shows (decision-checks.md "A verdict on the full text").

@@ -3054,7 +3054,8 @@ class LookupOnDemand:
 
         with contextlib.nullcontext() if self.waits else giving_up_at_once():
             return look_up_decisions(
-                [decision], ["abstract"], prefetch_for=[], riders=BatchRiders(
+                self.session, [decision], ["abstract"], prefetch_for=[],
+                riders=BatchRiders(
                     [d.paper for d in riders],
                     [services_asked_in_part(d) for d in riders],
                     done=services_asked_in_part(decision)))
@@ -3107,6 +3108,13 @@ class LookupOnDemand:
             self.unsaved = str(error).rstrip(".")
             self.kept_aside = error.unsaved is not None
             raise KeyboardInterrupt from error
+
+    @property
+    def lost(self) -> bool:
+        """Whether papers were looked up and the session's file does not have
+        what was found, as `lookups_line` says; a command that ends so has
+        not done what it was asked, and ends with status 1."""
+        return bool(self.papers) and self.unsaved is not None
 
     def confirm_saved(self) -> None:
         """Note that a save made elsewhere has the lookups."""
@@ -3255,8 +3263,8 @@ class TestLookupOnDemand:
 A paper with a completed lookup, of this run or any other, is no rider, and
 neither is one without a DOI; [[near]] comes before the candidates, and a paper
 in both rides once.  A paper without a DOI that is asked about is searched by
-its title alone.  When that finds the work, the paper has another id, which is
-recorded, and the DOI causes no request of its own.
+its title.  When that finds the work with its abstract, nothing more is asked.
+The paper has another id, which is recorded.
 
 <<test functions>>=
   def test_who_rides_and_in_which_order(self):
@@ -3293,6 +3301,74 @@ recorded, and the DOI causes no request of its own.
     assert session.renamed[old] == made["paper_id"]
     assert [change.by_title for change in changes] == [True]
     assert load_session("lacking").renamed[old] == made["paper_id"]
+@
+
+When the work found has no abstract at OpenAlex, the other services are asked
+about its DOI (\cref{sec:doi-by-title} in the enrichment module), by the run's
+own lookup and by a model's request alike.  A record of an older Scholar, which
+ended with the DOI, does not count as completed, whether the paper got the DOI
+or another record of the session has it ([[doi_held]]).  It is looked up once
+more, and its verdict stays.  Then the lookup is completed: with empty caches
+nobody is asked again, also when the first run was told to ask OpenAlex alone.
+
+<<test functions>>=
+  @staticmethod
+  def _look_up_by(way, session, decision):
+    """Look `decision` up as a run does, or a model's request."""
+    if way == "run":
+      return fill_missing_abstracts(session, [decision], "papers")
+    return on_demand(session, candidates=list).look_up(decision)
+
+  @pytest.mark.parametrize("way", ["run", "request"])
+  @pytest.mark.parametrize("before", ["none", "old", "old, held", "chosen"])
+  def test_the_doi_found_by_title_is_asked_about_once(
+    self, abstract_services, monkeypatch, tmp_path, way, before
+  ):
+    from scholar import isolated_registry
+    from scholar.enrich import enrich_decisions
+    from scholar.review import load_session, save_session
+
+    title, doi = "Tracing loops by hand", "10.5555/by-title"
+    abstract_services.titled(title, doi)
+    session = without_abstracts(2, status=DecisionStatus.DISCARDED)
+    decision, other = session.decisions
+    decision.paper = Paper(title=title, authors=["C. R. Harwood"], year=2020)
+    if before.startswith("old"):
+      decision.abstract_lookup = {
+        "at": "2026-12-01", "outcome": "none-found", "asked": ["openalex"],
+        "by": "title", "doi": doi}
+    if before == "old":
+      decision.paper = Paper(title=title, authors=["C. R. Harwood"], doi=doi)
+    if before == "old, held":
+      other.paper = Paper(title="Another title", authors=["B"], doi=doi)
+      decision.abstract_lookup["doi_held"] = True
+    if before == "chosen":
+      enrich_decisions(session, [decision], ["abstract"], title_lookup=True,
+                       providers=["openalex"])
+      assert abstract_services.sent == [("openalex", "title")]
+      abstract_services.sent.clear()
+    assert nothing_asked(decision.abstract_lookup) == (before != "chosen")
+    assert bool(self._look_up_by(way, session, decision)) == (
+      before != "chosen")
+    first = [("openalex", doi)] if before == "old" else [
+      ("openalex", "title")]
+    asked = [("s2", doi), ("crossref", doi), ("europepmc", doi)]
+    if (way, before) == ("run", "old"):  # a paper with a DOI goes in batches
+      first, asked[0] = [("openalex", 1), *first], ("s2", 1)
+    assert sorted(abstract_services.sent, key=str) == sorted(
+      [] if before == "chosen" else first + asked, key=str)
+    assert decision.abstract_lookup["outcome"] == "none-found"
+    assert bool(decision.paper.doi) == (before != "old, held")
+    save_session(session)
+    abstract_services.sent.clear()
+    monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "empty"))
+    with isolated_registry():
+      session = load_session("lacking")
+    decision = session.decisions[0]
+    assert decision.status == DecisionStatus.DISCARDED
+    for again in ("run", "request"):
+      assert not self._look_up_by(again, session, decision)
+    assert abstract_services.sent == []
 @
 
 A service that fails in the middle of it: the paper asked about has a failed
@@ -3356,6 +3432,26 @@ they are, and the others get what was found.
     assert replaced.abstract_lookup is None and gone.abstract_lookup is None
     assert by_hand.paper.abstract == "Typed by the reviewer."
     assert still.paper.abstract and asked.paper.abstract
+
+  def test_a_lookup_of_which_nothing_is_kept_is_not_lost(
+    self, abstract_services
+  ):
+    """The abstract was typed meanwhile, and the save is refused: no paper
+    was looked up for the session, and the run does not end with status 1."""
+    from scholar.review import load_session
+
+    [asked] = without_abstracts(1).decisions
+
+    def meanwhile(name, sent):
+      asked.paper.abstract = "Typed by the reviewer."
+
+    abstract_services.before = meanwhile
+    session = load_session("lacking")
+    session.decisions = [asked]
+    lookups = LookupOnDemand(session, save=lambda: "held by process 1")
+    assert lookups.look_up(asked) is None
+    assert abstract_services.sent
+    assert lookups.unsaved == "held by process 1" and not lookups.lost
 
   def test_a_decision_that_the_session_lost_is_not_looked_up(
     self, abstract_services
@@ -4406,7 +4502,7 @@ if paper_quotes is not None:
     paper_quotes = [gathered[id(d)] for d in to_classify]
 <<llm review imports>>=
 from scholar.review import (
-    PARTLY_ASKED, get_paper_id, has_abstract,
+    PARTLY_ASKED, get_paper_id, has_abstract, lookup_outcome,
     records_without_completed_lookup, services_asked_in_part,
 )
 <<llm review llm interaction>>=
@@ -4984,7 +5080,7 @@ def nothing_asked(abstract_lookup: dict | None) -> bool:
     """
     return abstract_lookup is None or (
         isinstance(abstract_lookup, dict)
-        and abstract_lookup.get("outcome") in NOTHING_ASKED_OUTCOMES
+        and lookup_outcome(abstract_lookup) in NOTHING_ASKED_OUTCOMES
     )
 @
 
@@ -11498,7 +11594,8 @@ def test_the_fetch_is_told_of_a_doi_the_lookups_found(monkeypatch):
 
   def lookup(papers, outcomes=None, **_):
     outcomes.extend(LookupOutcome(["openalex"], title_lookup="matched",
-                                  title_doi="10.5555/told")
+                                  title_doi="10.5555/told",
+                                  title_doi_asked=True)
                     for _ in papers)
     return list(papers)
 

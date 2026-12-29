@@ -992,7 +992,7 @@ leaving out `pdf_url` also skips Unpaywall and the preprint fallback
 fields, **options)` is what every place that looks up a session's
 records calls; it never chooses the decisions, saves or prints (#844
 will hand it one request's worth). Two halves:
-`look_up_decisions(decisions, ...)` / `look_up_papers(papers, ...)`
+`look_up_decisions(session, decisions, ...)` / `look_up_papers(papers, ...)`
 asks and returns a `PaperLookup` (`before`, `after`, `outcomes`,
 `judged`, `lacked`, `at`, `titles_wanted`, `titles_withheld`), changing
 nothing (safe in a thread); `apply_lookup(session, decisions, lookup)`
@@ -1021,8 +1021,8 @@ next load renamed it without a word.
 |---|---|---|---|
 | `scholar enrich` | `enrich_decisions` per chunk, then `annotate_papers` | `--fields` | decided per run |
 | `llm classify` (+ second screen), `llm synthesize`, `rq` | `llm_review.fill_missing_abstracts(session, ...)`, papers without an abstract and a completed lookup only (a HELD doubtful abstract is not chosen; one a service supplies during the lookup is replaced); a dry run looks nothing up (#831) | abstract | at most 50 |
-| a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions([d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
-| TUI `G` | `look_up_decisions([d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
+| a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions(session, [d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
+| TUI `G` | `look_up_decisions(session, [d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
 | TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
 | `sessions add --doi`, the tool `add_work` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `work_by_doi`, `keep_lookup_of_papers` after `add_found_work` in `save_work` (both searching.nw) | all but pdf_url | has a DOI |
@@ -1074,7 +1074,7 @@ answer is used). Riders are filled from the batches' answers alone: they go
 through `enrich_paper` with `sources=` of `BatchAnswer`s, which hold an answer
 and can send nothing, so Crossref, Europe PMC, IEEE, WoS, Scopus and the title
 search are asked for the asked paper only. A paper without a DOI is searched by
-title and takes nobody along. OpenAlex: an asked paper that its batch has no
+title, alone; riders go with the requests about the DOI found (#988). OpenAlex: an asked paper that its batch has no
 work for is asked about once more alone (an absence is no answer,
 providers.md), so 2 requests. The providers' part: `batch_answers(dois, about)`,
 `has_answered_doi`, `batch_takes_doi` (providers.nw `sec:doi-batch-for-one`). In
@@ -1141,7 +1141,31 @@ end ambiguous. Tests: recorded NumPy answer (providers.nw) and recorded
 provider). A match is merged
 like a DOI answer but with the paper's own title/authors and no DOI
 (the hash id must not move outside the rename path); doubtful-abstract
-chunks reused; source noted as `openalex`. `LookupOutcome.title_lookup
+chunks reused; source noted as `openalex`.
+**The DOI found goes on through the loop of a paper's own DOI** (#988, enrich.nw
+`sec:doi-by-title`) for every field still missing, OpenAlex left out (the
+title's answer was the same record), and is taken off again at the end:
+`apply_lookup` gives it. Unpaywall and the adoption wait for the next run.
+`enrich_papers` searches the titles of its papers first and puts the DOIs found
+in one batch (`_search_for_titles`; not for one paper alone, whose S2 request is
+for its riders); each paper's lookup gets its `title_match`. Requests for a paper that no service has
+an abstract of, without keys: 4 (title, S2, Crossref, Europe PMC; was 1), of
+which S2's is shared by up to 500 papers of a call. The record gets
+`doi_asked: true`, also when the run could ask OpenAlex alone
+(`--enrich-providers openalex`: `none-found`, completed, as for an own DOI). A
+`none-found` by title with a `doi` and without `doi_asked` is an older
+scholar's: `review.lookup_outcome(record)` reads it as `partly-asked`, and every
+reader of an outcome goes through that function; the record and verdicts stay
+(2026-12-28: 46 such in 15 of 263 sessions, 34 of them `doi_held`).
+No preprint is sought for a paper whose DOI was found by title in this run
+(`doi_by_title`), also with `--preprint-search`: the adoption would drop the DOI.
+Unless another record holds the DOI (`doi_held=`, `dois_held_in(session)`, given
+by `look_up_decisions`; the one rule is `held_by_another`, which `apply_lookup`
+asks too): the paper never gets it, so the preprint is adopted at once. Its
+`published_versions` does not name that DOI; the lookup's record does (`doi`,
+with the preprint's id in `paper_id_after`).
+Every record names the paper as it was looked up (`paper_id`, #984), and by
+`paper_id_after` a DOI that the lookup gave it and asked nobody about. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`

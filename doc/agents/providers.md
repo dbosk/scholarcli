@@ -1082,7 +1082,8 @@ commands, escaped specials and dashes, by the allow-list decoder of the .bib
 (`latex_text_pieces(..., keep_math=True)`, utils.nw `sec:latex-titles`). Math
 stays as written, group braces go only from a title that is decoded, and a
 title with any other command, `Children\'s` or `{0,1}` beside a command stays
-as it is; the abstract and the authors are never decoded. Reading a title twice
+as it is; the abstract is never decoded, an author's name is (`author_as_read`,
+#987). Reading a title twice
 changes nothing (tested on 3,000 random ones). bibtexparser's middleware and
 bare pylatexenc cut "50% of ..." at the % and drop unknown commands. It never
 changes the paper given: it returns a cleaned

@@ -480,7 +480,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   → `obrien`, `Smith-Jones` → `smithjones`, `Müller` kept) + year or
   `nd`; `unknown` without author. `assign_cite_keys` suffixes clashes in
   list order from `a` (`smith2024`, `smith2024a`, …, `z`, `aa`), so a
-  key depends only on the papers before it. Both `report_cite_keys`
+  key depends only on the papers before it. A report's order is `report_order`
+  (kept, then discarded, each in session order), which the reconcile reads too
+  to tell whose key changes (versions-copies-renames.md). Both `report_cite_keys`
   (keyed by `id(decision)`: a loaded session can hold one paper twice,
   and the report lists both) and the synthesis's
   `_generate_all_citation_keys` (keyed by paper id after
