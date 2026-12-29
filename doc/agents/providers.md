@@ -506,12 +506,10 @@ in the prose; no recording of ours). Until #1007 that was a cached 0.
 works and `s2_withholds` finds a notice naming THIS list in any string
 outside `data` (its place is undocumented): "the publisher withholds this
 paper's references from Semantic Scholar", a failed answer, not cached,
-logged at info, not asked again in the run. `fetch_references`/
-`fetch_citations` use the other providers' lists, and raise `ListWithheld`
-when none has any, so the TUI says it and enrichment leaves the list
-unknown. Empty lists cached by older versions are not believed: S2's new
-ones are under `(relation, S2_EMPTY_LISTS, id, limit)`, and the enrichment
-cache names its own in `found_empty` (`EMPTY_LISTS`, enrich.nw).
+logged at info, not asked again in the run. Empty lists cached by older
+versions are not believed: S2's new ones are under `(relation,
+S2_EMPTY_LISTS, id, limit)`, and the enrichment cache names its own in
+`found_empty` (`EMPTY_LISTS`, enrich.nw).
 
 `TestNoFalseZeros` runs every registered provider (plus `s2 bulk`, `wos
 expanded`, `scopus standard`) through `Search.execute` with real
@@ -790,8 +788,15 @@ form documented for it).
 ## Citation answers (`chain_answer`, #377)
 
 providers.nw `sec:chain-answers`, `sec:openalex-chain`.
-`fetch_citations`/`fetch_references` (TUI, enrich) keep their habits:
-limit 100, failures logged as [], providers merged; they now include
+`fetch_citations`/`fetch_references` (TUI, enrich; one function,
+`fetch_related`) keep their habits: limit 100, providers merged. An empty
+list only when a provider answered none and no provider failed
+(`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
+or its kind `ListWithheld` when the publisher's notice is the only failure:
+the TUI says it, enrichment stores nothing (warning; info when withheld).
+"No record" (the three constants) is neither failure nor zero; a provider
+that declines counts as absent. Works from one provider while another
+failed are merged and stored without a mark. They include
 OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
 wos only with the Expanded key). `chain_answer(provider, doi,
 direction)` asks one provider with `limit=None` and returns
