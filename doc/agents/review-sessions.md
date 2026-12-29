@@ -374,7 +374,8 @@ machine's; `.batches` = distinct part batches. Used by
 `verdict_screener`, `stored_batch_check`, `sessions reset --batch`
 and the reason count. **Decided without a reason** (author's rule):
 reason = `reason_tags(tags)` (not `AUDIT_CATEGORIES`, not a key of
-`AUDIT_STRINGS["en"]["notes"]`) or words. `decision_reason_counts` →
+`AUDIT_STRINGS["en"]["notes"]`, not the label of a chain, below) or words.
+`decision_reason_counts` →
 per source (order of `decision_source_counts`, decided only)
 `ReasonCount(decided, in_words, tags_only, neither)`. `sessions show`
 line "Reasons of the decisions: human (13): 0 in words, 11 tags only, 2
@@ -704,6 +705,36 @@ review.nw; llm_review imports it (`synthesis_themes` is
 `theme_labels`). Storage and merge:
 session-integrity.md.
 
+**The label of a chain** (#1003; `snowball-cites`, `snowball-refs`, the
+values of `SNOWBALL_TAGS`; versions 1.0 to 1.12 wrote `snowball-cite`,
+which is read as the first and never written or rewritten: ask
+`CHAIN_LABEL_DIRECTIONS`, all spellings with their direction, not
+`SNOWBALL_TAGS`, which is what new records get) says how a paper was
+found, nothing of the paper. Every reader that takes the labels for what
+was said of the paper goes through `given_labels(tags)` (review.nw), the
+labels without those of a chain: no theme, motivation, reason,
+criterion, example or offered label (audit table, report's lists,
+synthesis, `decision_reason_counts`, `example_candidates`,
+`_collect_available_tags`, the TUI's `own_themes` and `tag_choices`,
+`match_work`'s category). `chain_labels` is the other half. It is still
+stored, shown (`sessions show`, TUI, CSV), searched (`~Y snowball`,
+`papers_with_tag`), completed for `--untag`, counted under `chain` in
+`label_uses` ("Given by a chain" in the listing by use). A
+classification and the TUI's quick keep drop it (`sessions decide` keeps
+it), so it does not answer "did a chain add this paper":
+`chain_added(decision)` does (provider `snowball` among the
+providers, or the label; a chain's origins alone are not enough, a held
+paper that a chain found again gets them too), and
+`chain_directions(decision)` says in which direction (the label, else
+the origins of the first round, else `[]`: the TUI's keys record no
+origins). Its one reader is the report's list "Papers Added via
+Snowballing" (exports-latex.md). In the report a paper with that label
+alone is under "Papers without a theme" or "Papers without a motivation"
+(the second is new: before, a discard without a label was in no section
+when another discard had one). A new reader of `tags` calls
+`given_labels`, and joins `TestTheLabelOfAChain.readings`, which
+compares two sessions that differ in that label alone.
+
 **Kinds** (#793 phase 1 of 4; review.nw `sec:label-kinds`): every label
 has one declared kind, `inclusion`, `exclusion` or `theme`
 (`DECLARED_LABEL_KINDS`); a concept that is both a theme and a reason to
@@ -712,9 +743,9 @@ discard is two labels (`ml`, `ec-not-ml`). `label_kind(session, label)` /
 session's own (`ReviewSession.label_kinds`, label → kind or `"dropped"`,
 `DROPPED_DEFAULT`), else the default's; found like a meaning
 (`stored_label_name`, folded, #815); None for an undeclared
-label, a dropped default, and Scholar's notes and the mark
-(`outside_label_kinds`, casefolded, as `NOTE_TAGS`): they describe the
-record or qualify a criterion, never a verdict, so no kind can be
+label, a dropped default, and Scholar's notes, the mark and the labels of
+a chain (`outside_label_kinds`, casefolded, as `NOTE_TAGS`): they describe
+the record or qualify a criterion, never a verdict, so no kind can be
 declared for them. A kind equal to the default's is not stored
 (`changed_label_kinds`), so a changed default reaches every session.
 Kinds are stored under folded names (`folded_label_kinds` on load and
@@ -1055,7 +1086,8 @@ command is given is folded first (#815), so `drop Supports-Claim` drops
 `supports-claim` and `kind LOOPS --clear` clears `loops` (the hints to
 the glossary's spelling, PR #794 review N10, are gone). `kind X --clear` works on a kind left
 without a meaning by a merge (the "no meaning" refusal is for a kind
-given only; `test_a_kind_without_a_meaning_is_cleared`). On load
+given only; `test_a_kind_without_a_meaning_is_cleared`), and on one left on a
+label that can have none (`outside_label_kinds`, #1003). On load
 (`folded_label_kinds`) two stored spellings of one label that disagree
 are both kept as written, a conflict (above; agreeing ones fold), and a
 default's own kind, folded or written, is dropped (never stored). Refusals, nothing

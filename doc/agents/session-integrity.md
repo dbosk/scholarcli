@@ -329,7 +329,7 @@ context (#107). `review.save_session` now:
   differences all from that record; after the fix 2,720 merges, none). A pending decision marked
   `is_example` is not unscreened (`is_unscreened`), so it neither takes
   the file's verdict as "added here" nor folds away. The label that a
-  chain gives (`chain_labels`: the values of `SNOWBALL_TAGS`) is nobody's
+  chain gives (`chain_labels`: those of `CHAIN_LABEL_DIRECTIONS`) is nobody's
   look: until December 2026 it counted as one, and a save of a chained
   paper put a pending decision over the verdict that another process had
   saved on it. Whether our decision gives a verdict is asked before the
