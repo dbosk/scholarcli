@@ -697,7 +697,8 @@ the DOI, `known_id=True`): the target is renamed (`record_rename`), with
 `fields_of_the_standing`. A preprint's DOI beside a published venue becomes a
 link (`with_preprint`). Otherwise a WARNING names the DOI and the paper, and the
 copy goes in as it was loaded (but for an abstract by hand). A DOI another
-decision holds is not given twice. No verdict moves. Before, the DOI was on
+decision holds is not given twice, and what was found with it goes to the target
+under the same condition. No verdict moves. Before, the DOI was on
 no paper, unsaid. Tests `TestADoiFoundForAFoldedCopy`.
 A decision with no entry of its own in this process's baseline
 (`baseline_key is None`: one the merge added from the file in this

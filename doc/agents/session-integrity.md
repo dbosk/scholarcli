@@ -355,8 +355,10 @@ context (#107). `review.save_session` now:
   to pending papers only. A plain reset stands over the verdict it saw; a
   verdict given since stands over it, both orders, with a WARNING. A
   **declared redo** also voids a verdict from at or before its time whose
-  process had not seen the redo (`redos_over`) and that the redo could have
-  reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
+  side does not have the redo (`redos_over`: one given with the redo in
+  front of it stands whatever the times say, as with `mark-redo
+  --include-replaced`; only the lighter side is voided) and that the redo
+  could have reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
   asks too: no person's or confirmed verdict but the redo asker's own; a
   verdict without a time stands; the WARNING says why): `void_verdict` puts
   it in `resets` as the
