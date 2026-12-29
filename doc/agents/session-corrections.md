@@ -205,7 +205,11 @@ API (`ReviewDecision(source=HUMAN)`, `mark_as_reviewed` alone) sets
 nothing. A machine `decide` (with `--force` over a human/reviewed
 decision) calls `clear_human_record`, after `replaced_verdict` has
 kept the human's verdict with the set fields under `"human"` in a
-`REPLACED_NOTE` reset record (#718, see screenings-agreement.md); `relabel_source` clears it and
+`REPLACED_NOTE` reset record (#718, see screenings-agreement.md);
+`relabel_source` clears the target machine's time when it has no reason or name
+beside it, since it is an earlier call's and not the relabelled verdict's
+(#1008; with a person's decision, or a verdict with a time of its own; the call's time stays in
+`resets`, a person's time is not put there); it clears the human record and
 keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset takes unreviewed decisions, which have
 none, and since #739 a human's batch taken back by its decider, whose
@@ -239,7 +243,8 @@ are deliberately unchanged: they neither count nor mention the
 records (tested byte-identical). Copies are compared by
 `copy_verdict` (`decision_verdict`, i.e. `decision_state` without
 `HUMAN_AUDIT_FIELDS`; LLM/agent fields stay in, but not the time of a
-verdict without reason and name, #1008) in `_fold_direction`,
+verdict without reason and name, nor such a time in the history's traces,
+#1008) in `_fold_direction`,
 `same_id_pairs` and `_decided_pairs` (alike/conflicting), so two copies
 a human decided alike at two moments still fold, are no alike pair and need no
 `--all-copies`; a fold keeps the newer record (`newer_human_record`:

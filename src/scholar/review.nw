@@ -2578,17 +2578,36 @@ Let's check that nothing in the package stores the time by itself.
 
 <<test functions>>=
 def test_only_stamp_verdict_stores_the_time_of_a_verdict():
+  """No assignment, no `setattr` with the field's name in it, and no keyword
+  of a call, such as `replace` or a constructor. It does not see a name that is
+  computed, as where a whole record is copied or cleared, nor the keys of a
+  dictionary that a call unpacks, as where a session is loaded."""
   import ast
   import scholar
 
   times = {"human_decided_at", "agent_decided_at", "llm_decided_at"}
   modules = sorted(Path(scholar.__file__).parent.glob("*.py"))
   assert len(modules) > 20
-  assert [f"{path.name}:{node.lineno} {node.attr}"
+
+  def stored(node):
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+      return {node.attr}
+    if not isinstance(node, ast.Call):
+      return set()
+    names = {keyword.arg for keyword in node.keywords}
+    if getattr(node.func, "id", None) == "setattr":
+      names |= {part.value for part in ast.walk(node.args[1])
+                if isinstance(part, ast.Constant)}
+    return names
+
+  for text in ("d.agent_decided_at = t", "replace(d, llm_decided_at=t)",
+               "setattr(d, 'human_decided_at', t)",
+               "setattr(d, 'llm_decided_at' if x else 'y', t)"):
+    assert any(stored(node) & times for node in ast.walk(ast.parse(text)))
+  assert [f"{path.name}:{node.lineno}"
           for path in modules
           for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-          if isinstance(node, ast.Attribute) and node.attr in times
-          and isinstance(node.ctx, ast.Store)] == []
+          if stored(node) & times] == []
 @
 
 The record is set in exactly two places, the TUI and [[sessions decide
@@ -3515,6 +3534,39 @@ def test_our_own_decision_keeps_our_record(self):
     merged = load_session("human-ours").decisions[0]
     assert merged.status is DecisionStatus.KEPT
     assert (merged.human_decided_via, merged.human_by) == ("decide", "me")
+
+def test_a_relabel_between_machines_and_back(self):
+  """The time is the verdict's own when a relabel is taken back, and another
+  call's when the trace was kept under a correction."""
+  at = "2026-12-29T1{}:00:00+00:00".format
+  agent, llm = ReviewSource.AGENT_UNREVIEWED, ReviewSource.LLM_UNREVIEWED
+  decision = ReviewDecision(
+    paper=Paper(title="Back", authors=["A"], doi="10.5555/back"),
+    provider="p", status=DecisionStatus.KEPT, source=agent)
+  stamp_verdict(decision, at(0))
+  relabel_source(decision, llm, at(1))
+  assert verdict_screener(decision)["at"] is None
+  relabel_source(decision, agent, at(2))
+  assert verdict_screener(decision)["at"] == at(0)
+  decision.llm_decided_at = at(0)
+  stamp_verdict(decision, at(3))
+  relabel_source(decision, llm, at(4))
+  assert verdict_screener(decision)["at"] is None
+
+@pytest.mark.parametrize("told", [
+  {"agent_by": "a-1"}, {"agent_reason": "On topic."}, {"llm_model": "m"},
+  {"llm_reason": "On topic."}])
+def test_a_relabel_keeps_the_time_beside_a_reason_or_a_name(self, told):
+  """They belong together: the time says when the reason was given."""
+  machine = next(iter(told)).split("_")[0]
+  decision = ReviewDecision(
+    paper=Paper(title="Told", authors=["A"], doi="10.5555/told"),
+    provider="p", status=DecisionStatus.KEPT, source=ReviewSource(machine),
+    **told)
+  stamp_verdict(decision, "2026-12-29T10:00:00+00:00")
+  decision.source = ReviewSource(f"{machine}_reviewed")
+  relabel_source(decision, ReviewSource(machine), "2026-12-29T12:00:00+00:00")
+  assert verdict_screener(decision)["at"] == "2026-12-29T10:00:00+00:00"
 
 def test_a_relabel_moves_the_record_into_its_history(self):
     decision = self._decision("relabel")
@@ -5291,6 +5343,21 @@ it and keeps the fields that were set under [[human]] in its record;
 a decision without such a record gets no [[human]] key, so its relabel
 record is the one written before.
 
+The time that a machine's fields hold is then that of an earlier call, the one
+that the person confirmed or overturned.  It is not the time of the verdict
+that the machine has from now on, and a time that is another verdict's is worse
+than none: a redo declared between the two voided the later one for it
+(\cref{sec:a-label-is-no-verdict}).  So the relabel clears the target's time
+when it stands alone, without a reason or a name ([[without_bare_times]]), and
+the verdict's time is unknown, as it was when no such time was stored.  It does
+so also where the person's decision has no record, and where the verdict has a
+time of its own under the other machine's source ([[sessions decide
+--keep-trace]]).  A verdict without a time under its old source keeps what the
+target's field has: a relabel that takes back an earlier one finds the
+verdict's own time there.  The person's time does not go there: nobody knows
+that the machine decided then, and it stays in the relabel's record.  The
+earlier call keeps its time in the history.
+
 Each relabel is recorded on the decision, in [[relabelled]], as
 [[{"from", "to", "at", "note", "by", "is_example"}]]: the source before
 and after, the UTC time, the caller's note, the caller's name for who
@@ -5323,7 +5390,8 @@ def relabel_source(
     the others claim a human's confirmation, and only to a decided paper
     whose source differs. `is_example` is cleared, since no human has
     changed the now unreviewed decision, and so is the human review
-    record (`HUMAN_AUDIT_FIELDS`). The change is recorded in
+    record (`HUMAN_AUDIT_FIELDS`), and the target machine's time of an
+    earlier call without a reason or a name. The change is recorded in
     `decision.relabelled` as `{"from", "to", "at", "note", "by",
     "is_example"}` (the old flag), plus `"human"` with the record's
     fields that were set, if any, and `"llm_confidence"` when the
@@ -5353,6 +5421,11 @@ def relabel_source(
             and decision.llm_confidence is not None):
         record["llm_confidence"] = decision.llm_confidence
     old_verdict = _snapshot_key(decision_snapshot(decision, at))
+    time = f"{MACHINE_OF_SOURCE[target]}_decided_at"
+    if (decision.source in REVIEWED_BY_A_HUMAN
+            or verdict_screener(decision)["at"] is not None):
+        if time not in without_bare_times(vars(decision)):
+            setattr(decision, time, None)
     human = clear_human_record(decision)
     if human:
         record["human"] = human
@@ -25696,6 +25769,8 @@ each fold, with the id that stays in the place of the id that goes, and
 are asked again before the next one.
 
 <<fold [[absorbed]] into [[survivor]]>>=
+decided_later = (copy_verdict(absorbed) == copy_verdict(survivor)
+                 and later_verdict(absorbed, survivor))
 before_fold = [
     (get_paper_id(d.paper), d.paper.abstract, d.abstract_set)
     for d in (survivor, absorbed)
@@ -25747,6 +25822,10 @@ warn_about_a_dropped_reason(
 )
 for name, value in human_record_of(kept_record).items():
     setattr(survivor, name, value)
+if decided_later:
+    for time in (f"{machine}_decided_at" for machine in WORDS_OF_A_MACHINE):
+        setattr(survivor, time,
+                getattr(absorbed, time) or getattr(survivor, time))
 @
 
 The abstract is that of the copy without a DOI when somebody decided on
@@ -25766,6 +25845,11 @@ The survivor keeps the newer one, by [[human_decided_at]]: it is the
 latest moment a human looked at the work, which is what the record of
 the decision that stands should say, and a copy with a record beats one
 without, so a fold never loses the evidence that a human decided.
+The time of a machine's bare verdict follows the same rule, by the function
+that the merge asks ([[later_verdict]]).  Otherwise a redo declared between the
+two verdicts voided the later one, whose time the fold had dropped.  The
+histories of two such copies are equal but for the times of bare verdicts in
+them, and are not united: the survivor keeps its own, with its own times.
 
 <<review session functions>>=
 def newer_human_record(
@@ -37962,6 +38046,17 @@ that time out.  Such copies fold, as they did when no time was stored for them
 (\cref{sec:time-of-a-verdict}), and as a copy without a time still does with
 one that has it.
 
+The same holds for the verdicts that the copies had before.  When a person
+decides both copies in one run, or another machine does, or one reset takes
+both, the history of each holds its bare verdict, with the time, in the
+[[trace]] of a record ([[reset_record]]).  Compared whole, two records of one
+run differed there, and the copies waited for a person.  So one rule,
+[[without_bare_times]], reads the verdict that stands and each trace.  A trace
+with nothing but such a time is as good as none, which is what an older version
+wrote.  The time of the record itself is another matter: two resets at two
+moments are two events, and tell the copies apart as before.  A relabel record
+holds no machine's time, and the screenings are not compared.
+
 <<review data structures>>=
 def decision_verdict(decision: ReviewDecision) -> tuple:
     """Return what `decision` decided, and who, comparably.
@@ -37984,16 +38079,33 @@ def decision_verdict(decision: ReviewDecision) -> tuple:
     )
 
 
+WORDS_OF_A_MACHINE = {"llm": ("llm_model", "llm_reason"),
+                      "agent": ("agent_by", "agent_reason")}
+
+
+def without_bare_times(fields: dict) -> dict:
+    """`fields`, those of a decision or of a reset record's trace by their
+    names, without the time of a machine's verdict that has neither a reason
+    nor a name."""
+    bare = {f"{machine}_decided_at"
+            for machine, words in WORDS_OF_A_MACHINE.items()
+            if not any(map(fields.get, words))}
+    return {name: value for name, value in fields.items() if name not in bare}
+
+
 def copy_verdict(decision: ReviewDecision) -> tuple:
     """`decision_verdict` as two copies of a work are compared by it:
-    without the time of a machine's verdict that has neither a reason nor a
-    name."""
+    without the times that say nothing (`without_bare_times`), of the verdict
+    and of those in its history."""
+    def record_told(record: dict) -> tuple:
+        trace = without_bare_times(record.get("trace") or {})
+        return tuple(sorted({**record, "trace": trace}.items()))
+
     verdict = verdict_in_state(decision_verdict(decision))
-    for time, *words in (("llm_decided_at", "llm_model", "llm_reason"),
-                         ("agent_decided_at", "agent_by", "agent_reason")):
-        if not any(verdict[name] for name in words):
-            verdict[time] = None
-    return tuple(verdict.values())
+    told = without_bare_times(verdict)
+    return tuple(
+        tuple(record_told(dict(record)) for record in verdict["resets"])
+        if name == "resets" else told.get(name) for name in verdict)
 
 
 def decision_state(decision: ReviewDecision) -> tuple:
@@ -38151,6 +38263,77 @@ def test_a_renamed_copy_decided_alike_in_another_run_is_not_apart(self):
   assert conflicting_copies(session) == alike_copies(session) == []
   old.agent_by = new.agent_by = "a-1"
   assert len(alike_copies(session)) == 1
+
+@pytest.mark.parametrize("later", [0, 1])
+@pytest.mark.parametrize("source", ["agent", "llm"])
+def test_the_later_time_of_a_bare_verdict_survives_a_fold(self, source, later):
+  session = self._copies(None, None)
+  for i, decision in enumerate(session.decisions):
+    decision.source = ReviewSource(source)
+    stamp_verdict(decision, self.LATE if i == later else self.EARLY)
+  assert len(reconcile_copies(session)) == 1
+  [survivor] = session.decisions
+  assert verdict_screener(survivor)["at"] == self.LATE
+
+@pytest.mark.parametrize("fold_first", [True, False])
+def test_a_redo_voids_no_later_verdict_that_a_fold_joined(
+    self, tmp_path, monkeypatch, fold_first):
+  """Redone between the verdicts of the two copies, one of them loaded."""
+  from scholar.scholar import isolated_registry
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  def load():
+    with isolated_registry():
+      return load_session("copies")
+  at = "2026-12-29T1{}:00:00+00:00".format
+  session = self._copies(None, None)
+  bare, with_doi = session.decisions
+  clear_verdict(bare)
+  with_doi.source = ReviewSource.AGENT_UNREVIEWED
+  stamp_verdict(with_doi, at(1))
+  save_session(session)
+  folder, redoer = load(), load()
+  bare, with_doi = folder.decisions
+  bare.status, bare.source = with_doi.status, with_doi.source
+  bare.tags = list(with_doi.tags)
+  stamp_verdict(bare, at(5))
+  assert len(reconcile_copies(folder)) == 1
+  reset_decision(redoer.decisions[1], at(3), redo=True)
+  for side in (folder, redoer) if fold_first else (redoer, folder):
+    save_session(side)
+  [held] = load().decisions
+  assert (held.status.value, held.agent_decided_at) == ("kept", at(5))
+
+@pytest.mark.parametrize("reason", [None, "On topic."])
+def test_a_repeated_verdict_is_bare_itself(self, reason):
+  """A bare call in the history does not make a verdict with a reason one."""
+  session = self._kept_by_an_agent_in_two_runs()
+  for decision in session.decisions:
+    reset_decision(decision, self.LATE)
+    decision.status, decision.source = (
+      DecisionStatus.KEPT, ReviewSource.AGENT_UNREVIEWED)
+    decision.agent_reason = reason
+    stamp_verdict(decision, "2026-12-29T18:00:00+00:00")
+  assert repeated_verdict(*session.decisions) == (reason is None)
+
+def test_a_bare_time_in_the_history_is_as_good_as_none(self):
+  """The one copy's call was made before a time was stored for it."""
+  session = self._kept_by_an_agent_in_two_runs()
+  session.decisions[0].agent_decided_at = None
+  for decision in session.decisions:
+    reset_decision(decision, self.LATE)
+  assert ["trace" in d.resets[0] for d in session.decisions] == [False, True]
+  assert len(foldable_copies(session)) == 1
+
+def test_two_resets_at_two_moments_tell_copies_apart(self):
+  """Their own time counts as it did; the time of what they took back does
+  not."""
+  for second, folds in (("2026-12-29T12:00:00+00:00", 1),
+                        ("2026-12-29T13:00:00+00:00", 0)):
+    session = self._kept_by_an_agent_in_two_runs()
+    for decision, at in zip(session.decisions,
+                            ("2026-12-29T12:00:00+00:00", second)):
+      reset_decision(decision, at)
+    assert len(foldable_copies(session)) == folds
 
 def test_a_record_is_still_part_of_the_merge_state(self):
   first, second = self._copies(self.EARLY, self.LATE).decisions
@@ -39225,7 +39408,8 @@ def repeated_verdict(one: ReviewDecision, other: ReviewDecision) -> bool:
                 human_record_of(side), side.agent_evidence)
 
     return (one.is_decided and told(one) == told(other)
-            and any(copy_verdict(side) != decision_verdict(side)
+            and any(told(side)[0] != without_histories(
+                        decision_verdict(side), side)
                     for side in (one, other)))
 
 
@@ -39778,6 +39962,36 @@ def test_the_same_verdict_again_without_a_reason(
     assert verdict_screener(decision)["at"] == self.at(minute)
     assert "that verdict stands, and the reset is in" in caplog.text
   assert "it has no time" not in caplog.text
+
+@pytest.mark.parametrize("redo_first", [True, False])
+@pytest.mark.parametrize("source", ["agent", "llm"])
+@pytest.mark.parametrize("status", ["kept", "discarded"])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_relabelled_verdict_has_no_time_of_an_earlier_call(
+    self, two, caplog, source, status, recorded, redo_first):
+  """A person confirms or overturns a bare call, with a record or as before
+  there were any; the source is put right, and another process declares a redo
+  of the call. The later verdict stands: its time is not the call's."""
+  before, _ = two("pending")
+  self.verdict(before, source, None, 1, reason=None)
+  save_session(before)
+  person, redoer = self.load(), self.load()
+  self.verdict(person, "human", "ada", 30, status)
+  decision = person.decisions[-1]
+  if not recorded:
+    clear_human_record(decision)
+  record = relabel_source(decision, ReviewSource(source), self.at(40))
+  assert verdict_screener(decision)["at"] is None
+  assert ("human" in record) == recorded
+  if recorded:
+    assert record["human"]["human_decided_at"] == self.at(30)
+  self.change(redoer, "redo", 20)
+  decision = self.saved(
+    *((redoer, person) if redo_first else (person, redoer)))
+  assert (decision.status.value, verdict_screener(decision)["at"]) \
+    == (status, None)
+  assert self.at(1) in [
+    reset_verdict(decision, reset)["at"] for reset in decision.resets]
 
 @pytest.mark.parametrize("early_first", [True, False])
 @pytest.mark.parametrize("source", ["agent", "llm"])
