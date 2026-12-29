@@ -245,7 +245,8 @@ sessions, made in memory, not by the merge.
   nothing is sure (`one_work_for_sure`): a chain counts the paper as
   `title_only`, the check finds it by title, and `sessions add` (whose user is
   told) joins them only when the title tells and the years are equal or one is
-  missing (`sure_title_match(person_told=True)`; a year apart is a second,
+  missing (not when the work given has a DOI;
+  `sure_title_match(person_told=True)`; a year apart is a second,
   pending record), and never gives a DOI to a record that names nobody. A
   reconcile therefore folds bare records one year apart when they are pending or
   decided alike; two verdicts are listed.
@@ -290,6 +291,9 @@ sessions, made in memory, not by the merge.
   is asked by the reconcile's functions: `report_keys(session, papers)` takes
   the papers as they were, by the `id()` of their decision, then
   `report_keys_since`.
+- `sessions add` of a work with a DOI beside a record without a year adds it,
+  as a chain and a search do (`sure_title_match`), and names that record: it
+  used to answer "held" and to lose the DOI.
 - **The record that was renamed comes again** while a namesake holds its id
   with a name: `HeldWorks.left_its_id` asks the rename before the namesake
   gets the paper, by the nearer year.
