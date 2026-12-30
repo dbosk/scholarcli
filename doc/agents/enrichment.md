@@ -1167,8 +1167,20 @@ by `look_up_decisions`; the one rule is `held_by_another`, which `apply_lookup`
 asks too): the paper never gets it, so the preprint is adopted at once. Its
 `published_versions` does not name that DOI; the lookup's record does (`doi`,
 with the preprint's id in `paper_id_after`).
+**The DOI of an adopted preprint is asked about** (#1015, enrich.nw
+`sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
+abstract that is wanted goes through the same loop (`ask_about_doi`, the only
+one; also for the paper's own DOI and the title's) with that DOI, in the same
+call, one paper at a time. `LookupOutcome.adopted_asked` lists who was asked;
+the outcome is then what they said (`none-found`, `none-asked`, `failed`), not
+the title search's miss, and the tally counts the paper as one with a DOI.
+Who can adopt: whoever asks for `pdf_url` (`scholar enrich`, `search --enrich`,
+the TUI's `G`, `a`, `A`); not `llm classify`, `llm synthesize`, `rq`, a model's
+tools, `sessions add`. A paper that had a DOI and adopts is not asked about
+again.
 Every record names the paper as it was looked up (`paper_id`, #984), and by
-`paper_id_after` a DOI that the lookup gave it and asked nobody about. `LookupOutcome.title_lookup
+`paper_id_after` a DOI that the lookup gave it, with `after_asked: true` when
+the services were asked about that. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
