@@ -420,7 +420,14 @@ context (#107). `review.save_session` now:
   mind and the source was wrong; in the snapshots among the screenings; and in
   the `X_reviewed` source of a person's review of the call. The outcome is that
   of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
-  `human` (in sequence it is the review of a machine's call). `sessions show`
+  `human` (in sequence it is the review of a machine's call). **Two
+  corrections** (#1021, `sec:two-corrections`): when both sides only corrected,
+  there is one decision and no history record: the later relabel's source and
+  words stand (`later_correction`; of one second, the greater source value, so
+  the order of saving does not matter), both relabel records are kept, an
+  example mark that either put on stays, labels are carried one by one. Two
+  versions of a corrected reset record: the later `relabelled_at`
+  (`united_correction`, in `add_reset`). `sessions show`
   does not call the new verdict relabelled (`relabel_after_reset`). The lighter
   side's labels are carried one by one
   against the loaded ones (`carry_labels`): an exclusion label on a keep or
