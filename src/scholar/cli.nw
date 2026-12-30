@@ -16790,7 +16790,8 @@ def test_two_that_are_not_joined(self, tmp_path, monkeypatch, why, words):
   self._run("sessions", "reconcile", "s", "--one-work", *ids[:2],
             "--keep-apart", *ids[:2], code=2)
 
-@pytest.mark.parametrize("changed", ["nothing", "another", "abstract"])
+@pytest.mark.parametrize("changed", [
+  "nothing", "another", "abstract", "label"])
 def test_an_old_window_brings_no_second_title_back(
   self, tmp_path, monkeypatch, changed
 ):
@@ -16806,6 +16807,8 @@ def test_an_old_window_brings_no_second_title_back(
   with isolated_registry():
     if changed == "another":
       window.decisions[2].status = DecisionStatus.KEPT
+    if changed == "label":
+      window.decisions[1].tags = ["tracing"]
     if changed == "abstract":
       window.decisions[1].paper = replace(
         window.decisions[1].paper, abstract="Found meanwhile.")
@@ -16814,6 +16817,7 @@ def test_an_old_window_brings_no_second_title_back(
   assert [d["paper"]["title"] for d in stored] == [
     "Proceedings of a workshop", "Third"]
   assert stored[0]["paper"]["abstract"] == "Of a workshop."
+  assert stored[0]["tags"] == (["tracing"] if changed == "label" else [])
   assert stored[1]["status"] == (
     "kept" if changed == "another" else "pending")
 @
@@ -17350,6 +17354,12 @@ Where the agent's confidence is stored beside the classifier's
 the entry has them as [[agent_confidence]] and [[classifier_confidence]],
 names that say whose each is, as the stored [[llm_confidence]] does not; the
 listing shows no confidence otherwise.
+When an earlier call's verdict was not kept anywhere, which a review before
+\url{https://github.com/dbosk/scholarcli/issues/764} did, and the decision over
+it was relabelled since, the listing says that there was such a call and whose
+it was ([[lost_call_mark]], \cref{sec:relabel-words} in the review module).  The
+listing reads a decision that an older version relabelled as that relabel is
+meant (\cref{sec:older-relabels}); the JSON form gives the stored fields.
 A decision whose source is [[llm]] or [[llm_reviewed]] is not marked:
 its fields describe the call that made it, which is why
 [[sessions decide]] refuses [[--keep-trace]] for a relayed classifier
@@ -17381,8 +17391,10 @@ def earlier_classifier_trace(decision) -> bool:
     earlier call: a model is recorded, but the current source is not a
     classifier's (a relabel, an agent's correction, a human's decision).
     """
+    from scholar.review import as_relabelled
+
     return (
-        decision.llm_model is not None
+        as_relabelled(decision).llm_model is not None
         and decision.source.value not in CLASSIFIER_SOURCES
     )
 @
@@ -17467,6 +17479,9 @@ def agent_reason_line(decision) -> str:
 
     Plain text, as stored: `session_paper_line` dims it.
     """
+    from scholar.review import as_relabelled
+
+    decision = as_relabelled(decision)
     reason = decision.agent_reason
     if not reason:
         return ""
@@ -18417,7 +18432,8 @@ def relabel_after_reset(decision) -> bool:
 
     True without a reset; never for a reset paper still pending (a
     relabel needs a decision, so it came before the reset), nor when it
-    corrected a verdict in the history (`relabelled_at`); otherwise when
+    corrected the source of a verdict in the history (`relabelled_at`);
+    otherwise when
     the last relabel is not older than the last reset.
     """
     from scholar.review import resets_and_replacements
@@ -18429,7 +18445,9 @@ def relabel_after_reset(decision) -> bool:
         return True
     last = decision.relabelled[-1].get("at")
     if not decision.is_decided or any(
-            last and reset.get("relabelled_at") == last for reset in resets):
+            last and reset.get("relabelled_at") == last and reset.get("source")
+            != (reset.get("first_recorded") or {}).get("source")
+            for reset in resets):
         return False
     return str(last or "") \
         >= str(resets[-1].get("at") or "")
@@ -18441,6 +18459,14 @@ def label_removal_mark(decision) -> str:
         f"{record.get('label')} taken off {str(record.get('at'))[:10]}"
         + (f" by {record['by']}" if record.get("by") else "")
         for record in decision.labels_removed)
+
+
+def lost_call_mark(kind: str, name: str | None) -> str:
+    """The `sessions show` note on an earlier call of the machine `kind`
+    whose verdict nobody kept (`calls_only_in_relabels`)."""
+    by = f" by {name}" if name else ""
+    return (f"an earlier {kind} call{by}, whose verdict was not kept: its "
+            "record is in --format json")
 
 
 def relabel_mark(decision) -> str:
@@ -18527,6 +18553,11 @@ def paper_line_notes(decision, unmatched_quotes=(), doubt=None,
         notes.append((f"({label_removal_mark(decision)})", "dim"))
     if decision.abstract_set:
         notes.append((f"({abstract_mark(decision)})", "dim"))
+    from scholar.review import as_relabelled, calls_only_in_relabels
+
+    notes += [(f"({lost_call_mark(kind, name)})", "dim")
+              for kind, name in calls_only_in_relabels(decision)]
+    decision = as_relabelled(decision)
     earlier = earlier_classifier_trace(decision)
     if earlier:
         notes.append((f"({earlier_trace_mark(decision)})", "dim"))
@@ -20213,9 +20244,19 @@ def sessions_export(
         typer.Option(
             "--undecided-by",
             help="Screen sheet: leave out the papers a screener of this "
-                 "name (any kind) already has a verdict on: a screening "
-                 "of theirs, or the decision when they made or "
-                 "confirmed it.",
+                 "name already has a verdict on: a screening of theirs, "
+                 "or the decision when they made or confirmed it. "
+                 "Stderr says how many, and the screener's kind.",
+        ),
+    ] = None,
+    undecided_as: Annotated[
+        Optional[str],
+        typer.Option(
+            "--undecided-as",
+            help="Screen sheet: who --undecided-by names: agent, human or "
+                 "llm, as in `sessions screen --as`. Required when the "
+                 "session has verdicts of more than one kind of screener "
+                 "of that name; otherwise the kind it has them of.",
         ),
     ] = None,
     pending: Annotated[
@@ -20274,7 +20315,9 @@ def sessions_export(
     the sample gives away, e.g. that it holds discards only);
     --undecided-by NAME leaves out the papers NAME already has a verdict
     on (the decision they made or confirmed, one of theirs a reset
-    cleared, or a screening of theirs), as `sessions screen` refuses.
+    cleared, or a screening of theirs), as `sessions screen` refuses;
+    a person and an agent of one name are two screeners, and
+    --undecided-as human|agent|llm says which of them is meant.
     --batch-size N splits the sheet into numbered sheets of at most N
     records, BASE-001.tsv, BASE-002.tsv, ..., each starting with the
     comment lines `# batch: ID`, `# session: FILE` and `# records: N`,
@@ -20384,6 +20427,7 @@ def sessions_export(
     <<select the records of [[sessions export --limit]]>>
     <<match the works the text cites>>
     <<refuse a sample the session does not hold>>
+    <<refuse a name of two kinds of screener without its kind>>
     <<refuse a tier provider the session does not hold>>
     <<refuse a sample group the session does not hold>>
 
@@ -23446,25 +23490,42 @@ whether the screener read only the sheet; that is why [[sessions screen
 --blind]] records blindness as declared (\cref{sec:agreement-reports}
 in the agreement module).
 
-The papers are those a second screen is for, since its verdicts are compared
-with a first one and a pending paper has none: the decided ones, as [[llm
-classify --second-screen --over all]] selects them, or with [[--sample ID]]
-those of a review sample, without the ones reset to pending since the draw
-([[second_screen_candidates]], \cref{sec:second-screen} in the LLM review
-module). Copies of one work under one id are one line, as [[sessions screen]]
-takes a verdict per id. Two different papers stored under one DOI are two
-lines, each with the id of its decision, since a verdict on their paper id is
-refused (\cref{sec:a-name-of-two-papers}); the second was on no sheet before
-(\url{https://github.com/dbosk/scholarcli/issues/1027}). [[--undecided-by
-NAME]] leaves out the papers on which a screener of that name already has a
-verdict: the decision itself when that screener made or confirmed it, a
-decision of theirs a reset cleared, or a screening of theirs, also one recorded
-before a reset ([[verdict_by]], \cref{sec:screenings} in the review module).
-[[sessions screen]] asks the same function, so that the two agree on the
-decisions: it refuses the screener the records they decided, and lets them
-record a screening of their own again. A name is matched as written, whatever
-the kind, since the sheet does not know which kind of screener will read it; a
-paper stays on the sheet while any of its copies lacks the name's verdict.
+The papers are those a second screen is for, since its verdicts are
+compared with a first one and a pending paper has none: the decided
+ones, as
+[[llm classify --second-screen --over all]] selects them, or with
+[[--sample ID]] those of a review sample, without the ones reset to
+pending since the draw ([[second_screen_candidates]],
+\cref{sec:second-screen} in the LLM review module).  Copies of one work
+under one id are one line, as [[sessions screen]] takes a verdict per
+id.  Two different papers stored under one DOI are two lines, each with
+the id of its decision, since a verdict on their paper id is refused
+(\cref{sec:a-name-of-two-papers}); the second was on no sheet before
+(\url{https://github.com/dbosk/scholarcli/issues/1027}).
+[[--undecided-by NAME]] leaves out the papers on which a screener
+of that name already has a verdict: the decision itself when that
+screener made or confirmed it, a decision of theirs a reset cleared,
+or a screening of theirs, also one recorded before a reset
+([[verdict_by]], \cref{sec:screenings} in the review module).
+[[sessions screen]] asks the same function, so that the two agree on
+the decisions: it refuses the screener the records they decided, and
+lets them record a screening of their own again.  A name is matched
+as written; a paper stays on the sheet while any of its copies lacks the
+screener's verdict.
+
+A person and an agent of one name are two screeners, for this sheet as for
+[[sessions screen]], which is told the kind with [[--as]].  The sheet has
+only the name, so it asks the session which kinds of screener have given
+verdicts under it ([[kinds_named]], \cref{sec:screenings} in the review
+module).  With one kind, the name means that screener.  With more, no guess
+is safe: a paper that the agent decided would be missing from the sheet of
+the person, who then never screens it and is not told.  So the command stops
+and asks for the kind, given with [[--undecided-as]] in the words of
+[[sessions screen --as]].  One kind can be the wrong one too: a person may
+ask for their first sheet when only an agent of their name has decided
+anything, as after a decision's source was corrected.  Therefore the export
+says on stderr, as it says what a sample gives away, how many papers it left
+out, whose verdicts those are, and which option names another screener.
 
 A tab inside a field would start a new column and a line break a new
 line, so both become spaces: every character Python's
@@ -23497,18 +23558,24 @@ def sheet_field(value) -> str:
 
 
 def screen_sheet_decisions(
-    session, sample: str | None = None, undecided_by: str | None = None
-) -> list:
-    """The decisions a screen sheet lists, one per paper."""
+    session, sample: str | None = None, undecided_by: str | None = None,
+    undecided_as: str | None = None,
+) -> tuple[list, int]:
+    """The decisions a screen sheet lists, one per paper, and how many
+    papers it leaves out since the screener `undecided_by`, of the kind
+    `undecided_as`, gave a verdict on them."""
     from scholar.llm_review import second_screen_candidates
     from scholar.review import first_of_each_paper, verdict_by
 
     selection = second_screen_candidates(
         session, over=None if sample else "all", sample=sample
     )
-    return first_of_each_paper(
+    chosen = first_of_each_paper(
         decision for decision in selection.decisions
-        if undecided_by is None or not verdict_by(decision, undecided_by))
+        if undecided_as is None or not verdict_by(
+            decision, undecided_by, kind=undecided_as))
+    papers = first_of_each_paper(selection.decisions)
+    return chosen, len(papers) - len(chosen)
 
 
 def screen_sheet_rows(session, decisions) -> list[list[str]]:
@@ -23554,11 +23621,23 @@ decisions confirmed or changed, which counts verdicts.
 <<refuse the screen sheet's options with other formats>>=
 if format_type != "screen-sheet" and (
     sample is not None or undecided_by is not None
-    or batch_size is not None or pending
+    or undecided_as is not None or batch_size is not None or pending
 ):
     Console(stderr=True).print(
-        "[red]--sample, --undecided-by, --pending and --batch-size apply "
-        "to the screen sheet only (-f screen-sheet).[/red]"
+        "[red]--sample, --undecided-by, --undecided-as, --pending and "
+        "--batch-size apply to the screen sheet only (-f screen-sheet).[/red]"
+    )
+    raise typer.Exit(2)
+if undecided_as is not None and undecided_by is None:
+    Console(stderr=True).print(
+        "[red]--undecided-as says who --undecided-by names; give "
+        "--undecided-by too.[/red]"
+    )
+    raise typer.Exit(2)
+if undecided_as is not None and undecided_as not in SCREENER_WORDS:
+    Console(stderr=True).print(
+        f"[red]Invalid --undecided-as: {escape(undecided_as)}. Use agent, "
+        "human or llm.[/red]"
     )
     raise typer.Exit(2)
 if pending and (sample is not None or undecided_by is not None):
@@ -23577,14 +23656,31 @@ for option, value in (("--sample", sample),
     if value is not None and not value.strip():
         Console(stderr=True).print(f"[red]{option}: empty value.[/red]")
         raise typer.Exit(2)
+<<refuse a name of two kinds of screener without its kind>>=
+if undecided_by is not None and undecided_as is None:
+    from scholar.review import kinds_named
+
+    kinds = kinds_named(session.decisions, undecided_by)
+    if len(kinds) > 1:
+        Console(stderr=True).print(
+            f"[red]{escape(undecided_by)} gave verdicts in this session as "
+            f"{' and as '.join(SCREENER_WORDS[kind] for kind in kinds)}. "
+            "Say whose verdicts leave a paper out with --undecided-as "
+            f"{' or '.join(kinds)}.[/red]", soft_wrap=True,
+        )
+        raise typer.Exit(2)
+    kind_is_given, undecided_as = False, next(iter(kinds), None)
+else:
+    kind_is_given = True
 <<write the screen sheet>>=
 if format_type == "screen-sheet":
-    sheet_decisions = (
-        pending_sheet_decisions(session) if pending
-        else screen_sheet_decisions(
-            session, sample=sample, undecided_by=undecided_by
+    if pending:
+        sheet_decisions = pending_sheet_decisions(session)
+    else:
+        sheet_decisions, screened_before = screen_sheet_decisions(
+            session, sample=sample, undecided_by=undecided_by,
+            undecided_as=undecided_as,
         )
-    )
     <<keep the screen sheet's tier>>
     sheet_rows = screen_sheet_rows(session, sheet_decisions)
     if batch_size is None:
@@ -23594,6 +23690,17 @@ if format_type == "screen-sheet":
         <<write the screen sheet in batches>>
 <<say how many papers the screen sheet lists>>=
 if format_type == "screen-sheet":
+    if undecided_by is not None:
+        Console(stderr=True).print(
+            f"Left out {screened_before} paper(s) that "
+            f"{escape(undecided_by)} gave a verdict on, as "
+            f"{SCREENER_WORDS[undecided_as]}"
+            + ("." if kind_is_given else
+               "; for another screener of that name, give --undecided-as.")
+            if undecided_as is not None else
+            f"Left out no paper: nobody named {escape(undecided_by)} gave a "
+            "verdict in this session.", soft_wrap=True,
+        )
     <<print the screen sheet's tier>>
     if batch_size is None:
         console.print(f"{len(sheet_rows)} paper(s) on the screen sheet.")
@@ -23773,6 +23880,7 @@ if tier_rule is not None:
         "selection": {
             "pending": pending, "sample": sample,
             "undecided_by": undecided_by,
+            "undecided_as": undecided_as,
         },
         **sheet_tier.data(),
         **rest_sample_data(rest_draws),
@@ -26616,7 +26724,9 @@ with a reason, an agent's keep under a theme, a human's keep that agent
 decided papers, five fields each, and none of the words that would give
 a verdict away; a tab and line breaks in a title become spaces.
 [[--sample]] and [[--undecided-by]] narrow it, the options are refused
-with other formats, and [[-f all]] writes no sheet.
+with other formats, and [[-f all]] writes no sheet.  The name [[a-2]] means
+the agent until a person of that name decides a paper; then the export stops
+without [[--undecided-as]], before it writes anything.
 
 <<test functions>>=
 class TestScreenSheet:
@@ -26709,6 +26819,47 @@ def test_sample_and_undecided_by(self, tmp_path, monkeypatch):
          for line in (out / "u.tsv").read_text().splitlines()[1:]]
   assert ids == ["doi:10.5555/sheet-1"]
 
+def test_a_name_of_two_screeners_asks_for_the_kind(self, tmp_path,
+                                                   monkeypatch):
+  """A person and an agent of one name get a sheet each (#1019)."""
+  from scholar import review
+  out = self._save(tmp_path, monkeypatch)
+  out.mkdir()
+  told = []
+  def listed(*options):
+    sheet = out / f"n-{len(told)}"
+    result = self._export(sheet, *options)
+    assert result.exit_code == 0, result.output
+    told.append(" ".join(result.stderr.split()))
+    return [line.split("\t")[0][-1] for line in
+            sheet.with_suffix(".tsv").read_text().splitlines()[1:]]
+  # Only the agent a-2 is known: the sheet is its, and says so.
+  assert listed("--undecided-by", "a-2") == ["1"]
+  assert ("Left out 2 paper(s) that a-2 gave a verdict on, as an agent; for "
+          "another screener of that name, give --undecided-as.") in told[-1]
+  assert listed("--undecided-by", "a-2", "--undecided-as", "human") \
+    == ["1", "2", "3"]
+  assert "Left out 0 paper(s) that a-2 gave a verdict on, as a person." \
+    in told[-1]
+  assert listed("--undecided-by", "nemo") == ["1", "2", "3"]
+  assert "Left out no paper: nobody named nemo gave a verdict" in told[-1]
+  # Then a person of that name decides a paper.
+  session = review.load_session("sheet")
+  review.record_human_decision(session.decisions[2], "decide", by="a-2",
+                               at="2026-11-20T11:00:00+00:00")
+  review.save_session(session)
+  written = sorted(out.iterdir())
+  result = self._export(out / "stop", "--undecided-by", "a-2")
+  assert result.exit_code == 2
+  assert ("a-2 gave verdicts in this session as a person and as an agent. Say "
+          "whose verdicts leave a paper out with --undecided-as human or "
+          "agent.") in " ".join(result.stderr.split())
+  assert result.stdout == ""
+  assert sorted(out.iterdir()) == written
+  for kind, papers in (("human", ["1", "2"]), ("agent", ["1"]),
+                       ("llm", ["1", "2", "3"])):
+    assert listed("--undecided-by", "a-2", "--undecided-as", kind) == papers
+
 def test_a_sample_of_one_status_is_named(self, tmp_path, monkeypatch):
   out = self._save(tmp_path, monkeypatch)
   out.mkdir()
@@ -26724,7 +26875,11 @@ def test_refusals(self, tmp_path, monkeypatch):
   for options in (["-f", "csv", "--sample", "s-1"],
                   ["-f", "all", "--undecided-by", "a-2"],
                   ["-f", "screen-sheet", "--sample", "s-9"],
-                  ["-f", "screen-sheet", "--undecided-by", " "]):
+                  ["-f", "screen-sheet", "--undecided-by", " "],
+                  ["-f", "csv", "--undecided-as", "human"],
+                  ["-f", "screen-sheet", "--undecided-as", "human"],
+                  ["-f", "screen-sheet", "--undecided-by", "a-2",
+                   "--undecided-as", "person"]):
     result = runner.invoke(app, ["sessions", "export", "sheet",
                                  "-o", str(out / "x"), *options])
     assert result.exit_code == 2, (options, result.output)
@@ -30318,7 +30473,10 @@ def test_a_number_of_an_older_version_is_not_called_the_classifiers(
 
   path = self._make_session(tmp_path, monkeypatch)
   data = json.loads(path.read_text())
-  del data["decisions"][0]["relabelled"][0]["llm_confidence"]
+  [stored] = data["decisions"]
+  for name in ("llm_confidence", "before"):
+    del stored["relabelled"][0][name]
+  stored["llm_confidence"] = stored.pop("classifier_confidence")
   path.write_text(json.dumps(data))
   result = self._decide(*self.CORRECTION, "-c", "0.8",
                         "--source", "agent", "--keep-trace")
@@ -31834,33 +31992,34 @@ def test_keep_trace_takes_the_lines_confidence(self, tmp_path, monkeypatch):
   assert confidences == [0.6, 0.0]
 @
 
-[[sessions relabel]] corrects the source and nothing else
-(\cref{sec:relabel-source} in the review module), so the reason stays
-with the decision it explains.  [[sessions reset]] sets the decision
-back to pending and clears the fields, since no verdict is left for
-the reason to explain, but keeps them in the reset's history ([[trace]],
-which holds every field of [[MACHINE_AUDIT_FIELDS]] that was set,
-\cref{sec:reset-decision} in the review module), so the earlier
-screen's reason is not lost.  The help states the limit that the
-review module sets, and a test keeps the two equal.
+[[sessions relabel]] corrects who made the decision, and what was said with it
+goes along to the fields of its new source (\cref{sec:relabel-words} in the
+review module), so the reason stays with the decision it explains.  [[sessions
+reset]] sets the decision back to pending and clears the fields, since no
+verdict is left for the reason to explain, but keeps them in the reset's
+history ([[trace]], which holds every field of [[MACHINE_AUDIT_FIELDS]] that
+was set, \cref{sec:reset-decision} in the review module), so the earlier
+screen's reason is not lost.  The help states the limit that the review module
+sets, and a test keeps the two equal.
 
 <<decide reason test methods>>=
 def test_relabel_keeps_the_reason(self, tmp_path, monkeypatch):
-  from scholar.review import ReviewSource, agent_audit_of, load_session
+  from scholar.review import ReviewSource, load_session, words_given
 
   self._make_session(tmp_path, monkeypatch)
   result = self._decide("--source", "agent", "--keep", "--tag", "ml",
                         "--doi", "10.1/one", "--reason", "Fits.",
                         "--by", "agent-1")
   assert result.exit_code == 0, result.output
-  before = agent_audit_of(load_session("reasons").decisions[0])
+  before = words_given(load_session("reasons").decisions[0], "agent")
   result = runner.invoke(app, ["sessions", "relabel", "reasons", "--from",
                                "agent", "--to", "llm", "--all"])
   assert result.exit_code == 0, result.output
   after = load_session("reasons").decisions[0]
   assert after.source is ReviewSource.LLM_UNREVIEWED
-  assert agent_audit_of(after) == before
-  assert before["agent_reason"] == "Fits."
+  assert words_given(after, "llm") == before
+  assert (before["reason"], before["name"]) == ("Fits.", "agent-1")
+  assert after.agent_reason is None
 
 def test_reset_keeps_the_reason_in_its_history(self, tmp_path, monkeypatch):
   from scholar.review import (
@@ -45624,7 +45783,9 @@ relabel]] changes the source and leaves the decision as it is, through
 which explains why only [[agent]] and [[llm]] can be given, why an
 LLM call an agent confirmed becomes [[agent]], not
 [[agent_reviewed]], and why the training-example flag moves into the
-relabel record).
+relabel record).  The name, the reason, the time, the batch and the confidence
+that were given with the decision go along to the fields of its new source
+(\cref{sec:relabel-words}).
 
 [[--from]] is required and names the sources to correct, so that a
 batch never touches a decision whose source the caller did not mean:
@@ -45653,7 +45814,16 @@ too.  The target is never [[human]], so there is nothing to ask a
 terminal about: the command runs the same for a person and for a
 script.
 
-The command prints how many decisions went from which source to which.
+The command prints how many decisions went from which source to which, and
+under which names they were given.  A name goes along with its decision, and a
+person's name then stands for an agent or a model.  Whether that is right only
+the caller knows, so the command names them, also in a dry run.  A person and a
+machine of one name stay two screeners.  It says two things more when they
+apply.  A screening of a person stays when it is not clear that the corrected
+decision made it ([[screenings_left]]), and with how many and why the caller
+can look at them.  And a reason that goes to a model's fields is not in
+[[sessions show]] any more, which prints an agent's and a person's, so a caller
+who looks for it there would think it lost.
 With [[--dry-run]] it prints the same counts and writes nothing, not
 even the backup.  Otherwise it first copies the session file with
 [[keep_copy_before_run]] under the label [[pre-relabel]], as [[scholar
@@ -45751,12 +45921,19 @@ def sessions_relabel(
     Correct who decided, keeping the decisions themselves.
 
     Sets the source of the selected decided papers whose source is a
-    --from source to --to (agent or llm), and changes nothing else:
-    status, tags, confidence and the LLM classifier's record stay. The
-    training-example flag is cleared (an unreviewed decision is no
-    example) and kept in the record. Each relabelled decision records
-    the change (from, to, time, --note, --by), shown by `sessions show`
-    and the CSV export. Pending papers are never relabelled.
+    --from source to --to (agent or llm). Status and tags stay, and the
+    name, reason, time, batch and confidence given with the decision go
+    along to its new source, a person's too; the names are listed, also
+    with --dry-run. A reason that goes to a model (--to llm) is not
+    printed by `sessions show`; its JSON and the CSV export have it. A
+    machine's call that the decision had confirmed or changed is kept in
+    the history as a replaced decision, and the screening that recorded a
+    person's review is taken out. When it is not clear which screening that
+    is, it stays, and the command says so. The training-example flag is
+    cleared (an unreviewed decision is no example). What was there before
+    is kept in the record. Each relabelled decision records the change
+    (from, to, time, --note, --by), shown by `sessions show` and the CSV
+    export. Pending papers are never relabelled.
 
     Select papers with --doi and/or --paper-id, or --all. If a selector
     matches nothing, nothing is saved (exit 1). The session file is
@@ -45773,8 +45950,9 @@ def sessions_relabel(
     from collections import Counter
 
     from scholar.review import (
-        ReviewSource, SessionFileError, _utcnow, keep_copy_before_run,
-        relabel_source, save_session,
+        ReviewSource, SessionFileError, _utcnow, as_relabelled, giver_of,
+        keep_copy_before_run, relabel_source, save_session,
+        screenings_left, words_given,
     )
 
     console = Console()
@@ -45796,6 +45974,23 @@ def sessions_relabel(
     )
     for (old, new), count in changes.items():
         console.print(f"  {escape(old)} -> {escape(new)}: {count}")
+    words = [words_given(as_relabelled(d), giver) for d in chosen
+             if (giver := giver_of(d.source)) is not None]
+    names = Counter(given["name"] for given in words if given["name"])
+    named = ", ".join(f"{escape(name)} ({count})"
+                      for name, count in sorted(names.items()))
+    if named:
+        console.print(
+            f"  Names that go along with the decisions: {named}")
+    reasons = sum(1 for given in words if given["reason"])
+    if reasons and to == "llm":
+        console.print(
+            f"  Reasons that become a model's: {reasons} (`sessions show` "
+            "does not print those; its --format json and the CSV export do)")
+    for why, count in screenings_left(chosen).items():
+        console.print(
+            f"  Screenings of a review that stay as they are, since {why}: "
+            f"{count}")
     if dry_run or not chosen:
         return
     copy = keep_copy_before_run(session, "pre-relabel")
@@ -45915,7 +46110,7 @@ module's seam, so the records and the copy's name are known.
 
 <<test functions>>=
 class TestSessionsRelabel:
-  """`sessions relabel` corrects the source and nothing else (#216)."""
+  """`sessions relabel` corrects who made a decision (#216)."""
 
   <<sessions relabel test methods>>
 
@@ -46012,7 +46207,8 @@ def test_reviewed_llm_call_keeps_its_trace(self, tmp_path, monkeypatch):
   assert "llm_reviewed -> agent: 1" in result.output
   after = load_session("relabel").decisions[1]
   assert after.source is ReviewSource.AGENT_UNREVIEWED
-  assert (llm_audit_of(after), after.llm_confidence) == trace
+  assert (llm_audit_of(after), after.classifier_confidence) == trace
+  assert after.llm_confidence is None
   assert after.llm_model == "m-1"
   assert after.is_example is False
   assert after.relabelled[0]["is_example"] is True
@@ -46040,6 +46236,219 @@ def test_dry_run_writes_nothing(self, tmp_path, monkeypatch):
   assert "llm_reviewed -> agent: 1" in result.output
   assert path.read_bytes() == content
   assert list(path.parent.glob("*.pre-relabel-*")) == []
+
+@pytest.mark.parametrize("dry_run", [["--dry-run"], []])
+def test_the_names_that_go_along_are_listed(self, tmp_path, monkeypatch,
+                                            dry_run):
+  from scholar.review import load_session, record_human_decision, save_session
+
+  self._make_session(tmp_path, monkeypatch)
+  session = load_session("relabel")
+  for decision, by in zip(session.decisions, ("ada", "bo", None)):
+    if decision.is_decided:
+      record_human_decision(decision, "decide", by=by)
+  save_session(session)
+  result = self._relabel("--from", "human,llm_reviewed", "--to", "agent",
+                         "--all", *dry_run)
+  assert result.exit_code == 0, result.output
+  assert "Names that go along with the decisions: ada (1), bo (1)" \
+    in result.output
+  result = self._relabel("--from", "llm", "--to", "agent", "--all", *dry_run)
+  assert "Names" not in result.output
+
+@pytest.mark.parametrize("relabelled", [True, False])
+@pytest.mark.parametrize("name", ["ada", "bo"])
+def test_a_person_screens_what_an_agent_of_their_name_decided(
+    self, tmp_path, monkeypatch, name, relabelled):
+  """The name that goes along with the decision is the agent's, whether the
+  source was corrected or right from the start (#1019)."""
+  import scholar.utils
+  clock = iter(range(10, 60))
+  monkeypatch.setattr(scholar.utils, "utc_now_iso", lambda:
+                      f"2026-12-20T10:{next(clock)}:00+00:00")
+  self._make_session(tmp_path, monkeypatch)
+  def run(command, *args):
+    return runner.invoke(app, ["sessions", command, "relabel", *args])
+  paper = ("--doi", "10.1/llm")
+  discard = ("--discard", "--tag", "off-topic-false-hit", "--reason", "No.",
+             "--without-abstract")
+  result = run("decide", "--force", *paper, *discard, "--by", "ada",
+               "--source", "human" if relabelled else "agent")
+  assert result.exit_code == 0, result.output
+  if relabelled:
+    result = self._relabel("--from", "llm_reviewed", "--to", "agent", *paper)
+    assert "decisions: ada (1)" in result.output, result.output
+  again = run("screen", "--as", "agent", "--by", "ada", *paper, *discard)
+  assert again.exit_code == 2
+  assert ("ada already gave a verdict on this record, as an agent"
+          in " ".join(again.output.split()))
+  result = run("screen", "--as", "human", "--by", name, *paper, "--keep",
+               "--tag", "supports-claim")
+  assert result.exit_code == 0, result.output
+  pairs = json.loads(run("agreement", "-f", "json").output)["pairs"]
+  assert {"agent:ada", f"human:{name}"} in [
+    {pair["a"]["spec"], pair["b"]["spec"]} for pair in pairs]
+  assert "status conflict" in " ".join(run("conflicts").output.split())
+
+def test_an_agent_screens_beside_a_person_of_its_name(self, tmp_path,
+                                                      monkeypatch):
+  """The other way round: the decision is the person's."""
+  self._make_session(tmp_path, monkeypatch)
+  verdict = ("--doi", "10.1/llm", "--discard", "--tag", "off-topic-false-hit",
+             "--reason", "No.", "--without-abstract", "--by", "ada")
+  def run(command, *args):
+    return runner.invoke(app, ["sessions", command, "relabel", *verdict,
+                               *args])
+  result = run("decide", "--force", "--source", "human")
+  assert result.exit_code == 0, result.output
+  result = run("screen", "--as", "human")
+  assert result.exit_code == 2
+  assert ("ada already gave a verdict on this record, as a person"
+          in " ".join(result.output.split()))
+  result = run("screen", "--as", "agent")
+  assert result.exit_code == 0, result.output
+
+@pytest.mark.parametrize("source,refused", [("human", False),
+                                            ("agent", True)])
+def test_an_agent_screens_what_a_person_of_its_name_decided(
+    self, source, refused):
+  from scholar.cli import VerdictLine, agent_verdict_problems, record_verdicts
+  from scholar.review import DecisionStatus, ReviewDecision, ReviewSession
+  decision = ReviewDecision(provider="p", paper=Paper(
+    title="Loops", authors=["Ada Lovelace"], doi="10.5555/loops",
+    abstract="Novices trace loops by hand."))
+  session = ReviewSession(query="q", providers=["p"], decisions=[decision],
+                          timestamp=datetime(2026, 12, 20))
+  record_verdicts(
+    [decision], lambda _: (DecisionStatus.KEPT, ["supports-claim"]),
+    source=source, untag=[], by="ada", at="2026-12-20T10:00:00+00:00",
+    reason="It fits.", session=session)
+  line = VerdictLine(line=1, paper=decision.paper.id, status="discarded",
+                     tags=("off-topic-false-hit",), reason="No novices.",
+                     confidence=None)
+  problems = agent_verdict_problems(session, decision, line, by="ada",
+                                    second_screen=True)
+  assert any("no second screener" in p for p in problems) is refused, problems
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+def test_what_stays_and_what_is_not_shown_is_said(self, tmp_path, monkeypatch,
+                                                  dry_run):
+  from scholar.cli import record_verdicts
+  from scholar.review import DecisionStatus, load_session, save_session
+
+  path = self._make_session(tmp_path, monkeypatch)
+  session = load_session("relabel")
+  record_verdicts(
+    [d for d in session.decisions if d.source.value == "llm"],
+    lambda _: (DecisionStatus.KEPT, ["supports-claim"]), source="human",
+    untag=[], by="ada", at="2026-12-20T10:00:00+00:00",
+    reason="It is about loops.", session=session)
+  save_session(session)
+  select = ("--from", "llm_reviewed", "--to", "llm", "--doi", "10.1/llm")
+  said = " ".join(self._relabel(*select, "--dry-run").output.split())
+  assert "Reasons that become a model's: 1 (" in said
+  assert "stay as they are" not in said
+  data = json.loads(path.read_text())
+  [reviewed] = [d for d in data["decisions"] if d.get("human_by") == "ada"]
+  [review] = [r for r in reviewed["screenings"] if r["origin"] == "screen"]
+  reviewed["screenings"].append({**review, "id": "s:other"})
+  path.write_text(json.dumps(data))
+  said = " ".join(self._relabel(*select, *dry_run).output.split())
+  assert ("Screenings of a review that stay as they are, since two or more "
+          "fit the review: 1") in said
+  stored = json.loads(path.read_text())["decisions"]
+  assert [len(d["screenings"]) for d in stored if d.get("screenings")] == [3]
+  if not dry_run:
+    assert "It is about loops." not in runner.invoke(
+      app, ["sessions", "show", "relabel"]).output
+    assert "It is about loops." in runner.invoke(
+      app, ["sessions", "show", "relabel", "-f", "json"]).output
+  assert "Reasons" not in self._relabel(
+    "--from", "human,llm", "--to", "agent", "--all", "--dry-run").output
+
+def test_a_relabelled_review_is_shown_as_relabelled(self, tmp_path,
+                                                    monkeypatch):
+  """Its relabel corrects the record of the call as well, which is no
+  correction of the call's source."""
+  from scholar.cli import record_verdicts
+  from scholar.review import load_session, save_session
+
+  self._make_session(tmp_path, monkeypatch)
+  session = load_session("relabel")
+  [called] = [d for d in session.decisions if d.source.value == "llm"]
+  record_verdicts([called], lambda d: (d.status, d.tags), source="human",
+                  untag=[], by="ada", at="2026-11-19T09:00:00+00:00",
+                  reason=None, session=session)
+  assert called.resets
+  save_session(session)
+  self._relabel("--from", "llm_reviewed", "--to", "agent", "--paper-id",
+                called.paper.id)
+  flat = " ".join(runner.invoke(
+    app, ["sessions", "show", "relabel"]).output.split())
+  assert "(relabelled from llm_reviewed)" in flat
+
+def test_a_relabel_of_an_older_version_is_read_as_meant(self, tmp_path,
+                                                        monkeypatch):
+  """It left the words of an LLM's call, now an agent's, where they were."""
+  path = self._make_session(tmp_path, monkeypatch)
+  data = json.loads(path.read_text())
+  [called] = [d for d in data["decisions"] if d["source"] == "llm"]
+  called.update(source="agent", llm_model="m-1", llm_reason="Off topic.",
+                relabelled=[{"from": "llm", "to": "agent", "note": None,
+                             "by": None, "is_example": False,
+                             "llm_confidence": called.get("llm_confidence"),
+                             "at": "2026-12-01T10:00:00+00:00"}])
+  path.write_text(json.dumps(data))
+  flat = " ".join(runner.invoke(
+    app, ["sessions", "show", "relabel"]).output.split())
+  assert "reason (m-1): Off topic." in flat
+  assert "earlier classifier call" not in flat
+  shown = json.loads(runner.invoke(
+    app, ["sessions", "show", "relabel", "-f", "json"]).output)
+  assert not [d for d in shown["decisions"] if "llm_trace" in d]
+
+@pytest.mark.parametrize("machine", ["agent", "llm"])
+def test_a_reset_after_an_older_relabel_writes_no_invented_reason(
+    self, tmp_path, monkeypatch, machine):
+  """As cc921599 stored it: a person's keep with a reason, relabelled, and then
+  a discard by an unnamed machine.  The file says of neither what the other
+  was given with."""
+  path = self._make_session(tmp_path, monkeypatch)
+  data = json.loads(path.read_text())
+  [decision] = [d for d in data["decisions"]
+                if d["paper"]["doi"] == "10.1/human"]
+  decision.update(
+    source=machine, status="discarded", tags=["off-topic-false-hit"],
+    is_example=False, relabelled=[{
+      "from": "human", "to": machine, "note": None, "by": None,
+      "is_example": False, "at": "2026-12-01T10:00:00+00:00",
+      "human": {"human_by": "ada", "human_reason": "It fits.",
+                "human_decided_at": "2026-12-01T09:00:00+00:00"}}])
+  decision.pop("llm_confidence", None)
+  path.write_text(json.dumps(data))
+  assert "It fits." not in runner.invoke(
+    app, ["sessions", "show", "relabel"]).output
+  result = runner.invoke(app, [
+    "sessions", "reset", "relabel", "--doi", "10.1/human"])
+  assert result.exit_code == 0, result.output
+  [record] = [d for d in json.loads(path.read_text())["decisions"]
+              if d.get("resets")][0]["resets"]
+  assert "trace" not in record and "It fits." not in json.dumps(record)
+
+def test_a_call_whose_verdict_was_not_kept_is_named(self, tmp_path,
+                                                    monkeypatch):
+  self._make_session(tmp_path, monkeypatch)
+  self._relabel("--from", "llm_reviewed", "--to", "llm", "--all")
+  flat = " ".join(runner.invoke(
+    app, ["sessions", "show", "relabel"]).output.split())
+  assert flat.count("(an earlier llm call by m-1, whose verdict was not kept: "
+                    "its record is in --format json)") == 1
+  assert "earlier classifier call" not in flat
+  shown = json.loads(runner.invoke(
+    app, ["sessions", "show", "relabel", "-f", "json"]).output)
+  [record] = shown["decisions"][1]["relabelled"]
+  assert record["before"]["llm_reason"] == "Off topic."
+  assert record["calls_without_verdict"] == ["llm"]
 
 def test_a_selector_matching_nothing_aborts(self, tmp_path, monkeypatch):
   path = self._make_session(tmp_path, monkeypatch)
@@ -46129,6 +46538,234 @@ def test_sessions_show_names_the_correction(self, tmp_path, monkeypatch):
     app, ["sessions", "show", "relabel"]
   ).output.split())
   assert "(relabelled from llm to agent, now llm)" in flat
+@
+
+A corrected decision must read as one that had its right source from the start,
+in every figure that is made of it.  So we give every pair of sources to two
+sessions.  In the first the second verdict has the wrong source, and the command
+corrects it.  In the control it has the right one at once.  The verdicts are
+given through the function that every entry point decides with
+([[record_verdicts]]), so that each has its own time.  A third screener may have
+screened the paper between the two verdicts or after them.  Under a
+classifier's call that is now an agent's decision, the control is a decision
+with [[--keep-trace]] (\cref{sec:relabel-words} of the review module).
+
+<<test functions>>=
+class TestRelabelledAsDecidedAtOnce:
+  """A source put right reads as one that was right (#1019, #1020)."""
+
+  <<relabelled as decided at once test methods>>
+<<relabelled as decided at once test methods>>=
+WORDS = {"agent": ("a-1", "It traces loops."), "llm": ("m-1", "On topic."),
+         "ada": ("ada", "It is about recursion.")}
+
+@staticmethod
+def at(minute):
+  return f"2026-12-20T10:{minute:02}:00+00:00"
+
+def _decided(self, name, verdicts, words, screened, sure, keep_trace=False):
+  """The session `name` with one paper, given `verdicts` (source, whose
+  words, status) at 5 and 15, the second with a confidence if `sure`, and a
+  blind screening at `screened`."""
+  from scholar.cli import record_verdicts
+  from scholar.review import (
+    DecisionStatus, ReviewDecision, ReviewSession, new_screening,
+    record_screening, save_session,
+  )
+  decision = ReviewDecision(
+    paper=Paper(title="Loops", authors=["Ada Lovelace"], doi="10.5555/loops"),
+    provider="p")
+  session = ReviewSession(
+    query="q", providers=["p"], timestamp=datetime(2026, 12, 20), name=name,
+    label_kinds={"off": "exclusion", "core": "inclusion"},
+    decisions=[decision])
+  def screen(minute):
+    if screened == minute:
+      record_screening(decision, new_screening(
+        kind="agent", name="z", status="kept", tags=["core"],
+        recorded_at=self.at(minute), at=self.at(minute), blind=True))
+  for minute, (source, whose, status) in zip((5, 15), verdicts):
+    by, reason = self.WORDS[whose] if words else (None, None)
+    record_verdicts(
+      [decision], lambda _: (DecisionStatus(status), [
+        "core" if status == "kept" else "off"]),
+      source=source, untag=[], by=by, at=self.at(minute), reason=reason,
+      confidence=minute / 20 if sure or whose != "ada" else None,
+      keep_trace=keep_trace and minute == 15, session=session)
+    screen(minute + 5)
+  save_session(session)
+
+def _run(self, *args):
+  result = runner.invoke(app, ["sessions", *args])
+  assert result.exit_code == 0, result.output
+  return result.output
+
+def _told(self, name):
+  """What the record says of the paper, and the figures made of it."""
+  from scholar.cli import machine_record_lines
+  from scholar.review import (
+    HUMAN_AUDIT_FIELDS, MACHINE_AUDIT_FIELDS, counted_screenings,
+    load_session, record_verdicts,
+  )
+  from scholar.scholar import isolated_registry
+  with isolated_registry():
+    [decision] = load_session(name).decisions
+  marks = ("relabelled_at", "first_recorded", "id", "before_relabel")
+  bare = lambda records: [{key: value for key, value in record.items()
+                           if key not in marks} for record in records]
+  return {
+    **{field: getattr(decision, field) for field in (
+      "status", "tags", "source", "is_example", "llm_confidence",
+      *MACHINE_AUDIT_FIELDS, *HUMAN_AUDIT_FIELDS)},
+    "history": bare(decision.resets), "screened": bare(decision.screenings),
+    "counted": bare(counted_screenings(decision)),
+    "verdicts": bare(record_verdicts(decision)),
+    "machines": machine_record_lines(decision),
+    "agreement": json.loads(self._run("agreement", name, "-f", "json")),
+    "conflicts": self._run("conflicts", name)}
+
+def _documents(self, name, out):
+  """The report, the audit table, the CSV rows and what `llm sample` draws."""
+  told = {}
+  for kind, suffix in (("latex", "tex"), ("table", "tex"), ("csv", "csv")):
+    self._run("export", name, "-f", kind, "-o", str(out / kind))
+    [path] = out.glob(f"{kind}*.{suffix}")
+    told[kind] = path.read_text().replace(str(out), "")
+  drawn = runner.invoke(app, ["llm", "sample", name, "--discarded",
+                              "--census"])
+  told["sample"] = (drawn.exit_code, re.sub(  # each draw has its own id
+    r"Sample \S+:", "Sample:", drawn.output))
+  return told
+
+@pytest.mark.parametrize("again", [False, True], ids=["", "again"])
+@pytest.mark.parametrize("call,wrong,right", [
+  (None, "human", "agent"), (None, "human", "llm"), (None, "agent", "llm"),
+  (None, "llm", "agent"), ("agent", "human", "agent"),
+  ("agent", "human", "llm"), ("llm", "human", "agent"),
+  ("llm", "human", "llm")])
+def test_the_documents_count_each_verdict_once(
+    self, tmp_path, monkeypatch, call, wrong, right, again):
+  """In the report, the audit table and the CSV file, too.  With `again`, the
+  person whose name went along then screens the paper, blind, which is a
+  verdict of their own."""
+  import scholar.utils
+  monkeypatch.setattr(scholar.utils, "utc_now_iso", lambda: self.at(40))
+  told, first = [], [(call, call, "kept")] if call else []
+  for name, source in (("corrected", wrong), ("control", right)):
+    home, out = tmp_path / name, tmp_path / name / "out"
+    out.mkdir(parents=True)
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(home))
+    self._decided("loops", [*first, (source, "ada", "discarded")], True,
+                  None, wrong != "human", keep_trace=name == "control"
+                  and (call, right) == ("llm", "agent"))
+    if name == "corrected":
+      self._run("relabel", "loops", "--all", "--to", right, "--from",
+                f"{call}_reviewed" if call and wrong == "human" else wrong)
+    if again:
+      self._run("screen", "loops", "--as", "human", "--by", "ada", "--blind",
+                "--doi", "10.5555/loops", "--keep", "--tag", "core")
+    told.append({**self._documents("loops", out), "pairs": len(json.loads(
+      self._run("agreement", "loops", "-f", "json"))["pairs"])})
+  corrected, control = told
+  if again:  # without a screening there is nothing to compare
+    assert corrected["pairs"] == (3 if call else 1)
+  assert "lovelace" in control["latex"] and "Loops" in control["table"]
+  corrected["csv"], control["csv"] = (self._rows(text) for text in (
+    corrected["csv"], control["csv"]))
+  for part in control:
+    assert corrected[part] == control[part], part
+
+@staticmethod
+def _rows(text):
+  """The CSV rows, without what says that the source was corrected."""
+  import csv
+  import io
+  return [{key: value for key, value in row.items()
+           if key != "source_relabelled"}
+          for row in csv.DictReader(io.StringIO(text))]
+
+STARTS = [  # what stands before the relabel, as (source, whose words, status)
+  [("human", "ada", "discarded")],
+  [("agent", "agent", "discarded")],
+  [("llm", "llm", "discarded")],
+  [("agent", "agent", "kept"), ("human", "ada", "discarded")],
+  [("llm", "llm", "kept"), ("human", "ada", "discarded")],
+  [("llm", "llm", "kept"), ("agent", "agent", "discarded")],
+]
+
+@pytest.mark.parametrize("path", [("llm", "agent"), ("agent", "llm"),
+                                  ("agent", "llm", "agent"),
+                                  ("llm", "agent", "llm")])
+@pytest.mark.parametrize("words", [True, False], ids=["words", "bare"])
+@pytest.mark.parametrize("start", STARTS, ids=str)
+def test_a_detour_is_the_direct_relabel(self, tmp_path, monkeypatch, start,
+                                        words, path):
+  """The wrong machine named first leaves nothing behind.  Back at the source
+  that the decision had, it is the decision as it was."""
+  def stored(session):
+    return [d["source"] for d in json.loads(next(
+      (session / "review_sessions").glob("loops.json")).read_text())[
+        "decisions"]][0]
+  told = []
+  for name, steps in (("detour", path), ("direct", path[-1:])):
+    home, out = tmp_path / name, tmp_path / name / "out"
+    out.mkdir(parents=True)
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(home))
+    self._decided("loops", start, words, None, True,
+                  keep_trace=start[-1][0] == "agent" and len(start) == 2)
+    for target in steps:
+      if stored(home) != target:
+        self._run("relabel", "loops", "--all", "--to", target, "--from",
+                  stored(home))
+    told.append({**self._told("loops"),
+                 **self._documents("loops", out)})
+  detour, direct = told
+  assert "Loops" in direct["table"] and "10.5555/loops" in direct["csv"]
+  assert "Loops" in direct["sample"][1]
+  for part in detour:
+    if part == "csv":
+      detour[part], direct[part] = map(
+        self._rows, (detour[part], direct[part]))
+    assert detour[part] == direct[part], part
+
+@staticmethod
+def _not_told(call, wrong, right, words):
+  """Where the two may differ: two verdicts of one kind and without a name are
+  one screener's, who changed their mind."""
+  if words or call not in (wrong, right):
+    return ()
+  if call == right:  # they were two when the second was given, and are kept
+    return ("history", "verdicts", "counted", "machines")
+  return ("history", "verdicts", "screened", "counted", "machines",
+          "agreement", "conflicts")  # the first was not kept then
+
+@pytest.mark.parametrize("screened", [None, 10, 20])
+@pytest.mark.parametrize("words", [True, False], ids=["words", "bare"])
+@pytest.mark.parametrize("wrong,right", [
+  ("human", "agent"), ("human", "llm"), ("agent", "llm"), ("llm", "agent")])
+@pytest.mark.parametrize("call", [None, "agent", "llm"])
+def test_every_pair(self, tmp_path, monkeypatch, call, wrong, right, words,
+                    screened):
+  from datetime import timezone
+  import scholar.review as review
+  monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+  monkeypatch.setattr(review, "_utcnow", lambda: datetime(
+    2026, 12, 20, 10, 30, tzinfo=timezone.utc))
+  first = [(call, call, "kept")] if call else []
+  told = []
+  for name, source in (("corrected", wrong), ("control", right)):
+    (tmp_path / name).mkdir()
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path / name))
+    self._decided("loops", [*first, (source, "ada", "discarded")], words,
+                  screened, wrong != "human", keep_trace=name == "control"
+                  and (call, wrong, right) == ("llm", "human", "agent"))
+    if name == "corrected":
+      self._run("relabel", "loops", "--all", "--to", right, "--from",
+                f"{call}_reviewed" if call and wrong == "human" else wrong)
+    told.append(self._told("loops"))
+  for part, value in told[1].items():
+    if part not in self._not_told(call, wrong, right, words):
+      assert told[0][part] == value, part
 @
 
 \subsection{Setting decisions back to pending}
@@ -59482,6 +60119,9 @@ All screenings of one run share one time, [[recorded_at]], as the
 decisions of one [[sessions decide]] run share theirs.
 
 <<sessions command>>=
+SCREENER_WORDS = {"human": "a person", "agent": "an agent", "llm": "a model"}
+
+
 @sessions_app.command("screen")
 def sessions_screen(
     name: Annotated[
@@ -59776,7 +60416,7 @@ def sessions_screen(
     ] or [("the verdict", "kept" if keep else "discarded", tags)]
     checks = check_verdicts(
         session, selected.values(), None, by_id, by_doi,
-        machine=as_kind in MACHINE_DECISION_SOURCES, screener=by,
+        machine=as_kind in MACHINE_DECISION_SOURCES, screener=(as_kind, by),
         given=screened_verdicts, trace_of=trace_of, reason=reason,
         status="kept" if keep else "discarded" if discard else None,
         tags=tag or (), grounds=verdict_grounds(
@@ -60121,18 +60761,18 @@ be read as that screener's.  And a comparison of screeners takes the
 latest verdict of each screener, so a second verdict under the same
 name would replace the first and hide it, and with it any
 disagreement.  A screener who now thinks otherwise changes the
-decision, with [[sessions decide]].  The name is compared as written,
-whatever the kind, as for the sheet: an agent and a human of one name
-are one person.  Before issue~\#665 only the decision's own screener
-was refused, and a screening of a screener's own cleared decision went
-through.
+decision, with [[sessions decide]].  A person and an agent of one name are two
+screeners, as in the comparison, so the kind is asked for with the name, and
+the refusal says whose verdict it found.  Before issue~\#665 only the
+decision's own screener was refused, and a screening of a screener's own
+cleared decision went through.
 
 <<refuse a screener screening its own decision>>=
 own = checks.own
 for paper in dict.fromkeys(own):
     console.print(
         f"[red]{escape(paper)}: {escape(by)} already gave a verdict on "
-        "this record[/red]",
+        f"this record, as {SCREENER_WORDS[as_kind]}[/red]",
         soft_wrap=True,
     )
 if own:
@@ -64697,14 +65337,15 @@ class VerdictChecks:
 
 def check_verdicts(
     session, decisions, verdict_of, by_id: dict, by_doi: dict, *,
-    machine: bool, screener: str | None = None, given=(), untag=(),
+    machine: bool, screener: tuple[str, str] | None = None, given=(), untag=(),
     trace_of=None, reason: str | None = None, status: str | None = None,
     tags=(), extra_texts=(), image_pages=(), before=None, grounds=None,
 ) -> VerdictChecks:
     """Check the verdicts of a run on `decisions`, changing nothing.
 
-    They are decisions, `verdict_of(decision)` each, or with `screener`
-    that second screener's, `given` as `(where, status, tags)`. `machine`
+    They are decisions, `verdict_of(decision)` each, or with `screener`, a
+    kind and a name, that second screener's, `given` as `(where, status,
+    tags)`. `machine`
     says that an agent or a classifier gave them. `trace_of` maps
     `id(decision)` to its line of a file, else `reason`, `status` and
     `tags` are the command's for all; `extra_texts` are texts that a
@@ -64722,7 +65363,8 @@ def check_verdicts(
     checks = VerdictChecks(grounds=dict(grounds or {}))
     if screener is not None:
         checks.own = [d.paper.id for d in decisions
-                      if verdict_by(d, screener, screenings=False)]
+                      if verdict_by(d, screener[1], screenings=False,
+                                    kind=screener[0])]
         checks.breaches = verdicts_refused(given, session)
     else:
         checks.refused = category_refusal(decisions, verdict_of, list(untag),
@@ -65372,7 +66014,8 @@ def agent_verdict_problems(
         shown_name, verdict_by,
     )
 
-    own = verdict_by(decision, by) and not decided_by_hand(decision)
+    own = (verdict_by(decision, by, kind="agent")
+           and not decided_by_hand(decision))
     if blind and not second_screen and decision.is_decided and not own:
         return ["this paper is not open for a decision of yours; go on "
                 "with another"]
@@ -65394,7 +66037,7 @@ def agent_verdict_problems(
         session, [decision],
         lambda _: (DecisionStatus(line.status), reasons),
         {line.paper: [decision]}, {}, machine=True,
-        screener=by if second_screen else None,
+        screener=("agent", by) if second_screen else None,
         given=[("the verdict", line.status, reasons)],
         trace_of={id(decision): line}, extra_texts=extra_texts,
         image_pages=image_pages, before=before,
