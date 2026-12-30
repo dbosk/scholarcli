@@ -690,7 +690,16 @@ under a tombstoned id that this process left untouched: unscreened,
 unchanged since loaded, without a note, and no longer in the file (its
 links, provider and metadata go to the target: gaps by `merge_version_of`,
 and since #971 what this process changed on the copy goes where the target
-still has the value the copy was loaded with, `with_changes_of`). A DOI
+still has the value the copy was loaded with, `with_changes_of`). A copy on
+which this process changed only labels or the example mark counts as untouched
+(#1024, `only_labelled`, for every kind below too; review.nw
+`sec:labels-of-a-folded-copy`): `carry_from_dropped_copy` gives the target the
+labels by `carry_labels` (against the labels the copy was loaded with; weight
+`VERDICT` when the target's verdict is not the copy's), takes off those taken
+off (not one that the target lacked at the load and that no chain gave), and the
+mark only when the verdicts are one. A WARNING names what the target does not
+get. A copy whose decision was changed stays, as before, and a WARNING says
+that it is back beside the target; no save moves a verdict to another paper. A DOI
 that this process found for the copy goes to the target (#1002,
 `settle_found_doi`, review.nw `sec:doi-of-a-dropped-copy`) when the target
 has none and is still the same work (`one_work_for_sure` of the two without
@@ -738,7 +747,7 @@ converted at load, survivor None when the fold target is not held).
 A copy whose identity is retired is judged by its exact tombstone
 (`retired_target` follows the chain, cycle guard): dropped into the
 survivor when unpaired (not in the file), its `decision_state` equal to
-its baseline state (decided or not: the reconcile chose the surviving
+its baseline state but for labels and the example mark (decided or not: the reconcile chose the surviving
 verdict; links/histories are united by `unite_dropped_copy`, so
 "unchanged" on the decision state alone loses nothing), no note lost,
 survivor held; else stays beside, listed (`same_id_pairs` when both
