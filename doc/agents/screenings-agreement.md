@@ -1120,7 +1120,9 @@ call").
   `set_human_reason` also sets it on `review_screening_of(decision)`
   (review.nw: a review screening, `is_review_screening`, of the same
   `human_by`, `at == human_decided_at`, and the decision's status and
-  tags, the last telling a re-decision in the same second apart), and
+  tags, the last telling a re-decision in the same second apart; exactly
+  one, else None and the words go to the decision only, as a relabel then
+  leaves the screenings, #1019), and
   stamps `reason_at` (the merge takes the later stamp's reason, review
   `test_a_stale_save_keeps_the_screenings_reason`, both save orders),
   so a later re-decision by the same reviewer leaves the screening's
