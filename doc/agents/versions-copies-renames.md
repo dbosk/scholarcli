@@ -696,7 +696,8 @@ which this process changed only labels or the example mark counts as untouched
 `sec:labels-of-a-folded-copy`): `carry_from_dropped_copy` gives the target the
 labels by `carry_labels` (against the labels the copy was loaded with; weight
 `VERDICT` when the target's verdict is not the copy's), takes off those taken
-off (not one that the target lacked at the load and that no chain gave), and the
+off (not one that the target lacked at the load, or that a target unknown to this
+process has, unless a chain gave it; a copy added anew takes none off), and the
 mark only when the verdicts are one. A WARNING names what the target does not
 get. A copy whose decision was changed stays, as before, and a WARNING says
 that it is back beside the target; no save moves a verdict to another paper. A DOI
