@@ -543,7 +543,8 @@ thresholds (a test ties them to the constants).
 (dict or None): what `scholar enrich` found the last time it asked for
 the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
-none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous, partly-asked, from
+none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous,
+title-kept-apart (the one work found is kept apart from the paper), partly-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
@@ -561,15 +562,18 @@ a DOI only that DOI's, without one any made without a DOI (#534). What a record
 was made for: `lookup_made_for` (#984): its `paper_id`, and the `doi` when
 `doi_asked`, and one that is `found` also for the id its decision has (it says
 where the text held came from), and its `paper_id_after`: the id with the DOI
-that the lookup itself gave the paper, written only when no service was asked
-about that DOI (an adopted preprint, above all; so a record with it and without
-an abstract tells such papers to a later version); an older one is made without a DOI when it is `no-doi` or `title-*`,
+that the lookup itself gave the paper (an adopted preprint, above all), with
+`after_asked: true` when the services were asked about that DOI (#1015). A
+completed record with a hash `paper_id`, a `paper_id_after` and neither
+`after_asked` nor `doi_asked` is an older scholar's, which asked nobody about
+the preprint: `nobody_asked_about_preprint`, read as `partly-asked` with no
+service named (`services_asked_in_part` gives `()`); an older one is made without a DOI when it is `no-doi` or `title-*`,
 else for the id its decision has. So a decision that got its DOI by an adoption
 does not keep its `no-doi` in a merge; NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(
 decisions)` → `AbstractGap(papers, without, none_found, failed,
 not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
-`title-not-found`/`title-ambiguous` → `title_none_taken` (#395; was
+`title-not-found`/`title-ambiguous`/`title-kept-apart` → `title_none_taken` (#395; was
 `not_asked`), part "looked up by title, none taken: N" second, after
 "every source asked had none", only when non-zero; `sessions show`
 JSON key `title_lookup_none_taken` only when non-zero; a `found` record on
@@ -579,7 +583,8 @@ a paper without an abstract, an unknown outcome, or no record →
 (enrichment.md "Riders"), `asked` names the services; part "N not every source
 asked" (`partly_asked`, JSON key only when non-zero), the enrich hint is given,
 and a verdict on the title alone is refused. So does an older `none-found` by
-title whose DOI nobody was asked about (#988, `lookup_outcome`). In every merge it gives way to
+title whose DOI nobody was asked about (#988, `lookup_outcome`), and an older
+record of an adopted preprint (#1015). In every merge it gives way to
 `found` and to a completed record whatever the times (`later_abstract_lookup`),
 and `llm_review.nothing_asked` counts it as not looked up, so a run takes it. A
 scholar from before (43bc9b9, tried) keeps the record through load and save and
@@ -701,7 +706,7 @@ unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`), no full text read or searched for the verdict (above) and
 no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
+(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, title-kept-apart, one or more
 names per line; the one place to sort new outcomes; an outcome not
 listed counts as not settled). Refused: no record, unknown outcome,
 `found` on a record without an abstract, `failed`, `none-asked`, `partly-asked`, and

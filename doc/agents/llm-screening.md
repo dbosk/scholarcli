@@ -660,7 +660,7 @@ abstract (`has_abstract`: blank counts as none) and no completed lookup
 `COMPLETED_LOOKUP_OUTCOMES` in review.nw `sec:completed-lookup`; any
 copy in the session counts, `unread_paper_ids`) is not sent unless
 `--full-text` gathered passages of it. Completed: `none-found`,
-`title-not-found`, `title-ambiguous`; not: `no-doi` (no title lookup
+`title-not-found`, `title-ambiguous`, `title-kept-apart`; not: `no-doi` (no title lookup
 made), `failed`, `none-asked`, `partly-asked` (#844), no record. `fill_missing_abstracts`
 looks up only records WITHOUT a completed lookup (a completed record
 is kept as is and sent on its title) and makes the title lookup under

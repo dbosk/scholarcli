@@ -608,7 +608,12 @@ or after the 401 view refusal (`_lookup_declined_reason`). Declining is
 not failing: off campus Scopus would otherwise make every paper
 "failed" and every run say "run again". `UnpaywallClient` and
 `CrossrefClient` keep `last_lookup_error` the same way (module
-`last_lookup_error()`); their warning lines log the exception through
+`last_lookup_error()`). Both attributes hold a value per thread
+(`LookupReasons` of utils.nw, `sec:reasons-per-thread`, #1007): a class with
+`get_paper_by_doi` takes them from there, and the caller reads them in the
+thread that asked, right after the call (another thread sees None, which reads
+as an answer). OpenAlex's `last_title_search_cut` likewise. The warning lines
+of the two clients log the exception through
 `network.redact_secrets`. Enrichment reads both attributes Mock-safely
 (`enrich.lookup_error`/`lookup_declined`, only a non-empty str counts).
 
@@ -631,7 +636,9 @@ passes; a miss (cached by IEEE) only when none does. WoS's
 applies the same check through the tier's converter: a record under
 another DOI or none gives no UID, so the chain answer fails with
 `WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`); an answer without a
-record or a total is a failed lookup, in both tiers (#1007). The Expanded
+record or a total, or with a total above 0 and no readable record
+(`_whole_or_short`, as in the search), is a failed lookup, in both tiers
+(#1007). The Expanded
 converter reads only identifier type `doi`; which other types carry a
 DOI is undocumented (swagger lists none), so a record with only e.g.
 `xref_doi` is now refused: left until a recorded record shows one. By
