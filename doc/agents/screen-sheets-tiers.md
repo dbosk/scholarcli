@@ -9,18 +9,21 @@ Part of the documents of a double screen (screenings-agreement.md,
 `sessions export -f screen-sheet`.
 
 - **Screen sheet** (cli.nw `sec:screen-sheet`): `scholar sessions
-  export S -f screen-sheet [--sample ID] [--undecided-by NAME] [-o
-  F[.tsv]]` writes a header line `id title year venue abstract` and
+  export S -f screen-sheet [--sample ID] [--undecided-by NAME
+  [--undecided-as human|agent|llm]] [-o F[.tsv]]` writes a header line `id title year venue abstract` and
   one line per paper id (copies once), tab-separated UTF-8, nothing
   else; tabs and every `str.splitlines` break → space
   (`sheet_field`). Papers (`screen_sheet_decisions`) =
   `second_screen_candidates` (`over="all"`, or the sample: decided
   only, since a second screen needs a first verdict; reset-since-draw
-  left out); `--undecided-by` drops papers where `has_verdict_by` (a
-  counted screening of that name, any kind, or `verdict_screener`
-  name). With `--sample`, the lines of `review.sample_giveaway` (moved
+  left out); `--undecided-by` drops papers where `verdict_by` finds a
+  verdict of that screener, kind and name. The kind is `--undecided-as`,
+  else the one kind that `review.kinds_named` finds for the name in the
+  session; of two or more the export stops (exit 2, nothing written) and
+  asks for it (#1019). The output says how many papers were left out and as
+  whose, so that a paper never goes missing in silence. With `--sample`, the lines of `review.sample_giveaway` (moved
   from tui.nw with `sample_holding`, review.nw `sec:sample-giveaway`;
-  the TUI imports both) go to stderr. The two options with another
+  the TUI imports both) go to stderr. These options with another
   format, or empty, exit 2; unknown sample exit 2 (screen's chunk).
   `--batch-size N` (#292; screen sheet only, >= 1, else exit 2; no
   default, the help gives the protocol's ~100 as a recommendation

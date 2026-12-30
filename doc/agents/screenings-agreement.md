@@ -77,10 +77,8 @@ aside screenings).
 `verdict_by(decision, name, screenings=True, kind=None)`: any verdict
 of `record_verdicts` by that screener (`same_screener`: kind and name, the
 first two of `screener_identity`; a person and an agent of one name are two,
-#1019), or without `kind` by anybody of that name, which only the sheet's
-`--undecided-by` asks, since it does not know who will read it: such a paper
-is missing from the sheet of a person who may screen it. Asked by `sessions
-screen`'s refusal (its `--as`; the refusal says "as a person|an agent|a
+#1019). Asked by the sheet's `--undecided-by` (its `--undecided-as`, or the
+one kind that `kinds_named` finds for the name), `sessions screen`'s refusal (its `--as`; the refusal says "as a person|an agent|a
 model"), an MCP agent's checks (kind agent),
 and since #683 by the TUI's `made_by_reviewer` (`screenings=False`,
 kind human) and `llm classify --second-screen`'s same-model check
@@ -267,8 +265,8 @@ still record their own screening again (replaces it as latest): the
 `--not-blind` correction that `sessions screen` itself advises after
 an unnamed `llm ask` needs it (`TestLLMToolsCommands
 .test_an_unnamed_question_is_warned_of`), so the review's "refuse any
-verdict" was narrowed. `export -f screen-sheet --undecided-by NAME`
-asks `verdict_by` with screenings (leaves out every record NAME gave
+verdict" was narrowed. `export -f screen-sheet --undecided-by NAME
+[--undecided-as KIND]` asks `verdict_by` with screenings (leaves out every record NAME gave
 any verdict on); a test checks both per screener.
 `sessions reset --by` is stripped, empty -> exit 2 ("--by: empty name"),
 and its help says a cleared verdict stays its screener's verdict in
