@@ -544,7 +544,8 @@ thresholds (a test ties them to the constants).
 the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
 none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous,
-title-kept-apart (the one work found is kept apart from the paper), partly-asked, from
+title-kept-apart (the one work found is kept apart from the paper),
+doi-of-another (another paper of the session has the DOI too), partly-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
@@ -706,7 +707,8 @@ unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`), no full text read or searched for the verdict (above) and
 no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, title-kept-apart, one or more
+(review.nw `sec:completed-lookup` since #404, = none-found, doi-of-another,
+title-not-found, title-ambiguous, title-kept-apart, one or more
 names per line; the one place to sort new outcomes; an outcome not
 listed counts as not settled). Refused: no record, unknown outcome,
 `found` on a record without an abstract, `failed`, `none-asked`, `partly-asked`, and

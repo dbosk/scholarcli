@@ -1186,7 +1186,7 @@ an abstract service (`ABSTRACT_SOURCE_FIELDS`). The lookup is `found`; its recor
 no `doi_asked`/`after_asked` unless a service was asked for something else; the
 origin in `abstract_fetched` has `record` (that id) and `from` (where that record
 had it from, the id when unknown). No DOI is given and nothing is folded:
-`EnrichedDecisions.taken` and `taken_abstract_lines` say that the two may be one
+`EnrichedDecisions.taken` and `lines_on_other_records` say that the two may be one
 work (`scholar enrich`; a warning of `fill_missing_abstracts`; the TUI's `G` and
 `looked_up_words` in words of their own), and promise nothing of
 `sessions reconcile`, which does not show every such pair. After a fold of the
@@ -1196,7 +1196,17 @@ check, which `apply_lookup` asks too): the title's match counts as none
 (`without_kept_apart`): nobody is asked about the DOI, nothing of the work is
 stored, and the outcome is `title-kept-apart`, a completed one, with the DOI in
 `candidates`. A preprint kept apart is not adopted, before anybody is asked, so
-what the lookup found for the paper itself, and its record, are kept.
+what the lookup found for the paper itself, and its record, are kept. Nor is one
+whose DOI a clearly different record holds (`DoiHolder.other`,
+`LookupOutcome.left_to_other`; `lines_on_shared_dois` says it).
+**A DOI that two papers of the session have** (#1027, enrich.nw
+`sec:doi-of-two-papers`): `doi_held(paper, paper)` gives the other one, of
+another title (`other_of_its_doi`, `LookupOutcome.doi_of_two`). The services
+are asked, and an answer counts only for the paper whose title it has
+(`match_by_title`); `of_another_title` lists the others. Crossref, Europe PMC
+(their answers hold no title), Unpaywall, the search for a preprint and the
+references are left out. The outcome without an abstract is `doi-of-another`,
+a completed one.
 **The DOI of an adopted preprint is asked about** (#1015, enrich.nw
 `sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
 abstract that is wanted goes through the same loop (`ask_about_doi`, the only

@@ -258,6 +258,25 @@ sessions, made in memory, not by the merge.
   share one note), draws of samples (both papers or neither), an agent's
   verdict (with its `decision_id`), label proposals. The synthesis names
   papers by paper id too: it writes about the first and warns of the other.
+- **A DOI that two different works come with** (#1027; scholar.nw
+  `sec:two-works-one-doi`). *Clearly* two works (`two_works_under_one_doi`):
+  the titles differ, and so do the first authors' surnames, or the years by
+  more than 1, or the kinds (thesis or not); a missing field says nothing.
+  A search, an add or a chain that meets such a work under a held DOI makes no
+  record and writes nothing on the held one but the link to the search, and
+  tells it (`note_other_work`, `told_other_works`, inside `told_renames`, so at
+  every place that tells renames). Two services in one search: the first is
+  kept, with a WARNING (`deduplicate_papers`). When two titles are HELD under
+  the DOI, what is found goes to the record of its title (`work_among` prefers
+  it; also `find_session_work` and `matching_entries`: `sessions check`,
+  `--cited-from`), and to neither when it has neither. Lookups: "A DOI that two
+  papers of the session have" in `enrichment.md`. Shown: `sessions show` and
+  its JSON (`two_titles_one_doi`), the report, `sessions reconcile`; no
+  conflicting copies, whatever their verdicts. `llm classify` takes the first
+  and says which one a later run takes (`waiting_for_their_doi`). Counts of
+  papers go by `copies_of_each_paper`. Not told apart: the Crossref check
+  (`verify`, `enrich`), which puts what it finds for a DOI on both. No command
+  corrects a wrong DOI.
 
 **Namesakes: two works of one title and first author, without a DOI** (#949,
 #513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;

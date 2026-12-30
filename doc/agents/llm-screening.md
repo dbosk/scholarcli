@@ -1255,6 +1255,13 @@ the model's: the final save's merge keeps this process's change when
 both changed a decision (it only logs a WARNING), and "pending" was
 judged by the session in memory.
 
+- **Two papers with different titles under one DOI** (#1027): a run takes
+  one (`copies_by_paper_id`), `llm classify` names the other
+  (`waiting_for_their_doi`), and the next run takes it. The one that can be
+  read goes first (`readable_titles_first`, also in a second screen), else a
+  first one that nobody can look up would hold the other back for good.
+  "Unread" is a question about a record and those of its title
+  (`unread_decisions`), not about an id.
 - **Held back before the model** (`held_back_decisions(session,
   candidates)`, told over ALL session decisions, candidates only
   filter): a pending copy is held back when, under its id
@@ -1265,7 +1272,7 @@ judged by the session in memory.
   a hand verdict on an ambiguous copy); and when its `paper_id_chain`
   (folded/renamed) leads to an id with a hand verdict that
   `plausibly_same_work` (NOT `may_be_copies`, True for any two papers
-  under a doi: id, which held a namesake renamed to a DOI back for
+  of one title under a doi: id, which held a namesake renamed to a DOI back for
   good) (a reset/screened copy left under an old id; else every run
   paid for an answer and dropped it). A namesake decided by hand (another
   union) holds nothing back; an LLM/agent-decided copy holds nothing
