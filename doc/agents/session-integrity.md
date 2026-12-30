@@ -411,16 +411,24 @@ context (#107). `review.save_session` now:
   a mark, which the new verdict does not get. A reason, a confidence, a time or
   labels gone without a record are a verdict still, since only who decides
   writes them; but what a relabel moves or clears (#1008, #1020,
-  `without_bare_times`) are none, and a new time is one. `correct_replaced_verdict` corrects the old verdict where it
-  went: in its reset record, which keeps what it said under `first_recorded`
-  and the time of a relabel under `relabelled_at`
+  `without_bare_times`) are none, and a new time is one.
+  `correct_loaded_verdict` corrects the old verdict where it
+  went, before the two sides are weighed, so also when the side with the
+  relabel went on to reset the paper or decide it again (#1032,
+  `sec:correction-not-seen`; until then such a verdict was in the history twice,
+  under both sources): in its reset record, which keeps what it said under
+  `first_recorded` and the time of a relabel under `relabelled_at`
   (`corrected_reset`; `reset_key` and `unmarked_state` compare such a
   record as it first was, `as_first_recorded`, so one that another process
-  holds uncorrected is the same); added when the same screener changed their
-  mind and the source was wrong; in the snapshots among the screenings; and in
-  the `X_reviewed` source of a person's review of the call. The outcome is that
-  of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
-  `human` (in sequence it is the review of a machine's call). **A correction
+  holds uncorrected is the same); in the snapshots among the screenings; and in
+  the `X_reviewed` source of a person's review of the call. A relabel is of the
+  loaded verdict when its record has that verdict's time (`corrections_of`,
+  both sides' relabels together; the later one holds, also over the one who
+  decided), and a record holds it by `verdict_mark` (`records_of`).
+  `correct_replaced_verdict` then sets the example mark on the record, and adds
+  a record when the same screener changed their mind and the source was wrong.
+  The outcome is that of the relabel and the verdict in sequence, but a person's
+  verdict over a supposed person's stays `human` (in sequence it is the review of a machine's call). **A correction
   beside a plain reset** goes to the reset's record in the same way, so the
   verdict is in the history once; the relabel record and the labels stay with
   the pending paper, and there is no log line. The record's number of
