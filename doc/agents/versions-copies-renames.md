@@ -692,7 +692,7 @@ links, provider and metadata go to the target: gaps by `merge_version_of`,
 and since #971 what this process changed on the copy goes where the target
 still has the value the copy was loaded with, `with_changes_of`). A copy on
 which this process changed only labels or the example mark counts as untouched
-(#1024, `only_labelled`, for every kind below too; review.nw
+(#1024, `only_labelled`, for every kind below but a rename's; review.nw
 `sec:labels-of-a-folded-copy`): `carry_from_dropped_copy` gives the target the
 labels by `carry_labels` (against the labels the copy was loaded with; weight
 `VERDICT` when the target's verdict is not the copy's), takes off those taken
