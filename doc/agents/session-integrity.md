@@ -384,10 +384,16 @@ context (#107). `review.save_session` now:
   pending paper), `VOIDED`, `SAME_VERDICT` (something else about the loaded
   verdict: a source put right, the example mark), `RESET`, `VERDICT`
   (`verdict_since`; or one without a time, as `sessions decide` without a
-  reason leaves it, whose side has a new record that the loaded verdict was
-  taken back or replaced, `takes_back`: any new record will not do, since a
-  merge puts others' there; the record's source may be one that a relabel
-  since the load gave). The
+  reason left it before #1008, whose side has a new record that the loaded
+  verdict was taken back or replaced, `takes_back`: any new record will not do,
+  since a merge puts others' there; the record's source may be one that a
+  relabel since the load gave). Since #1008 every verdict has a time
+  (`stamp_verdict`), so the limits named here for a verdict without one hold
+  for old verdicts only; two given in the same second still look alike, and a
+  relabelled one is under its old source's field and has no time for
+  `verdict_since`. Two processes that give the same
+  bare verdict (a machine's, no reason, no name, same evidence) gave one
+  (`repeated_verdict`): the later time stands, no warning, no history. The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
   correction beside a new verdict** (#1014, review.nw
@@ -396,7 +402,8 @@ context (#107). `review.save_session` now:
   gives way in both orders, with one INFO line for a relabel, and a WARNING for
   a mark, which the new verdict does not get. A reason, a confidence, a time or
   labels gone without a record are a verdict still, since only who decides
-  writes them. `correct_replaced_verdict` corrects the old verdict where it
+  writes them; but the bare times that a relabel clears (#1008,
+  `without_bare_times`) are none, and a new time is one. `correct_replaced_verdict` corrects the old verdict where it
   went: in its reset record, which keeps what it said under `first_recorded`
   and the time of a relabel under `relabelled_at`
   (`corrected_reset`; `reset_key` and `unmarked_state` compare such a
@@ -422,7 +429,7 @@ context (#107). `review.save_session` now:
   front of it stands whatever the times say, as with `mark-redo
   --include-replaced`; only the lighter side is voided) and that the redo
   could have reset (`voiding_redo`; `can_be_reset`, which `reset_decision`
-  asks too: no person's or confirmed verdict but the redo asker's own; a
+  asks too: no person's or confirmed verdict but the redo asker's own; an old
   verdict without a time stands; the WARNING says why): `void_verdict` puts
   it in `resets` as the
   redo itself would have. The example mark of a pending paper does not go
@@ -452,9 +459,11 @@ context (#107). `review.save_session` now:
   `record_verdicts` or a reset has it (same status, screener and time; a tag
   may differ, unless the verdict has no time). An agent's `agent_evidence` is
   dropped unsaid by a scholar of fc2477e or older that saves the session. It
-  is no part of `decision_verdict` either: when two processes give a paper the
-  same verdict, one without a reason but with `--searched`, the saver's
-  decision stands, and with it the saver's evidence, or none (#542). Which one
+  is no part of `decision_verdict` either: when two processes gave a paper the
+  same verdict without a time, one with `--searched`, the saver's
+  decision stood, and with it the saver's evidence, or none (#542); with
+  their times (#1008) two on different evidence are two verdicts, and the
+  other is kept with its evidence, as with a reason. Which one
   stands is unchanged: the saver's, or with `save_session(...,
   hands_stand=True)` a human's in the file over a machine's of ours (the
   recovery, `scholar mcp` and both TUIs, for the model's answers to `m`).

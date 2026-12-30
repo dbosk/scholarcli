@@ -209,8 +209,13 @@ API (`ReviewDecision(source=HUMAN)`, `mark_as_reviewed` alone) sets
 nothing. A machine `decide` (with `--force` over a human/reviewed
 decision) calls `clear_human_record`, after `replaced_verdict` has
 kept the human's verdict with the set fields under `"human"` in a
-`REPLACED_NOTE` reset record (#718, see screenings-agreement.md); `relabel_source` clears it and
-keeps the set fields as `"human"` in its relabel record (key absent
+`REPLACED_NOTE` reset record (#718, see screenings-agreement.md);
+`relabel_source` clears a machine's time when it has no reason or name beside
+it and is an earlier call's, not the relabelled verdict's (#1008): both
+machines' from a person's source, else the target's when the verdict has a time
+of its own under its old source (so a relabel can be taken back; the call's
+time stays in `resets`, a person's time is not put there); it clears the human
+record and keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset takes unreviewed decisions, which have
 none, and since #739 a human's batch taken back by its decider, whose
 record it clears and keeps under `"human"`; a later human decision overwrites it (time included), and
@@ -241,10 +246,12 @@ The CSV adds `human_decided_at, human_decided_via,
 human_by` after `agent_decided_at`. The audit table and its caption
 are deliberately unchanged: they neither count nor mention the
 records (tested byte-identical). Copies are compared by
-`decision_verdict` (= `decision_state` without `HUMAN_AUDIT_FIELDS`;
-LLM/agent fields stay in) in `_fold_direction`, `same_id_pairs` and
-`_decided_pairs` (alike/conflicting), so two copies a human decided
-alike at two moments still fold, are no alike pair and need no
+`copy_verdict` (`decision_verdict`, i.e. `decision_state` without
+`HUMAN_AUDIT_FIELDS`; LLM/agent fields stay in, but not the time of a
+verdict without reason and name, nor such a time in the history's traces,
+#1008) in `_fold_direction`,
+`same_id_pairs` and `_decided_pairs` (alike/conflicting), so two copies
+a human decided alike at two moments still fold, are no alike pair and need no
 `--all-copies`; a fold keeps the newer record (`newer_human_record`:
 by `human_decided_at`, a record beats none; the fold also carries both copies' `abstract_set` records). `decision_state` (merge,
 baseline, `pair_with_file`, `apply_tombstones`) keeps the record: those
