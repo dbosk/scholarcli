@@ -1247,7 +1247,9 @@ unavailable" / one info line per declined `provider not asked: reason
 (N papers)`, no hint / failed lookups per `provider: reason (count)`
 plus "Run again to retry the failed lookups." only when something
 failed. After the `Open access:` line, `open_access_tally_lines` splits
-unknown statuses into without a DOI / not in Unpaywall / failed (per
+unknown statuses into without a DOI / not in Unpaywall / with a DOI found in
+this run (`LookupOutcome.open_access_doi`, the DOI asked, is not the paper's
+now, #1015) / failed (per
 reason). Then, with or without Unpaywall, `preprint_tally_lines`: the
 papers left without a `pdf_url` for which a service that knows of
 preprints did not answer, per service and reason (#925;
