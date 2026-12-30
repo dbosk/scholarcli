@@ -527,9 +527,8 @@ second reading does, so it needs no registry of its own.
 **What a lookup did about a pair kept apart** (#1028, review.nw
 `sec:lookups-and-pairs`, `TestLookupsOfPairsKeptApart`). `--undo` drops a
 `title-kept-apart` record that no pair supports any more
-(`forget_lookups_let_go`: in `let_papers_join`, at each load, after the folds of
-a reconcile and at the end of a merge, since a save prefers any lookup record to
-none). It drops a `doi-of-another` record too, when no record with another
+(`forget_lookups_let_go`: in `let_papers_join`, at each load, and at the end of
+the merge that each save makes, since a save prefers any lookup record to none). It drops a `doi-of-another` record too, when no record with another
 title has the DOI any more. `--keep-apart` names an
 abstract that one of the two got from the other: taken from its record, or
 given by a service for its DOI (`abstracts_of_the_other`: the origin with the
