@@ -636,7 +636,9 @@ passes; a miss (cached by IEEE) only when none does. WoS's
 applies the same check through the tier's converter: a record under
 another DOI or none gives no UID, so the chain answer fails with
 `WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`); an answer without a
-record or a total is a failed lookup, in both tiers (#1007). The Expanded
+record or a total, or with a total above 0 and no readable record
+(`_whole_or_short`, as in the search), is a failed lookup, in both tiers
+(#1007). The Expanded
 converter reads only identifier type `doi`; which other types carry a
 DOI is undocumented (swagger lists none), so a record with only e.g.
 `xref_doi` is now refused: left until a recorded record shows one. By
