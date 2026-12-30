@@ -20,7 +20,7 @@ Part of the documents of a double screen (screenings-agreement.md,
   verdict of that screener, kind and name. The kind is `--undecided-as`,
   else the one kind that `review.kinds_named` finds for the name in the
   session; of two or more the export stops (exit 2, nothing written) and
-  asks for it (#1019). The output says how many papers were left out and as
+  asks for it (#1019). Stderr says how many papers were left out and as
   whose, so that a paper never goes missing in silence. With `--sample`, the lines of `review.sample_giveaway` (moved
   from tui.nw with `sample_holding`, review.nw `sec:sample-giveaway`;
   the TUI imports both) go to stderr. These options with another
