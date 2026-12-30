@@ -2296,7 +2296,7 @@ decide`'s copies rule; expanding lets one copy be decided alone.
 - One work = what the session's own links join (union-find over
   `session.decisions`, `work_threads(session)` -> `{id(d): tuple}`, one
   tuple per work in session order): (1) copies under one id in one
-  `copy_unions` union (any under a DOI id; hash id only when
+  `copy_unions` union (one title under a DOI id; hash id only when
   `plausibly_same_work`; an ambiguous copy alone); (2) a DOI-less copy
   and its DOI copy (`doi_copy_of` with `versions` over one paper per id,
   a published DOI before a preprint's, so two copies

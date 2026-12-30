@@ -223,12 +223,19 @@ sessions, made in memory, not by the merge.
   unregistered, when it is another work than the one held (#513), and the
   load takes anything of the held object only if `may_be_copies`
   (`paper_as_read`, session-integrity.md "a session read again").
-- **One question under one id**: `same_work_under_one_id` (scholar.nw
-  `sec:one-id`) says whether two records with one `Paper.id` are one work:
-  a DOI yes, a hash `plausibly_same_work`, which for two records without a
-  DOI is `same_work_without_doi`. Asked by the registry,
-  `deduplicate_papers`, `may_be_copies` (`copy_unions`, the load) and
-  `is_same_id_namesake`. `Paper.id` calls
+- **Two questions under one id** (#1027). *Is what a search or a lookup found
+  the work held?* `same_work_under_one_id` (scholar.nw `sec:one-id`): a DOI
+  yes, whatever the titles (a subtitle left out must not make two results of
+  one); a hash `plausibly_same_work`, which for two records without a
+  DOI is `same_work_without_doi`. Asked by the registry (`register`),
+  `work_among` (`deduplicate_papers`, `placed_among`, the append),
+  `parts_returning`, `apply_lookup` and `is_same_id_namesake` (hash ids
+  only). *Do two records that a session holds share a paper?* `may_be_copies`
+  (review.nw `sec:titles-under-one-doi`): under a DOI only with one title
+  (`titles_differ`, by `letters_of`; one without a title fits any), so that no
+  load or save writes one work's text over another's; a hash as above. Two
+  titles under one DOI are two unions, two rows in the TUI, two papers for the
+  classifier, and possible copies (`_one_id_pairs`), never folded. `Paper.id` calls
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
 
@@ -601,7 +608,8 @@ notes; since #942 also a preprint's DOI copy, `_doi_copy_pairs` with
 `versions=True`, paper by `one_entry_of`, all under `one_work_for_sure`;
 copies of one work under one id, `_one_id_pairs`, which leave no tombstone
 but a retirement, under a DOI only if the file stored one title for both,
-`stored_title`; and a pending decision into the one that links its DOI,
+`stored_title` (a further title is paired with the first record and listed
+as a possible copy); and a pending decision into the one that links its DOI,
 `_linked_pairs`; repeated until no pair is left, so a second reconcile folds nothing),
 saves (its save meets the file it loaded, so `file_as_loaded`
 keeps the merge from taking anything from a file copy, and the
@@ -1096,9 +1104,9 @@ under its own DOI beside the old record.
 `read_session_file` reads all of a file's papers first and
 `copy_unions` (or `united_copies`, papers only) makes the copies of one
 work under one id one `Paper`: per id, a copy joins the union it may be
-a copy of (`may_be_copies`: any copy under a `doi:` id, since one DOI
-is one work whatever the years; else `plausibly_same_work` against the
-union so far) or starts one; a copy that may be of 2+ unions (a yearless
+a copy of (`may_be_copies`: under a `doi:` id any copy of one title
+(`titles_differ`, #1027), whatever the years; else `plausibly_same_work`
+against the union so far) or starts one; a copy that may be of 2+ unions (a yearless
 copy beside a 2020 and a 2024 work) is in none and keeps its own paper
 (told after all unions are formed: members are re-judged against the
 other unions, unions that lost one are merged again). Each union: its
