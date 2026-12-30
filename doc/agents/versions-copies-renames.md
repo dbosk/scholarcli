@@ -238,6 +238,26 @@ sessions, made in memory, not by the merge.
   classifier, and possible copies (`_one_id_pairs`), never folded. `Paper.id` calls
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
+- **The name of a paper whose id another has** (#1027; cli.nw
+  `sec:a-name-of-two-papers`). Everywhere a command takes a paper id it takes a
+  decision id (`d:...`), also a retired one (`decisions_by_identity`): the
+  shared resolver `decisions_by_doi_and_id`, the lists of ids
+  (`listed_paper_id`, `listed_decisions`), the tools of models. A DOI or paper
+  id whose selected records have different titles is refused, with each one's
+  decision id, title, year and first author, never its verdict
+  (`refuse_two_papers`, `decisions_chosen`; exit 2): `decide` (all forms),
+  `screen`, `set-abstract`, `reset`, with `--all-copies` as the way for one
+  work in two spellings; `relabel`, `withdraw-decision`, `llm ask` and
+  `reconcile --keep-apart` without that way. A bad line of a file refuses the
+  whole run, as any unknown id does. `review.record_names(session)` gives each
+  decision's name (paper id, or decision id where titles differ) and
+  `first_of_each_paper` one decision per paper: use these two, not
+  `get_paper_id`, for anything that lists papers or keys them within a run
+  (sheets, `DecisionApp`, `SessionTools`, `scholar mcp`). What a session FILE
+  stores by paper id stays so: notes (`notes.py`: two papers under one DOI
+  share one note), draws of samples (both papers or neither), an agent's
+  verdict (with its `decision_id`), label proposals. The synthesis names
+  papers by paper id too: it writes about the first and warns of the other.
 
 **Namesakes: two works of one title and first author, without a DOI** (#949,
 #513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;

@@ -307,8 +307,9 @@ one way in, live and after a kill.
 stands, and the merge keeps the agent's beside it (session-integrity.md,
 "The verdict that loses is kept"), also when the human decided another copy
 that a process added meanwhile: the agent's copy is as it was before, its
-verdict beside it (an agent never decides a paper held twice,
-`only_decision`; `put_verdict` and `save_verdicts` ask
+verdict beside it (an agent never decides a paper held twice under one title,
+`only_decision`; two titles under one DOI are two papers, named by decision
+id, #1027; `put_verdict` and `save_verdicts` ask
 `copies_decided_by_hand`). On a paper that two servers, or a server
 and `sessions decide`, decided, the later save stands and the other verdict
 is in the paper's history. A verdict put in from a left journal goes beside

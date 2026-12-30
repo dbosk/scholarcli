@@ -2604,8 +2604,12 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   (that, and the context stop, are #810).
 - **`SessionTools(session, decisions=None, limits=None, *, themes=None,
   keys=None, frame_id, watcher, fetch)`**: scope = `decisions`
-  (default `session.kept_papers()`), first per paper id (as
-  `_unique_by_paper_id`); `themes` = `{label: [decisions]}`, default
+  (default `session.kept_papers()`), first per paper id and title
+  (`first_of_each_paper`, #1027), held by `id_of(decision)`: the paper id, or
+  the decision id where another title has that paper id, unless the caller's
+  `keys` name it by paper id (the synthesis, one per id:
+  `_unique_by_paper_id`); a shared DOI is refused (`shared`, `SHARED_NAME`);
+  what is written to the session has `paper_id_of(held id)`; `themes` = `{label: [decisions]}`, default
   **the synthesis's own grouping** (`_group_kept_papers_by_theme(scope,
   session.label_kinds)` from llm_review, i.e. `synthesis_themes`:
   undeclared labels are themes, a dropped default keeps its kind,

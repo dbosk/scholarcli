@@ -275,7 +275,8 @@ stays the human's. `decide
 --source agent --reason TEXT [--by NAME]` gives every selected record
 that reason, `--by` (None if not given, never guessed) and one
 `utc_now_iso()` per run. `--reasons-file F` (lines
-`ID<TAB>REASON[<TAB>CONFIDENCE]`; ID = session paper id, else a DOI
+`ID<TAB>REASON[<TAB>CONFIDENCE]`; ID = session paper id or decision id
+(`d:...`), else a DOI
 bare or `doi:`, `cli.decisions_named_by`, no `https://doi.org/`
 links, as for `--doi`; blank/`#` lines skipped; an empty third column
 = none; no tabs in a reason, a 4th column is refused naming each extra

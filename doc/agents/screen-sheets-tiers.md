@@ -11,7 +11,8 @@ Part of the documents of a double screen (screenings-agreement.md,
 - **Screen sheet** (cli.nw `sec:screen-sheet`): `scholar sessions
   export S -f screen-sheet [--sample ID] [--undecided-by NAME] [-o
   F[.tsv]]` writes a header line `id title year venue abstract` and
-  one line per paper id (copies once), tab-separated UTF-8, nothing
+  one line per paper (copies once; two titles under one DOI are two lines,
+  each with its decision id, #1027), tab-separated UTF-8, nothing
   else; tabs and every `str.splitlines` break → space
   (`sheet_field`). Papers (`screen_sheet_decisions`) =
   `second_screen_candidates` (`over="all"`, or the sample: decided
@@ -37,7 +38,7 @@ Part of the documents of a double screen (screenings-agreement.md,
   size, ids] (`screen_sheet_batches`): stable for one selection and
   size. Without the option the output is unchanged. `--pending`
   (#292, cli.nw `sec:first-screen-sheet`, `pending_sheet_decisions`)
-  lists the pending papers instead (first screen; one per paper id,
+  lists the pending papers instead (first screen; one per paper,
   same columns), exit 2 before loading with `--sample`/`--undecided-by`
   or another format; its batch ids differ from a decided sheet's
   because the id lists differ.
@@ -67,7 +68,7 @@ Part of the documents of a double screen (screenings-agreement.md,
   `databases_unknown` (links only to merged records or old links that
   fit several records); selected = sum(only) + several. Rule JSON has
   `meaning` (`TIER_CONDITION_MEANINGS`). Pending papers are one per
-  paper id (`review.pending_papers`, used by the sheet, the show line
+  paper id and title (`review.pending_papers`, used by the sheet, the show line
   and classify). Printed by `tier_lines` and written to
   `BASE-tier.json` (session, selection, rule, counts) with or without
   `--batch-size` (batch ids follow the tier). Without the options the
@@ -90,7 +91,8 @@ Part of the documents of a double screen (screenings-agreement.md,
   llm_review.nw `sec:tier-sample`): `sessions export S -f screen-sheet
   --pending <tier options> --rest-sample N --seed S [--batch-size B]
   [--dry-run]` lists instead of the tier a draw of N of the pending
-  papers the tier leaves out (`outside_tier`; one per paper id, so no
+  papers the tier leaves out (`outside_tier`; drawn by paper id, the sheet
+  listing every title of a drawn id, so no
   decided and no tier paper), drawn by `llm sample`'s draw:
   `llm_review.smallest_keys(sorted ids, random.Random(seed), N)` (the
   key step of `draw_llm_sample`, now shared; `test_golden_draw` and the
