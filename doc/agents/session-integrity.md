@@ -300,7 +300,9 @@ context (#107). `review.save_session` now:
   its first year since the load, has no DOI and went into a decision of a year
   that does not fit, comes back as a paper of its own with a WARNING ("was in no
   decision after the changes of two processes were joined"), pending if its
-  verdict stands where it had gone. No loss: a year that replaced a loaded one,
+  verdict stands where it had gone. A step of the merge that drops a decision
+  must say where it went, by a retirement or in `joined` (`join_new_copies`).
+  No loss: a year that replaced a loaded one,
   a DOI, and what this process loaded and holds no more. Before it adds, it
   looks for the work by title and first author among all decisions, those with
   a DOI too (`decisions_by_title`), and then asks `find_session_work` (2-3 s at
@@ -319,11 +321,15 @@ context (#107). `review.save_session` now:
   has no abstract, so that the next lookup asks). What the other lookup brought
   is not taken over; verdicts, labels, reasons and an abstract given by hand
   are. `warn_of_lost_doi` names the paper, both DOIs, `scholar sessions add S
-  --doi LOSING --found-via WHERE` (no command changes a stored DOI) and, when a
-  note was written under the losing DOI, `scholar notes show` with that id. The
-  losing DOI leads nowhere, so that the other work can be added later; what
-  led to it (a hash, a tombstone, a kept-apart pair) leads to the DOI that
-  stands (`test_a_target_renamed_again_still_leads_to_one`). Tests
+  --doi LOSING --found-via WHERE` (quoted for the shell; no command changes a
+  stored DOI), or says that one DOI is a preprint's, perhaps of the same work,
+  and, when a note was written under the losing DOI, `scholar notes show` with
+  that id. The losing DOI leads nowhere, so that the other work can be added
+  later; what led to it (a hash, a tombstone, a kept-apart pair) leads to the
+  DOI that stands (`test_a_target_renamed_again_still_leads_to_one`), but only
+  in the maps of the side whose DOI lost (`lead_past_lost_dois`), and only for
+  the loaded id when that side has two records with it: another record may have
+  the DOI by right, and keeps its ids, note and pairs. Tests
   `TestTwoDoisForOneRecord`.
   Paired
   decisions unite their providers (`united_providers`). A decision
