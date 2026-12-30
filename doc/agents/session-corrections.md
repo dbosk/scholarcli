@@ -16,7 +16,10 @@ verdict (`words_given(d, giver_of(d.source))`; the field names per giver are
 `WORDS_OF`) to the new source's fields, a person's too; a person and a machine
 of one name stay two screeners. Under a person's decision the machine's fields
 are an earlier call's: cleared, except a classifier's under an agent's decision
-(as `--keep-trace`; its number goes to `classifier_confidence`). The call
+(as `--keep-trace`; its number goes to `classifier_confidence`). But a
+confidence alone under a plain `human` was given with the decision (an agent's,
+from before `--source`; all 934 relabelled decisions of 14 real sessions) and
+goes along (`confidence_given`). The call
 itself is in `resets` (#764); a call from before #764 is only in the relabel
 record, named by `calls_without_verdict`, and `sessions show` says so
 (`calls_only_in_relabels`, `cli.lost_call_mark`). `correct_what_it_replaced`
