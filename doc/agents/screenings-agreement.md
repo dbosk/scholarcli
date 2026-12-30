@@ -75,10 +75,15 @@ marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
 concurrent save of the unmarked version is no new reset (would set
 aside screenings).
 `verdict_by(decision, name, screenings=True, kind=None)`: any verdict
-of `record_verdicts` with that name (kind ignored unless `kind`, #683);
-asked by `sessions screen`'s refusal and the sheet's `--undecided-by`,
+of `record_verdicts` by that screener (`same_screener`: kind and name, the
+first two of `screener_identity`; a person and an agent of one name are two,
+#1019), or without `kind` by anybody of that name, which only the sheet's
+`--undecided-by` asks, since it does not know who will read it: such a paper
+is missing from the sheet of a person who may screen it. Asked by `sessions
+screen`'s refusal (its `--as`; the refusal says "as a person|an agent|a
+model"), an MCP agent's checks (kind agent),
 and since #683 by the TUI's `made_by_reviewer` (`screenings=False`,
-name only) and `llm classify --second-screen`'s same-model check
+kind human) and `llm classify --second-screen`'s same-model check
 (`screenings=False, kind="llm"`), which before read only the decision
 as it stands (`verdict_screener`) and missed a first screener's
 verdict cleared by an override. "Human takes precedence" = the decision
@@ -253,7 +258,7 @@ ID] [--all-copies] [--dry-run] [--strict-quotes] [--strict]`** (cli.nw
 exit 2; `--by` required for every kind (exit 2 before loading; the
 model for llm); a screener who decided a selected paper
 (`verdict_by(..., screenings=False)`: the decision or snapshot, or a
-cleared decision of theirs; name only, kind ignored; since #665,
+cleared decision of theirs; kind and name; since #665,
 before only the decision's `verdict_screener`) is refused (exit 2,
 unsaved, line "PAPER: NAME already gave a verdict on this record": a
 change of mind is a `decide`; self-agreement is not computed and a
@@ -368,8 +373,8 @@ queue)`: None unless blind and `id(d)` in `blind_queue()` (= what
 `sampled_for_review` lists: every sample, band, census; not reset since
 draw); "own" if `made_by_reviewer` (`verdict_by(d, reviewer,
 screenings=False)`: a verdict of the decision under the reviewer's
-name, as it stands, snapshotted or cleared by a reset, kind ignored as
-in `sessions screen`, #683; before, `verdict_screener` kind human only;
+name, as it stands, snapshotted or cleared by a reset, kind human as
+in `sessions screen --as human`, #683; before, `verdict_screener` kind human only;
 test `TestBlindReviewHelpers.test_an_overridden_verdict_is_still_the_reviewers`); "revealed" if `reviewer_screening` (an
 `origin: screen` human screening of that name since the last declared
 redo, `screenings_since_redo`, one a reset set aside included, also one
@@ -1130,7 +1135,7 @@ call").
   against the call. One verdict each: the call is held by the
   screening's snapshot and by the REVIEWED_NOTE record, which
   `record_verdicts` dedupes (`_snapshot_key`); the human's decision
-  after it is `informed_decision` (same second and name). A review
+  after it is `informed_decision` (same second and `same_screener`). A review
   screening informs only its own reviewer's decisions
   (`informing_screens`, read by `counted_verdicts` and by
   `opens_the_conflict`, PR #767 reviews): bob
