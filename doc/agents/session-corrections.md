@@ -8,8 +8,30 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 [--from ...|a,b] --to agent|llm (--doi D ...|--paper-id ID ...|--all)
 [--dry-run] [--note TEXT] [--by TEXT]` changes the source of decided
 papers whose stored source is a `--from` value (pending papers never),
-via `review.relabel_source`: status, tags, confidence,
-`LLM_AUDIT_FIELDS`, `found_by`, provider stay; no `clear_machine_audit`.
+via `review.relabel_source`: status, tags, `found_by`, provider stay; no
+`clear_machine_audit`. **What was said goes along** (#1019, #1020, review.nw
+`sec:relabel-words`): name, reason, time, batch and confidence belong to the
+decision, not to the source. `move_words` takes those given with the standing
+verdict (`words_given(d, giver_of(d.source))`; the field names per giver are
+`WORDS_OF`) to the new source's fields, a person's too; a person and a machine
+of one name stay two screeners. Under a person's decision the machine's fields
+are an earlier call's: cleared, except a classifier's under an agent's decision
+(as `--keep-trace`; its number goes to `classifier_confidence`). The call
+itself is in `resets` (#764); a call from before #764 is only in the relabel
+record, named by `calls_without_verdict`, and `sessions show` says so
+(`calls_only_in_relabels`, `cli.lost_call_mark`). `correct_what_it_replaced`
+turns the history record "a human reviewed it" into a plain replaced verdict
+(old values under `first_recorded`), and the person's own screening of that
+review goes to the relabel record (`screenings`). The command lists the names
+that go along, with `--dry-run` too.
+**Relabelled by an older version** (`sec:older-relabels`): such a relabel
+record has no `before`, and the words are still under the old source. Never
+migrated: readers ask `as_relabelled(d)`, which gives a copy read as the
+relabel is meant, as far as the record tells. Read a machine's words through
+it (or `decision_trace`, `verdict_screener`, `reset_record`, which do), not
+from the fields. It cannot tell: a bare time that an older relabel cleared,
+whose a confidence was when the record does not note it, the verdict of a call
+reviewed before #764.
 `is_example` ("a human changed the machine's verdict") is cleared and
 its old value stored in the record: left set, it counted as a training
 example (`llm status`, `example_papers`, TUI filter), sorted first
@@ -24,7 +46,8 @@ human`). An LLM call an agent (not a human) confirmed becomes `agent`,
 not `agent_reviewed` (that means agent proposed, human confirmed); its
 LLM trace stays as provenance, and the report's LLM screening
 sentence still counts it (`llm_review.first_made_by_llm`: an LLM
-source, `llm_model` set, or a relabel record from an LLM source). Usage
+source, `llm_model` set, or a relabel record from `llm_reviewed`; one from
+`llm` says that no classifier decided). Usage
 errors exit 2 before loading (`--to` in `--from`, neither or both of
 `--all` and selectors, an unknown `--from` no decision holds); an
 unmatched selector exits 1 unsaved; a selected paper that is pending
@@ -33,7 +56,9 @@ decision of the paper. Prints `from -> to: N` counts; `--dry-run`
 writes nothing (no copy). Otherwise `keep_copy_before_run(session,
 "pre-relabel")`, one `_utcnow()` time for all records, `save_session`.
 Each decision records `ReviewDecision.relabelled`
-(`[{"from", "to", "at", "note", "by", "is_example"}]`, plus
+(`[{"from", "to", "at", "note", "by", "is_example"}]`, plus `before` (every
+machine field that changed, by its old name), `human` (the review's record),
+`calls_without_verdict`, `screenings`, `screenings_kind`, and
 `llm_confidence` from an LLM source to `agent`, #579; `by` only as
 given, never guessed; `add_relabel` once each, kept sorted by `at`,
 ties in insertion order): saved
@@ -210,11 +235,8 @@ nothing. A machine `decide` (with `--force` over a human/reviewed
 decision) calls `clear_human_record`, after `replaced_verdict` has
 kept the human's verdict with the set fields under `"human"` in a
 `REPLACED_NOTE` reset record (#718, see screenings-agreement.md);
-`relabel_source` clears a machine's time when it has no reason or name beside
-it and is an earlier call's, not the relabelled verdict's (#1008): both
-machines' from a person's source, else the target's when the verdict has a time
-of its own under its old source (so a relabel can be taken back; the call's
-time stays in `resets`, a person's time is not put there); it clears the human
+`relabel_source` moves the record's name, reason, batch and time to the new
+source's fields (above), clears the human
 record and keeps the set fields as `"human"` in its relabel record (key absent
 without a record); a reset takes unreviewed decisions, which have
 none, and since #739 a human's batch taken back by its decider, whose

@@ -221,7 +221,10 @@ screener fields of every counted snapshot of the old verdict with the
 new `verdict_screener`, stamps `relabelled_at`, keeps the replaced
 values under `before_relabel` (the first relabel's), and records the
 old kind as `screenings_kind` in the relabel record (only when one was
-corrected). `reset_decision` keeps the list and records
+corrected). The screening that recorded the person's review
+(`screenings_of_the_review`) is no person's any more: it goes to the relabel
+record's `screenings`, and `add_screening` refuses its id from then on, so a
+stale save cannot put it back. `reset_decision` keeps the list and records
 `"screenings": n` (the counted ones it saw) in the reset record when
 n > 0. **Races** (`ConcurrentHistory.of(ours, theirs)` before the
 union, `settle_concurrent_screenings` after the decision is merged, in

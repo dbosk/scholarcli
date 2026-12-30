@@ -399,7 +399,9 @@ context (#107). `review.save_session` now:
   relabelled one is under its old source's field and has no time for
   `verdict_since`. Two processes that give the same
   bare verdict (a machine's, no reason, no name, same evidence) gave one
-  (`repeated_verdict`): the later time stands, no warning, no history. The
+  (`repeated_verdict`): the later time stands, no warning, no history. What a
+  verdict says after a relabel is found by applying that relabel to the loaded
+  one (`loaded_as_corrected`), so a moved name or time is no new verdict. The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
   correction beside a new verdict** (#1014, review.nw
@@ -408,7 +410,7 @@ context (#107). `review.save_session` now:
   gives way in both orders, with one INFO line for a relabel, and a WARNING for
   a mark, which the new verdict does not get. A reason, a confidence, a time or
   labels gone without a record are a verdict still, since only who decides
-  writes them; but the bare times that a relabel clears (#1008,
+  writes them; but what a relabel moves or clears (#1008, #1020,
   `without_bare_times`) are none, and a new time is one. `correct_replaced_verdict` corrects the old verdict where it
   went: in its reset record, which keeps what it said under `first_recorded`
   and the time of a relabel under `relabelled_at`
