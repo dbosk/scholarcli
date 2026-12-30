@@ -49,6 +49,9 @@ its `to`; JSON `relabelled` when set) and the CSV column
 `paper_id`).
 A Scholar from before this loads such files but drops the list on its
 next save (checked under 528d933).
+A verdict that another process gives at the same time stands, and the
+correction goes to the replaced verdict in `resets` (#1014,
+session-integrity.md).
 **A label taken off without a decision** (#919, review.nw
 `sec:label-taken-off`, cli.nw `sec:labels-proposals-answered`):
 `scholar sessions labels S reject LABEL --untag [--by NAME]`, `drop LABEL
@@ -172,7 +175,8 @@ apply); else `keep_copy_before_run(session, "pre-reset")`, one
 ("(reset from discarded by llm)", `cli.reset_mark`; for a replaced
 verdict's record "(replaced a discarded decision by llm)"; the relabel mark
 is hidden on a still-pending reset paper and when the last relabel is
-older than the last reset, `relabel_after_reset`; JSON `resets`) and
+older than the last reset or corrected a verdict in the history
+(`relabelled_at` of its record), `relabel_after_reset`; JSON `resets`) and
 the CSV column `reset_from` (`status by source time [by NAME]; ...`,
 after the agent-trace and human-record columns, before
 `abstract_from`). Effects: audit table and

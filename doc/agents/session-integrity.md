@@ -218,10 +218,13 @@ context (#107). `review.save_session` now:
   verdict). The join checks each identity pair (`identities_agree`):
   one DOI, a rename chain from a DOI (either side's `renamed`), two
   renames from one paper id with `years_agree` (two DOIs given one
-  paper, `test_a_target_renamed_again_still_leads_to_one`) or one recorded
+  paper, "Two DOIs for one record" below) or one recorded
   year, both without one counting only when the rename leads to a DOI (to a
   hash it is a name that a reconcile put right, which every process holds and
-  which says nothing of the work), or
+  which says nothing of the work) and only from the id that *this* decision was
+  loaded under, or that led to it when that was a DOI (#1012: the rename of
+  the record of 2022, whose name a reconcile
+  put right, made the undated record's 2018 and 2022 one work), or
   `plausibly_same_work`, or a rename chain from a hash id whose recorded
   year is that of the paper under it (#518, `renamed_years`,
   versions-copies-renames.md), or one id and one year (a venue put right on one
@@ -289,7 +292,52 @@ context (#107). `review.save_session` now:
   pending verdict (survivor counted unchanged by its d: key) and its
   retired identity, no warning; c9cdce8 made the same pairing but its
   paper-id base key counted ours as changed. A decision paired there or by
-  `pair_renamed_file_copies` takes the file's identity (above). Paired
+  `pair_renamed_file_copies` takes the file's identity (above).
+  **No record is lost** (#1012, review.nw `sec:no-record-lost`,
+  `keep_lost_records`, last in the merge of the decisions): each record that
+  the file or this process held is looked for in the result, by identity, then
+  retirement, then renames and folds of its id. One that is nowhere, or that got
+  its first year since the load, has no DOI and went into a decision of a year
+  that does not fit, comes back as a paper of its own with a WARNING ("was in no
+  decision after the changes of two processes were joined"), pending if its
+  verdict stands where it had gone. A step of the merge that drops a decision
+  must say where it went, by a retirement or in `joined` (`join_new_copies`).
+  A record of this process that another process folded into a copy comes back
+  too, as the file's paper with its DOI, when this process gave the copy the
+  year of another work (`work_of_the_fold`, asked of the pairs, so that files
+  without decision ids are covered).
+  No loss: a year that replaced a loaded one on the same record,
+  a DOI, and what this process loaded and holds no more. Before it adds, it
+  looks for the work by title and first author among all decisions, those with
+  a DOI too (`decisions_by_title`), and then asks `find_session_work` (2-3 s at
+  20,000 records, so last); if only that names a decision, it warns ("unless it
+  is the work of") and adds nothing. The first version looked past the
+  decisions with a DOI and doubled a paper
+  (`test_a_work_that_the_file_has_under_a_doi_is_no_loss`). A real loss that it
+  catches: a reconcile joined two undated records to which this process gave
+  two years (`test_two_records_that_a_reconcile_joined_were_two_works`). About
+  0.1 s at 20,000 records when nothing is to be looked for.
+  **Two DOIs for one record** (#1013, review.nw `sec:two-dois`,
+  `are_two_dois`): both sides gave a record without a DOI one since the load,
+  and they are not known as versions of one work. The last saver's DOI stands,
+  with all that its lookup brought (`paper_of_a_pair` is not asked;
+  `abstract_fetched` of that side only, and no `abstract_lookup` when the paper
+  has no abstract, so that the next lookup asks). What the other lookup brought
+  is not taken over; verdicts, labels, reasons and an abstract given by hand
+  are. `warn_of_lost_doi` names the paper, both DOIs, `scholar sessions add S
+  --doi LOSING --found-via WHERE` (quoted for the shell; no command changes a
+  stored DOI), or says that one DOI is a preprint's, perhaps of the same work,
+  or that the session has the other too, by its id (so it is logged after
+  `keep_lost_records`),
+  and, when a note was written under the losing DOI, `scholar notes show` with
+  that id. The losing DOI leads nowhere, so that the other work can be added
+  later; what led to it (a hash, a tombstone, a kept-apart pair) leads to the
+  DOI that stands (`test_a_target_renamed_again_still_leads_to_one`), but only
+  in the maps of the side whose DOI lost (`lead_past_lost_dois`), and only for
+  the loaded id when that side has two records with it: another record may have
+  the DOI by right, and keeps its ids, note and pairs. Tests
+  `TestTwoDoisForOneRecord`.
+  Paired
   decisions unite their providers (`united_providers`). A decision
   added here (no baseline state, session with a baseline) that gives
   no verdict counts as unchanged: the file copy's verdict is taken.
@@ -353,9 +401,26 @@ context (#107). `review.save_session` now:
   bare verdict (a machine's, no reason, no name, same evidence) gave one
   (`repeated_verdict`): the later time stands, no warning, no history. The
   heavier stands whoever saves first, on a tie ours.
-  `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below (so a
-  `sessions relabel` saved last still puts the old verdict back over a new
-  one, with the warning). The lighter side's labels are carried one by one
+  `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
+  correction beside a new verdict** (#1014, review.nw
+  `sec:source-beside-verdict`) is none: a side that only relabelled or set or
+  cleared the example mark (`only_corrected`; labels may have changed too)
+  gives way in both orders, with one INFO line for a relabel, and a WARNING for
+  a mark, which the new verdict does not get. A reason, a confidence, a time or
+  labels gone without a record are a verdict still, since only who decides
+  writes them; but the bare times that a relabel clears (#1008,
+  `without_bare_times`) are none, and a new time is one. `correct_replaced_verdict` corrects the old verdict where it
+  went: in its reset record, which keeps what it said under `first_recorded`
+  and the time of a relabel under `relabelled_at`
+  (`corrected_reset`; `reset_key` and `unmarked_state` compare such a
+  record as it first was, `as_first_recorded`, so one that another process
+  holds uncorrected is the same); added when the same screener changed their
+  mind and the source was wrong; in the snapshots among the screenings; and in
+  the `X_reviewed` source of a person's review of the call. The outcome is that
+  of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
+  `human` (in sequence it is the review of a machine's call). `sessions show`
+  does not call the new verdict relabelled (`relabel_after_reset`). The lighter
+  side's labels are carried one by one
   against the loaded ones (`carry_labels`): an exclusion label on a keep or
   a second category is left out, a label the verdict rests on stays, each
   with a WARNING, as when a label goes off a verdict given or changed

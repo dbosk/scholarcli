@@ -898,7 +898,8 @@ the moved id: the join's check refuses a wrong move at every other
 holder, and no named case needs them. The join's agreement
 check (`identities_agree`, session-integrity.md) reads both sides'
 `renamed`: chains from a DOI, or two renames from one id where the
-years agree; and since #518 chains from a hash id whose rename recorded the
+years agree (or, years apart, from the id this decision was loaded under, one
+recorded year, #1012); and since #518 chains from a hash id whose rename recorded the
 paper's year (`ReviewSession.renamed_years`, old hash id -> year, by
 `record_rename(session, old, new, was)`; `is_the_work_renamed`,
 `same_year`; `HeldWorks.holder` asks it too since #984, so that a record of
@@ -1013,7 +1014,9 @@ id, else ours. Both decisions stay (neither is a loaded copy), are
 foldable, and reconcile leaves one under the adopted DOI; samples stay
 on the adopted id. Real-subprocess tests in both orders; the
 three-session case (a target renamed again by a third loader) in
-`test_a_target_renamed_again_still_leads_to_one`.
+`test_a_target_renamed_again_still_leads_to_one`. Since #1013 the merge first
+leads the ids of a record that got two DOIs past the losing one, so that this
+does not chain two DOIs (session-integrity.md, "Two DOIs for one record").
 `settle_rename_cycles` (after the merge's union) drops the entry of a
 pair `a -> b`, `b -> a` that leads away from the held id, so a rename
 back leaves no cycle on disk.
