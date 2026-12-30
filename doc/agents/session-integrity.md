@@ -302,7 +302,11 @@ context (#107). `review.save_session` now:
   decision after the changes of two processes were joined"), pending if its
   verdict stands where it had gone. A step of the merge that drops a decision
   must say where it went, by a retirement or in `joined` (`join_new_copies`).
-  No loss: a year that replaced a loaded one,
+  A record of this process that another process folded into a copy comes back
+  too, as the file's paper with its DOI, when this process gave the copy the
+  year of another work (`work_of_the_fold`, asked of the pairs, so that files
+  without decision ids are covered).
+  No loss: a year that replaced a loaded one on the same record,
   a DOI, and what this process loaded and holds no more. Before it adds, it
   looks for the work by title and first author among all decisions, those with
   a DOI too (`decisions_by_title`), and then asks `find_session_work` (2-3 s at
@@ -323,6 +327,8 @@ context (#107). `review.save_session` now:
   are. `warn_of_lost_doi` names the paper, both DOIs, `scholar sessions add S
   --doi LOSING --found-via WHERE` (quoted for the shell; no command changes a
   stored DOI), or says that one DOI is a preprint's, perhaps of the same work,
+  or that the other is a paper of its own in the session (so it is logged after
+  `keep_lost_records`),
   and, when a note was written under the losing DOI, `scholar notes show` with
   that id. The losing DOI leads nowhere, so that the other work can be added
   later; what led to it (a hash, a tombstone, a kept-apart pair) leads to the

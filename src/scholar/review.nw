@@ -39063,6 +39063,7 @@ def merge_concurrent_changes(
     gone_copies: list[tuple[str, ReviewDecision, bool]] = []
     absorbed: list[tuple[ReviewDecision, ReviewDecision]] = []
     lost_dois: list[LostDoi] = []
+    doi_warnings: list[tuple[Paper, Paper]] = []
     joined: dict[int, ReviewDecision] = {}
     paired, additions = pair_with_file(
         session, on_disk, gone_copies, absorbed, joined
@@ -39168,7 +39169,9 @@ def merge_concurrent_changes(
     apply_tombstones(session, base, paired)
     <<tell apart the works that share an id>>
     unfold_held_records(session)
-    keep_lost_records(session, on_disk, before, joined)
+    keep_lost_records(session, on_disk, before, joined, paired)
+    for kept_paper, lost_paper in doi_warnings:
+        warn_of_lost_doi(session, kept_paper, lost_paper)
 
     <<merge research context from disk>>
 
@@ -44052,6 +44055,59 @@ def test_a_year_that_a_doi_corrected_does_not_come_back(self, caplog):
           for d in self._load().decisions] == [(2010, True)]
   assert "in no decision" not in caplog.text
 
+@pytest.mark.parametrize("fold_last", [True, False])
+@pytest.mark.parametrize("ids", [True, False])
+@pytest.mark.parametrize("doi", ["10.5555/a", None])
+@pytest.mark.parametrize("year", [None, 2015])
+@pytest.mark.parametrize("judged", [True, False])
+def test_a_work_folded_into_what_is_another_work_here(
+    self, judged, year, doi, ids, fold_last, caplog):
+  """A reconcile joined the work of 2015 with a copy, which this process found
+  to be of 2020. Both works stand, whoever saves last, and the verdict given on
+  the copy stays with it."""
+  from scholar.scholar import isolated_registry
+  def copy(year, **found):
+    return replace(self._paper(year, **found), authors=["Lovelace, Ada"])
+  self._save(self._paper(2015), copy(year))
+  first = self._load()
+  mark = first.decisions[1]
+  first.decisions[0].status = DecisionStatus.PENDING
+  first.decisions[0].tags = []
+  if not judged:
+    mark.status, mark.tags = DecisionStatus.PENDING, ["seen"]
+  save_session(first)
+  late = self._load()
+  file = session_file_path(first)
+  before = file.read_text()
+  with isolated_registry():
+    assert reconcile_session(first.name)
+  folder = self._load()
+  [joined] = folder.decisions
+  if doi:
+    change_paper(folder, joined, replace(joined.paper, doi=doi, year=2015))
+  copied = late.decisions[1]
+  change_paper(late, copied, copy(2020, doi="10.5555/b"))
+  if fold_last:
+    file.write_text(before)
+  for session in (late, folder) if fold_last else (folder, late):
+    if not ids and session is late:
+      data = json.loads(file.read_text())
+      for record in data["decisions"]:
+        record.pop("decision_id", None)
+      file.write_text(json.dumps(data))
+    save_session(session)
+  assert sorted((d.paper.year, d.paper.doi) for d in self._load().decisions
+                ) == [(2015, doi), (2020, "10.5555/b")]
+  if ids:
+    [there] = [d for d in self._load().decisions if d.paper.year == 2020]
+    assert there.is_decided == judged
+  if not fold_last and ids:
+    lines = [r.getMessage() for r in caplog.records]
+    assert sum("in no decision" in line for line in lines) == 1
+    assert [line for line in lines if "two DOIs" in line and not line.endswith(
+      f"{doi} is a paper of its own")] == []
+    assert any("two DOIs" in line for line in lines) == bool(doi)
+
 def test_a_decision_that_was_given_another_paper_is_left_alone(self):
   """It is not the loaded record with a year or a DOI more: it keeps its
   verdict, and the record in the file stays beside it."""
@@ -44245,14 +44301,16 @@ def keep_lost_records(
     session: ReviewSession, on_disk: ReviewSession,
     before: Sequence[tuple[ReviewDecision, Paper]],
     joined: Mapping[int, ReviewDecision],
+    paired: Mapping[int, ReviewDecision],
 ) -> None:
     """Add to the merged `session` each record that `on_disk` or `session`
     itself held and that no decision holds now, and log a warning for each.
 
     `before` are the decisions of `session` from before the merge with the
     papers they had then, and `joined` says into which decision one went that
-    was dropped without a retirement (`join_new_copies`). What this process
-    loaded and no longer held then is left out.
+    was dropped without a retirement (`join_new_copies`). `paired` are the
+    file's copies of the decisions, by `id()`. What this process loaded and no
+    longer held then is left out.
     """
     by_identity = {d.decision_id: d for d in session.decisions
                    if d.decision_id is not None}
@@ -44287,13 +44345,19 @@ def keep_lost_records(
                 record, base) not in base.decisions
         return not (paper.doi or dict(zip(PAPER_STATE_FIELDS, state))["year"])
 
+    <<find the work that a [[record]] was joined into>>
+
     for record, paper in sought:
         now = went_to(record, paper)
         if now is None:
             names = {record.decision_id, get_paper_id(paper)}
             if names & loaded and not names & held_before:
                 continue
-        elif years_agree(now.paper, paper) or not first_year(record, paper):
+        elif years_agree(now.paper, paper):
+            continue
+        elif (joined_work := work_of_the_fold(record, paper, now)) is not None:
+            paper = joined_work
+        elif not first_year(record, paper):
             continue
         works = works or decisions_by_title(session.decisions)
         if any(plausibly_same_work(paper, other.paper)
@@ -44302,6 +44366,33 @@ def keep_lost_records(
         held = find_session_work(session, paper)
         <<warn of a [[record]] that may be the work of [[held]]>>
         <<bring the lost [[record]] back>>
+@
+
+Another year is no correction when it is that of \emph{another} record.  A
+reconcile in one process can fold a record of 2015 into a copy without a year,
+which is of 2015 then, while this process holds both and finds that the copy is
+a work of 2020.  The merge gives the decision the year and the DOI that were
+found here, and the work of 2015, which was in the file, is in no decision.  It
+does not matter whether the copy had a year before: the two were one record only
+as long as both were of 2015.  When the other process saves last there are two
+papers, and so there are when this one does.  The paper that comes back is the
+file's, with the DOI and all else that was found for it there.
+
+<<find the work that a [[record]] was joined into>>=
+own = {id(record) for record, _ in before}
+
+def work_of_the_fold(
+    record: ReviewDecision, paper: Paper, now: ReviewDecision
+) -> Paper | None:
+    """The file's paper of the work of `record`, one of this process, when
+    another process joined it with the decision `now`, which was that work
+    in the file and by this merge is another."""
+    copy = paired.get(id(now))
+    if (id(record) not in own or copy is None
+            or paper.year is None or copy.paper.year is None
+            or not years_agree(copy.paper, paper)):
+        return None
+    return copy.paper
 @
 
 The decision of the record may be the very object that was merged into the
@@ -44332,6 +44423,7 @@ if (back.decision_id is None or back.decision_id in by_identity
         set(by_identity) | set(session.retired_decisions))
 by_identity[back.decision_id] = back
 by_id.setdefault(get_paper_id(back.paper), back)
+works.setdefault(_work_index_key(back.paper), []).append(back)
 session.decisions.append(back)
 logger.warning(
     "Session %s: %s (%s, %s) was in no decision after the changes of two "
@@ -48963,7 +49055,7 @@ lost_dois.append(LostDoi(
         moved_key or base_key_of(decision, base)) if base else None))
 if other.paper.doi != dict(
         zip(PAPER_STATE_FIELDS, base_paper or ())).get("doi"):
-    warn_of_lost_doi(session, merged, other.paper)
+    doi_warnings.append((merged, other.paper))
 <<keep what the lookup of the standing DOI says>>=
 decision.abstract_fetched = list(standing.abstract_fetched)
 if not decision.paper.abstract:
@@ -49051,6 +49143,14 @@ def warn_of_lost_doi(
     """Log that a paper of `session` is `kept` and no longer `lost`, whose DOI
     another process, or this one, had found for it."""
     lost_id = get_paper_id(lost)
+    opening = (
+        f"Session {session.name or session.query}: two processes found two "
+        f"DOIs for one paper, {lost.doi} ({lost.title}) and {kept.doi} "
+        f"({kept.title}). It is {kept.doi} now, without what was found with "
+        "the other. ")
+    if any(get_paper_id(d.paper) == lost_id for d in session.decisions):
+        logger.warning("%s%s is a paper of its own", opening, lost.doi)
+        return
     try:
         noted = lost_id in {n.paper_id for n in list_papers_with_notes()}
     except NotesFileError:
@@ -49058,10 +49158,7 @@ def warn_of_lost_doi(
     preprints = [doi for doi in (lost.doi, kept.doi)
                  if is_preprint_paper(doi, None)]
     logger.warning(
-        "Session %s: two processes found two DOIs for one paper, %s (%s) and "
-        "%s (%s). It is %s now, without what was found with the other. %s%s",
-        session.name or session.query, lost.doi, lost.title, kept.doi,
-        kept.title, kept.doi,
+        "%s%s%s", opening,
         f"{preprints[0]} is a preprint's, perhaps of the same work"
         if len(preprints) == 1 else
         "If the review should have the other too, add it: scholar sessions "
@@ -49075,7 +49172,10 @@ A DOI can hold characters that mean something to the shell, as
 [[10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O]] does, so the
 commands quote it.  When one of the two is a preprint's, it is likely that of
 the same work, and to add it would give the review the work twice.  Then the
-warning says that instead.
+warning says that instead.  And the other work may be in the session already, as
+a record that had the DOI or as one that the merge would have lost
+(\cref{sec:no-record-lost}).  So the warnings are given at the end of the merge,
+and one about such a work says that it is there.
 
 Let's check this through real saves, with the look-up that [[scholar enrich]]
 applies.  Two processes loaded a record without a DOI, and each finds one.
