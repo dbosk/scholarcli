@@ -448,9 +448,9 @@ the search output (`# Results: failed (...)` in CSV, the table, JSON),
 `sessions show` ("Queries by provider:") and the report's provider table
 show "failed". S2 and IEEE set the generic `SEARCH_CUT_SHORT` in the
 `cacheable=False` branch when an HTTP request failed (not when a redirect
-to another host was refused for the key's sake, #992); every other
-failure has its reason (WoS: always, from `_tier_failure`). A new
-provider should give reasons.
+to another host was refused for the key's sake, #992, or led nowhere,
+#1007: `network.RedirectFailed`); every other failure has its reason
+(WoS: always, from `_tier_failure`). A new provider should give reasons.
 
 **No false zeros (#921, providers.nw `sec:unreadable-answers`,
 `sec:no-false-zeros`).** A zero is recorded only when the service said
@@ -486,6 +486,30 @@ it. Four pieces, all shared:
   limiter's reason while it refuses, else `NO_ANSWER`. So a path that
   forgets `last_error` fails instead of giving 0; a whole answer that is
   not cached must call `answer_taken`.
+
+**Pages without their list (#1007, providers.nw
+`sec:pages-without-a-list`, with the table of every paged reader).** A
+page of status 200 without its list is an unreadable answer, on a chain
+too, not the last page: S2's readers all go through `s2_page(data,
+total=None)` (`[]` only when the total is 0), OpenAlex's references are
+read inside `openalex_answer()`, and WoS's one-page citing works and
+references through `wos_only_page`. Papers of the pages before are kept,
+`N, incomplete (reason)`. `TestPagesWithoutTheirList` runs every chain at
+the HTTP adapter.
+
+**Lists that the publisher withholds (#1007, providers.nw
+`sec:s2-withheld`).** S2 answers 200 with `data: null` and a notice
+("... elided by the publisher: {'references'}.") for many papers'
+references, fewer citations (three public GitHub projects report it, named
+in the prose; no recording of ours). Until #1007 that was a cached 0.
+`s2_related_page(data, relation)` raises `ListWithheld` when the page has no
+works and `s2_withholds` finds a notice naming THIS list in any string
+outside `data` (its place is undocumented): "the publisher withholds this
+paper's references from Semantic Scholar", a failed answer, not cached,
+logged at info, not asked again in the run. Empty lists cached by older
+versions are not believed: S2's new ones are under `(relation,
+S2_EMPTY_LISTS, id, limit)`, and the enrichment cache names its own in
+`found_empty` (`EMPTY_LISTS`, enrich.nw).
 
 `TestNoFalseZeros` runs every registered provider (plus `s2 bulk`, `wos
 expanded`, `scopus standard`) through `Search.execute` with real
@@ -606,7 +630,8 @@ passes; a miss (cached by IEEE) only when none does. WoS's
 `_get_uid_for_doi` (the UID behind `sessions chain`/TUI citations)
 applies the same check through the tier's converter: a record under
 another DOI or none gives no UID, so the chain answer fails with
-`WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`). The Expanded
+`WOS_NO_RECORD_FOR_DOI` (`TestWosUidChecksTheDoi`); an answer without a
+record or a total is a failed lookup, in both tiers (#1007). The Expanded
 converter reads only identifier type `doi`; which other types carry a
 DOI is undocumented (swagger lists none), so a record with only e.g.
 `xref_doi` is now refused: left until a recorded record shows one. By
@@ -764,8 +789,22 @@ form documented for it).
 ## Citation answers (`chain_answer`, #377)
 
 providers.nw `sec:chain-answers`, `sec:openalex-chain`.
-`fetch_citations`/`fetch_references` (TUI, enrich) keep their habits:
-limit 100, failures logged as [], providers merged; they now include
+`fetch_citations`/`fetch_references` (the TUI's `a`, `A` and `G`, never
+`scholar enrich`; one function, `fetch_related`) keep their habits: limit
+100, providers merged. An empty list only when a provider answered none and
+no provider failed (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
+or its kind `ListWithheld` when the publisher's notice is the only failure:
+the TUI says it, enrichment stores nothing (warning; info without a `fault`:
+withheld, or no provider knows the paper, which S2 and WoS log as info too).
+Each provider is asked through `chain_answer(..., limit)` (a limited call
+leaves `related_fresh` alone). The TUI's `G` can ask for two papers at once,
+so the three `last_related_*` attributes below are kept per thread
+(`PerThread` of utils.nw in the mixin `RelatedOutcome`,
+`sec:answers-per-thread`): set and read them in the thread that asked, right
+after the call, and give a new provider with citation methods the mixin. Works with neither title nor DOI are no zero either.
+"No record" (the three constants) is neither failure nor zero; a provider
+that declines counts as absent. Works from one provider while another
+failed are merged and stored without a mark. They include
 OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
 wos only with the Expanded key). `chain_answer(provider, doi,
 direction)` asks one provider with `limit=None` and returns
@@ -813,8 +852,9 @@ request is no page of `CHAIN_PAGE_CAP`; the last page asks only what
 the limit leaves; cache keys hold the limit, so entries for the limits
 None and 100 hit as before; size of a 1000-page with abstracts
 not recorded); a 404 reads as
-`S2_RELATED_NOT_FOUND` (failed) and is NOT cached (old caches hold
-[] = 0). WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
+`S2_RELATED_NOT_FOUND` (failed) and is NOT cached; a 404 on a LATER page
+is `HTTP 404`, incomplete, not cached (#1007).
+WoS (#394, `sec:wos-chain-paging`; Expanded swagger read
 2026-12-02: `/citing` and `/references` page by `count` 0-100 and
 `firstRecord` 1-100000, `QueryResult.RecordsFound` is the total, no
 cursor): `limit=None` (`_all_wos_related`/`_wos_related_pages`) asks
@@ -835,7 +875,8 @@ dropped as before and, with no limit, said as a shortfall ("k of n
 cited references have no title and were left out"; a limited call says
 nothing). A limited call (TUI, enrich) is one
 page as before: a full page of 100 is `WOS_PAGE_FILLED` (also from the
-cache). No UID = `WOS_NO_RECORD_FOR_DOI`. Starter: NotImplementedError
+cache). No UID = `WOS_NO_RECORD_FOR_DOI`, but the request's own reason
+when the lookup of the UID failed (#1007). Starter: NotImplementedError
 (failed). Tests `TestWosChainPaging` replay two recorded citing pages
 (2026-12-02, source 10.1038/nature14539, RecordsFound 56691, trimmed to
 3 records, page size patched to 3) with `strict_replies` and real

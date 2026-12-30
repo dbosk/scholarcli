@@ -1047,6 +1047,9 @@ DOI): only `scholar enrich` and `scholar verify` make it.
 second screen's copy groups, `PaperTools.paper` is a property of the
 decision, `keeping_the_row` keeps the TUI's cursor. `G` on a paper whose
 lookup has not ended is refused (`app.looking_up`, by paper id).
+Its notice names what was gained, else what is missing, and why a list of
+references or citations is unknown (`LookupOutcome.lists_unknown`, from
+`ListUnknown.why`); "already enriched" only when nothing is missing.
 Tests: `TestEveryLookupRecordsTheSame` (cli.nw `sec:enrich-one-path`:
 every entry point on recorded HTTP answers, with request counts, and the
 held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `TestApplyLookup`,
@@ -1541,7 +1544,8 @@ line, a table fragment, ... Flag, never drop.
   it, a front-matter word followed by "by" + a capitalised name is a
   heading again ("Foreword by the editors ... argues" stays prose). Not covered: free-form statements, an
   article's opening paragraph, non-English boilerplate. 10,000
-  abstracts of ~1,000 characters take about 0.2 s (test allows 1 s).
+  abstracts of ~1,000 characters take about 0.2 s (the test compares with
+  collapsing the white space of the same texts: at most 25 times that).
 - **enrich** (`sec:replace-doubtful-abstract`): `needs_enrichment(p,
   fields, judge_abstract=False)`, `enrich_paper(..., judge_abstract=
   False)`, `enrich_papers(..., judge_abstracts=[bool per paper])`.
