@@ -118,8 +118,10 @@ list, `~n`, `llm sample`, examples, audit table, `paper_info`, MCP,
 classifier's, None when the file cannot say (an agent's decision over a
 kept trace with one number, stored before the field or saved since by an
 older scholar: the agent's; a correction of it says so on stderr).
-`relabel_source` llm → agent notes `llm_confidence` in its record, so a
-later correction knows it. Not in `LLM_AUDIT_FIELDS` (in
+`relabel_source` from `llm_reviewed` puts the classifier's number there; from
+`llm` the number is the decision's own and stays the decider's. It
+notes `llm_confidence` in its record, by which a file that an older version
+relabelled is read (`as_relabelled`). Not in `LLM_AUDIT_FIELDS` (in
 `MACHINE_AUDIT_FIELDS`: cleared, in a reset's trace); in
 `decision_verdict` it shares `llm_confidence`'s place, a pair when set
 (kept baselines compare by place); `take_verdict_of` takes both. CSV:

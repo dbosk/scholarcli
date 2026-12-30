@@ -74,11 +74,15 @@ coordinator). `reset_key` = the reset record without the marker:
 marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
 concurrent save of the unmarked version is no new reset (would set
 aside screenings).
-`verdict_by(decision, name, screenings=True, kind=None)`: any verdict
-of `record_verdicts` with that name (kind ignored unless `kind`, #683);
-asked by `sessions screen`'s refusal and the sheet's `--undecided-by`,
+`verdict_by(decision, name, *, kind, screenings=True)` (`kind` required, so
+that no caller forgets it): any verdict
+of `record_verdicts` by that screener (`same_screener`: kind and name, the
+first two of `screener_identity`; a person and an agent of one name are two,
+#1019). Asked by the sheet's `--undecided-by` (its `--undecided-as`, or the
+one kind that `kinds_named` finds for the name), `sessions screen`'s refusal (its `--as`; the refusal says "as a person|an agent|a
+model"), an MCP agent's checks (kind agent),
 and since #683 by the TUI's `made_by_reviewer` (`screenings=False`,
-name only) and `llm classify --second-screen`'s same-model check
+kind human) and `llm classify --second-screen`'s same-model check
 (`screenings=False, kind="llm"`), which before read only the decision
 as it stands (`verdict_screener`) and missed a first screener's
 verdict cleared by an override. "Human takes precedence" = the decision
@@ -221,7 +225,10 @@ screener fields of every counted snapshot of the old verdict with the
 new `verdict_screener`, stamps `relabelled_at`, keeps the replaced
 values under `before_relabel` (the first relabel's), and records the
 old kind as `screenings_kind` in the relabel record (only when one was
-corrected). `reset_decision` keeps the list and records
+corrected). The screening that recorded the person's review
+(`screenings_of_the_review`) is no person's any more: it goes to the relabel
+record's `screenings`, and `add_screening` refuses its id from then on, so a
+stale save cannot put it back. `reset_decision` keeps the list and records
 `"screenings": n` (the counted ones it saw) in the reset record when
 n > 0. **Races** (`ConcurrentHistory.of(ours, theirs)` before the
 union, `settle_concurrent_screenings` after the decision is merged, in
@@ -250,7 +257,7 @@ ID] [--all-copies] [--dry-run] [--strict-quotes] [--strict]`** (cli.nw
 exit 2; `--by` required for every kind (exit 2 before loading; the
 model for llm); a screener who decided a selected paper
 (`verdict_by(..., screenings=False)`: the decision or snapshot, or a
-cleared decision of theirs; name only, kind ignored; since #665,
+cleared decision of theirs; kind and name; since #665,
 before only the decision's `verdict_screener`) is refused (exit 2,
 unsaved, line "PAPER: NAME already gave a verdict on this record": a
 change of mind is a `decide`; self-agreement is not computed and a
@@ -259,8 +266,8 @@ still record their own screening again (replaces it as latest): the
 `--not-blind` correction that `sessions screen` itself advises after
 an unnamed `llm ask` needs it (`TestLLMToolsCommands
 .test_an_unnamed_question_is_warned_of`), so the review's "refuse any
-verdict" was narrowed. `export -f screen-sheet --undecided-by NAME`
-asks `verdict_by` with screenings (leaves out every record NAME gave
+verdict" was narrowed. `export -f screen-sheet --undecided-by NAME
+[--undecided-as KIND]` asks `verdict_by` with screenings (leaves out every record NAME gave
 any verdict on); a test checks both per screener.
 `sessions reset --by` is stripped, empty -> exit 2 ("--by: empty name"),
 and its help says a cleared verdict stays its screener's verdict in
@@ -365,8 +372,8 @@ queue)`: None unless blind and `id(d)` in `blind_queue()` (= what
 `sampled_for_review` lists: every sample, band, census; not reset since
 draw); "own" if `made_by_reviewer` (`verdict_by(d, reviewer,
 screenings=False)`: a verdict of the decision under the reviewer's
-name, as it stands, snapshotted or cleared by a reset, kind ignored as
-in `sessions screen`, #683; before, `verdict_screener` kind human only;
+name, as it stands, snapshotted or cleared by a reset, kind human as
+in `sessions screen --as human`, #683; before, `verdict_screener` kind human only;
 test `TestBlindReviewHelpers.test_an_overridden_verdict_is_still_the_reviewers`); "revealed" if `reviewer_screening` (an
 `origin: screen` human screening of that name since the last declared
 redo, `screenings_since_redo`, one a reset set aside included, also one
@@ -1113,7 +1120,9 @@ call").
   `set_human_reason` also sets it on `review_screening_of(decision)`
   (review.nw: a review screening, `is_review_screening`, of the same
   `human_by`, `at == human_decided_at`, and the decision's status and
-  tags, the last telling a re-decision in the same second apart), and
+  tags, the last telling a re-decision in the same second apart; exactly
+  one, else None and the words go to the decision only, as a relabel then
+  leaves the screenings, #1019), and
   stamps `reason_at` (the merge takes the later stamp's reason, review
   `test_a_stale_save_keeps_the_screenings_reason`, both save orders),
   so a later re-decision by the same reviewer leaves the screening's
@@ -1127,7 +1136,7 @@ call").
   against the call. One verdict each: the call is held by the
   screening's snapshot and by the REVIEWED_NOTE record, which
   `record_verdicts` dedupes (`_snapshot_key`); the human's decision
-  after it is `informed_decision` (same second and name). A review
+  after it is `informed_decision` (same second and `same_screener`). A review
   screening informs only its own reviewer's decisions
   (`informing_screens`, read by `counted_verdicts` and by
   `opens_the_conflict`, PR #767 reviews): bob

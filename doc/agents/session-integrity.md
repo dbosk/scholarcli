@@ -399,7 +399,9 @@ context (#107). `review.save_session` now:
   relabelled one is under its old source's field and has no time for
   `verdict_since`. Two processes that give the same
   bare verdict (a machine's, no reason, no name, same evidence) gave one
-  (`repeated_verdict`): the later time stands, no warning, no history. The
+  (`repeated_verdict`): the later time stands, no warning, no history. What a
+  verdict says after a relabel is found by applying that relabel to the loaded
+  one (`loaded_as_corrected`), so a moved name or time is no new verdict. The
   heavier stands whoever saves first, on a tie ours.
   `SAME_VERDICT`/`VERDICT` on both sides are two verdicts, as below. **But a
   correction beside a new verdict** (#1014, review.nw
@@ -408,7 +410,7 @@ context (#107). `review.save_session` now:
   gives way in both orders, with one INFO line for a relabel, and a WARNING for
   a mark, which the new verdict does not get. A reason, a confidence, a time or
   labels gone without a record are a verdict still, since only who decides
-  writes them; but the bare times that a relabel clears (#1008,
+  writes them; but what a relabel moves or clears (#1008, #1020,
   `without_bare_times`) are none, and a new time is one. `correct_replaced_verdict` corrects the old verdict where it
   went: in its reset record, which keeps what it said under `first_recorded`
   and the time of a relabel under `relabelled_at`
@@ -418,7 +420,18 @@ context (#107). `review.save_session` now:
   mind and the source was wrong; in the snapshots among the screenings; and in
   the `X_reviewed` source of a person's review of the call. The outcome is that
   of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
-  `human` (in sequence it is the review of a machine's call). `sessions show`
+  `human` (in sequence it is the review of a machine's call). **A correction
+  beside a plain reset** goes to the reset's record in the same way, so the
+  verdict is in the history once; the relabel record and the labels stay with
+  the pending paper, and there is no log line. The record's number of
+  `screenings` set aside stays as the reset counted it. **Two
+  corrections** (#1021, `sec:two-corrections`): when both sides only corrected,
+  there is one decision and no history record: the later relabel's source and
+  words stand (`later_correction`; of one second, the greater source value, so
+  the order of saving does not matter), both relabel records are kept, an
+  example mark that either put on stays, labels are carried one by one. Two
+  versions of a corrected reset record: the later `relabelled_at`
+  (`united_correction`, in `add_reset`). `sessions show`
   does not call the new verdict relabelled (`relabel_after_reset`). The lighter
   side's labels are carried one by one
   against the loaded ones (`carry_labels`): an exclusion label on a keep or
