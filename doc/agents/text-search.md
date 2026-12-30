@@ -49,7 +49,10 @@ on the full text"):
 
 `read_searched` (cli.nw) reads `begin.session`, `.query`, `.groups[].kind/text`
 (regex), `.near`, `.fields` and per `record` `id`, `verdict`,
-`fulltext.usable/.sha256/.version`: a change of these keys changes it.
+`fulltext.usable/.sha256/.version`: a change of these keys changes it. A
+record's `id`, in every form of the output, is its name (`record_names`): the
+paper id, or the decision id (`d:...`) where two titles have one DOI (#1027);
+`drawn_decisions`, by which `read_searched` finds the records, takes both.
 `GrepPassage.start` (#564) is the offset in the field's text where a
 passage begins; the tools of `llmtools.nw` give it to the model so that
 it can read on from there. It is not in `as_dict`, so `--json` is

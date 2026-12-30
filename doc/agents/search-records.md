@@ -847,7 +847,9 @@ any (pinned outputs unchanged).
 
 `scholar sessions explain-miss S (--doi D... | --known) [-p P]...
 [--record ID]... [--max-requests N] [--dry-run] [-f table|json]` (cli.nw
-`sec:sessions-explain-miss`). Works: `--doi` (normalised; step 0 takes
+`sec:sessions-explain-miss`). A DOI that two titles of the session have is one
+work here, asked about once, and both titles are named (`MissedWork.other_titles`,
+JSON `other_titles`, only then; #1027). Works: `--doi` (normalised; step 0 takes
 the cell states of `known_study_row` (review.nw, also used by
 `known_study_report`), so a `KNOWN_UNLINKED` cell is "not recorded:
 the session does not say which search of P returned it", never asked)

@@ -545,7 +545,8 @@ the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
 none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous,
 title-kept-apart (the one work found is kept apart from the paper),
-doi-of-another (another paper of the session has the DOI too), partly-asked, from
+doi-of-another (another paper of the session has the DOI too; dropped at a load
+when none has any more), partly-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and

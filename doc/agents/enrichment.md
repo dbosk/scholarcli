@@ -1208,7 +1208,8 @@ are asked, and an answer counts only for the paper whose title it has
 (`match_by_title`); `of_another_title` lists the others. Crossref, Europe PMC
 (their answers hold no title), Unpaywall, the search for a preprint and the
 references are left out. The outcome without an abstract is `doi-of-another`,
-a completed one.
+a completed one, dropped when no other title has the DOI any more
+(`forget_lookups_let_go`, versions-copies-renames.md).
 **The DOI of an adopted preprint is asked about** (#1015, enrich.nw
 `sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
 abstract that is wanted goes through the same loop (`ask_about_doi`, the only

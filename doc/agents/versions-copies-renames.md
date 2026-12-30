@@ -235,12 +235,18 @@ sessions, made in memory, not by the merge.
   (`titles_differ`, by `letters_of`; one without a title fits any), so that no
   load or save writes one work's text over another's; a hash as above. Two
   titles under one DOI are two unions, two rows in the TUI, two papers for the
-  classifier, and possible copies (`_one_id_pairs`), never folded. `Paper.id` calls
+  classifier, and possible copies (`_one_id_pairs`), folded only when a person
+  says so (`--one-work`, below). Titles and surnames are compared by one
+  function everywhere, `letters_of` (scholar.nw: no case, accents, markup or
+  punctuation; `titles_differ` asks it); `letters_only` keeps accents and is
+  for venues alone, since namesakes' stored ids are made with it. `Paper.id` calls
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
 - **The name of a paper whose id another has** (#1027; cli.nw
-  `sec:a-name-of-two-papers`). Everywhere a command takes a paper id it takes a
-  decision id (`d:...`), also a retired one (`decisions_by_identity`): the
+  `sec:a-name-of-two-papers`). The commands that change a record, and the lists
+  of ids, take a decision id (`d:...`) where they take a paper id, also a
+  retired one (`decisions_by_identity`; not `notes show`, `prov found-via` and
+  the pattern `~i`): the
   shared resolver `decisions_by_doi_and_id`, the lists of ids
   (`listed_paper_id`, `listed_decisions`), the tools of models. A DOI or paper
   id whose selected records have different titles is refused, with each one's
@@ -260,23 +266,47 @@ sessions, made in memory, not by the merge.
   papers by paper id too: it writes about the first and warns of the other.
 - **A DOI that two different works come with** (#1027; scholar.nw
   `sec:two-works-one-doi`). *Clearly* two works (`two_works_under_one_doi`):
-  the titles differ, and so do the first authors' surnames, or the years by
-  more than 1, or the kinds (thesis or not); a missing field says nothing.
+  the titles differ and neither begins or ends with the other
+  (`title_in_the_other`: a subtitle, "[Retracted]"), and so do the first
+  authors' surnames, or the years by more than 1, or the kinds (thesis or not);
+  a missing field says nothing. No measure of how alike two titles are, so
+  every message says `MAYBE_TWO_WORKS` ("They may be two works, or one with two
+  titles."), never that a DOI is wrong. Of 240,315 DOIs in the maintainer's
+  sessions 33 are two works by this rule (December 2026; 61 before `letters_of`
+  and `title_in_the_other`).
   A search, an add or a chain that meets such a work under a held DOI makes no
   record and writes nothing on the held one but the link to the search, and
   tells it (`note_other_work`, `told_other_works`, inside `told_renames`, so at
   every place that tells renames). Two services in one search: the first is
-  kept, with a WARNING (`deduplicate_papers`). When two titles are HELD under
+  kept, with a WARNING (`deduplicate_papers`); in a chain `one_doi_apart` parts
+  the forms of one DOI, so that each title of the session gets its own entry and
+  the second of two new works is told, not merged into the first. When two titles are HELD under
   the DOI, what is found goes to the record of its title (`work_among` prefers
-  it; also `find_session_work` and `matching_entries`: `sessions check`,
+  it, then one that begins or ends with it or the reverse; also `find_session_work` and `matching_entries`: `sessions check`,
   `--cited-from`), and to neither when it has neither. Lookups: "A DOI that two
   papers of the session have" in `enrichment.md`. Shown: `sessions show` and
   its JSON (`two_titles_one_doi`), the report, `sessions reconcile`; no
   conflicting copies, whatever their verdicts. `llm classify` takes the first
   and says which one a later run takes (`waiting_for_their_doi`). Counts of
-  papers go by `copies_of_each_paper`. Not told apart: the Crossref check
+  papers go by `copies_of_each_paper`. An ADOPTED DOI that a record holds which is
+  not clearly another work: the paper takes that record's title
+  (`DoiHolder.title`, in `apply_lookup`, enrich.nw `sec:title-of-the-held`), so
+  that the next reconcile folds the two. Not told apart: the Crossref check
   (`verify`, `enrich`), which puts what it finds for a DOI on both. No command
-  corrects a wrong DOI.
+  corrects a wrong DOI. An older scholar (before #1027) that saves the session
+  writes the first title and its text over the second again, and this one cannot
+  see that it happened.
+- **Two titles that a person says are one work** (review.nw `sec:one-work`):
+  `sessions reconcile S --one-work d:A d:B [--dry-run]`, in the hint of
+  `sessions show` and `sessions reconcile` (`one_work_commands`). Every record
+  with B's title is folded into A's by `reconcile_copies(pairs=...)`
+  (`join_as_one_work`, tie `one-work`); A's paper stands and B's fills its gaps,
+  with A's abstract unless only B's was looked at. Nothing else is folded or
+  recorded. `NotOneWork` (exit 1): two DOIs, one title, a pair kept apart under
+  an id that either had, or two verdicts that `_fold_direction` does not fold.
+  The last has no way out yet: two records decided each on its own (another
+  reason is enough) keep their histories apart, also after `--all-copies` or a
+  reset, as any two copies do.
 
 **Namesakes: two works of one title and first author, without a DOI** (#949,
 #513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;
@@ -497,8 +527,10 @@ second reading does, so it needs no registry of its own.
 **What a lookup did about a pair kept apart** (#1028, review.nw
 `sec:lookups-and-pairs`, `TestLookupsOfPairsKeptApart`). `--undo` drops a
 `title-kept-apart` record that no pair supports any more
-(`forget_lookups_let_go`, in `let_papers_join` and after the merge of the
-pairs, since a save prefers any lookup record to none). `--keep-apart` names an
+(`forget_lookups_let_go`: in `let_papers_join`, at each load, after the folds of
+a reconcile and at the end of a merge, since a save prefers any lookup record to
+none). It drops a `doi-of-another` record too, when no record with another
+title has the DOI any more. `--keep-apart` names an
 abstract that one of the two got from the other: taken from its record, or
 given by a service for its DOI (`abstracts_of_the_other`: the origin with the
 text's digest; not one given by hand). `--drop-abstract` takes it away with the
