@@ -1169,18 +1169,34 @@ asks too): the paper never gets it, so the preprint is adopted at once. Its
 with the preprint's id in `paper_id_after`).
 **Another record of the session has the DOI and the abstract** (#1016, enrich.nw
 `sec:held-abstract`): the paper takes the abstract from it, before anybody is
-asked. `dois_held_in(session)` gives a `DoiHolder` (id, abstract to take, its
-source) for a DOI found; `ask_about_doi(holder=)` takes it, for the title's DOI
-and an adopted preprint's alike, and `_search_for_titles` leaves the DOI out of
-its batch when nothing else is wanted. Not taken, so that the services are asked:
-a doubtful abstract (also one given by hand) and that of a paper kept apart.
-The lookup is `found`; its record has `abstract_of` (the other record's id) and
+asked. `dois_held_in(session)` gives a function `(paper, paper with the DOI
+found)` -> `DoiHolder` (id, abstract to take, its source, `apart`) or None;
+`take_held_abstract` takes it, for the title's DOI and an adopted preprint's
+alike, and `_search_for_titles` leaves the DOI out of its batch when nothing else
+is wanted. What else is missing is asked for by the title's DOI, never by an
+adopted preprint's (that is asked about because of the abstract only). The DOI
+alone is not enough, since a thesis may carry the article's: the record must
+surely be the work, by the session's rule (`review.sure_title_match` over
+`one_work_for_sure`, for records that pass `title_candidate_passes`), asked
+without version links, which name the record by the DOI in question. Not taken,
+so that the services are asked: a record not surely the work (another title, author
+or kind, a missing year, years apart but for a preprint's one), and a doubtful
+abstract (also one given by hand). The text is cleaned unless its source is
+an abstract service (`ABSTRACT_SOURCE_FIELDS`). The lookup is `found`; its record has `abstract_of` (the other record's id) and
 no `doi_asked`/`after_asked` unless a service was asked for something else; the
 origin in `abstract_fetched` has `record` (that id) and `from` (where that record
 had it from, the id when unknown). No DOI is given and nothing is folded:
 `EnrichedDecisions.taken` and `taken_abstract_lines` say that the two may be one
 work (`scholar enrich`; a warning of `fill_missing_abstracts`; the TUI's `G` and
-`looked_up_words` in words of their own).
+`looked_up_words` in words of their own), and promise nothing of
+`sessions reconcile`, which does not show every such pair. After a fold of the
+two, `fetched_abstract_source` passes over a record that names the paper itself.
+**A DOI kept apart from the paper** (`--keep-apart`; `found_kept_apart`, the one
+check, which `apply_lookup` asks too): the title's match counts as none
+(`without_kept_apart`): nobody is asked about the DOI, nothing of the work is
+stored, and the outcome is `title-kept-apart`, a completed one, with the DOI in
+`candidates`. A preprint kept apart is not adopted, before anybody is asked, so
+what the lookup found for the paper itself, and its record, are kept.
 **The DOI of an adopted preprint is asked about** (#1015, enrich.nw
 `sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
 abstract that is wanted goes through the same loop (`ask_about_doi`, the only

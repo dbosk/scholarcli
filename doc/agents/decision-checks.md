@@ -543,7 +543,8 @@ thresholds (a test ties them to the constants).
 (dict or None): what `scholar enrich` found the last time it asked for
 the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
-none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous, partly-asked, from
+none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous,
+title-kept-apart (the one work found is kept apart from the paper), partly-asked, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
@@ -572,7 +573,7 @@ does not keep its `no-doi` in a merge; NOT in
 `decision_state` or `is_unscreened` (as `abstract_set`). `abstract_gap(
 decisions)` → `AbstractGap(papers, without, none_found, failed,
 not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
-`title-not-found`/`title-ambiguous` → `title_none_taken` (#395; was
+`title-not-found`/`title-ambiguous`/`title-kept-apart` → `title_none_taken` (#395; was
 `not_asked`), part "looked up by title, none taken: N" second, after
 "every source asked had none", only when non-zero; `sessions show`
 JSON key `title_lookup_none_taken` only when non-zero; a `found` record on
@@ -705,7 +706,7 @@ unsaved, also on `--dry-run`, when a selected paper has no abstract
 (`has_abstract`), no full text read or searched for the verdict (above) and
 no completed lookup: no copy of it holds a
 lookup record whose outcome is in `COMPLETED_LOOKUP_OUTCOMES`
-(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, one or more
+(review.nw `sec:completed-lookup` since #404, = none-found, title-not-found, title-ambiguous, title-kept-apart, one or more
 names per line; the one place to sort new outcomes; an outcome not
 listed counts as not settled). Refused: no record, unknown outcome,
 `found` on a record without an abstract, `failed`, `none-asked`, `partly-asked`, and
