@@ -968,6 +968,11 @@ instead, reset first thing like [[last_lookup_error]], and leaves
 once, as not asked, and judges the paper by the providers that were
 (\cref{sec:enrich-lookup-outcomes}).
 
+Both attributes hold a value for each thread
+([[LookupReasons]], \cref{sec:reasons-per-thread} in the utilities), so a
+provider with [[get_paper_by_doi]] takes them from that class, and the caller
+reads them in the thread that asked.
+
 The reasons are worded once for every service a run asks, in the
 network module (\cref{sec:request-failure-reason}): a status becomes
 \enquote{HTTP 503}, or \enquote{rate limited (HTTP 429)}
@@ -1944,7 +1949,7 @@ class RelatedOutcome:
     last_related_total = PerThread()
     last_related_shortfall = PerThread()
 <<imports>>=
-from scholar.utils import PerThread
+from scholar.utils import LookupReasons, PerThread
 @
 
 What one thread sets, another does not see, in every provider that follows
@@ -3353,7 +3358,7 @@ def json_reply(body, status=200):
 \subsection{Provider implementation}
 
 <<semantic scholar provider>>=
-class SemanticScholarProvider(RelatedOutcome):
+class SemanticScholarProvider(LookupReasons, RelatedOutcome):
     """Search provider for Semantic Scholar."""
 
     name = "s2"
@@ -10193,10 +10198,11 @@ The old [[RATE_LIMIT = 0.1]] was the interval in seconds; the declared
 [[per_second=10.0]] is its reciprocal, a rate.
 
 <<openalex provider>>=
-class OpenAlexProvider(RelatedOutcome):
+class OpenAlexProvider(LookupReasons, RelatedOutcome):
     """Search provider for OpenAlex."""
 
     name = "openalex"
+    last_title_search_cut = PerThread()   # of `search_by_title`
     MAX_LIMIT: int | None = None   # No documented maximum
     CACHE_VERSION = 2              # Invalidate persisted caches when changing parsing
     QUOTA_GROUP = "openalex"       # All source-pinned subclasses share this budget
@@ -16120,6 +16126,37 @@ def search_by_title(self, title: str, limit: int = 25) -> list[Paper]:
     return papers
 @
 
+Whether the answer was cut is read after the call, like the reasons, so it is
+also kept for each thread (\cref{sec:reasons-per-thread} in the utilities): the
+answer is written to the cache between, which takes long enough for another
+title's search.  A cut answer read as whole would let the one work of the title
+on the page pass for the only one.
+
+<<test functions>>=
+def test_two_title_searches_at_once(monkeypatch):
+  import threading
+
+  provider = OpenAlexProvider(api_key=None)
+
+  class Slow(dict):
+    def __setitem__(self, key, value):
+      super().__setitem__(key, value)
+      if "first" in key[2]:
+        thread = threading.Thread(
+          target=provider.search_by_title, args=("the other title",))
+        thread.start()
+        thread.join(60)
+        assert not thread.is_alive()
+
+  monkeypatch.setattr(provider, "_cache", Slow({
+    ("title_search", provider.CACHE_VERSION, "the other title", 25):
+      ([], False)}))
+  answer = http_answer({"meta": {"count": 40}, "results": []})
+  monkeypatch.setattr(requests.Session, "get", lambda *a, **k: answer)
+  provider.search_by_title("the first title")
+  assert provider.last_title_search_cut is True
+@
+
 Let's verify it on a recorded answer: the search for the title
 \enquote{Array programming with NumPy}, sent on 2026-12-01 with the
 filter and page size this method sends ([[GET
@@ -18759,7 +18796,7 @@ The provider detects which API tier is available based on configured environment
 variables, preferring the Expanded API when both are available.
 
 <<wos provider>>=
-class WebOfScienceProvider(RelatedOutcome):
+class WebOfScienceProvider(LookupReasons, RelatedOutcome):
     """Search provider for Web of Science.
 
     Supports both Starter and Expanded APIs, preferring Expanded when available.
@@ -21284,6 +21321,11 @@ that the search follows for each page of either tier
 ([[require_an_answer]], \cref{sec:unreadable-answers}).
 It used to be taken for a DOI without a record, which is no fault and so left
 no warning, and beside another provider's 0 an empty list was stored.
+An answer that states a record and holds none that can be read is no
+\enquote{no record} either.
+The search calls it short ([[_whole_or_short]],
+\cref{sec:wos-short-answers}), or fails on the record as the converter does,
+and so does the UID's lookup, with the same reason.
 
 <<wos extended methods>>=
 def _get_uid_for_doi(self, doi: str) -> str | None:
@@ -21323,12 +21365,8 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
             )
             if not isinstance(records, list):
                 records = [records] if isinstance(records, dict) else []
-            require_an_answer(
-                records, safe_get_nested(data, "QueryResult", "RecordsFound"))
-            if records and isinstance(records[0], dict):
-                record = records[0]
-                if work_under_doi(self._convert_expanded_hit(record), doi):
-                    return record.get("UID")
+            total = safe_get_nested(data, "QueryResult", "RecordsFound")
+            convert, uid = self._convert_expanded_hit, "UID"
         else:
             # Starter API - search and extract UID from response
             response = self._get(
@@ -21342,12 +21380,18 @@ def _get_uid_for_doi(self, doi: str) -> str | None:
             response.raise_for_status()
             data = answer_object(response)
 
-            hits = data.get("hits", [])
-            require_an_answer(hits, safe_get_nested(data, "metadata", "total"))
-            if hits and isinstance(hits[0], dict):
-                if work_under_doi(self._convert_starter_hit(hits[0]), doi):
-                    return hits[0].get("uid")
+            records = data.get("hits", [])
+            total = safe_get_nested(data, "metadata", "total")
+            convert, uid = self._convert_starter_hit, "uid"
 
+        require_an_answer(records, total)
+        if not records:
+            _, whole = self._whole_or_short([], DistinctWorks(), 1, total)
+            if not whole:
+                self.last_related_error = self._tier_failure
+            return None
+        if work_under_doi(convert(records[0]), doi):
+            return records[0].get(uid)
         return None
     except RateLimited as e:
         # the limiter already logged the reason once
@@ -21438,6 +21482,29 @@ class TestWosUidChecksTheDoi:
     assert provider.last_related_error == (
       str(UnreadableAnswer()) if warnings else None)
     assert [r.levelname for r in caplog.records] == ["WARNING"] * warnings
+
+  @pytest.mark.parametrize("records", [
+    None, [], "text", ["text"], [None], [[]]], ids=str)
+  @pytest.mark.parametrize("tier", ["starter", "expanded"])
+  def test_a_total_without_its_record_is_no_answer(
+      self, tier, records, caplog):
+    """The lookup of the DOI says so of the same page."""
+    provider = WebOfScienceProvider(**{
+      "starter_api_key": None, "expanded_api_key": None,
+      f"{tier}_api_key": "k"})
+    body = {"metadata": {"total": 1}, "hits": records,
+            "QueryResult": {"RecordsFound": 1},
+            "Data": {"Records": {"records": {"REC": records}}}}
+    with patch("requests.get", return_value=self.reply(body)) as get:
+      assert provider._get_uid_for_doi(self.ASKED) is None
+      reason = provider.last_related_error
+      assert provider.get_paper_by_doi(self.ASKED) is None
+      assert get.call_count == 2
+      assert reason and reason == provider.last_lookup_error
+      if tier == "expanded":  # the citation methods' only tier
+        for direction in ("citations", "references"):
+          answer = chain_answer(provider, self.ASKED, direction)
+          assert (answer.failed, answer.error) == (True, reason)
 @
 
 <<wos extended methods>>=
@@ -23400,7 +23467,7 @@ requests, sends the request again after the moment
 (\cref{sec:ratelimit-waiting}); a spent day it does not wait for.
 
 <<ieee provider>>=
-class IEEEXploreProvider:
+class IEEEXploreProvider(LookupReasons):
     """Search provider for IEEE Xplore."""
 
     name = "ieee"
@@ -25380,7 +25447,7 @@ which index arXiv papers and provide citation graphs.
 \subsection{Provider implementation}
 
 <<arxiv provider>>=
-class ArxivProvider:
+class ArxivProvider(LookupReasons):
     """Search provider for arXiv preprint server."""
 
     name = "arxiv"
@@ -29141,7 +29208,7 @@ froze rate-limited empty results into the persistent cache until it was
 cleared manually.
 
 <<scopus provider>>=
-class ScopusProvider:
+class ScopusProvider(LookupReasons):
     """Search provider for Elsevier Scopus."""
 
     name = "scopus"
@@ -34589,6 +34656,53 @@ class TestLookupOutcomes:
   <<lookup outcome test methods>>
 @
 
+A provider that looks up DOIs has the attributes of
+[[LookupReasons]], also one that is added later.
+
+<<lookup outcomes of two threads>>=
+def test_every_provider_keeps_the_reasons_for_each_thread(self):
+  looking_up = {name for name, provider in PROVIDERS.items()
+                if hasattr(provider, "get_paper_by_doi")}
+  assert {name for name in looking_up
+          if not isinstance(PROVIDERS[name], LookupReasons)} == set()
+  assert set(LOOKUP_CASES) <= looking_up
+@
+
+Two lookups at once each read their own reason
+(\cref{sec:reasons-per-thread}).  The order is certain: the request of the one
+is held back until a second thread has asked for another paper, got only
+errors, and ended.
+
+<<lookup outcomes of two threads>>=
+@pytest.mark.parametrize("name", list(LOOKUP_CASES))
+def test_two_lookups_at_once(self, name, lookup_loopback, monkeypatch):
+  import threading
+  import requests.adapters
+
+  make, doi, not_found, reason = LOOKUP_CASES[name]
+  provider, told = make(monkeypatch), {}
+  adapter = requests.adapters.HTTPAdapter
+  send = adapter.send
+
+  def ask(who, doi):
+    assert provider.get_paper_by_doi(doi) is None
+    told[who] = provider.last_lookup_error
+
+  def held_back(*args, **kwargs):
+    monkeypatch.setattr(adapter, "send", send)
+    lookup_loopback.plan.extend([(503, {})] * 10)
+    thread = threading.Thread(target=ask, args=("other", doi + "9"))
+    thread.start()
+    thread.join(60)
+    assert not thread.is_alive()
+    lookup_loopback.plan[:] = [not_found]
+    return send(*args, **kwargs)
+
+  monkeypatch.setattr(adapter, "send", held_back)
+  ask("first", doi)
+  assert told == {"other": reason, "first": None}
+@
+
 A not-found answer leaves no reason, even where an earlier lookup left
 one, failed or declined: the resets come first.
 A 503 (repeated, since Semantic Scholar retries it) leaves the row's
@@ -34607,6 +34721,8 @@ def test_not_found_is_an_answer(self, name, lookup_loopback, monkeypatch):
   assert provider.last_lookup_error is None
   assert provider.last_lookup_declined is None
   assert lookup_loopback.paths
+
+<<lookup outcomes of two threads>>
 
 @pytest.mark.parametrize("name", list(LOOKUP_CASES))
 def test_server_error_is_a_failure(self, name, lookup_loopback,

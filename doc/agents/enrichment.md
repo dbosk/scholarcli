@@ -1167,8 +1167,50 @@ by `look_up_decisions`; the one rule is `held_by_another`, which `apply_lookup`
 asks too): the paper never gets it, so the preprint is adopted at once. Its
 `published_versions` does not name that DOI; the lookup's record does (`doi`,
 with the preprint's id in `paper_id_after`).
+**Another record of the session has the DOI and the abstract** (#1016, enrich.nw
+`sec:held-abstract`): the paper takes the abstract from it, before anybody is
+asked. `dois_held_in(session)` gives a function `(paper, paper with the DOI
+found)` -> `DoiHolder` (id, abstract to take, its source, `apart`) or None;
+`take_held_abstract` takes it, for the title's DOI and an adopted preprint's
+alike, and `_search_for_titles` leaves the DOI out of its batch when nothing else
+is wanted. What else is missing is asked for by the title's DOI, never by an
+adopted preprint's (that is asked about because of the abstract only). The DOI
+alone is not enough, since a thesis may carry the article's: the record must
+surely be the work, by the session's rule (`review.sure_title_match` over
+`one_work_for_sure`, for records that pass `title_candidate_passes`), asked
+without version links, which name the record by the DOI in question. Not taken,
+so that the services are asked: a record not surely the work (another title, author
+or kind, a missing year, years apart but for a preprint's one), and a doubtful
+abstract (also one given by hand). The text is cleaned unless its source is
+an abstract service (`ABSTRACT_SOURCE_FIELDS`). The lookup is `found`; its record has `abstract_of` (the other record's id) and
+no `doi_asked`/`after_asked` unless a service was asked for something else; the
+origin in `abstract_fetched` has `record` (that id) and `from` (where that record
+had it from, the id when unknown). No DOI is given and nothing is folded:
+`EnrichedDecisions.taken` and `taken_abstract_lines` say that the two may be one
+work (`scholar enrich`; a warning of `fill_missing_abstracts`; the TUI's `G` and
+`looked_up_words` in words of their own), and promise nothing of
+`sessions reconcile`, which does not show every such pair. After a fold of the
+two, `fetched_abstract_source` passes over a record that names the paper itself.
+**A DOI kept apart from the paper** (`--keep-apart`; `found_kept_apart`, the one
+check, which `apply_lookup` asks too): the title's match counts as none
+(`without_kept_apart`): nobody is asked about the DOI, nothing of the work is
+stored, and the outcome is `title-kept-apart`, a completed one, with the DOI in
+`candidates`. A preprint kept apart is not adopted, before anybody is asked, so
+what the lookup found for the paper itself, and its record, are kept.
+**The DOI of an adopted preprint is asked about** (#1015, enrich.nw
+`sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
+abstract that is wanted goes through the same loop (`ask_about_doi`, the only
+one; also for the paper's own DOI and the title's) with that DOI, in the same
+call, one paper at a time. `LookupOutcome.adopted_asked` lists who was asked;
+the outcome is then what they said (`none-found`, `none-asked`, `failed`), not
+the title search's miss, and the tally counts the paper as one with a DOI.
+Who can adopt: whoever asks for `pdf_url` (`scholar enrich`, `search --enrich`,
+the TUI's `G`, `a`, `A`); not `llm classify`, `llm synthesize`, `rq`, a model's
+tools, `sessions add`. A paper that had a DOI and adopts is not asked about
+again.
 Every record names the paper as it was looked up (`paper_id`, #984), and by
-`paper_id_after` a DOI that the lookup gave it and asked nobody about. `LookupOutcome.title_lookup
+`paper_id_after` a DOI that the lookup gave it, with `after_asked: true` when
+the services were asked about that. `LookupOutcome.title_lookup
 / title_doi / title_candidates`; `abstract_lookup_outcome` returns the
 two misses after `failed`, before `none-found`
 (`TITLE_LOOKUP_MISSES`); `ABSTRACT_LOOKUP_OUTCOMES` and `abstract_gap`
@@ -1221,7 +1263,9 @@ unavailable" / one info line per declined `provider not asked: reason
 (N papers)`, no hint / failed lookups per `provider: reason (count)`
 plus "Run again to retry the failed lookups." only when something
 failed. After the `Open access:` line, `open_access_tally_lines` splits
-unknown statuses into without a DOI / not in Unpaywall / failed (per
+unknown statuses into without a DOI / not in Unpaywall / with a DOI found in
+this run (`LookupOutcome.open_access_doi`, the DOI asked, is not the paper's
+now, #1015) / failed (per
 reason). Then, with or without Unpaywall, `preprint_tally_lines`: the
 papers left without a `pdf_url` for which a service that knows of
 preprints did not answer, per service and reason (#925;
