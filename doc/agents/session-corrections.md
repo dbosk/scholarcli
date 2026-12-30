@@ -30,11 +30,16 @@ that go along, with `--dry-run` too.
 **Relabelled by an older version** (`sec:older-relabels`): such a relabel
 record has no `before`, and the words are still under the old source. Never
 migrated: readers ask `as_relabelled(d)`, which gives a copy read as the
-relabel is meant, as far as the record tells. Read a machine's words through
-it (or `decision_trace`, `verdict_screener`, `reset_record`, which do), not
-from the fields. It cannot tell: a bare time that an older relabel cleared,
-whose a confidence was when the record does not note it, the verdict of a call
-reviewed before #764.
+relabel was meant, but only while the file shows that no decision came after
+it (`older_relabels`): the fields of the machine that the old source names
+still hold words, no later time or history record, and under an agent a
+number equal to the noted `llm_confidence` with none in
+`classifier_confidence` (a later `--keep-trace` leaves the classifier's words).
+In every doubtful case it is read as stored, so an old `human` -> machine
+relabel stays unnamed: a later decision without a name left no trace, and got
+the first one's reason, which `sessions reset` then stored. Read a machine's
+words through it (or `decision_trace`, `verdict_screener`, `reset_record`,
+which do), not from the fields.
 `is_example` ("a human changed the machine's verdict") is cleared and
 its old value stored in the record: left set, it counted as a training
 example (`llm status`, `example_papers`, TUI filter), sorted first
