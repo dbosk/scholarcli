@@ -420,7 +420,11 @@ context (#107). `review.save_session` now:
   mind and the source was wrong; in the snapshots among the screenings; and in
   the `X_reviewed` source of a person's review of the call. The outcome is that
   of the relabel and the verdict in sequence, but a person's verdict over a supposed person's stays
-  `human` (in sequence it is the review of a machine's call). **Two
+  `human` (in sequence it is the review of a machine's call). **A correction
+  beside a plain reset** goes to the reset's record in the same way, so the
+  verdict is in the history once; the relabel record and the labels stay with
+  the pending paper, and there is no log line. The record's number of
+  `screenings` set aside stays as the reset counted it. **Two
   corrections** (#1021, `sec:two-corrections`): when both sides only corrected,
   there is one decision and no history record: the later relabel's source and
   words stand (`later_correction`; of one second, the greater source value, so
