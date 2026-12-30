@@ -70,9 +70,8 @@ plugins honour is unverified (their code not read): make no claim.
   (`logins_requests_sends`), or a parameter in `params=` named as in
   `KEY_NAMES` (not one in the URL itself: a PDF link's `token` is the
   publisher's; the registry tests fail for a provider with another name).
-  An empty `Location` leads nowhere and is not refused. Without a key
-  redirects are followed as before (downloads, login hosts and their
-  cookies). The text names the two
+  Without a key redirects are followed as before (downloads, login hosts
+  and their cookies). The text names the two
   hosts by scheme, host and port only and what was taken for a key by name
   ("(header x-api-key)"), and is the recorded reason of the
   search or lookup (`request_failure_reason` passes it on). Tests:
@@ -81,6 +80,20 @@ plugins honour is unverified (their code not read): make no claim.
   lookup, citations, health check; a provider without a key goes in
   `KEYLESS_PROVIDERS`. snowball has httpx clients of its own, which
   follow no redirects.
+- **A redirect that leads nowhere is a failure** (#1007, network.nw
+  `sec:redirects-that-end`): `refuse_a_dead_end`, a response hook that
+  `request_options` adds (`hooks_on_redirects`: the key's hook, this one,
+  the caller's own), raises `RedirectToNowhere` for a final 3xx (one that
+  requests' `get_redirect_target` finds no address for: no or an empty
+  `Location`, a 300, a 304), since `raise_for_status` accepts it and its
+  body was read as an empty answer. It and `RedirectRefused` are
+  `RedirectFailed`, a `RequestException` that nothing repeats as such;
+  catch the base class. The reason is "https://HOST redirects to nowhere
+  (HTTP 302)", never the full address. A caller with
+  `allow_redirects=False` gets the answer itself; none in scholar does
+  that or sends conditional requests (a 304 would then be an answer, not a
+  failure). Tests over the registry: `TestRedirectsToNowhere`
+  (providers.nw).
 - **Log lines of urllib3**: at `-vv` it logs every address (IEEE's
   `apikey`), so `redact_record` filters its loggers (`URLLIB3_LOGGERS`)
   through `redact_secrets`.
