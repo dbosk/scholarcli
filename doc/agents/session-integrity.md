@@ -306,6 +306,12 @@ context (#107). `review.save_session` now:
   too, as the file's paper with its DOI, when this process gave the copy the
   year of another work (`work_of_the_fold`, asked of the pairs, so that files
   without decision ids are covered).
+  A third process that still holds the folded record, whose identity now leads
+  to the other work, is paired with the record that came back
+  (`file_record_of` in `pair_with_file`, #1026), so its verdict, label or
+  screening goes there; as long as the copy is of the record's own work, the
+  tombstones judge as before. A label that went to the copy *before* it was
+  found to be another work stays with the copy: nothing records whose it was.
   No loss: a year that replaced a loaded one on the same record,
   a DOI, and what this process loaded and holds no more. Before it adds, it
   looks for the work by title and first author among all decisions, those with
