@@ -32,6 +32,11 @@ says how many stay and why (`screenings_left`), lists the names that go along,
 and counts the reasons that go to a model, which `sessions show` does not
 print; all with `--dry-run` too. A window of an older scholar that was open
 since before the relabel and saves last can bring the screening back.
+A relabel of a relabelled decision starts from `first_given`: the decision as
+it was before the relabels that, made again (`fields_under`), give the fields
+there are now. So a detour over the wrong machine is the direct relabel, and
+back at the first source the fields are as they were; words changed in between
+count from then on.
 **Relabelled by an older version** (`sec:older-relabels`): such a relabel
 record has no `before`, and the words are still under the old source. Never
 migrated: readers ask `as_relabelled(d)`, which gives a copy read as the
