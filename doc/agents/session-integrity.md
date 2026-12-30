@@ -327,7 +327,7 @@ context (#107). `review.save_session` now:
   are. `warn_of_lost_doi` names the paper, both DOIs, `scholar sessions add S
   --doi LOSING --found-via WHERE` (quoted for the shell; no command changes a
   stored DOI), or says that one DOI is a preprint's, perhaps of the same work,
-  or that the other is a paper of its own in the session (so it is logged after
+  or that the session has the other too, by its id (so it is logged after
   `keep_lost_records`),
   and, when a note was written under the losing DOI, `scholar notes show` with
   that id. The losing DOI leads nowhere, so that the other work can be added
