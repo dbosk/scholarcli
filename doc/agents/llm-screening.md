@@ -187,8 +187,8 @@ fields, which a reset or a replacing machine verdict clears, so the
 model judged the work, possibly on a copy folded in; a pending
 decision still needs a time `>= at`), not a decided
 decision whose source is `llm`/`llm_reviewed` (a relayed `sessions
-decide --source llm` without reason leaves `llm_decided_at` None; the
-refusal is only recorded on pending decisions, so the verdict is
+decide --source llm` without reason left `llm_decided_at` None before
+#1008; the refusal is only recorded on pending decisions, so the verdict is
 later), and no reset record whose trace's `llm_decided_at >= at` (or,
 without a trace time, which reset an LLM source at `at` or later): a
 reset no longer brings the refusal back. Rerun: classify leaves such pending
