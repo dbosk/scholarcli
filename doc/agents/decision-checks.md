@@ -543,7 +543,7 @@ thresholds (a test ties them to the constants).
 (dict or None): what `scholar enrich` found the last time it asked for
 the paper's abstract, `{"at", "outcome", "asked", "failed"}` (last two
 only when non-empty; outcome in `ABSTRACT_LOOKUP_OUTCOMES` = found,
-none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous, partly-asked, from
+none-found, failed, no-doi, none-asked, title-not-found, title-ambiguous, partly-asked, in-another-record, from
 `enrich.abstract_lookup_outcome`, which `tally_lookups` now uses too).
 Set by `scholar enrich` per chunk, when `abstract` is in
 `--fields`, for papers that lacked an abstract before the chunk and
@@ -578,6 +578,11 @@ not_asked, no_record, doubtful, title_none_taken)`, one per paper id;
 JSON key `title_lookup_none_taken` only when non-zero; a `found` record on
 a paper without an abstract, an unknown outcome, or no record →
 `no_record` ("no record of a lookup", never "never looked up").
+`in-another-record` (#1016): another record of the session has the DOI of the
+title and the abstract, nobody was asked; part "N not asked (the abstract is in
+another record)" (`in_another_record`, JSON key only when non-zero), no enrich
+hint, not completed: a machine's verdict on the title is refused and the
+refusal names the other record instead of an enrich command (enrichment.md).
 `partly-asked` (#844): the paper only rode along in another's lookup
 (enrichment.md "Riders"), `asked` names the services; part "N not every source
 asked" (`partly_asked`, JSON key only when non-zero), the enrich hint is given,

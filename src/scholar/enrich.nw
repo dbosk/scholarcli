@@ -1565,7 +1565,7 @@ def enrich_paper(
     riders: "BatchRiders | None" = None,
     sources: Mapping[str, object] | None = None,
     title_match: "TitleMatch | None" = None,
-    doi_held: Callable[[str, Paper, str], bool] | None = None,
+    doi_held: "Callable[[str, Paper, str], DoiHolder | None] | None" = None,
 ) -> Paper:
     """
     Enrich a paper by fetching missing fields from other providers.
@@ -1610,7 +1610,7 @@ def enrich_paper(
             configured services; a name that is not in it is not asked.
         title_match: What the search for the title of the paper found, when
             it has been made.
-        doi_held: Whether another record has the DOI that the title led to,
+        doi_held: The other record that has the DOI that the title led to,
             given the paper's id, the paper and the DOI (`dois_held_in`), so
             that the paper will not get it; None when it will.
 
@@ -2657,12 +2657,14 @@ class TitleMatch:
 
     `outcome` is "matched", "title-not-found" or "title-ambiguous";
     `work` the one work accepted (None otherwise); `same_title` the
-    works whose normalised title equals the paper's.
+    works whose normalised title equals the paper's. `recalled` says that an
+    earlier lookup's record gave it, and no search (`recalled_matches`).
     """
 
     outcome: str
     work: Paper | None
     same_title: list[Paper]
+    recalled: bool = False
 
 
 def match_by_title(
@@ -2854,7 +2856,7 @@ OpenAlex is not asked again ([[left_out]]).  What it answered to the title is
 the very work, and its answer to the DOI would be the same.
 
 <<take the DOI found by the title off again>>=
-if doi_by_title:
+if doi_by_title and result.doi:
     result = replace(result, doi=None)
     if outcome is not None:
         outcome.title_doi_asked = True
@@ -2897,9 +2899,13 @@ if (result.doi and not had_doi and "abstract" in fields
 @
 
 <<look up a paper without a DOI by its title>>=
-if not (title_lookup
-        and (providers is None or TITLE_LOOKUP_SOURCE in providers)
-        and wants_title_lookup(result, fields, judging)):
+if title_match is not None and title_match.recalled \
+        and wants_title_lookup(result, fields, judging):
+    <<note the outcome of the title lookup>>
+    doi_by_title = title_match.work.doi
+elif not (title_lookup
+          and (providers is None or TITLE_LOOKUP_SOURCE in providers)
+          and wants_title_lookup(result, fields, judging)):
     logger.debug(
         f"Paper '{result.title_preview()}' has no DOI, cannot enrich"
     )
@@ -2922,8 +2928,14 @@ else:
                 result = base.merge_with(enriched)
                 <<note where the stored abstract came from>>
                 doi_by_title = title_match.work.doi
-                if doi_by_title:
-                    result = replace(result, doi=doi_by_title)
+if doi_by_title:
+    if held_with_abstract(
+            doi_held, get_paper_id(paper), result, doi_by_title):
+        if outcome is not None:
+            outcome.abstract_elsewhere = True
+            outcome.recalled = title_match.recalled
+    else:
+        result = replace(result, doi=doi_by_title)
 <<note the outcome of the title lookup>>=
 if outcome is not None:
     outcome.title_lookup = title_match.outcome
@@ -3526,6 +3538,39 @@ class TestDoiFoundByTitle:
                  title_lookup=True)
     assert abstract_services.sent[:2] == [
       ("openalex", "title"), ("s2", self.DOI)]
+
+  def test_a_batch_leaves_out_what_the_session_has(self, abstract_services):
+    """One of the four titles leads to a record that has the abstract, and
+    that record's DOI is in no request (#1016)."""
+    from datetime import datetime
+    from scholar.review import ReviewDecision, ReviewSession
+
+    papers = [Paper(title=f"{self.TITLE} {n}", authors=["C. R. Harwood"])
+              for n in range(4)]
+    for n, paper in enumerate(papers):
+      abstract_services.titled(paper.title, f"{self.DOI}-{n}")
+    holder = Paper(title=f"{self.TITLE} 2", authors=["Clara Harwood"],
+                   year=2020, doi=f"{self.DOI}-2", abstract=REAL_ABSTRACT)
+    session = ReviewSession(
+      query="q", providers=["p"], timestamp=datetime(2026, 12, 30),
+      decisions=[ReviewDecision(paper=p, provider="p")
+                 for p in [*papers, holder]])
+    done = enrich_decisions(session, session.decisions[:4], ["abstract"],
+                            title_lookup=True)
+    assert dict(abstract_services.batches)["s2"] == [
+      f"{self.DOI}-{n}" for n in (0, 1, 3)]
+    assert not [asked for _, asked in abstract_services.sent
+                if asked == holder.doi]
+    assert (done.elsewhere, list(done.held)) == ({2}, [2])
+    outcomes = [d.abstract_lookup["outcome"] for d in session.decisions[:4]]
+    assert outcomes == ["none-found"] * 2 + ["in-another-record",
+                                             "none-found"]
+    assert [d.paper.doi for d in session.decisions[:4]] == [
+      f"{self.DOI}-0", f"{self.DOI}-1", None, f"{self.DOI}-3"]
+    held = session.decisions[2]
+    assert list(recalled_matches(session, session.decisions)) == [2]
+    held.paper = Paper(title="Another title", authors=["C. R. Harwood"])
+    assert recalled_matches(session, session.decisions) == {}
 
   def test_the_dois_of_several_go_in_one_batch(self, abstract_services):
     for n in range(4):
@@ -4826,15 +4871,19 @@ def _search_for_titles(
     fields: list[str],
     providers: list[str] | None,
     judged: list[bool],
+    doi_held: "Callable[[str, Paper, str], DoiHolder | None] | None" = None,
+    known: Collection[int] = (),
 ) -> dict[int, TitleMatch]:
     """Search for the titles of those of `papers` that want it, and batch the
     lookups of the DOIs found, for what neither the paper nor the work found
-    has. The matches by position; none for a single paper, and for those from
-    the first failed search on."""
+    has. The matches by position; none for a single paper, for those whose
+    match is `known`, and for those from the first failed search on. A DOI
+    whose abstract the session has (`doi_held`) is left out of the batch."""
     others = [name for name in providers or ENRICHMENT_PROVIDERS
               if name != TITLE_LOOKUP_SOURCE]
     wanting = [index for index, paper in enumerate(papers)
-               if wants_title_lookup(paper, fields, judged[index])]
+               if index not in known
+               and wants_title_lookup(paper, fields, judged[index])]
     source = enrichment_source(TITLE_LOOKUP_SOURCE)
     if len(wanting) < 2 or not others or not (
             providers is None or TITLE_LOOKUP_SOURCE in providers) \
@@ -4848,7 +4897,10 @@ def _search_for_titles(
         if match is None:
             break
         matches[index] = match
-        if match.work is not None and match.work.doi and any(
+        if match.work is not None and match.work.doi \
+                and not held_with_abstract(
+                    doi_held, get_paper_id(paper), paper,
+                    match.work.doi) and any(
                 needs_enrichment(paper, [name], judge)
                 and needs_enrichment(match.work, [name], judge)
                 for name in fields):
@@ -5048,7 +5100,8 @@ def enrich_papers(
     prefetch_for: Sequence[tuple[Paper, bool]] | None = None,
     fetch_refs_cites: bool = False,
     riders: "BatchRiders | None" = None,
-    doi_held: Callable[[str, Paper, str], bool] | None = None,
+    doi_held: "Callable[[str, Paper, str], DoiHolder | None] | None" = None,
+    title_matches: Mapping[int, TitleMatch] | None = None,
 ) -> list[Paper]:
     """
     Enrich multiple papers.
@@ -5074,8 +5127,10 @@ def enrich_papers(
             each paper's references and citations.
         riders: Passed through to `enrich_paper`: papers to ask about in
             the requests that `papers` need.
-        doi_held: Passed through to `enrich_paper`: whether another record
+        doi_held: Passed through to `enrich_paper`: the other record that
             has the DOI found by a title.
+        title_matches: What the title of a paper is known to lead to, by
+            position; no title is searched for those papers.
 
     Returns:
         List of enriched papers in the same order.
@@ -5092,8 +5147,10 @@ def enrich_papers(
             [paper for paper, _ in prefetch_for], fields, providers,
             [judge for _, judge in prefetch_for],
         )
-    matches = _search_for_titles(papers, fields, providers, judged) \
-        if title_lookup else {}
+    matches = dict(title_matches or {})
+    if title_lookup:
+        matches.update(_search_for_titles(
+            papers, fields, providers, judged, doi_held, known=set(matches)))
 
     enriched = []
     total = len(papers)
@@ -5685,7 +5742,10 @@ class LookupOutcome:
     `title_doi_asked` says that the services of the lookup were asked about
     `title_doi` too, except the one that gave it. `adopted_asked` lists the
     services asked about the DOI of the preprint that a paper without one
-    adopted; None when no such lookup was called for.
+    adopted; None when no such lookup was called for. `abstract_elsewhere`
+    says that another record of the session has `title_doi` and the abstract,
+    so that nobody was asked about it, and `recalled` that an earlier lookup
+    found that DOI.
     """
 
     asked: list[str] = field(default_factory=list)
@@ -5707,6 +5767,8 @@ class LookupOutcome:
     paper_id: str | None = None
     title_doi_asked: bool = False
     adopted_asked: list[str] | None = None
+    abstract_elsewhere: bool = False
+    recalled: bool = False
 
     @property
     def doubtful_replaced(self) -> bool:
@@ -5986,7 +6048,8 @@ def abstract_lookup_outcome(
     it agreed); for one that only rode along with another paper's lookup,
     `partly-asked` (the services asked had none, the others were not asked).
     When a preprint gave the paper its DOI, what the services asked about that
-    answered counts, and not the search for the title.
+    answered counts, and not the search for the title. `in-another-record`:
+    the session has the abstract under the DOI that the title led to.
     """
     if not needs_enrichment(paper, ["abstract"], judge_abstract):
         return "found"
@@ -5996,6 +6059,8 @@ def abstract_lookup_outcome(
         return "failed"
     if outcome.adopted_asked is not None:
         return "none-found" if outcome.adopted_asked else "none-asked"
+    if outcome.abstract_elsewhere:
+        return "partly-asked" if paper.doi else "in-another-record"
     if outcome.title_lookup in TITLE_LOOKUP_MISSES:
         return outcome.title_lookup
     if outcome.asked:
@@ -6034,6 +6099,7 @@ class LookupTally:
     title_ambiguous: int = 0
     preprint_failed: int = 0
     preprint_failures: Counter = field(default_factory=Counter)
+    in_another_record: int = 0
 
 
 def tally_lookups(
@@ -6071,6 +6137,8 @@ if kind != "found":
         tally.title_not_found += 1
     elif kind == "title-ambiguous":
         tally.title_ambiguous += 1
+    elif kind == "in-another-record":
+        tally.in_another_record += 1
     else:
         tally.none_asked += 1
 <<count a paper whose open-access status is unknown>>=
@@ -6415,7 +6483,7 @@ their own after the block, with how many of them brought an abstract,
 since a match may bring a DOI and other fields without one.
 
 <<count a paper looked up by its title>>=
-if outcome.title_lookup == "matched":
+if outcome.title_lookup == "matched" and not outcome.recalled:
     tally.title_matched += 1
     tally.title_abstracts += kind == "found"
 <<say what the title lookups left without an abstract>>=
@@ -6429,6 +6497,11 @@ if tally.title_ambiguous:
         f"  {tally.title_ambiguous} without a DOI and not exactly one "
         f"work of that title in {TITLE_LOOKUP_SOURCE} with the same "
         "first author and year: left as they were."
+    )
+if tally.in_another_record:
+    lines.append(
+        f"  {tally.in_another_record} whose abstract the session has under "
+        "another record: nobody was asked."
     )
 <<say how many papers matched by title>>=
 if tally.title_matched:
@@ -6590,6 +6663,11 @@ class TestAbstractLookupRecord:
             (Paper(title="t", authors=["a"], doi="10.1/a"),
              LookupOutcome(["s2"], batches_only=True),
              {"at": self.AT, "outcome": "partly-asked", "asked": ["s2"]}),
+            (Paper(title="T", authors=["a"]),
+             LookupOutcome(["openalex"], title_lookup="matched",
+                           title_doi="10.1/a", abstract_elsewhere=True),
+             {"at": self.AT, "outcome": "in-another-record",
+              "asked": ["openalex"], "by": "title", "doi": "10.1/a"}),
         ]
         for paper, outcome, record in cases:
             assert abstract_lookup_record(paper, outcome, self.AT) == record
@@ -6608,7 +6686,9 @@ record only on a decision whose paper lacked an abstract before the
 lookup ([[lacked]], taken by the caller before the enrichment, which
 may fill the very [[Paper]] it was given), and only where an outcome
 was collected: a decision without one gets no record, since nothing is
-known about its lookup.  One time serves the call, the one the caller
+known about its lookup.  A lookup that only recalled what an earlier one had
+found (\cref{sec:held-abstract}) asked nobody, and the earlier record stays, with
+its time.  One time serves the call, the one the caller
 gives for when the lookups were made, else the present.  The decisions'
 papers must already be the papers
 as the lookup left them, since the outcome [[found]] is read from the
@@ -6637,10 +6717,13 @@ def keep_abstract_lookups(
         if index >= len(outcomes) or (lacked is not None
                                       and not lacked[index]):
             continue
-        decision.abstract_lookup = abstract_lookup_record(
+        record = abstract_lookup_record(
             decision.paper, outcomes[index], looked_up_at,
             judge_abstract=bool(judged and judged[index]),
         )
+        if not (outcomes[index].recalled
+                and record["outcome"] == "in-another-record"):
+            decision.abstract_lookup = record
 @
 
 Let's check it on invented decisions: a paper that lacked an abstract
@@ -6972,6 +7055,7 @@ def look_up_papers(
     title_lookup: bool | None = None,
     title_lookup_max: int = TITLE_LOOKUP_UNASKED_MAX,
     riders: BatchRiders | None = None,
+    title_matches: Mapping[int, TitleMatch] | None = None,
     **options,
 ) -> PaperLookup:
     """Ask the services for what `papers` lack; change nothing else.
@@ -6982,8 +7066,9 @@ def look_up_papers(
     a DOI are looked up by title when `title_lookup` is True, or when it
     is None and at most `title_lookup_max` papers want it. `riders` are
     asked about in the requests that `papers` need, and those answered
-    follow them in the lookup (`rode`). `providers`
-    and the other `options` go to `enrich_papers`.
+    follow them in the lookup (`rode`). `title_matches` are the papers, by
+    position, whose title is known to lead to a DOI, and is not searched
+    for. `providers` and the other `options` go to `enrich_papers`.
     """
     from scholar.utils import utc_now_iso
 
@@ -7001,8 +7086,10 @@ def look_up_papers(
         ],
     )
     lookup.titles_wanted = len({
-        paper_id for paper_id, p, judge in zip(ids, papers, judged)
-        if wants_title_lookup(p, fields, judge)
+        paper_id for index, (paper_id, p, judge)
+        in enumerate(zip(ids, papers, judged))
+        if index not in (title_matches or ())
+        and wants_title_lookup(p, fields, judge)
     })
     lookup.titles_withheld = title_lookup_withheld(
         lookup.titles_wanted, providers, title_lookup, title_lookup_max
@@ -7015,6 +7102,7 @@ def look_up_papers(
         judge_abstracts=judged,
         title_lookup=lookup.titles_withheld is None,
         **({"riders": riders} if riders is not None else {}),
+        **({"title_matches": title_matches} if title_matches else {}),
         **options,
     )
     lookup.after = [
@@ -7044,30 +7132,49 @@ def look_up_decisions(
 ) -> PaperLookup:
     """`look_up_papers` of the papers of `decisions`, those of `session`, an
     abstract given by hand not judged and a DOI that another record has known
-    for one (`dois_held_in`); nothing is changed."""
+    for one (`dois_held_in`), without a search for one that an earlier lookup
+    found there (`recalled_matches`); nothing is changed."""
     from scholar.review import hand_given_abstract
 
+    decisions = list(decisions)
     return look_up_papers(
         [decision.paper for decision in decisions], fields,
         judged=[not hand_given_abstract(d) for d in decisions],
-        doi_held=dois_held_in(session), **options
+        doi_held=dois_held_in(session),
+        title_matches=recalled_matches(session, decisions), **options
     )
 
 
-def dois_held_in(session) -> Callable[[str, Paper, str], bool]:
-    """A function that says whether a DOI, found by the title of a paper of
-    `session`, is another record's (`held_by_another`), given the paper's id,
+class DoiHolder(NamedTuple):
+    """The other record of a session that has a DOI, by the id of its paper;
+    `has_abstract` says that it has an abstract that nobody doubts."""
+
+    paper_id: str
+    has_abstract: bool
+
+
+def dois_held_in(session) -> Callable[[str, Paper, str], DoiHolder | None]:
+    """A function that gives the other record that has a DOI found by the title
+    of a paper of `session` (`held_by_another`), or None, given the paper's id,
     the paper and the DOI. It reads the ids of the session when first asked."""
+    from scholar.review import abstract_doubt, has_abstract
+
     held: dict[str, Paper] = {}
+    with_abstract: set[str] = set()
 
-    def is_held(paper_id: str, paper: Paper, doi: str) -> bool:
+    def holder(paper_id: str, paper: Paper, doi: str) -> DoiHolder | None:
         if not held:
-            held.update({get_paper_id(d.paper): d.paper
-                         for d in list(session.decisions)})
-        return held_by_another(session, held, paper_id, paper,
-                               get_paper_id(replace(paper, doi=doi)))
+            for decision in list(session.decisions):
+                held[get_paper_id(decision.paper)] = decision.paper
+                if has_abstract(decision.paper) \
+                        and abstract_doubt(decision) is None:
+                    with_abstract.add(get_paper_id(decision.paper))
+        new_id = get_paper_id(replace(paper, doi=doi))
+        if not held_by_another(session, held, paper_id, paper, new_id):
+            return None
+        return DoiHolder(new_id, new_id in with_abstract)
 
-    return is_held
+    return holder
 
 
 def held_by_another(
@@ -7083,6 +7190,63 @@ def held_by_another(
     return new_id in held and not (
         session.renamed.get(paper_id) == new_id
         and years_agree(paper, held[new_id]))
+@
+
+\subsection{An abstract that the session has under another record}
+\label{sec:held-abstract}
+
+A title may lead to the DOI of another record of the session, which the paper is
+not given (\cref{sec:title-doi}).  When that record has the abstract, asking the
+services for it is a request for a text that we have
+(\url{https://github.com/dbosk/scholarcli/issues/1016}).  So nobody is asked
+about the DOI ([[held_with_abstract]]), one paper at a time or in a batch.  The
+abstract is not copied either: that would take the two for one work, which
+[[sessions reconcile]] and the user decide.  The commands say where the abstract
+is, and that the two may be one work.  A record whose abstract is doubtful has
+none in this sense, and the services are asked as when it has no abstract.
+
+<<enrichment functions>>=
+def held_with_abstract(
+    doi_held: Callable[[str, Paper, str], DoiHolder | None] | None,
+    paper_id: str, paper: Paper, doi: str,
+) -> bool:
+    """Whether another record has `doi`, found by the title of `paper`, and
+    the abstract, as `doi_held` says (`dois_held_in`). `paper_id` is the id
+    that the paper has in the session."""
+    holder = doi_held(paper_id, paper, doi) if doi_held else None
+    return holder is not None and holder.has_abstract
+@
+
+The record of such a lookup ([[in-another-record]]) is no completed one, since a
+verdict on the title alone would leave out an abstract that the session has.  So
+every later run comes back to the paper, and would search for its title again to
+learn the same.  The record has the DOI that the title led to.  As long as
+another record has that DOI and the abstract, the DOI is taken from there
+([[recalled_matches]]), without a search.  Whether it is so is asked of the
+session each time and not stored: the user may fold the two, or remove the other
+record or its abstract, and then the title is searched for as if for the first
+time.  A record made for another id says nothing about the paper.
+
+<<enrichment functions>>=
+def recalled_matches(session, decisions) -> dict[int, TitleMatch]:
+    """What the titles of `decisions` led to, by position, for those whose
+    record of a lookup says that another record of `session` has the
+    abstract (`in-another-record`), and where one still has."""
+    from scholar.review import IN_ANOTHER_RECORD, lookup_outcome
+
+    doi_held = dois_held_in(session)
+    matches = {}
+    for index, decision in enumerate(decisions):
+        record, paper = decision.abstract_lookup, decision.paper
+        if (lookup_outcome(record) == IN_ANOTHER_RECORD and record.get("doi")
+                and not paper.doi
+                and record.get("paper_id") == get_paper_id(paper)
+                and held_with_abstract(
+                    doi_held, get_paper_id(paper), paper, record["doi"])):
+            matches[index] = TitleMatch(
+                "matched", replace(paper, doi=record["doi"]), [],
+                recalled=True)
+    return matches
 @
 
 \subsection{Writing the lookup on the decisions}
@@ -7143,12 +7307,14 @@ class EnrichedDecisions:
     in the order of the decisions; a DOI found by title is listed once
     for all the copies of its paper. `held` maps the position of a paper
     to that paper with the DOI its title matched, which it was not given
-    because another record of the session holds it.
+    because another record of the session holds it; `elsewhere` has those of
+    these positions whose abstract that record has, so that nobody was asked.
     """
 
     lookup: PaperLookup
     changes: list[IdentityChange] = field(default_factory=list)
     held: dict[int, Paper] = field(default_factory=dict)
+    elsewhere: set[int] = field(default_factory=set)
 
 
 def apply_lookup(session, decisions, lookup: PaperLookup) -> EnrichedDecisions:
@@ -7255,6 +7421,9 @@ if "abstract" in lookup.fields:
     for index in done.held:
         if lookup.lacked[index]:
             decisions[index].abstract_lookup["doi_held"] = True
+            if decisions[index].abstract_lookup["outcome"] \
+                    == "in-another-record":
+                done.elsewhere.add(index)
 for index, outcome in enumerate(lookup.outcomes[:len(decisions)]):
     if index not in left_alone:
         note_abstract_origin(decisions[index], outcome, lookup.at)
@@ -7882,7 +8051,7 @@ def test_the_references_lookup_is_in_the_outcome(tmp_path, monkeypatch):
 import copy
 import logging
 from collections.abc import Sequence
-from typing import Any, Callable, cast
+from typing import Any, Callable, NamedTuple, cast
 
 from scholar import Paper, crossref, europepmc, preprint, unpaywall
 from scholar.providers import get_provider

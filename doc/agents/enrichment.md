@@ -1167,6 +1167,20 @@ by `look_up_decisions`; the one rule is `held_by_another`, which `apply_lookup`
 asks too): the paper never gets it, so the preprint is adopted at once. Its
 `published_versions` does not name that DOI; the lookup's record does (`doi`,
 with the preprint's id in `paper_id_after`).
+**Another record of the session has the DOI and the abstract** (#1016, enrich.nw
+`sec:held-abstract`): nobody is asked about it (`held_with_abstract`, over the
+`DoiHolder` that `dois_held_in(session)` gives; also left out of the batch of
+`_search_for_titles`), nothing is copied or folded, and the outcome is
+`in-another-record` (`doi`, `doi_held`), which is NOT completed: no machine
+verdict on the title alone. A holder whose abstract is doubtful counts as
+having none: as before. Later runs search for no title while it holds:
+`recalled_matches(session, decisions)` reads the DOI from the record and asks the
+session each time whether another record still has it with the abstract; used by
+`look_up_decisions` (every `enrich_decisions`), `scholar enrich`'s count of title
+lookups, `fill_missing_abstracts` (also on a dry run) and `LookupOnDemand`. The
+old record then stays. The messages of `scholar enrich`, the TUI's `G`, `llm
+classify` and the refusal of `sessions decide` (`print_lookup_remedy`) name the
+other record's id and `sessions reconcile`.
 **The DOI of an adopted preprint is asked about** (#1015, enrich.nw
 `sec:adopted-doi`): a paper that had no DOI when it adopted and still lacks an
 abstract that is wanted goes through the same loop (`ask_about_doi`, the only
