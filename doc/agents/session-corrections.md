@@ -25,8 +25,13 @@ record, named by `calls_without_verdict`, and `sessions show` says so
 (`calls_only_in_relabels`, `cli.lost_call_mark`). `correct_what_it_replaced`
 turns the history record "a human reviewed it" into a plain replaced verdict
 (old values under `first_recorded`), and the person's own screening of that
-review goes to the relabel record (`screenings`). The command lists the names
-that go along, with `--dry-run` too.
+review goes to the relabel record (`screenings`), when exactly one fits by
+name, time and verdict (`marks_of_the_review`); two alike, or none with a time,
+stay, and so does a snapshot that alone has the call's verdict. The command
+says how many stay and why (`screenings_left`), lists the names that go along,
+and counts the reasons that go to a model, which `sessions show` does not
+print; all with `--dry-run` too. A window of an older scholar that was open
+since before the relabel and saves last can bring the screening back.
 **Relabelled by an older version** (`sec:older-relabels`): such a relabel
 record has no `before`, and the words are still under the old source. Never
 migrated: readers ask `as_relabelled(d)`, which gives a copy read as the
