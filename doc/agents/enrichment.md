@@ -1198,7 +1198,9 @@ stored, and the outcome is `title-kept-apart`, a completed one, with the DOI in
 `candidates`. A preprint kept apart is not adopted, before anybody is asked, so
 what the lookup found for the paper itself, and its record, are kept. Nor is one
 whose DOI a clearly different record holds (`DoiHolder.other`,
-`LookupOutcome.left_to_other`; `lines_on_shared_dois` says it).
+`LookupOutcome.left_to_other`; `lines_on_shared_dois` says it). Both are asked
+per version (`preprints_to_leave`, given to `find_preprint`), so the next one is
+tried (#1028).
 **A DOI that two papers of the session have** (#1027, enrich.nw
 `sec:doi-of-two-papers`): `doi_held(paper, paper)` gives the other one, of
 another title (`other_of_its_doi`, `LookupOutcome.doi_of_two`). The services

@@ -5,7 +5,7 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Preprint Fallback (adopt a preprint when no PDF is found)
 
 When enrichment ends with no `pdf_url` (providers + Unpaywall found
-nothing), `preprint.find_preprint(paper, search=False, failed=None)` (`failed` gets the services that did not answer, #925) tries to locate a
+nothing), `preprint.find_preprint(paper, search=False, failed=None, leave=None)` (`failed` gets the services that did not answer, #925; `leave` says of a replacement that it is another work, and the search goes on to the next version, #1028) tries to locate a
 preprint version and **replace the entry with it** (preprint DOI, venue,
 pdf_url) so citations point at the version actually read. The published
 DOI is kept in `Paper.published_versions`
@@ -493,6 +493,19 @@ commands that change many decisions at once
 session or a path). The second reading gives what was saved during the wait
 for the lock (`test_a_reconcile_that_waited_undoes_nothing`); since #958 every
 second reading does, so it needs no registry of its own.
+
+**What a lookup did about a pair kept apart** (#1028, review.nw
+`sec:lookups-and-pairs`, `TestLookupsOfPairsKeptApart`). `--undo` drops a
+`title-kept-apart` record that no pair supports any more
+(`forget_lookups_let_go`, in `let_papers_join` and after the merge of the
+pairs, since a save prefers any lookup record to none). `--keep-apart` names an
+abstract that one of the two got from the other: taken from its record, or
+given by a service for its DOI (`abstracts_of_the_other`: the origin with the
+text's digest; not one given by hand). `--drop-abstract` takes it away with the
+lookup's record (`drop_abstract`), also for a pair kept apart before; never
+unasked. A process that had loaded the text does not write it back (the last
+case of "settle the abstract against the file's hand records": the only
+abstract that a file can take away).
 
 **Pairs kept apart** (#952, review.nw `sec:kept-apart`,
 `TestPapersKeptApart`): `sessions reconcile S --keep-apart ID ID [--by]
