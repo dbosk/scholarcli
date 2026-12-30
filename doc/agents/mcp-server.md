@@ -235,7 +235,8 @@ tool. `ReaderTools.record_decision` (llmtools.nw), one paper a call, goes to its
   labels are those of the last call and those from before the screener's
   first (`before_this_run`; `before` in the verdict and in the journal;
   `cli.record_verdicts(before=)`). `sessions decide` still adds. The answer
-  is read back from the record (`stored_verdict`).
+  is read back from the record (`stored_verdict`; a screening by kind, name
+  and time, #1019).
 - *What was read*: `text_evidence`, the text's sha256, and `read`,
   `searched` (also passages that a search over every paper showed), `searches`
   (of this paper's text alone, also without a match) when the agent opened it,
