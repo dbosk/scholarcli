@@ -74,7 +74,8 @@ coordinator). `reset_key` = the reset record without the marker:
 marked; `ConcurrentHistory.of` compares resets by `reset_key`, so a
 concurrent save of the unmarked version is no new reset (would set
 aside screenings).
-`verdict_by(decision, name, screenings=True, kind=None)`: any verdict
+`verdict_by(decision, name, *, kind, screenings=True)` (`kind` required, so
+that no caller forgets it): any verdict
 of `record_verdicts` by that screener (`same_screener`: kind and name, the
 first two of `screener_identity`; a person and an agent of one name are two,
 #1019). Asked by the sheet's `--undecided-by` (its `--undecided-as`, or the
