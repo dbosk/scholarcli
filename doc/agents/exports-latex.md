@@ -285,7 +285,8 @@ sheet (refused, status 2). Each document says it is a selection:
   reword; `--spreadsheet-safe` works per cell, unaffected. The command
   prints "The pattern P selects N of the session's M records."
 - Report (`generate_latex_report(selection=)`): lists, summary tables
-  and `.bib` = the selected kept + discarded
+  and `.bib` = the selected kept + discarded, with the keys of the whole
+  session
   (`build_review_decisions_latex(decisions=)`; themes/motivations of
   the selection only); research context, searches, Summary counts and
   the abstract's counts stay the session's;
@@ -460,11 +461,37 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   one-run merges of `--suggest-groups` are gone, #833). `--no-tools`
   output differs from before only by that line (the dry-run prompts
   are byte-identical, pinned).
-- **Key-stability rule.** The theme cache stores LLM prose containing
-  literal `\textcite{key}`s, so `_synthesis_key_space` orders the key
-  space as included kept papers (original order), then remaining kept,
-  then discarded, deduplicated by paper id; suffixes are assigned in
-  iteration order, so kept keys never change.
+- **A key belongs to one paper for good** (#993, #849; review.nw
+  `sec:stored-cite-keys`, `TestStoredCiteKeys`). `ReviewSession.cite_keys`
+  maps key -> `decision_id`, in this direction so that no key can name two
+  papers; no entry is ever taken out. A verdict, a corrected name, title or
+  year, a rename, an adoption, a new search change no key; a removed paper's
+  stays taken; a folded decision's reaches the survivor through
+  `retired_decisions` and is an alias (`ids = {...}` in the `.bib`; biber
+  resolves it, BibTeX and `backend=bibtex` do not: undefined, never the wrong
+  work), and its own again when the fold is undone.
+  - **Ask `session_cite_keys(session, beside=())`** and nothing else:
+    `keys[decision]`, `keys.others(decision)` (aliases). Copies of one paper
+    (`copies_of_each_paper`) share a key and one `.bib` entry
+    (`build_report_bibtex`, the synthesis's too: `_synthesis_bibliography`);
+    two titles under one DOI have two. `beside` = undecided papers, whose
+    keys are not remembered.
+  - Given (`give_cite_keys`) to each decided paper, kept ones first, then
+    discarded (`report_order`): at a load with `record_baseline` (files from
+    before get the keys of their last report: no difference for 197,808
+    decided papers in 296 sessions, except the second records of 2 discarded
+    papers held twice), after the merge of a save, and when asked. An export
+    writes no file. Pending papers have no key.
+  - Merge (`merge_cite_keys`, `sec:merge-cite-keys`): union; a key that both
+    gave stays with the file's paper, ours gets a new one and a warning names
+    both (`tell_keys_lost`). Our keys are followed by the decision object
+    (`keyed`, taken at the start of the merge), not by the id, which the merge
+    can give to another paper; a record brought back takes its keys along
+    (`give_keys_back`). An older scholar drops the map; the next load
+    gives keys anew. No new session format: what is left is not wrong.
+  - A blind reader's tools, and those of the model that reads one paper, make
+    their keys from the papers shown (`assign_cite_keys`): a session key's
+    letter tells of a paper that is not shown.
 - **Names in the .bib**: `bibtex_names` writes the author field in both
   writers (`format_bibtex_entry`, `BibTeXFormatter`): "John Smith Jr." as
   `Smith, Jr., John`, the only form in which BibTeX reads a suffix, a name with
@@ -474,25 +501,18 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
 - **One key scheme** (#85, `review.py`): `cite_key_base` = surname
   (`utils.author_surname(name, paper.surnames)`: the recorded one, else before
   the comma in `Smith, John`, else the last word, also `jr2020` for `John Smith
-  Jr.`; documents cite the keys, so none changes when a name is put right, see
-  versions-copies-renames.md) lower-cased and reduced to letters/digits
+  Jr.`) lower-cased and reduced to letters/digits
   (biber-safe; `O'Brien`
   → `obrien`, `Smith-Jones` → `smithjones`, `Müller` kept) + year or
   `nd`; `unknown` without author. `assign_cite_keys` suffixes clashes in
-  list order from `a` (`smith2024`, `smith2024a`, …, `z`, `aa`), so a
-  key depends only on the papers before it. A report's order is `report_order`
-  (kept, then discarded, each in session order), which the reconcile reads too
-  to tell whose key changes (versions-copies-renames.md). Both `report_cite_keys`
-  (keyed by `id(decision)`: a loaded session can hold one paper twice,
-  and the report lists both) and the synthesis's
-  `_generate_all_citation_keys` (keyed by paper id after
-  `_unique_by_paper_id`) use it; the builders keep the `cite_key`
-  resolver because the two look keys up by different identities.
-  Changing the scheme requires a `SYNTHESIS_CACHE_VERSION` bump
-  (cached prose cites keys literally; `v6` for the theme groups of
-  #807, llm-screening.md "Synthesis themes"; now `v9`, for the
-  sections written with tools, #810). `search -f bibtex` and
-  `bibtex+prov` use it too (#122, `cli._keyed_papers`: keys assigned
+  list order from `a` (`smith2024`, `smith2024a`, …, `z`, `aa`), past
+  those `taken`. It makes the keys that a session then remembers (above), so
+  changing it changes those of sessions not saved since January 2027. The
+  synthesis cache hashes the keys its prose cites (`_theme_cache_key`'s
+  `cited_as`; with tools they are in the hash of the opening).
+  `search -f bibtex` and
+  `bibtex+prov` have no session and use the scheme alone, which the help says
+  (#122, `cli._keyed_papers`: keys assigned
   once over all results in output order); this changed their keys
   for comma-form names, apostrophes and clashes. Their title, author
   and journal go through `escape_bibtex` like the export's `.bib`

@@ -388,13 +388,9 @@ sessions, made in memory, not by the merge.
   work gets another id than that work had.
 - A held record without a year gets that of the first record it is joined to,
   by `sessions add` and a chain too (`take_year`): else it would take every
-  work of its title. That changes its citation key, and can take the key of
-  another kept paper, so whoever gives a paper its first year notes it
-  (`change_paper`, `note_first_year`), and `told_renames` tells it with the
-  keys that moved (`told_years`; keys are not stored, #993). Whose key changed
-  is asked by the reconcile's functions: `report_keys(session, papers)` takes
-  the papers as they were, by the `id()` of their decision, then
-  `report_keys_since`.
+  work of its title. Whoever gives a paper its first year notes it
+  (`change_paper`, `note_first_year`), and `told_renames` tells it
+  (`told_years`). Its citation key stays (#993, exports-latex.md).
 - `sessions add` of a work with a DOI beside a record without a year adds it,
   as a chain and a search do (`sure_title_match`), and names that record
   (`lookalikes`, search-records.md, #1001): it used to answer "held" and to
@@ -460,7 +456,9 @@ changes nothing. **No id moves at a load.**
   `sessions show` count them in one line (`left_as_stored_line`, JSON
   `left_as_stored` with `decision_id`).
 - **A stored paper's citation key does not change when its names are put
-  right**, by a reconcile, a lookup or an append: `Paper.surnames` (name as in
+  right**: the session remembers the keys (exports-latex.md, "A key belongs to
+  one paper for good"). For keys not yet given, and sessions that an older
+  scholar saved, `Paper.surnames` (name as in
   `authors` -> surname) keeps a surname that the comma set apart and that is not
   the last word ("García López", "Smith" of "John Smith Jr."; utils.nw
   `sec:recorded-surnames`). `authors` and `surnames` travel together
@@ -484,34 +482,17 @@ changes nothing. **No id moves at a load.**
 - **Names are decoded as titles are** (#987, utils.nw `sec:names-decoded`):
   `author_as_read` = `given_name_first(decoded_name(name))`, in
   `clean_paper_text` and `hash_as_read`: LaTeX, entities, mojibake; a recorded
-  surname is decoded along. This one does change the citation key
-  (`vintildeas2026` -> `viñas2026`; decided 2026-12-28: no broken surname is
-  recorded to keep it), so the reconcile and its dry run count the keys that
-  change and name EVERY kept paper whose key does (`print_changed_keys`), and
-  `names-csv` has `old_key` and `new_key`, with a row for each kept paper whose
-  key alone changes. The keys are the report's, letter included
-  (`report_keys` = `report_cite_keys(report_order(decisions))` before and
-  after, `report_keys_since`; a decision is followed by its identity through
-  the folds):
-  a decoded name or a fold moves the letter of other papers. The synthesis
-  orders its keys alike but counts a paper held twice once, and a report of a
-  `--limit` selection gives letters among the selected only (the line says so).
-  Papers that got one id are united at once (`unite_papers` in
-  `read_again_and_fold`), and again after folds, as the next load would: a year
-  or surname filled then changed keys untold. `names-csv` =
-  `ReconcileOutcome.papers_told`: every paper put right, then kept ones whose key
-  alone changes; `status` is kept, discarded or pending (before the run). A
-  discarded one has its key in the report, letter included, a pending one the
-  key without letter (`PaperPutRight.keys`). All kept ones are printed, no
-  limit. Those whose old key names another paper afterwards
-  (`ReportKey.holder`, kept or discarded) come first, with a line "KEY now names
-  another paper: TITLE" ("would name" in a dry run) and `old_key_now_names` in `names-csv`.
-  In 263
-  sessions: 191 names of 160 decisions, 81 of them first authors, 8 ids, 66
-  keys, two of them of kept papers. With letters and folds (trial of a reconcile
-  of each of 264 sessions, 2026-12-28): 121 of 30,159 kept papers in 42 sessions
-  get another key, 107 by the letter alone; 27 old keys (7 sessions) are then
-  another kept paper's, 6 a discarded one's; no key changes at the next load.
+  surname is decoded along.
+- **Which citation keys a reconcile changes** (#987, #993): only those of two
+  records that are one paper now, by a fold or by one id (`unite_papers` in
+  `read_again_and_fold`). The run and its dry run count them and name EVERY kept
+  paper whose key changes, no limit, with who must edit a document
+  (`print_changed_keys`); `names-csv` = `ReconcileOutcome.papers_told` has
+  `old_key` and `new_key`: every paper put right, then kept ones whose key alone
+  changes; `status` is kept, discarded or pending (before the run), and a
+  pending one has no key. `report_keys` before and `report_keys_since` after; a
+  decision is followed by its identity through the folds. The column
+  `old_key_now_names` is gone: no old key names another paper.
 - Told: `ReconcileOutcome` (`put_right`, `left`, `two_verdicts`,
   `other_labels`): how many names, titles and ids, each paper when there are at
   most 12, else `-f names-csv` (every paper before and after; stdout is CSV

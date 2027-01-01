@@ -198,7 +198,9 @@ context (#107). `review.save_session` now:
   stored `paper_id` for an old file, else the paper id at assignment,
   n = smallest ordinal held by no decision and named by no retirement;
   `assign_decision_ids` at load and at the start of every save, before
-  the lock), stored, never recomputed, kept by renames. The merge
+  the lock), stored, never recomputed, kept by renames; `cite_keys` names
+  decisions by them (exports-latex.md, "A key belongs to one paper for
+  good"). The merge
   (`pair_with_file`) first joins ours and the file's by `decision_id`,
   whatever paper ids they hold now, but only when the file stores its ids
   and both sides hold one issue of them (`joins_by_identity`:
