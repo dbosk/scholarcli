@@ -15,6 +15,9 @@ search without [[-n]] is only printed.
 \item[Adding] [[save_search]] adds the answers to a session's file, the
   record of each provider's search and the papers, and says what was new.
 \end{description}
+A session also grows by following citations, which has the same two halves in
+one class, [[Chain]] (\cref{sec:follow-citations}), for [[sessions chain]] and
+the keys of the review TUI.
 The rest of the chapter is the [[SearchDesk]] (\cref{sec:search-desk}), which
 goes this path for models and agents and holds what a person must be able to
 rely on when it is not they who search: the bounds on requests and records,
@@ -26,7 +29,9 @@ Running a search and adding it to a session.
 
 `run_search` asks the providers and merges their answers; `save_search`
 adds them to a session's file. `scholar search`, `scholar sessions retry`
-and the tools of models and agents all go through the two.
+and the tools of models and agents all go through the two. `Chain` follows
+the references or citations of papers into a session, for `scholar sessions
+chain` and the review TUI.
 """
 <<searching imports>>
 
@@ -567,6 +572,308 @@ def save_work(
     return decision, new, save_session(session)
 <<searching imports>>=
 from scholar.scholar import Paper
+@
+
+
+\section{Following citations into a session}
+\label{sec:follow-citations}
+
+The works that the papers of a session cite, or are cited by, are followed
+into it by the command [[sessions chain]] (\cref{sec:sessions-chain} in the
+CLI chapter) and by the keys [[a]] and [[A]] of the review TUI
+(\cref{sec:tui-follow} in the TUI chapter).
+The keys had a path of their own until January 2027.
+It stopped at 100 works a provider and wrote a failed provider's answer down
+as no works, and the papers it added had no origins: nobody could tell later
+which provider had returned them, for which paper, or in which direction once
+the label of the chain was gone
+(\url{https://github.com/dbosk/scholarcli/issues/853}).
+So [[Chain]] is the one way, and what differs is only who says what came.
+
+Like a search it has two halves.
+[[ask]] asks each provider about each source paper in each direction
+([[chain_answer]], \cref{sec:chain-answers} in the providers chapter), with no
+limit and with no answer read from a cache, and it changes nothing.
+[[add]] then puts the works into the session with their origins and records
+the round (\cref{sec:session-chain,sec:snowballing} in the review chapter); it
+does not save.
+The halves are apart for the TUI's sake.
+Asking takes from seconds to many minutes, so it runs in a thread of its own,
+while a session may be changed in the application's thread only.
+It is how the lookups of a session are made as well
+(\cref{sec:enrich-decisions} in the enrichment module).
+We keep them in one object, not in two functions, since somebody who stops a
+run wants what has come so far, while the thread still waits for an answer.
+
+\paragraph{A run that is stopped.}
+A round says which papers were followed and what each provider answered.
+A reader of the report takes a paper that it names for one that every provider
+was asked about.
+So the answers of a paper count when the last one is in, all at once
+([[answered]]), and a run that is stopped adds the papers that are answered
+whole, in a round that names those and no others.
+The answers of the paper that was being asked about are dropped.
+Whoever stops it need not wait: [[add]] takes what is whole at that moment,
+and the thread ends at its next answer.
+
+\paragraph{The sources.}
+Every provider asks by DOI, so a paper without one cannot be followed, and
+copies of a work that share their DOI are followed once.
+The ids are taken when the run begins.
+In the TUI a lookup that ends meanwhile may give a source another id, and a
+round or an origin with the old one would name a paper that the session does
+not hold, so [[add]] leads each to the id of that moment
+([[current_paper_id]], \cref{sec:origins} in the review chapter).
+
+When every answer has failed nothing is recorded: a round of failures alone
+would count as a round of snowballing in the report.
+[[add]] then returns [[None]], as for a run stopped before its first paper was
+answered; [[outcomes]], empty for the second, tells the two apart.
+An answer that left out every work although every request was answered has not
+failed ([[chain_outcome_failed]]), and is recorded.
+
+<<searching imports>>=
+import threading
+<<searching constants>>=
+FOLLOWED_DIRECTIONS = {
+    "citations": ["citations"],
+    "references": ["references"],
+    "both": ["citations", "references"],
+}
+<<searching definitions>>=
+class Chain:
+    """The references or citations of papers, followed into a session.
+
+    `ask` asks the providers, in any thread, and changes nothing; `add`
+    adds what they answered to the session, without saving it. `direction`
+    is "references", "citations" or "both"; `providers` are by default all
+    that can follow citations here. `told(source, provider, direction,
+    answer)` is called after each answer (a `ChainAnswer`), in the thread
+    that asks, with the source's paper id and the provider's name.
+    """
+
+    def __init__(self, session, records, direction: str, providers=None,
+                 told=lambda source, provider, direction, answer: None):
+        from scholar.providers import get_snowball_providers
+        from scholar.review import get_paper_id
+
+        self.session, self.direction, self.told = session, direction, told
+        self.directions = FOLLOWED_DIRECTIONS[direction]
+        self.providers = list(
+            get_snowball_providers() if providers is None else providers)
+        self.sources: list = []  # the decisions followed, one for each DOI
+        self.without_doi: list = []
+        self.asks: list[tuple[str, str]] = []  # paper id and DOI of each
+        seen = set()
+        for record in records:
+            doi = Paper._normalize_doi(record.paper.doi or "")
+            if not doi:
+                self.without_doi.append(record)
+            elif doi not in seen:
+                seen.add(doi)
+                self.sources.append(record)
+                self.asks.append((get_paper_id(record.paper),
+                                  record.paper.doi))
+        self.came = 0
+        self.answered: list[list[tuple]] = []
+        self.outcomes: list[dict] = []  # of the answers that `add` took
+        self.stopped = threading.Event()
+
+    @property
+    def wanted(self) -> int:
+        """How many answers a whole run gets."""
+        return len(self.asks) * len(self.providers) * len(self.directions)
+
+    def ask(self) -> "Chain":
+        """Ask for every answer, or until `stopped` is set."""
+        from scholar.providers import chain_answer, start_chain_run
+
+        start_chain_run(self.providers)
+        for source, doi in self.asks:
+            answers = []
+            for provider in self.providers:
+                for direction in self.directions:
+                    if self.stopped.is_set():
+                        return self
+                    answer = chain_answer(provider, doi, direction)
+                    answers.append((source, provider.name, direction, answer))
+                    self.came += 1
+                    self.told(*answers[-1])
+            self.answered.append(answers)
+        return self
+
+    def add(self, min_sources: int = 1) -> "SnowballRound | None":
+        """Stop asking, and add the works of the papers answered whole.
+
+        A work that the session does not hold is added if at least
+        `min_sources` of them returned it. Returns the round, or None when
+        there was no answer that had not failed; the session is then as it
+        was.
+        """
+        from scholar.review import (
+            _utcnow, chain_outcome, chain_outcome_failed, chained_works,
+            current_paper_id,
+        )
+
+        self.stopped.set()
+        taken = [
+            (current_paper_id(self.session, source), *rest)
+            for answers in list(self.answered) for source, *rest in answers]
+        self.outcomes = [chain_outcome(*answer) for answer in taken]
+        if all(chain_outcome_failed(outcome) for outcome in self.outcomes):
+            return None
+        works, origins = chained_works(
+            [(*asked, answer.papers) for *asked, answer in taken],
+            _utcnow().isoformat(timespec="seconds"))
+        self.session.add_papers_from_snowball(
+            works, self.direction,
+            list(dict.fromkeys(source for source, *_ in taken)),
+            origins=origins, min_sources=min_sources, outcomes=self.outcomes)
+        return self.session.snowball_rounds[-1]
+@
+
+[[add]] copies the list of answers once and looks at the copy only: the thread
+may put one more paper behind it at any moment, which is then not in the round,
+as if it had come after the stop.
+
+The command is tested with its output (\cref{sec:sessions-chain} in the CLI
+chapter) and the keys in the real application, both with the real providers.
+Here is what neither shows: a run that is stopped between two papers and
+within one, a source that gets another id meanwhile, and copies.
+The stand-in provider says what the test gives it, since what real ones say is
+tested in their chapter.
+
+<<searching test functions>>=
+class FollowsCitations:
+    """A provider that gives a work of its own for each source, and calls
+    `during(doi)` while it is asked."""
+
+    def __init__(self, name, during=lambda doi: None, error=None):
+        self.name, self.during, self.error = name, during, error
+        self.asked = []
+
+    def get_paper_references(self, doi, limit=100):
+        assert limit is None and self.related_fresh
+        self.asked.append(doi)
+        self.during(doi)
+        self.last_related_error = self.error
+        return [] if self.error else [Paper(
+            title=f"Cited by {doi} in {self.name}", authors=["A. Author"],
+            doi=f"{doi}-{self.name}")]
+
+
+class TestChain:
+    def session(self, *dois):
+        return ReviewSession(
+            query="q", providers=["openalex"], name="chained",
+            timestamp=datetime(2027, 1, 1), decisions=[ReviewDecision(
+                Paper(title=f"Source {n}", authors=["B. Author"], doi=doi),
+                "openalex", DecisionStatus.KEPT)
+                for n, doi in enumerate(dois)])
+
+    @pytest.mark.parametrize("stop_at, whole", [
+        (("10.5555/a", "one"), 0), (("10.5555/a", "two"), 1),
+        (("10.5555/b", "one"), 1), (("10.5555/b", "two"), 2)])
+    def test_a_stopped_run_tells_of_whole_papers(self, stop_at, whole):
+        """The answer under way when it is stopped is the last."""
+        session = self.session("10.5555/a", "10.5555/b")
+
+        def during(name):
+            return lambda doi: (doi, name) == stop_at and chain.stopped.set()
+
+        names = ["one", "two"]
+        chain = Chain(session, session.decisions, "references",
+                      [FollowsCitations(name, during(name)) for name in names])
+        done = chain.ask().add()
+        sources = ["doi:10.5555/a", "doi:10.5555/b"][:whole]
+        assert (chain.wanted, len(chain.answered)) == (4, whole)
+        assert [d.origins[0]["source"] for d in session.decisions[2:]] == [
+            source for source in sources for _ in names]
+        if not whole:
+            assert done is None and session.snowball_rounds == []
+            return
+        assert session.snowball_rounds == [done]
+        assert done.source_papers == sources
+        assert [(o["source"], o["provider"]) for o in done.outcomes] == [
+            (source, name) for source in sources for name in names]
+
+    def test_what_is_whole_is_added_while_an_answer_is_awaited(self):
+        import threading
+
+        session = self.session("10.5555/a", "10.5555/b")
+        waits, go_on = threading.Event(), threading.Event()
+
+        def during(doi):
+            if doi == "10.5555/b":
+                waits.set()
+                assert go_on.wait(10)
+
+        after = FollowsCitations("two")
+        chain = Chain(session, session.decisions, "references",
+                      [FollowsCitations("one", during), after])
+        thread = threading.Thread(target=chain.ask)
+        thread.start()
+        assert waits.wait(10)
+        done = chain.add()
+        go_on.set()
+        thread.join(10)
+        assert done.source_papers == ["doi:10.5555/a"]
+        assert len(session.decisions) == 4
+        assert len(session.snowball_rounds) == 1
+        assert after.asked == ["10.5555/a"]  # nothing more after the stop
+
+    def test_a_source_that_gets_another_id(self):
+        from scholar.review import record_rename
+
+        session = self.session("10.5555/a")
+
+        def during(doi):
+            [source] = session.decisions
+            old = source.paper
+            source.paper = Paper(title=old.title, authors=old.authors,
+                                 doi="10.5555/now")
+            record_rename(session, old.id, source.paper.id, old)
+
+        done = Chain(session, session.decisions, "references",
+                     [FollowsCitations("one", during)]).ask().add()
+        assert done.source_papers == ["doi:10.5555/now"]
+        assert done.outcomes[0]["source"] == "doi:10.5555/now"
+        assert session.decisions[1].origins[0]["source"] == "doi:10.5555/now"
+
+    def test_who_is_followed(self):
+        session = self.session("10.5555/A", None, "https://doi.org/10.5555/a")
+        chain = Chain(session, session.decisions, "both", [])
+        assert chain.sources == session.decisions[:1]
+        assert chain.without_doi == session.decisions[1:2]
+
+    def test_failures_alone_are_no_round(self):
+        session = self.session("10.5555/a")
+        chain = Chain(session, session.decisions, "references",
+                      [FollowsCitations("one", error="HTTP 503")]).ask()
+        assert chain.add() is None and session.snowball_rounds == []
+        assert [o["error"] for o in chain.outcomes] == ["HTTP 503"]
+@
+
+A session grows by a chain in no other way.
+So no other module may call the two functions that ask a provider for the
+citations of a paper without a limit and that make the works of the answers:
+
+<<searching test functions>>=
+def test_citations_are_followed_by_one_path():
+    import ast
+    from pathlib import Path
+
+    own = {"chain_answer": {"searching.py", "providers.py"},
+           "chained_works": {"searching.py"},
+           "add_papers_from_snowball": {"searching.py"}}
+    package = Path(scholar.scholar.__file__).parent
+    for path in package.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "attr",
+                               getattr(node.func, "id", None))
+                assert path.name in own.get(name, {path.name}), (
+                    f"{path.name}:{node.lineno} calls {name}")
 @
 
 

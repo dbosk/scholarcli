@@ -1050,15 +1050,17 @@ next load renamed it without a word.
 | a model's tools, on demand (#844) | `llm_review.LookupOnDemand`: `look_up_decisions(session, [d], prefetch_for=[], riders=...)`, then `apply_lookup`; the riders below | abstract | yes (the paper asked about) |
 | TUI `G` | `look_up_decisions(session, [d], fetch_refs_cites=True, prefetch_for=[])` in a thread, `apply_lookup` by `call_from_thread` inside `app.keeping_the_row` | all | yes (1) |
 | `search --enrich` | `look_up_papers` -> `SearchResult.lookup`; `create_review_session` writes it (`-n` and `--review`) | abstract, pdf_url, keywords | never |
-| TUI `a`/`A`, on the paper screen and in the list | `app.links_looked_up` / `app.keep_link_lookups` | abstract, pdf_url | never |
 | `sessions add --doi`, the tool `add_work` | `look_up_papers([...], judged=[True], prefetch_for=[])` in `work_by_doi`, `keep_lookup_of_papers` after `add_found_work` in `save_work` (both searching.nw) | all but pdf_url | has a DOI |
-For the last three no decision exists at the lookup:
+For the last two no decision exists at the lookup:
 `keep_lookup_of_papers(session, lookup, stored=)` matches by paper id
 and writes only where the decision holds the text the lookup left, never
 over a later record, nor over any record when nothing was asked
 (`no-doi`); idempotent. References that `G` fetched carry their lookups
-in `LookupOutcome.links` (kept in `app.link_lookups`); references read
-from a session file or the enrichment cache of an earlier run have none.
+in `LookupOutcome.links` (kept in `app.link_lookups`, written by
+`app.keep_link_lookups` once a chain has added the works: "none found"
+stays on a work, an abstract that `G` found does not get onto it);
+references read from a session file or the enrichment cache of an earlier
+run have none. The TUI's `a`/`A` look nothing up (#853).
 That cache (enrich.nw `sec:enrichment-cache`, references and citations) keeps
 what the services returned: a list is written when it was fetched, the other
 one stays as the text it is (`_cached_enrichment_data`), never read through the
@@ -1244,7 +1246,7 @@ call, one paper at a time. `LookupOutcome.adopted_asked` lists who was asked;
 the outcome is then what they said (`none-found`, `none-asked`, `failed`), not
 the title search's miss, and the tally counts the paper as one with a DOI.
 Who can adopt: whoever asks for `pdf_url` (`scholar enrich`, `search --enrich`,
-the TUI's `G`, `a`, `A`); not `llm classify`, `llm synthesize`, `rq`, a model's
+the TUI's `G`); not `llm classify`, `llm synthesize`, `rq`, a model's
 tools, `sessions add`. A paper that had a DOI and adopts is not asked about
 again.
 Every record names the paper as it was looked up (`paper_id`, #984), and by
