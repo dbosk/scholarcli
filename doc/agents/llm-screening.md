@@ -549,6 +549,23 @@ on a keep when it is declared exclusion).
   arm B was measured one paper a request,
   another upper bound). PR #802 review: costs per paper are rounded to
   a hundredth of a cent (not a tenth).
+- **Several requests in one plain run (#882, llm_review.nw
+  `sec:classify-in-requests`, cli.nw `sec:classify-per-request`).**
+  `llm classify --no-tools -n TOTAL --per-request N` (exit 2 with tools):
+  `classify_papers_with_llm(in_requests=InRequests(size, starting,
+  finished))` chooses, looks up and gathers passages once, then `ask_about`
+  each part (examples and vocabulary gathered anew, so a theme coined in one
+  request is offered to the next; halving and retry within the part);
+  `second_screen_with_llm` takes it too (every prompt blind to the whole
+  run). The prompt version is that of a run with `-n N`. A failed request
+  ends the run; what was answered is saved. `merged_batch` joins the parts
+  (`batches`, `retries`, `answers_files`): "Requests: 3 batches + 2 retries
+  of 5 papers". Without the option one request, saved once, as before.
+  Every answer is saved by `cli.ClassifierRun.save` (`sec:classifier-run-saves`;
+  `EachPaperWithTools` and `EachRequest` are its subclasses), which keeps the
+  pre-classify/pre-screen copy of a run that saves as it goes. After a failed
+  request of several papers the command names `--per-request` (Scholar does
+  not know a model's window and cuts no text to fit).
 - **`llm sample --rescreened`** (`sec:llm-sample-rescreened`): only
   decisions a rescreen changed (`review.rescreen_changed`), criterion
   `rescreened: true`; not with `--bands`.

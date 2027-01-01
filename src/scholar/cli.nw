@@ -68153,7 +68153,9 @@ def llm_classify(
         typer.Option(
             "--count", "-n",
             min=1,
-            help="Number of papers to classify in this batch.",
+            help="Number of papers to classify in this run. With "
+            "--no-tools they share one request, unless --per-request "
+            "divides them.",
         ),
     ] = 10,
     model: Annotated[
@@ -68310,7 +68312,11 @@ def llm_classify(
     before the next paper is asked, records what was read, and has a
     prompt version of its own. A model without tool support is refused;
     --no-tools runs the classifier that reads only the abstract and the
-    passages it is shown, several papers a request, as before.
+    passages it is shown, several papers a request, as before: all -n
+    papers of the run in one, or at most --per-request N in each of
+    several. Their answers are saved request by request, so a run over
+    thousands of papers loads the session once and, interrupted, keeps
+    what was answered.
     --full-text and --grep choose the passages the model is shown and
     so imply --no-tools; --include-llm-examples needs --no-tools.
     With tools, label_examples shows the unreviewed LLM and agent
@@ -68356,8 +68362,8 @@ def llm_classify(
     The model is shown each abstract whole, and the examples' too. Each
     decision records the model, the time (UTC), a prompt version and the
     model's reason. The run
-    ends with one line counting its requests (the batch and the retry,
-    with its number of papers), the papers left pending and the tokens
+    ends with one line counting its requests (the batches and the retries,
+    with their number of papers), the papers left pending and the tokens
     the model reported.
 
     A paper that has no abstract and no completed lookup, after the
@@ -68456,6 +68462,7 @@ def llm_classify(
     Example:
         scholar llm classify "my review" --count 20
         scholar llm classify "my review" --no-tools --count 50
+        scholar llm classify "my review" --no-tools -n 5000 --per-request 50
         scholar llm classify "my review" --no-examples
         scholar llm classify "my review" --full-text
         scholar llm classify "my review" -t supports-claim -t qualifies-claim
@@ -68472,7 +68479,6 @@ def llm_classify(
     from scholar.llm_review import (
         classify_papers_with_llm,
         get_review_statistics,
-        save_llm_decisions,
     )
 
     console = Console()
@@ -68521,10 +68527,11 @@ def llm_classify(
     <<say which papers the provider refused before>>
     <<warn of tags only rule batches carry>>
     <<save the lookups before the model is asked>>
-    each_paper = None
     if reading is not None:
-        each_paper = EachPaperWithTools(console, session, lookups_saved)
-        reading = each_paper.reading_with(reading)
+        run = EachPaperWithTools(console, session, lookups_saved)
+        reading = run.reading_with(reading)
+    else:
+        run = EachRequest(console, session, lookups_saved, per_request)
     from scholar.pdf import reader_fetch
 
     try:
@@ -68553,7 +68560,9 @@ def llm_classify(
             text_unknown=text_left,
             reading=reading,
             before_asking=tell_the_estimate,
+            in_requests=None if reading is not None else run.in_requests,
         )
+        run.asking = 0
 
         if dry_run:
             <<show the system prompt of a run with tools>>
@@ -68565,16 +68574,11 @@ def llm_classify(
             <<show the estimate of a dry run>>
             return
 
-        if each_paper is None:
-            answers_not_applied: list[str] = []
-            updated, decided_elsewhere = save_llm_decisions(
-                session, result, answers_not_applied
-            )
-            lookups_saved.clear()
-        else:
-            answers_not_applied = each_paper.not_applied
-            updated = each_paper.updated
-            decided_elsewhere = each_paper.decided_elsewhere
+        if not run.as_it_goes:
+            run.save(result)
+        answers_not_applied = run.not_applied
+        updated = run.updated
+        decided_elsewhere = run.decided_elsewhere
 
         # Show summary
         stats = get_review_statistics(session)
@@ -68598,7 +68602,7 @@ def llm_classify(
         <<report reasons quoting words not in the record>>
         print_abstract_gap(updated, session, "decided", pending=False)
         <<report what the classifier run asked and cost>>
-        <<name the copy a run with tools kept>>
+        <<name the copy the run kept>>
         <<say what the selection left>>
 
     except ValueError as e:
@@ -68607,14 +68611,16 @@ def llm_classify(
             f"[red]Error: {escape(str(e))}[/red]", soft_wrap=True
         )
         <<say that the lookups were saved before the run failed>>
+        <<say what the run saved before it stopped>>
         raise typer.Exit(1)
     except ImportError as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         <<say that the lookups were saved before the run failed>>
         raise typer.Exit(1)
-    except BaseException:
+    except BaseException as error:
         <<say that the lookups were saved before the run failed>>
-        <<say what a run with tools saved before it stopped>>
+        <<say what the run saved before it stopped>>
+        <<say that fewer papers can share a request>>
         raise
     <<end a run with tools whose papers failed>>
 
@@ -71524,6 +71530,16 @@ tools_dois: Annotated[
         help="A paper to classify, by DOI (repeatable).",
     ),
 ] = None,
+per_request: Annotated[
+    int | None,
+    typer.Option(
+        "--per-request",
+        min=1,
+        help="With --no-tools: divide the run's -n papers over requests of "
+        "at most this many, and save the answers of each before the next is "
+        "sent (default: one request for the run).",
+    ),
+] = None,
 max_tool_calls: MaxToolCallsOption = None,
 max_read: MaxReadOption = None,
 groups_text: Annotated[str | None, tool_groups_option("classify")] = None,
@@ -71592,6 +71608,11 @@ if not read_with_tools and groups_text is not None:
     usage.append(
         "--tool-groups chooses the model's tools, which this run does not "
         "use."
+    )
+if read_with_tools and per_request is not None:
+    usage.append(
+        "--per-request divides the papers of a run without tools; with tools "
+        "each paper has a conversation of its own. Add --no-tools."
     )
 if tools_paper_ids or tools_dois:
     refused = options_given(command_context,
@@ -71718,7 +71739,8 @@ def tell_the_estimate(papers: int, example_tokens: int,
         else estimate_model_id(select_model_id(model_selection, "analytic")),
         tools=reading is not None, prices=price_pair,
         example_tokens=example_tokens, passage_tokens=passage_tokens,
-        per_request=papers))
+        per_request=per_request or papers))
+    run.asking = min(papers, per_request or papers)
     if dry_run:
         estimates.append(line)
     else:
@@ -71847,19 +71869,7 @@ class TestClassifyTellsItsEstimate:
 place in the run, its turn shown as it runs, and its answer saved
 before the next paper is asked, so that a failure or an interrupt later
 keeps what was decided (\cref{sec:llmtools-each-paper}).  The
-saving is the plain run's: [[save_llm_decisions]] applies the paper's
-answer to the session as it is saved then, so a paper decided meanwhile
-by hand keeps that decision.  Before its first save the run keeps a
-copy of the session file as it found it ([[keep_copy_before_run]],
-under the label [[pre-classify]] for a run and [[pre-screen]] for a
-second screen, as the plain second screen and [[enrich]], which also
-saves as it goes, keep one), and names it at the end: the plain run
-saves once and leaves the file as it found it in the [[.bak]]
-([[save_llm_decisions]]), but a save per paper turns the [[.bak]] over
-every time, so that after a run of 50 papers it holds the file before
-the fiftieth.  Once
-a paper is saved, the note that the lookups were saved before a failure
-no longer applies, and it is dropped, as the plain run drops it.  What
+saving is that of every run ([[ClassifierRun]], below).  What
 follows each paper is its verdict (or that it was left pending, or
 not applied), a note when its reading was cut short by the turn's
 limits, the first time a paper met a review too full to take more of
@@ -71869,30 +71879,96 @@ the conversation's cost.  A paper whose request fails is a
 line with the conversation's cost so far, and the run goes on; the
 command ends with status~1 when the run is over.
 
-<<llm command>>=
-class EachPaperWithTools:
-    """What `llm classify` prints and saves for each paper read with tools.
+\paragraph{One way to save a run's answers.}
+\label{sec:classifier-run-saves}
+A run's answers come all at once, paper by paper with tools, or request by
+request with [[--per-request]], and in each case as decisions or, in a second
+screen, as screenings.  They are saved by one method.  [[save_llm_decisions]]
+applies the answers to the session as it is saved then, so a paper decided
+meanwhile by hand keeps that decision; a second screen's are recorded already
+when it is told of them.  A run that saves as it goes keeps a copy of the
+session file as it found it before its first save ([[keep_copy_before_run]],
+under the label [[pre-classify]] for a run and [[pre-screen]] for a
+second screen, as [[enrich]], which also
+saves as it goes, keeps one), and names it at the end: a run that
+saves once leaves the file as it found it in the [[.bak]]
+([[save_llm_decisions]]), but a save per paper turns the [[.bak]] over
+every time, so that after a run of 50 papers it holds the file before
+the fiftieth.  A second screen keeps the copy in any case.  Once
+an answer is saved, the note that the lookups were saved before a failure
+no longer applies, and it is dropped.
 
-    Its methods are the callbacks of `ReadingWithTools`; it keeps the
-    decisions updated, the papers left as they were, the papers saved
-    and the failures, for the run's summary.
+<<llm command>>=
+class ClassifierRun:
+    """What a run of `llm classify` has saved, for its summary.
+
+    It keeps the decisions updated, the papers left as they were, the
+    number of papers saved, the failures and the copy of the session
+    file. `as_it_goes`: the run saves more than once.
     """
 
-    def __init__(self, console, session, lookups_saved, screening=False):
+    saved_how = ""
+
+    def __init__(self, console, session, lookups_saved, screening=False,
+                 as_it_goes=True):
         self.console = console
         self.session = session
         self.lookups_saved = lookups_saved
         self.screening = screening
+        self.as_it_goes = as_it_goes
         self.updated = []
         self.decided_elsewhere = []
         self.not_applied = []
         self.saved = 0
         self.failures = 0
         self.copy_path = None
+        self.asking = 0
 
     def say(self, line: str) -> None:
         self.console.print(line, markup=False, highlight=False,
                            soft_wrap=True)
+
+    def keep_copy(self) -> None:
+        """Copy the session file as the run found it, once."""
+        from scholar.review import keep_copy_before_run
+
+        if self.copy_path is None and (self.as_it_goes or self.screening):
+            self.copy_path = keep_copy_before_run(
+                self.session,
+                "pre-screen" if self.screening else "pre-classify")
+
+    def save(self, batch, wrote: bool = False) -> bool:
+        """Save the answers of `batch`, and what its tools `wrote`; tell
+        whether an answer was not applied, its paper having changed
+        meanwhile."""
+        from scholar.llm_review import save_llm_decisions
+        from scholar.review import save_session
+
+        if self.screening:
+            if batch.decisions or batch.refused or wrote:
+                self.keep_copy()
+                save_session(self.session)
+                self.saved += len(batch.decisions) or wrote
+                self.lookups_saved.clear()
+            return False
+        self.keep_copy()
+        before = len(self.not_applied)
+        updated, elsewhere = save_llm_decisions(
+            self.session, batch, self.not_applied)
+        self.updated += updated
+        self.decided_elsewhere += elsewhere
+        self.saved += len({d.paper.id for d in updated})
+        self.lookups_saved.clear()
+        return bool(elsewhere) or len(self.not_applied) > before
+
+
+class EachPaperWithTools(ClassifierRun):
+    """What `llm classify` prints and saves for each paper read with tools.
+
+    Its methods are the callbacks of `ReadingWithTools`.
+    """
+
+    saved_how = " read with tools"
 
     def starting(self, decision, number, total):
         self.say(f"[{number}/{total}] {decision.paper.id}: "
@@ -71903,32 +71979,7 @@ class EachPaperWithTools:
 
 <<each paper with tools methods>>=
 def finished(self, decision, batch, conversation):
-    from scholar.review import keep_copy_before_run, save_session
-
-    changed = False
-    if self.screening:
-        if batch.decisions or batch.refused or any(conversation.written):
-            if self.copy_path is None:
-                self.copy_path = keep_copy_before_run(self.session,
-                                                      "pre-screen")
-            save_session(self.session)
-            self.saved += bool(batch.decisions or any(conversation.written))
-            self.lookups_saved.clear()
-    else:
-        from scholar.llm_review import save_llm_decisions
-
-        if self.copy_path is None:
-            self.copy_path = keep_copy_before_run(self.session,
-                                                  "pre-classify")
-        before = len(self.not_applied)
-        updated, elsewhere = save_llm_decisions(
-            self.session, batch, self.not_applied
-        )
-        changed = bool(elsewhere) or len(self.not_applied) > before
-        self.updated += updated
-        self.decided_elsewhere += elsewhere
-        self.saved += bool(updated)
-        self.lookups_saved.clear()
+    changed = self.save(batch, any(conversation.written))
     <<say a paper's verdict with tools>>
     if conversation.turns and conversation.turns[-1].cut_short:
         self.console.print(
@@ -71952,14 +72003,11 @@ def say_a_full_review(self, conversation):
 
 
 def failed(self, decision, reason, conversation):
-    from scholar.review import keep_copy_before_run, save_session
+    from scholar.review import save_session
 
     self.failures += 1
     if any(conversation.written):
-        if self.copy_path is None:
-            self.copy_path = keep_copy_before_run(
-                self.session, "pre-screen" if self.screening
-                else "pre-classify")
+        self.keep_copy()
         save_session(self.session)
     self.console.print(
         f"[red]The request for {escape(decision.paper.id)} failed: "
@@ -72011,22 +72059,199 @@ if changed:
 An interrupt ends the run at once; the papers saved before it stay, and
 the run says how many, after the note on the lookups.
 
-<<say what a run with tools saved before it stopped>>=
-if each_paper is not None and each_paper.saved:
+<<say what the run saved before it stopped>>=
+if run.saved:
     console.print(
         "[yellow]Saved before the run stopped: "
-        f"{_counted(each_paper.saved, 'paper', 'papers')} read with "
-        "tools.[/yellow]",
+        f"{_counted(run.saved, 'paper', 'papers')}{run.saved_how}.[/yellow]",
         soft_wrap=True,
     )
-<<name the copy a run with tools kept>>
+<<name the copy the run kept>>
 @
 
-<<name the copy a run with tools kept>>=
-if each_paper is not None and each_paper.copy_path is not None:
+<<name the copy the run kept>>=
+if run.copy_path is not None:
     console.print(
         f"[dim]Copy of the session before: "
-        f"{escape(str(each_paper.copy_path))}[/dim]",
+        f"{escape(str(run.copy_path))}[/dim]",
+        soft_wrap=True,
+    )
+@
+
+\paragraph{Each request as it comes.}
+\label{sec:classify-per-request}
+[[--per-request N]] divides the papers of a run without tools over requests
+(\cref{sec:classify-in-requests} in the LLM review module), so that the
+session is loaded once for thousands of papers.  Each request is announced
+with its place in the run and its number of papers, and its answers are saved
+before the next is sent, by the one way of saving (above).  That is a save
+per request, where a run with tools saves per paper: with 50 papers a request
+a fiftieth as many, and what an interrupt loses is at most the request being
+answered.  The line after each says what it
+gave and what it and the run so far have cost.
+
+Without the option the run is one request and saves once, at its end, and
+nothing of this is printed.
+
+<<llm command>>=
+class EachRequest(ClassifierRun):
+    """What `llm classify --no-tools` prints and saves for each request
+    of at most `per_request` papers; `None` for a run of one request,
+    which the command saves at its end."""
+
+    def __init__(self, console, session, lookups_saved, per_request,
+                 screening=False):
+        super().__init__(console, session, lookups_saved, screening,
+                         as_it_goes=per_request is not None)
+        from scholar.llm_review import InRequests, TokenTally
+
+        self.spent = TokenTally()
+        self.in_requests = None if per_request is None else InRequests(
+            per_request, starting=self.starting, finished=self.finished)
+
+    def starting(self, papers, number, total):
+        self.asking = papers
+        self.say(f"[{number}/{total}] Asking about "
+                 f"{_counted(papers, 'paper', 'papers')}")
+
+    def finished(self, batch):
+        self.asking = 0
+        self.save(batch)
+        self.spent.join(batch.tokens)
+        left = len(batch.withheld) + len(batch.refused)
+        self.say(f"  answered: {len(batch.decisions)}; without a usable "
+                 f"answer: {left}; tokens: {batch.tokens.text()}; the run so "
+                 f"far: {self.spent.text()}")
+@
+
+Let's check the command on the papers of \cref{sec:llm-classify-run-cost}'s
+tests.  The session file is read each time the model is asked, so what it
+holds then is what an interrupt at that moment would leave.
+
+<<test functions>>=
+class TestClassifyPerRequest:
+  """llm classify --per-request: several requests, each saved (#882)."""
+
+  def _run(self, tmp_path, monkeypatch, *options, decided=False, fail_at=None,
+           failure=None):
+    from types import SimpleNamespace
+    from scholar.review import load_session
+
+    setup = TestClassifierRunCostLine()
+    setup._save(tmp_path, monkeypatch, decided=decided)
+    model, saved = setup._model(), []
+    answer = model.prompt
+
+    def prompt(text):
+      session = load_session("run-cost")
+      saved.append(sum(
+        bool(d.screenings) if decided else d.is_decided
+        for d in session.decisions))
+      if len(saved) == fail_at:
+        raise failure
+      return answer(text)
+
+    setup._install(monkeypatch, SimpleNamespace(model_id=model.model_id,
+                                                prompt=prompt))
+    result = runner.invoke(app, [
+      "llm", "classify", "--no-tools", "run-cost", "--no-enrich", "-m",
+      model.model_id, *options])
+    return result, saved, load_session("run-cost")
+
+  SCREEN = ("--second-screen", "--over", "all")
+
+  @pytest.mark.parametrize("options", [
+    ("--no-examples",), SCREEN], ids=["first", "second"])
+  def test_each_request_is_saved_before_the_next(
+      self, tmp_path, monkeypatch, options):
+    screen = "--second-screen" in options
+    result, saved, session = self._run(
+      tmp_path, monkeypatch, *options, "--per-request", "1", decided=screen)
+    assert result.exit_code == 0, result.output
+    assert saved == [0, 1, 1, 2]
+    lines = result.output.splitlines()
+    places = [lines.index(line) for line in (
+      "[1/3] Asking about 1 paper", "[2/3] Asking about 1 paper",
+      "[3/3] Asking about 1 paper")]
+    estimate = next(n for n, line in enumerate(lines) if line.startswith(
+      "Estimate for 3 paper(s), stub-model, without tools, in 3 requests: "))
+    assert estimate < places[0] < places[1] < places[2]
+    assert ("  answered: 1; without a usable answer: 0; tokens: 400 in, 40 "
+            "out; the run so far: 600 in, 60 out") in lines
+    assert ("Requests: 3 batches + 1 retry of 1 paper; "
+            + ("no screening stored" if screen else "left pending")
+            + ": 0; tokens: 800 in, 80 out") in lines
+    assert ("Recorded 3 second-screen verdict(s)" if screen
+            else "Classified 3 papers") in result.output
+    label = "pre-screen" if screen else "pre-classify"
+    [copy] = (tmp_path / "review_sessions").glob(f"*.{label}-*")
+    assert copy.name in result.output.replace("\n", "")
+
+  @pytest.mark.parametrize("decided", [False, True])
+  @pytest.mark.parametrize("failure", [
+    KeyboardInterrupt(), RuntimeError("too long")])
+  def test_a_stopped_run_keeps_what_was_answered(
+      self, tmp_path, monkeypatch, decided, failure):
+    result, saved, session = self._run(
+      tmp_path, monkeypatch, "--per-request", "2",
+      *(self.SCREEN if decided else ()),
+      decided=decided, fail_at=3, failure=failure)
+    assert result.exit_code != 0
+    assert saved == [0, 0, 2]
+    assert sum(bool(d.screenings) if decided else d.is_decided
+               for d in session.decisions) == 2
+    assert "Saved before the run stopped: 2 papers." in result.output
+    assert "--per-request" not in result.output
+
+  def test_a_failed_request_of_several_says_how_to_divide(
+      self, tmp_path, monkeypatch):
+    for options, shown, halved in (((), 3, 1), (("--per-request", "2"), 2, 1)):
+      result, _, _ = self._run(
+        tmp_path, monkeypatch, *options, fail_at=1,
+        failure=RuntimeError("prompt is too long"))
+      assert isinstance(result.exception, RuntimeError)
+      assert (f"The request that failed showed {shown} papers. If that is "
+              "more than the model's context window holds, divide them: "
+              f"--per-request {halved} ") in " ".join(result.output.split())
+
+  def test_one_request_saves_once_and_keeps_no_copy(
+      self, tmp_path, monkeypatch):
+    result, saved, session = self._run(tmp_path, monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert saved == [0, 0]
+    assert "Asking about" not in result.output
+    assert not list((tmp_path / "review_sessions").glob("*.pre-classify-*"))
+
+  def test_it_is_refused_with_tools(self, tmp_path, monkeypatch):
+    result = runner.invoke(app, ["llm", "classify", "run-cost",
+                                 "--per-request", "5"])
+    assert result.exit_code == 2
+    assert "Add --no-tools." in " ".join(result.output.split())
+
+  def test_ids_are_divided_too(self, tmp_path, monkeypatch):
+    ids = tmp_path / "ids.txt"
+    ids.write_text("doi:10.5555/cost-0\ndoi:10.5555/cost-2\n")
+    result, saved, session = self._run(
+      tmp_path, monkeypatch, "--ids", str(ids), "--per-request", "1")
+    assert result.exit_code == 0, result.output
+    assert saved == [0, 1]
+    assert [d.is_decided for d in session.decisions] == [True, False, True]
+@
+
+A request that is too long for the model's context window fails as a whole:
+Scholar does not know the window ([[llm]] does not tell it), and it shortens no
+text to fit (\url{https://github.com/dbosk/scholarcli/issues/857}).  How a
+service words that is its own, so the command does not guess at the cause, but
+after any failed request that held several papers it says how many they were,
+and how to ask about fewer.
+
+<<say that fewer papers can share a request>>=
+if isinstance(error, Exception) and run.asking > 1 and reading is None:
+    console.print(
+        f"[yellow]The request that failed showed {run.asking} papers. If "
+        "that is more than the model's context window holds, divide them: "
+        f"--per-request {run.asking // 2} (saved request by "
+        "request).[/yellow]",
         soft_wrap=True,
     )
 @
@@ -72038,7 +72263,7 @@ them.  When no paper was saved, the lookups made before the model was
 asked were, and the run says so, as a plain run that fails says it.
 
 <<end a run with tools whose papers failed>>=
-if each_paper is not None and each_paper.failures:
+if run.failures:
     <<say that the lookups were saved before the run failed>>
     raise typer.Exit(1)
 @
@@ -80689,11 +80914,12 @@ from scholar.llm_review import TitleLookupTally
 left_unread: list[str] = []
 title_lookups = TitleLookupTally()
 <<save the lookups before the model is asked>>
-each_paper = None
 if reading is not None:
-    each_paper = EachPaperWithTools(console, session, lookups_saved,
-                                    screening=True)
-    reading = each_paper.reading_with(reading)
+    run = EachPaperWithTools(console, session, lookups_saved, screening=True)
+    reading = run.reading_with(reading)
+else:
+    run = EachRequest(console, session, lookups_saved, per_request,
+                      screening=True)
 from scholar.pdf import reader_fetch
 
 try:
@@ -80715,15 +80941,18 @@ try:
         grep=evidence_options, text_unknown=text_left,
         excluded_tags=frozenset(exclude_tag or ()),
         reading=reading, before_asking=tell_the_estimate,
+        in_requests=None if reading is not None else run.in_requests,
     )
 except (ValueError, ImportError) as e:
     <<end a run that could send no paper>>
     console.print(f"[red]Error: {escape(str(e))}[/red]", soft_wrap=True)
     <<say that the lookups were saved before the run failed>>
+    <<say what the run saved before it stopped>>
     raise typer.Exit(1)
-except BaseException:
+except BaseException as error:
     <<say that the lookups were saved before the run failed>>
-    <<say what a run with tools saved before it stopped>>
+    <<say what the run saved before it stopped>>
+    <<say that fewer papers can share a request>>
     raise
 if dry_run:
     <<show the system prompt of a run with tools>>
@@ -80734,12 +80963,9 @@ if dry_run:
     <<say the lookups by title the run withheld>>
     <<show the estimate of a dry run>>
     return
-copy_path = None
-if each_paper is not None:
-    copy_path = each_paper.copy_path
-elif screen.screened or screen.refusals:
-    copy_path = review.keep_copy_before_run(session, "pre-screen")
-    save_session(session)
+if not run.as_it_goes:
+    run.save(screen.batch)
+copy_path = run.copy_path
 <<report the second screen>>
 <<end a run with tools whose papers failed>>
 @

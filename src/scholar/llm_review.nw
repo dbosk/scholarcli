@@ -285,6 +285,13 @@ class LLMBatchResult:
             lookup; they stay pending (see `classify_papers_with_llm`)
         title_lookups: Papers the run looked up by title in OpenAlex
             before it asked the model (see `fill_missing_abstracts`)
+        batches: How many requests the papers were divided over (see
+            `InRequests`), not counting retries and the halves of a
+            refused one
+        retries: For several batches, how many were asked again about
+            some of their papers
+        answers_files: For several batches, how many files of raw
+            answers were kept, of which `answers_file` is the last
         answers_file: Where the raw answers of the run were kept
             because papers were withheld, else `None` (see
             `keep_withheld_answers`)
@@ -347,6 +354,9 @@ class LLMBatchResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
     proposed_labels: int = 0
     notes_written: int = 0
+    batches: int = 1
+    retries: int = 0
+    answers_files: int = 0
 @
 
 
@@ -3782,6 +3792,7 @@ def classify_papers_with_llm(
     reading: "ReadingWithTools | None" = None,
     hidden_works: Collection[str] = (),
     before_asking: Callable[[int, int, int], None] | None = None,
+    in_requests: "InRequests | None" = None,
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -3885,6 +3896,10 @@ def classify_papers_with_llm(
             each prompt and the passages to them all, which an
             estimate of its cost is made from
             (`classification_estimate`).
+        in_requests: Divide the papers over several requests and tell
+            the caller of each as it is answered (`InRequests`); by
+            default one request shows them all. A run with tools asks
+            about each paper apart and takes no notice of it.
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -3942,151 +3957,159 @@ def classify_papers_with_llm(
     <<set apart the papers the model cannot read>>
     <<hide the papers being screened from the examples and vocabulary>>
     <<tell what an estimate of the cost is made from>>
+    <<set what the run counts once>>
     <<ask about each paper in a conversation of its own>>
 
-    # Gather examples (optional)
-    if require_examples:
-        kept_examples, discarded_examples = get_example_decisions(
-            visible, include_unreviewed=include_llm_examples
-        )
-
-        # Fewer examples than asked for is no hard stop: warn with the
-        # counts and continue with whatever was gathered (possibly none),
-        # so classification still runs early in a review.
-        is_valid, error = validate_examples(kept_examples, discarded_examples)
-        if not is_valid:
-            logger.warning(
-                f"{error} Proceeding with the available examples."
+    def ask_about(
+        to_classify: list[ReviewDecision], paper_quotes: list | None
+    ) -> LLMBatchResult | str:
+        """Ask about these papers in one request, and again about those
+        whose answer was unusable; the prompt on a dry run."""
+        # Gather examples (optional)
+        if require_examples:
+            kept_examples, discarded_examples = get_example_decisions(
+                visible, include_unreviewed=include_llm_examples
             )
-    else:
-        kept_examples = []
-        discarded_examples = []
 
-    <<sort the vocabulary into categories, notes and themes>>
-    <<leave the excluded tags out of the vocabulary>>
+            # Fewer examples than asked for is no hard stop: warn with the
+            # counts and continue with whatever was gathered (possibly none),
+            # so classification still runs early in a review.
+            is_valid, error = validate_examples(kept_examples, discarded_examples)
+            if not is_valid:
+                logger.warning(
+                    f"{error} Proceeding with the available examples."
+                )
+        else:
+            kept_examples = []
+            discarded_examples = []
 
-    # Build prompt: the same fixed parts for the batch and every retry
-    def prompt_for(papers_shown, quotes_shown):
-        return build_classification_prompt(
-            papers_to_classify=papers_shown,
-            kept_examples=kept_examples,
-            discarded_examples=discarded_examples,
-            research_context=session.research_context,
-            available_themes=themes - set_apart,
-            available_motivations=motivations - set_apart,
-            paper_quotes=quotes_shown,
-            extra_tags=extra_tags,
-            allow_new_tags=allow_new_tags,
-            category_tags=categories,
-            hidden_tags=excluded_folded,
-            read_with_tools=tools is not None,
-            labels=labels,
-            **({} if tools is None
-               else {"missing_abstract": tools.missing_abstract}),
-        )
+        <<sort the vocabulary into categories, notes and themes>>
+        <<leave the excluded tags out of the vocabulary>>
 
-    prompt = prompt_for(to_classify, paper_quotes)
+        # Build prompt: the same fixed parts for the batch and every retry
+        def prompt_for(papers_shown, quotes_shown):
+            return build_classification_prompt(
+                papers_to_classify=papers_shown,
+                kept_examples=kept_examples,
+                discarded_examples=discarded_examples,
+                research_context=session.research_context,
+                available_themes=themes - set_apart,
+                available_motivations=motivations - set_apart,
+                paper_quotes=quotes_shown,
+                extra_tags=extra_tags,
+                allow_new_tags=allow_new_tags,
+                category_tags=categories,
+                hidden_tags=excluded_folded,
+                read_with_tools=tools is not None,
+                labels=labels,
+                **({} if tools is None
+                   else {"missing_abstract": tools.missing_abstract}),
+            )
 
-    if dry_run:
-        return prompt
+        prompt = prompt_for(to_classify, paper_quotes)
 
-    # Import llm and call
-    try:
-        import llm as llm_module
-    except ImportError:
-        raise ImportError(
-            "The 'llm' package is required for LLM classification. "
-            "Install it with: pip install llm"
-        )
+        if dry_run:
+            return prompt
 
-    llm = globals().get("llm", llm_module)
+        # Import llm and call
+        try:
+            import llm as llm_module
+        except ImportError:
+            raise ImportError(
+                "The 'llm' package is required for LLM classification. "
+                "Install it with: pip install llm"
+            )
 
-    from scholar.utils import resolve_llm_model, select_model_id
+        llm = globals().get("llm", llm_module)
 
-    selected_model_id = model_id
-    if selected_model_id is None and model_selection is not None:
-        selected_model_id = select_model_id(model_selection, "analytic")
+        from scholar.utils import resolve_llm_model, select_model_id
 
-    <<choose the model, or the paper's conversation with tools>>
-    logger.info(f"Classifying {len(to_classify)} papers with {model.model_id}")
+        selected_model_id = model_id
+        if selected_model_id is None and model_selection is not None:
+            selected_model_id = select_model_id(model_selection, "analytic")
 
-    # Log papers being sent for classification
-    logger.info("Papers to classify:")
-    for i, decision in enumerate(to_classify):
-        abstract_status = "with abstract" if decision.paper.abstract else "NO ABSTRACT"
-        logger.info(
-            f"  [{i}] {decision.paper.title[:50]}... ({abstract_status})"
-        )
+        <<choose the model, or the paper's conversation with tools>>
+        logger.info(f"Classifying {len(to_classify)} papers with {model.model_id}")
 
-    requests = RequestTally()
+        # Log papers being sent for classification
+        logger.info("Papers to classify:")
+        for i, decision in enumerate(to_classify):
+            abstract_status = "with abstract" if decision.paper.abstract else "NO ABSTRACT"
+            logger.info(
+                f"  [{i}] {decision.paper.title[:50]}... ({abstract_status})"
+            )
 
-    # Parse response, keeping the model inside the vocabulary unless new
-    # tags are welcome
-    allowed = None if allow_new_tags else (known or None)
-    <<the labels the model defined in its turn>>
+        requests = RequestTally()
 
-    def parse(text: str, papers_shown) -> list[LLMDecision]:
-        return parse_llm_response(
-            text, papers_shown, allowed_tags=allowed_now(),
-            excluded_tags=NOTE_TAGS | excluded_folded,
-            category_tags=categories, label_kinds=session.label_kinds,
-        )
+        # Parse response, keeping the model inside the vocabulary unless new
+        # tags are welcome
+        allowed = None if allow_new_tags else (known or None)
+        <<the labels the model defined in its turn>>
 
-    <<ask about the batch, halving what the model refuses>>
-    <<ask again, in one request, about the unusable answers>>
-    <<withhold the decisions that cannot be applied>>
+        def parse(text: str, papers_shown) -> list[LLMDecision]:
+            return parse_llm_response(
+                text, papers_shown, allowed_tags=allowed_now(),
+                excluded_tags=NOTE_TAGS | excluded_folded,
+                category_tags=categories, label_kinds=session.label_kinds,
+            )
 
-    batch = LLMBatchResult(
-        decisions=decisions,
-        model_id=model.model_id,
-        timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        tokens=requests.tokens,
-        requests=requests.count,
-        retried=retried,
-        withheld=withheld,
-        refused=refused,
-        refusals=refusals,
-        retry_requests=retry_requests,
-        retry_refusals=retry_refusals,
-        unread=left_unread,
-        title_lookups=title_tally.made - made_before,
-        answers_file=answers_file,
-        copies=pending_copies,
-        passages={
-            decision.paper.id: quote_texts(quotes)
-            for decision, quotes in zip(to_classify, paper_quotes or [])
-            if quote_texts(quotes)
-        },
-        evidence={
-            decision.paper.id: evidence_record(quotes)
-            for decision, quotes in zip(to_classify, paper_quotes or [])
-        },
-        text_unknown=list(left_for_text),
-        text_fallback=[
-            decision.paper.id
-            for decision, quotes in zip(to_classify, paper_quotes or [])
-            if isinstance(quotes, GrepEvidence) and not quotes.usable
-        ],
-        prompt_version=classification_prompt_version(
-            research_context=session.research_context,
-            vocabulary=vocabulary,
-            allow_new_tags=allow_new_tags,
-            examples=(
-                "none" if not require_examples
-                else "including-unreviewed" if include_llm_examples
-                else "confirmed"
+        <<ask about the batch, halving what the model refuses>>
+        <<ask again, in one request, about the unusable answers>>
+        <<withhold the decisions that cannot be applied>>
+
+        batch = LLMBatchResult(
+            decisions=decisions,
+            model_id=model.model_id,
+            timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            tokens=requests.tokens,
+            requests=requests.count,
+            retried=retried,
+            withheld=withheld,
+            refused=refused,
+            refusals=refusals,
+            retry_requests=retry_requests,
+            retry_refusals=retry_refusals,
+            unread=left_unread,
+            title_lookups=title_tally.made - made_before,
+            answers_file=answers_file,
+            copies=pending_copies,
+            passages={
+                decision.paper.id: quote_texts(quotes)
+                for decision, quotes in zip(to_classify, paper_quotes or [])
+                if quote_texts(quotes)
+            },
+            evidence={
+                decision.paper.id: evidence_record(quotes)
+                for decision, quotes in zip(to_classify, paper_quotes or [])
+            },
+            text_unknown=list(left_for_text),
+            text_fallback=[
+                decision.paper.id
+                for decision, quotes in zip(to_classify, paper_quotes or [])
+                if isinstance(quotes, GrepEvidence) and not quotes.usable
+            ],
+            prompt_version=classification_prompt_version(
+                research_context=session.research_context,
+                vocabulary=vocabulary,
+                allow_new_tags=allow_new_tags,
+                examples=(
+                    "none" if not require_examples
+                    else "including-unreviewed" if include_llm_examples
+                    else "confirmed"
+                ),
+                use_fulltext=bool(use_fulltext and session.research_context),
+                max_quotes=max_quotes,
+                count=count if in_requests is None else in_requests.size,
+                grep=grep,
+                excluded_tags=excluded_tags,
+                tools=None if tools is None else tools.limits,
+                tool_examples=None if tools is None else tools.tool_examples,
             ),
-            use_fulltext=bool(use_fulltext and session.research_context),
-            max_quotes=max_quotes,
-            count=count,
-            grep=grep,
-            excluded_tags=excluded_tags,
-            tools=None if tools is None else tools.limits,
-            tool_examples=None if tools is None else tools.tool_examples,
-        ),
-    )
-    <<keep what the model read with tools>>
-    return batch
+        )
+        <<keep what the model read with tools>>
+        return batch
+
+    <<ask about the papers in one request or in several>>
 @
 
 A paper to classify that has no abstract is looked up before the
@@ -8402,12 +8425,15 @@ def run_cost_line(
     if batch.conversations:
         <<say the conversations of a run with tools>>
     else:
-        requests = "Requests: 1 batch"
+        requests = "Requests: 1 batch" if batch.batches == 1 \
+            else f"Requests: {batch.batches} batches"
         requests += refused_split(
             batch.requests - batch.retry_requests,
             batch.refusals - batch.retry_refusals)
         if again:
-            requests += (f" + 1 retry of {again} paper"
+            requests += ((f" + {batch.retries} retries"
+                          if batch.retries > 1 else " + 1 retry")
+                         + f" of {again} paper"
                          + ("" if again == 1 else "s")
                          + refused_split(batch.retry_requests,
                                          batch.retry_refusals))
@@ -8465,7 +8491,8 @@ requests += (
 @
 
 The run's line is printed once, for all its papers, so the results of
-the papers' conversations are merged into one: their answers, withheld
+the papers' conversations, or of a plain run's several requests
+(\cref{sec:classify-in-requests}), are merged into one: their answers, withheld
 and refused papers, passages and evidence one after another, their
 counts summed, their tokens in one tally.  The prompt version is the first
 paper's; every paper of a run is classified under the same options,
@@ -8481,7 +8508,8 @@ def merged_batch(
     conversations: int = 0,
     failed: list[tuple[str, str]] = (),
 ) -> LLMBatchResult:
-    """One result for a run that asked about each paper apart."""
+    """One result for a run that asked about its papers in several
+    requests, or about each in one of the `conversations`."""
     answered = [b for b in batches if b.decisions or b.withheld]
     return LLMBatchResult(
         decisions=[d for b in batches for d in b.decisions],
@@ -8498,8 +8526,13 @@ def merged_batch(
         requests=sum(b.requests for b in batches),
         retried=[i for b in batches for i in b.retried],
         answers_file=next(
-            (b.answers_file for b in batches if b.answers_file), None
+            (b.answers_file for b in reversed(batches) if b.answers_file),
+            None,
         ),
+        answers_files=sum(b.answers_file is not None for b in batches),
+        batches=len(batches),
+        retries=sum(bool(b.retried) for b in batches),
+        text_fallback=[i for b in batches for i in b.text_fallback],
         refused=[dataclasses.replace(r, at=b.timestamp)
                  for b in batches for r in b.refused],
         refusals=sum(b.refusals for b in batches),
@@ -10151,9 +10184,13 @@ def kept_answers_line(batch: LLMBatchResult) -> str:
         return ""
     what = "of the withheld papers" if batch.withheld \
         else "of the papers refused after an unusable answer"
+    earlier = batch.answers_files - 1
     return (
         f"Raw answers {what} kept in {batch.answers_file} "
-        "(local only; they may quote abstracts)"
+        + (f"and, of the run's earlier requests, in {earlier} file(s) beside "
+           f"it, the newest {KEPT_ANSWER_FILES} of all runs staying "
+           if earlier > 0 else "")
+        + "(local only; they may quote abstracts)"
     )
 @
 
@@ -11873,10 +11910,192 @@ if reading is not None:
     )
     if dry_run:
         return each_paper
-    each_paper.unread = left_unread
-    each_paper.title_lookups = title_tally.made - made_before
-    each_paper.copies = pending_copies
-    return each_paper
+    return of_the_run(each_paper)
+@
+
+\paragraph{Several requests in one run.}
+\label{sec:classify-in-requests}
+Without tools one request held all the papers of a run, so [[count]] set two
+things at once: how many papers a run classifies, and how many share a prompt
+(\url{https://github.com/dbosk/scholarcli/issues/882}).  Screening 8,000
+records in requests of 50 was then 160 runs, each of which loaded and saved
+the whole session, and one of 176,828 records is a file of 882\,MB.  The
+other way out, one prompt of 8,000 papers, is none: no model's window holds
+it, and nothing is known of how a model judges so many at once
+(\url{https://github.com/dbosk/scholarcli/issues/306} measured requests of at
+most 50).  So the papers of a run can be divided over requests of a given size
+([[InRequests]]), while [[count]] stays the run's total; without it the run is
+one request, as before.
+
+Only the asking is repeated.  The papers are chosen, looked up and searched
+for passages once, for the whole run, and then each part is asked about as a
+run of its own would be ([[ask_about]]), its refusals halved and its unusable
+answers asked about again.  The examples and the vocabulary are gathered
+anew for every request, since the caller has by then applied the answers of
+the one before: with new tags welcome, a theme that the first request coined
+is offered to the second, as it is to the next run, and the same aspect does
+not get a name per request.  A second screen hides all the papers of
+the run from every request ([[visible]], above), as it hides them from every
+conversation with tools.
+
+The caller is told of each request before it is sent, and is given its result
+when it is answered, to save it, as with tools: a run that is interrupted, or
+whose next request fails, keeps what it has.  A request that fails ends the
+run, as the only request of a run always did, since what made it fail (no
+key, a service that is down, a prompt too long) would most likely make the next
+one fail too.
+
+The prompt version holds the number of papers a prompt may show, so a run in
+requests of 50 has the version of a run with [[-n 50]]: it is the same
+procedure.
+
+<<llm review llm interaction>>=
+@dataclass(frozen=True)
+class InRequests:
+    """How a run without tools divides its papers over requests.
+
+    Each request shows at most `size` papers. `starting(papers, number,
+    total)` is called before a request with how many papers it shows,
+    and `finished(batch)` with its own result once it is answered; the
+    caller applies and saves it there. A dry run calls neither.
+    """
+
+    size: int
+    starting: Callable[[int, int, int], None] | None = None
+    finished: Callable[[LLMBatchResult], None] | None = None
+<<ask about the papers in one request or in several>>=
+if in_requests is None:
+    return ask_about(to_classify, paper_quotes)
+parts = [slice(start, start + in_requests.size)
+         for start in range(0, len(to_classify), in_requests.size)]
+answers = []
+for number, part in enumerate(parts, 1):
+    asked_about = to_classify[part]
+    if in_requests.starting is not None and not dry_run:
+        in_requests.starting(len(asked_about), number, len(parts))
+    answer = ask_about(asked_about, paper_quotes and paper_quotes[part])
+    answers.append(answer)
+    if in_requests.finished is not None and not dry_run:
+        in_requests.finished(answer)
+if dry_run:
+    return "\n\n".join(
+        f"--- Request {number} of {len(parts)} ---\n\n{prompt}"
+        for number, prompt in enumerate(answers, 1)
+    ) if len(parts) > 1 else answers[0]
+return of_the_run(merged_batch(answers, model_id=answers[0].model_id))
+@
+
+Let's check it with the stand-in that answers each paper by its title
+([[TitleAnsweringModel]], \cref{sec:classifier-run-cost}): five papers in
+requests of two.  Each paper is asked about once, the caller is told of each
+request and has its answers before the next is sent, an unusable answer is
+asked about again within its request, and the whole has every request's
+answers and tokens.  A later request is offered the theme that an earlier
+one coined, and its prompt is the one that a run of its own would send.
+
+<<test functions>>=
+class TestSeveralRequestsInOneRun:
+  """One run divides its papers over several requests (#882)."""
+
+  def _run(self, monkeypatch, answers=None, size=2, session=None, apply=True,
+           count=5, **options):
+    from scholar.llm_review import InRequests
+
+    session = session or TestRetryOnlyTheUnusable()._session()
+    fail_on = options.pop("fail_on", ())
+    model = TitleAnsweringModel(answers or {}, (100, 10), fail_on).install(
+      monkeypatch)
+    told = []
+
+    def finished(batch):
+      told.append(("finished", len(model.prompts), len(batch.decisions)))
+      if apply:
+        apply_llm_decisions(session, batch)
+
+    options.setdefault("vocabulary", {"t", "off"})
+    result = classify_papers_with_llm(
+      session, count, model_id="stub-model", enrich_missing=False,
+      require_examples=False,
+      in_requests=size and InRequests(
+        size, starting=lambda *of: told.append(("starting", *of)),
+        finished=finished), **options)
+    return session, model, told, result
+
+  def test_each_request_is_answered_before_the_next(self, monkeypatch):
+    titles = TestRetryOnlyTheUnusable.TITLES
+    session, model, told, result = self._run(
+      monkeypatch, {"Delta Heaps": [None]})
+    assert model.shown == [titles[:2], titles[2:4], ["Delta Heaps"],
+                           titles[4:]]
+    assert told == [("starting", 2, 1, 3), ("finished", 1, 2),
+                    ("starting", 2, 2, 3), ("finished", 3, 1),
+                    ("starting", 1, 3, 3), ("finished", 4, 1)]
+    assert [d.status.value for d in session.decisions] == [
+      "kept", "kept", "kept", "pending", "kept"]
+    assert len(result.decisions) == 4 and len(result.withheld) == 1
+    assert run_cost_line(result) == (
+      "Requests: 3 batches + 1 retry of 1 paper; left pending: 1; tokens: "
+      "400 in, 40 out")
+
+  def test_the_whole_counts_the_retries_and_the_files(self, monkeypatch):
+    from scholar.llm_review import kept_answers_line
+
+    _, _, _, result = self._run(
+      monkeypatch, {"Alpha Loops": [None], "Delta Heaps": [None]})
+    assert run_cost_line(result).startswith(
+      "Requests: 3 batches + 2 retries of 2 papers; ")
+    assert result.withheld[1].paper_id in result.answers_file.read_text(
+      encoding="utf-8")
+    assert "earlier requests, in 1 file(s) beside it" in kept_answers_line(
+      result)
+
+  def test_a_failed_request_ends_the_run_after_the_answered(
+      self, monkeypatch):
+    import requests as http
+
+    session = TestRetryOnlyTheUnusable()._session()
+    with pytest.raises(http.ConnectionError):
+      self._run(monkeypatch, session=session, fail_on=(2,))
+    assert [d.status.value for d in session.decisions] == [
+      "kept", "kept", "pending", "pending", "pending"]
+
+  def test_a_later_request_is_offered_the_new_theme(self, monkeypatch):
+    coined = {"decision": "kept", "tags": ["t", "stack-metaphor"],
+              "confidence": 0.8, "reasoning": "Shows it."}
+    _, model, _, _ = self._run(
+      monkeypatch, {"Beta Stacks": [coined]}, allow_new_tags=True)
+    first, second, _ = model.prompts
+    assert "stack-metaphor" not in first and "stack-metaphor" in second
+
+  def test_it_is_the_procedure_of_runs_of_that_size(self, monkeypatch):
+    _, model, _, result = self._run(monkeypatch)
+    session, alone, _, first = self._run(monkeypatch, size=None, count=2)
+    apply_llm_decisions(session, first)
+    _, then, _, _ = self._run(monkeypatch, size=None, count=2,
+                              session=session)
+    assert model.prompts[:2] == alone.prompts + then.prompts
+    assert result.prompt_version == first.prompt_version
+
+  def test_a_dry_run_shows_each_request(self, monkeypatch):
+    _, model, told, shown = self._run(monkeypatch, dry_run=True)
+    assert told == [] and model.prompts == []
+    assert [shown.count(f"--- Request {n} of 3 ---") for n in (1, 2, 3)] \
+      == [1, 1, 1]
+    _, _, _, one = self._run(monkeypatch, dry_run=True, size=5)
+    assert "--- Request" not in one
+    assert one == self._run(monkeypatch, dry_run=True, size=None)[3]
+@
+
+What a run counts once, however its papers were asked about, is set on the
+merged result.
+
+<<set what the run counts once>>=
+def of_the_run(merged: LLMBatchResult) -> LLMBatchResult:
+    merged.unread = left_unread
+    merged.title_lookups = title_tally.made - made_before
+    merged.copies = pending_copies
+    merged.text_unknown = list(left_for_text)
+    return merged
 @
 
 \paragraph{The prompt version.}  A run with a text search shows each
@@ -22696,6 +22915,7 @@ def second_screen_with_llm(
     excluded_tags: Collection[str] = (),
     reading: "ReadingWithTools | None" = None,
     before_asking: Callable[[int, int, int], None] | None = None,
+    in_requests: InRequests | None = None,
 ) -> SecondScreen | str:
     """Screen decided papers again with the classifier, as a second screener.
 
@@ -22770,13 +22990,14 @@ def second_screen_with_llm(
         after_lookups=save_after_sharing if after_lookups else None,
         grep=grep, text_unknown=text_unknown, excluded_tags=excluded_tags,
         reading=reading, before_asking=before_asking,
+        in_requests=in_requests,
     )
     share_what_was_filled(copies, shown)
     if dry_run:
         return batch
     result.batch = batch
     <<count the papers left to screen>>
-    if reading is None:
+    if reading is None and in_requests is None:
         record_answers(batch)
     return result
 @
@@ -23009,6 +23230,44 @@ if reading is not None:
 
     reading = dataclasses.replace(reading, finished=screen_finished,
                                   screening=True)
+if in_requests is not None:
+    caller_saves = in_requests.finished
+
+    def screen_answered(request_batch):
+        record_answers(request_batch)
+        if caller_saves is not None:
+            caller_saves(request_batch)
+
+    in_requests = dataclasses.replace(in_requests, finished=screen_answered)
+@
+
+A plain second screen in several requests (\cref{sec:classify-in-requests})
+records the answers of each in the same way, when it is answered.  Every
+prompt of the run is blind to every paper of it: here the theme of the last
+paper's decision, which no other has, is in no prompt.
+
+<<test functions>>=
+def test_a_second_screen_in_several_requests(monkeypatch):
+  from scholar.llm_review import InRequests
+
+  session = TestRetryOnlyTheUnusable()._session()
+  for decision in session.decisions:
+    decision.status, decision.tags = DecisionStatus.KEPT, ["t"]
+    decision.source = ReviewSource.HUMAN
+  session.decisions[-1].tags.append("zebra-metaphor")
+  model = TitleAnsweringModel({}).install(monkeypatch)
+  recorded = []
+  screen = second_screen_with_llm(
+    session, 5, over="all", model_id="stub-model", enrich_missing=False,
+    vocabulary={"t", "off"},
+    in_requests=InRequests(2, finished=lambda batch: recorded.append(
+      sum(bool(d.screenings) for d in session.decisions))))
+  assert recorded == [2, 4, 5] and len(screen.screened) == 5
+  assert [[s["kind"] for s in d.screenings]
+          for d in session.decisions] == [["human", "llm"]] * 5
+  assert screen.remaining == 0
+  assert len(model.prompts) == 3
+  assert not any("zebra-metaphor" in prompt for prompt in model.prompts)
 @
 
 Let's check the second screen with a fake model, through the
