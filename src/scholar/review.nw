@@ -13053,7 +13053,8 @@ def screenings_summary(decisions) -> str:
         return ""
     counted = [(d, r) for d in decisions for r in counted_screenings(d)]
     valid = sum(1 for r in entries if is_valid_screening(r))
-    papers = len({get_paper_id(d.paper) for d, _ in counted})
+    papers = len(first_of_each_paper(
+        {id(d): d for d, _ in counted}.values()))
     snapshots = sum(1 for _, r in counted if r.get("origin") == "decision")
     redone = sum(redo_left_out(d) for d in decisions if d.screenings)
     def kept_verdicts(reviewed):
@@ -17475,7 +17476,7 @@ concluded from that: the reports count the marked searches and say nothing of
 the others.
 
 <<review imports>>=
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from scholar.utils import utc_now_iso
 <<review data structures>>=
 def stored_search_record(rec: dict) -> SearchRecord:
@@ -37466,6 +37467,164 @@ class TestRecordsOf:
                             doi="10.5555/old"), held) == held
     assert records_of(Paper(title="Any", authors=[]), []) == []
 @
+
+Every place that looks a record up, counts papers or lists them must answer for
+both papers, in either order of the session.  Let's go through those of this
+module.
+
+<<test functions>>=
+@pytest.mark.parametrize("paper_first", [False, True])
+class TestTwoPapersEverywhere:
+  """What is said of one of two papers under a DOI (#1027)."""
+
+  AT = "2026-12-30T10:00:00+00:00"
+  DOI, OLD = "10.5555/7", "10.5555/old"
+
+  def _two(self, paper_first, **fields):
+    """The proceedings, the paper in them, and a session that holds both."""
+    volume, paper = [
+      ReviewDecision(paper=Paper(title=title, authors=[author], year=2007,
+                                 doi=self.DOI), provider="p", **fields)
+      for title, author in (("Proceedings of a workshop", "Edsger Dijkstra"),
+                            ("Tracing loops by hand", "Ada Lovelace"))]
+    session = ReviewSession(
+      query="q", providers=["p"], timestamp=datetime(2026, 12, 30),
+      decisions=[paper, volume] if paper_first else [volume, paper])
+    assign_decision_ids(session)
+    return volume, paper, session
+
+  def _copy(self, paper, **fields):
+    """A record of `paper` without its DOI, or with the `fields` given."""
+    return ReviewDecision(
+      paper=replace(paper.paper, **{"doi": None, **fields}), provider="p")
+
+  def test_the_report_counts_both(self, paper_first):
+    volume, paper, session = self._two(
+      paper_first, status=DecisionStatus.KEPT, tags=["supports-claim"],
+      source=ReviewSource.AGENT_UNREVIEWED,
+      agent_evidence={"kind": "grep", "query": "loops", "matched": True})
+    for decision in session.decisions:
+      decision.origins = [hand_origin("A tip", self.AT, via="mcp")]
+      decision.paper.abstract = "The authors declare no conflict of interest."
+      decision.abstract_set = [
+        {"at": self.AT, "text": decision.paper.abstract}]
+      record_screening(decision, {
+        "kind": "human", "name": "Kim", "status": "kept",
+        "tags": ["supports-claim"], "recorded_at": self.AT})
+    held = session.decisions
+    assert " on 2 paper(s)" in screenings_summary(held)
+    assert hand_abstracts_sentence(held).startswith("2 papers")
+    for decision in held:
+      decision.abstract_set = []
+    assert doubtful_abstracts_sentence(held).startswith("2 papers")
+    assert hand_added_sentence(held).startswith(
+      "2 papers were added by hand, found outside the searches, 2 of them")
+    assert searched_verdicts_sentence(held).startswith("2 decided papers")
+
+  @pytest.mark.parametrize("way", ["linked", "renamed", "chained", "stale"])
+  def test_a_copy_goes_to_its_own_paper(self, paper_first, way):
+    from scholar.review import _linked_pairs
+
+    volume, paper, session = self._two(paper_first)
+    paper.status, paper.tags = DecisionStatus.KEPT, ["supports-claim"]
+    copy = self._copy(paper, abstract="Of loops.",
+                      doi=self.OLD if way == "linked" else None)
+    session.decisions.append(copy)
+    old_id, new_id = copy.paper.id, paper.paper.id
+    if way == "linked":
+      for decision in (volume, paper):
+        decision.paper.preprint_versions = [{"doi": self.OLD}]
+      other = self._copy(volume, doi=self.OLD)
+      session.decisions.insert(0, other)
+      assert _linked_pairs(session) == [(copy, paper), (other, volume)][
+        ::1 if paper_first else -1]
+      return
+    if way == "renamed":
+      session.renamed = {old_id: new_id}
+      [(goes, stays)] = renamed_copy_pairs(session)
+    if way == "chained":
+      session.folded = {old_id: f"doi:{self.OLD}"}
+      session.renamed = {f"doi:{self.OLD}": new_id}
+      [(goes, stays)] = folded_then_renamed_pairs(session)
+    if way == "stale":
+      session.folded = {old_id: new_id}
+      copy.decision_id = None
+      apply_tombstones(session, None, {})
+      assert [d.paper.abstract for d in (volume, paper)] == [None, "Of loops."]
+      assert len(session.decisions) == 2
+      return
+    assert goes is copy and stays is paper
+
+  def test_a_retirement_names_the_paper_that_was_folded(self, paper_first):
+    volume, paper, session = self._two(paper_first)
+    volume.paper.preprint_versions = [{"doi": self.OLD}]
+    session.folded = dict.fromkeys(
+      [self._copy(paper).paper.id, self._copy(volume).paper.id,
+       f"doi:{self.OLD}", "hash:of-neither"], paper.paper.id)
+    assert [d and d.paper.title for d in
+            retirements_of_folds(session).values()] == [
+      paper.paper.title, volume.paper.title, volume.paper.title, None]
+
+  def test_a_drawn_preprint_names_the_paper_that_links_it(self, paper_first):
+    volume, paper, session = self._two(paper_first)
+    paper.paper.preprint_versions = [{"doi": self.OLD}]
+    drawn = drawn_decisions(session, [
+      f"doi:{self.OLD}", paper.paper.id, volume.decision_id])
+    assert [[id(d) for d in held] for held in drawn.values()] == [
+      [id(paper)], [id(d) for d in session.decisions], [id(volume)]]
+
+  def test_a_draw_holds_the_paper_it_drew(self, paper_first):
+    volume, paper, session = self._two(
+      paper_first, status=DecisionStatus.KEPT, tags=["supports-claim"],
+      source=ReviewSource.LLM_UNREVIEWED)
+    session.llm_samples = [LLMSample(
+      sample_id="drawn", seed=1, drawn_at=self.AT, criteria={}, sessions=[],
+      population=2, population_digest="", size=1,
+      papers=[{"paper_id": paper.decision_id, "status": "kept"}])]
+    assert [sample_holding(session, d) for d in (volume, paper)] == [
+      None, "drawn"]
+
+  def test_a_citation_marks_the_row_of_its_work(self, paper_first):
+    from scholar.agreement import audit_screening_sentence
+
+    volume, paper, session = self._two(
+      paper_first, status=DecisionStatus.DISCARDED,
+      tags=["off-topic-false-hit"])
+    volume.origins = [hand_origin("A tip", self.AT)]
+    entries = match_cited_entries(
+      [("lovelace", [replace(paper.paper)])], session)
+    strings = AUDIT_STRINGS["en"]
+    rows = collect_audit_rows(
+      session, theme_names={}, strings=strings,
+      cited_works={work for entry in entries for work in entry.works})
+    assert {row.title: row.cited for row in rows} == {
+      volume.paper.title: False, paper.paper.title: True}
+    groups, not_held = cited_text_disagreements(
+      session, entries, theme_names={}, strings=strings)
+    assert ([group.title for group in groups], not_held) == (
+      [paper.paper.title], [])
+    assert audit_hand_sentence(
+      session.decisions, strings, rows) == audit_hand_sentence(
+      [volume], strings, [row for row in rows if not row.cited])
+    record_new_screening(
+      session, volume, kind="human", name="eve", status="discarded",
+      tags=["off-topic-false-hit"], recorded_at=self.AT)
+    assert audit_screening_sentence(
+      session.decisions, strings, rows).startswith("1 of 2 hits was ")
+
+  def test_a_quote_of_the_other_paper_is_a_mix_up(self, paper_first):
+    volume, paper, session = self._two(paper_first)
+    volume.paper.abstract = "Of a workshop on compilers held in Austin."
+    assert quote_miss_class(
+      "a workshop on compilers held in Austin", paper.paper,
+      [d.paper for d in session.decisions]) == ("mixup", volume.paper)
+
+  def test_a_line_that_has_only_the_id_shows_both_titles(self, paper_first):
+    volume, paper, session = self._two(paper_first)
+    assert titles_by_id(session) == {paper.paper.id: " or ".join(
+      d.paper.title for d in session.decisions)}
+@
+
 The first union of an id is registered, and its paper is held by the
 decisions of that work.  Every other union, and each ambiguous copy,
 keeps a paper outside the registry, as a decision new on disk keeps
@@ -65848,7 +66007,7 @@ def quote_miss_class(
                if not quote_occurs([part], own_texts)] or parts
     for other in others:
         texts = [text for _, text in _named_texts(other)]
-        if other.id != paper.id and missing and all(
+        if not one_paper(other, paper) and missing and all(
             quote_occurs([part], texts) for part in missing
         ):
             return "mixup", other
@@ -71700,10 +71859,9 @@ def hand_abstracts_sentence(decisions) -> str:
 
     Empty when there are none.
     """
-    papers = {
-        get_paper_id(d.paper) for d in decisions
-        if d.abstract_set and not hand_abstract_replaced(d)
-    }
+    papers = first_of_each_paper(
+        d for d in decisions
+        if d.abstract_set and not hand_abstract_replaced(d))
     if not papers:
         return ""
     if len(papers) == 1:
@@ -71737,22 +71895,15 @@ def returned_by_a_search(decision: ReviewDecision) -> bool:
     return bool(decision.found_by) or names_a_search(decision.provider)
 
 
-def hand_added_papers(decisions) -> dict[str, bool]:
-    """The ids of the papers added by hand, each with whether a search
-    returned it too."""
-    papers: dict[str, bool] = {}
-    for decision in decisions:
-        if hand_added(decision):
-            paper_id = get_paper_id(decision.paper)
-            papers[paper_id] = (
-                papers.get(paper_id, False) or returned_by_a_search(decision)
-            )
-    return papers
+def hand_added_papers(decisions) -> list[bool]:
+    """Of each paper added by hand, whether a search returned it too."""
+    return [any(map(returned_by_a_search, copies))
+            for copies in copies_of_each_paper(filter(hand_added, decisions))]
 
 
-def machine_added_papers(decisions) -> set[str]:
-    """The ids of the papers that models or agents alone added by hand."""
-    return {get_paper_id(d.paper) for d in decisions if machine_added(d)}
+def machine_added_papers(decisions) -> list[ReviewDecision]:
+    """The papers that models or agents alone added by hand."""
+    return first_of_each_paper(filter(machine_added, decisions))
 
 
 def hand_added_sentence(decisions) -> str:
@@ -71760,7 +71911,7 @@ def hand_added_sentence(decisions) -> str:
     papers = hand_added_papers(decisions)
     if not papers:
         return ""
-    searched = sum(papers.values())
+    searched = sum(papers)
     machines = len(machine_added_papers(decisions))
     by_machines = " by a model or an agent" if machines else ""
     if len(papers) == 1:
@@ -71874,10 +72025,8 @@ def doubtful_abstracts_sentence(decisions) -> str:
 
     Empty when there are none.
     """
-    papers = {
-        get_paper_id(d.paper) for d in decisions
-        if abstract_doubt(d) is not None
-    }
+    papers = first_of_each_paper(
+        d for d in decisions if abstract_doubt(d) is not None)
     if not papers:
         return ""
     holds = ("1 paper holds an abstract that looks" if len(papers) == 1
@@ -72039,7 +72188,7 @@ def searched_verdicts_sentence(decisions, written=str) -> str:
     """One sentence on the decided papers judged on a search of their full
     texts, by query, the most used first; empty when there are none.
     `written` escapes a query."""
-    by_query: dict[str, dict[str, tuple[str, bool]]] = {}
+    by_query: dict[str, list[ReviewDecision]] = {}
     for decision in decisions:
         evidence = standing_evidence(decision)
         if not decision.is_decided or not rests_on_search(evidence):
@@ -72048,15 +72197,16 @@ def searched_verdicts_sentence(decisions, written=str) -> str:
             part for part in (evidence.get("query"), *(
                 f"the pattern {pattern}"
                 for pattern in evidence.get("patterns", ()))) if part)
-        by_query.setdefault(query, {}).setdefault(
-            get_paper_id(decision.paper),
-            (decision.status.value, evidence["matched"]))
+        by_query.setdefault(query, []).append(decision)
     if not by_query:
         return ""
     clauses = []
-    for query, papers in sorted(by_query.items(),
+    judged = {query: first_of_each_paper(held)
+              for query, held in by_query.items()}
+    for query, papers in sorted(judged.items(),
                                 key=lambda item: -len(item[1])):
-        verdicts = list(papers.values())
+        verdicts = [(d.status.value, standing_evidence(d)["matched"])
+                    for d in papers]
         parts = []
         for status, matched, against in (
                 ("kept", False, "did not match"),
@@ -72067,7 +72217,7 @@ def searched_verdicts_sentence(decisions, written=str) -> str:
                 parts.append(f"{len(given)} {status}" + (
                     f" ({odd} of them although it {against})" if odd else ""))
         clauses.append(f"for {written(query)}, {' and '.join(parts)}")
-    papers = len({p for held in by_query.values() for p in held})
+    papers = len(first_of_each_paper(chain.from_iterable(judged.values())))
     return (f"{papers} decided paper{' was' if papers == 1 else 's were'} "
             f"judged on a search of {'its' if papers == 1 else 'their'} full "
             f"text{'' if papers == 1 else 's'}: {'; '.join(clauses)}.")
@@ -73616,7 +73766,8 @@ class AuditRow:
     excluded: bool = False   # discarded despite a bearing category
     criterion: str | None = None   # the exclusion criterion of a discard
     version: bool = False    # noted as another record of a cited source
-    paper_ids: set[str] = field(default_factory=set)   # of its records
+    names: set[str] = field(default_factory=set)   # record_names of them
+    records: set[int] = field(default_factory=set, compare=False)  # id()s
     uncited: bool = False    # a keep the text does not cite
     cited: bool = False      # the text cites the work (--cited-from)
     nonlatin_title: bool = False   # title has no Latin letter: id added
@@ -76572,7 +76723,7 @@ class TestAuditThemeOnlyNames:
 
   def test_the_rows_their_order_and_the_kept_works_are_the_same(self):
     def placed(rows):
-      return [(row.paper_ids, row.order, row.status) for row in rows]
+      return [(row.names, row.order, row.status) for row in rows]
 
     plain = self._rows({})
     for names in self.NAMES[1:]:
@@ -76999,7 +77150,8 @@ def collect_audit_rows(
 ) -> list[AuditRow]:
     """Merge the session's decisions into sorted audit rows.
 
-    `cited_works` are the paper ids of the records that the text cites
+    `cited_works` are the names (`record_names`) of the records that the
+    text cites
     (`--cited-from`); given, they decide which rows are cited.  The
     reasons in words are cut at `reason_limit` characters, if given.
     The labels are read by the session's kinds and the themes
@@ -77011,13 +77163,14 @@ def collect_audit_rows(
     best_rank: dict[tuple, tuple[int, ...]] = {}
     year_rank: dict[tuple, tuple[int, ...]] = {}
     row_keys = audit_row_keys(session)
-    paper_ids: dict[tuple, set[str]] = {}
+    record_name = record_names(session)
+    names: dict[tuple, set[str]] = {}
     for decision in session.decisions:
-        paper_ids.setdefault(row_keys[id(decision)], set()).add(
-            get_paper_id(decision.paper))
+        names.setdefault(row_keys[id(decision)], set()).add(
+            record_name[id(decision)])
     cited = {
         key: None if cited_works is None else not ids.isdisjoint(cited_works)
-        for key, ids in paper_ids.items()
+        for key, ids in names.items()
     }
     labels = audit_labels(session)
     rank_rules = {"notes": strings["notes"], "labels": labels}
@@ -77055,7 +77208,7 @@ def collect_audit_rows(
                 excluded=excluded,
                 criterion=criterion,
                 version=version,
-                paper_ids=paper_ids[key],
+                names=names[key],
                 uncited=uncited,
                 cited=bool(cited[key]),
                 nonlatin_title=nonlatin_title,
@@ -77082,6 +77235,7 @@ def collect_audit_rows(
             copies[key], theme_names=theme_names, notes=strings["notes"],
             best=best[key], labels=labels, criterion=row.criterion,
         )
+        row.records = {id(copy) for copy in copies[key]}
         row.paper_id = best[key].paper.id
         row.reason_text = audit_reason_text(
             best[key], strings, limit=reason_limit,
@@ -80081,17 +80235,16 @@ def audit_hand_sentence(
     decisions: list[ReviewDecision], strings: dict, rows: list[AuditRow],
 ) -> str:
     """Count the rows added by hand (`hand_added`); "" if there are none."""
-    by_hand = {get_paper_id(d.paper) for d in decisions if hand_added(d)}
-    added = [row for row in rows if row.paper_ids & by_hand]
+    by_hand = {id(d) for d in decisions if hand_added(d)}
+    added = [row for row in rows if row.records & by_hand]
     if not added:
         return ""
     searched = sum(
         1 for row in added
         if any(code not in NON_SEARCH_PROVIDERS for code in row.providers)
     )
-    machines = {get_paper_id(d.paper) for d in decisions
-                if machine_added(d)}
-    by_machines = sum(1 for row in added if row.paper_ids & machines)
+    machines = {id(d) for d in decisions if machine_added(d)}
+    by_machines = sum(1 for row in added if row.records & machines)
     only_hand = any(HAND_PROVIDER in row.providers for row in added)
     template = strings["hand_one" if len(added) == 1 else "hand"]
     return template.format(
@@ -82252,11 +82405,10 @@ as they are in the whole table.
 screened = session.decisions
 all_rows = len(rows)
 if selection is not None:
-    selected = {get_paper_id(d.paper) for d in selection.decisions}
-    rows = [r for r in rows if r.paper_ids & selected]
-    listed = set().union(*(r.paper_ids for r in rows))
-    screened = [d for d in session.decisions
-                if get_paper_id(d.paper) in listed]
+    selected = {id(d) for d in selection.decisions}
+    rows = [r for r in rows if r.records & selected]
+    listed = set().union(*(r.records for r in rows))
+    screened = [d for d in session.decisions if id(d) in listed]
 @
 
 The caption must not call a selection the full hit list.  It names the
@@ -90547,7 +90699,7 @@ def match_cited_entries(
     `cited_namesake` finds.
     """
     index = session_match_index([session])
-    row_keys = audit_row_keys(session)
+    row_keys, record_name = audit_row_keys(session), record_names(session)
     loose_index = None
     cited = []
     for key, readings, *edition in entries:
@@ -90564,7 +90716,7 @@ def match_cited_entries(
             matched_by = found[0][2] if found else None
         <<choose among the namesakes that the entry fits>>
         works = list(dict.fromkeys(
-            get_paper_id(entry[1].paper) for entry in found
+            record_name[id(entry[1])] for entry in found
         ))
         cited.append(CitedEntry(key, paper.title or "", matched_by, works))
     return cited
@@ -90938,6 +91090,7 @@ def match_loose_title(
     index: dict[str, list[tuple[ReviewDecision, int | str | None, str]]],
     *,
     row_keys: dict[int, tuple],
+    record_name: dict[int, str],
     same_edition: bool = False,
 ) -> CitedEntry:
     """Match one bibliography entry on its loose title (#272).
@@ -90975,7 +91128,7 @@ def match_loose_title(
         ("", decision, CHECK_BY_LOOSE_TITLE)
         for decision, _ in matched.values()], row_keys)
     works = list(dict.fromkeys(
-        get_paper_id(decision.paper) for _, decision, _ in found
+        record_name[id(decision)] for _, decision, _ in found
     ))
     titles = list(dict.fromkeys(
         decision.paper.title or "" for decision, _ in matched.values()
@@ -91000,7 +91153,7 @@ if not found:
         loose_index = _loose_title_index(session)
     cited.append(match_loose_title(
         key, readings, edition[0] if edition else None, loose_index,
-        row_keys=row_keys,
+        row_keys=row_keys, record_name=record_name,
     ))
     continue
 @
@@ -91035,7 +91188,8 @@ if found and not any(entry[2] == CHECK_BY_DOI for entry in found):
             loose_index = _loose_title_index(session)
         preferred = match_loose_title(
             key, readings, edition[0] if edition else None, loose_index,
-            row_keys=row_keys, same_edition=True,
+            row_keys=row_keys, record_name=record_name,
+            same_edition=True,
         )
         if preferred.works:
             cited.append(preferred)
@@ -91325,8 +91479,8 @@ def cited_text_disagreements(
         session, theme_names=theme_names, strings=strings,
         cited_works={work for entry in entries for work in entry.works},
     )
-    row_of = {paper_id: n for n, row in enumerate(rows)
-              for paper_id in row.paper_ids}
+    record_name = record_names(session)
+    row_of = {name: n for n, row in enumerate(rows) for name in row.names}
     excluded: dict[int, list[CitedEntry]] = {}
     for entry in entries:
         for n in dict.fromkeys(
@@ -91338,7 +91492,7 @@ def cited_text_disagreements(
     titles: dict[int, str] = {}
     for decision in session.decisions:
         titles.setdefault(
-            row_of[get_paper_id(decision.paper)], decision.paper.title or "",
+            row_of[record_name[id(decision)]], decision.paper.title or "",
         )
     return [
         CitedWorkGroup(titles[n], group) for n, group in excluded.items()
