@@ -527,7 +527,16 @@ on a keep when it is declared exclusion).
   sample, high = dearest, mean weighted by papers; dollars only for
   `EVALUATED_MODEL` (anthropic/claude-sonnet-5-5, $2/$10) or given
   prices (`known_prices`, `priced`: one pricing path, shared with the
-  synthesis's estimate, #811); no cache. Used by `sessions rescreen`. The evaluation ran
+  synthesis's estimate, #811); no cache. Used by `sessions rescreen` and,
+  since #854, by every `llm classify` (plain, tools, `--second-screen`;
+  cli.nw `sec:llm-classify-estimate`): `classify_papers_with_llm` calls
+  `before_asking(papers, example_tokens, passage_tokens)` once the papers are
+  chosen, before the model is asked and on a dry run, and the command prints
+  `estimate_line` (last in a dry run, after the prompt); `--prices IN,OUT`
+  (`PricesOption`, shared by the three commands); nothing is asked or
+  stopped. `passage_block_tokens` measures the passages of `--full-text` and
+  `--grep`. "The high figure is the likelier" is said of a rescreen only
+  (`doubtful=True`). The evaluation ran
   `--no-examples`, so `example_tokens` (`example_block_tokens(session)`:
   the characters the session's `get_example_decisions` add to
   `build_classification_prompt`, over `CHARACTERS_PER_TOKEN` = 7425/2739
@@ -536,7 +545,8 @@ on a keep when it is declared exclusion).
   tokens are an upper bound) is added per paper: with tools times the
   sample's calls bound (input per paper / smallest first call, the
   sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), without tools
-  over `DEFAULT_BATCH_SIZE` (arm B was measured one paper a request,
+  once a request of `per_request` papers (default `DEFAULT_BATCH_SIZE`;
+  arm B was measured one paper a request,
   another upper bound). PR #802 review: costs per paper are rounded to
   a hundredth of a cent (not a tenth).
 - **`llm sample --rescreened`** (`sec:llm-sample-rescreened`): only
@@ -3399,8 +3409,8 @@ with tools": options, progress, the record file).
   `sessions rescreen`; `SynthesisReading.prices`), else "no measured
   prices for this model (give --prices IN,OUT)"; without the prompt
   cache. Shown in the dry run and told first in a real run (before
-  "Section 1/N"), no confirmation asked (`llm classify` asks none and
-  shows no estimate); kept in the record as `estimate`. `--prices` is
+  "Section 1/N"), no confirmation asked (`llm classify` asks none
+  either); kept in the record as `estimate`. `--prices` is
   refused with `--no-tools` (exit 2), which has no estimate; the plain
   prompts' pin is unchanged.
 - **Refusals by kind** (#811): `SubmissionProblem` (a `str` with

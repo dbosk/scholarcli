@@ -3781,6 +3781,7 @@ def classify_papers_with_llm(
     tools: "PaperConversation | None" = None,
     reading: "ReadingWithTools | None" = None,
     hidden_works: Collection[str] = (),
+    before_asking: Callable[[int, int, int], None] | None = None,
 ) -> LLMBatchResult | str:
     """
     Classify pending papers using LLM.
@@ -3878,6 +3879,12 @@ def classify_papers_with_llm(
             the examples and of the vocabulary, beside those of
             `papers`: a run with tools asks about one paper of its
             batch at a time and hides the whole batch.
+        before_asking: Called once the papers are chosen, before the
+            model is asked and on a dry run, with the number of papers
+            the run asks about and the tokens that the examples add to
+            each prompt and the passages to them all, which an
+            estimate of its cost is made from
+            (`classification_estimate`).
 
     Returns:
         LLMBatchResult with decisions, or prompt string if dry_run=True
@@ -3933,9 +3940,10 @@ def classify_papers_with_llm(
         paper_quotes = gather_evidence(to_classify)
 
     <<set apart the papers the model cannot read>>
+    <<hide the papers being screened from the examples and vocabulary>>
+    <<tell what an estimate of the cost is made from>>
     <<ask about each paper in a conversation of its own>>
 
-    <<hide the papers being screened from the examples and vocabulary>>
     # Gather examples (optional)
     if require_examples:
         kept_examples, discarded_examples = get_example_decisions(
@@ -8945,10 +8953,13 @@ def test_a_retry_under_candidates_asks_only_candidates(self,
 \subsection{What a classification would cost, before it is run}
 \label{sec:classifier-estimate}
 
-A run's own tally is known only after the run (above).  A rescreen
-(\cref{sec:rescreen} in the review module) is decided before anything
-is sent: the author asks what it would cost, and no model call may be
-spent on the answer.  So the estimate is made from measurements, not
+A run's own tally is known only after the run (above).  But what it costs
+is decided before anything is sent, and no model call may be spent on the
+answer.  A rescreen (\cref{sec:rescreen} in the review module) is such a
+decision, and so is every run of [[llm classify]], the command most often
+run over hundreds of papers, which until
+\url{https://github.com/dbosk/scholarcli/issues/854} told its cost only
+when it was spent.  So the estimate is made from measurements, not
 from the papers: the tokens a classification took per paper in the
 evaluation behind the reading with tools
 (\url{https://github.com/dbosk/scholarcli/issues/580},
@@ -8974,7 +8985,8 @@ papers the author had listed, about 13\,300, since the model read more
 of them.  The low and high figures are the cheapest and the dearest
 sample's per paper, the middle one their mean weighted by papers; a
 rescreen's papers are doubtful by selection, so the high figure is
-the likelier.  Beyond that the estimate has three limits that it
+the likelier for it, which its line says and a plain run's does not.  Beyond
+that the estimate has three limits that it
 states with its figures: the samples are small (95 papers in all), one
 model made them, and a model that reads more or less, or a prompt that
 has grown, costs otherwise.  The money is the tokens at a price per
@@ -9011,10 +9023,17 @@ by it: every call of a paper sends at least that paper's first
 prompt, which is no smaller than the sample's smallest first call, so
 the mean calls per paper are at most its input tokens per paper over
 its smallest first call, from 1.6 (random) to 3.8 (hard).  Without
-tools a prompt holds a batch, [[DEFAULT_BATCH_SIZE]] papers by
-default, which share one block.  The arm without tools was measured
+tools a prompt holds several papers ([[per_request]],
+[[DEFAULT_BATCH_SIZE]] by default), which share one block, so the block
+counts once a request.  The arm without tools was measured
 one paper a request, so its fixed parts are counted once a paper where
 a batch shares them: again an upper bound.
+
+\paragraph{The passages.}
+A plain run may show each paper with passages of its full text
+([[--full-text]], [[--grep]]), which the evaluation did not and which can be
+longer than all the rest.  They are gathered before the model is asked, so
+they are measured as the examples are ([[passage_block_tokens]]) and added.
 
 <<llm review constants>>=
 EVALUATED_MODEL = "anthropic/claude-sonnet-5-5"
@@ -9072,12 +9091,29 @@ def example_block_tokens(session: ReviewSession,
                      / CHARACTERS_PER_TOKEN)
 
 
+def passage_block_tokens(decisions: list[ReviewDecision],
+                         paper_quotes: list | None) -> int:
+    """The tokens, at most, that the passages of `decisions` add to the
+    prompts that show them, measured as `example_block_tokens` does."""
+    import math
+
+    if not paper_quotes:
+        return 0
+    shown, without = (
+        len(build_classification_prompt(
+            papers_to_classify=decisions, kept_examples=[],
+            discarded_examples=[], paper_quotes=quotes))
+        for quotes in (paper_quotes, None))
+    return math.ceil((shown - without) / CHARACTERS_PER_TOKEN)
+
+
 @dataclass(frozen=True)
 class ClassificationEstimate:
     """What classifying `papers` would cost: `input_tokens` and
     `output_tokens` as (low, mean, high), and `prices` (US dollars a
     million input and output tokens) when known, by which `dollars`
-    prices them."""
+    prices them. `requests` are those of a run without tools (0 with
+    them, where the model decides)."""
 
     papers: int
     model_id: str | None
@@ -9086,6 +9122,8 @@ class ClassificationEstimate:
     output_tokens: tuple[int, int, int]
     prices: tuple[float, float] | None
     example_tokens: int = 0
+    passage_tokens: int = 0
+    requests: int = 0
 
     @property
     def dollars(self) -> tuple[float, float, float] | None:
@@ -9102,17 +9140,22 @@ class ClassificationEstimate:
 def classification_estimate(
     papers: int, *, model_id: str | None = None, tools: bool = True,
     prices: tuple[float, float] | None = None, example_tokens: int = 0,
+    passage_tokens: int = 0, per_request: int = DEFAULT_BATCH_SIZE,
 ) -> ClassificationEstimate:
     """Estimate the tokens, and with `prices` (or the evaluated model's)
-    the dollars, of classifying `papers` papers, one each, from the
-    measured classifications and a prompt's `example_tokens`; no model
-    is asked."""
-    def with_examples(row):
-        overhead = (example_tokens * row[4] if tools
-                    else example_tokens / DEFAULT_BATCH_SIZE)
-        return (*row[:2], row[2] + overhead, row[3])
+    the dollars, of classifying `papers` papers from the measured
+    classifications, a prompt's `example_tokens` and the run's
+    `passage_tokens`; without `tools`, `per_request` papers share a
+    prompt. No model is asked."""
+    requests = 0 if tools else -(-papers // per_request)
 
-    measured = [with_examples(row) for row in measured_paper_tokens(tools)]
+    def with_what_is_shown(row):
+        prompts = papers * row[4] if tools else requests
+        added = prompts * example_tokens + passage_tokens
+        return (*row[:2], row[2] + (added / papers if papers else 0), row[3])
+
+    measured = [with_what_is_shown(row)
+                for row in measured_paper_tokens(tools)]
     total = sum(row[1] for row in measured)
 
     def figures(column: int) -> tuple[int, int, int]:
@@ -9124,7 +9167,8 @@ def classification_estimate(
         papers=papers, model_id=model_id, tools=tools,
         input_tokens=figures(2), output_tokens=figures(3),
         prices=known_prices(model_id, prices),
-        example_tokens=example_tokens)
+        example_tokens=example_tokens, passage_tokens=passage_tokens,
+        requests=requests)
 @
 
 The prices are looked up in one place, which the estimate of a
@@ -9189,9 +9233,25 @@ class TestClassificationEstimate:
     shown = classification_estimate(10, example_tokens=1000)
     assert shown.input_tokens[0] == round(10 * (5685 + 1000 * 5685 / 3655))
     assert shown.output_tokens == plain.output_tokens
-    batched = classification_estimate(10, tools=False, example_tokens=1000)
-    assert batched.input_tokens[0] == round(
-      10 * (0.1521 / 32 / 2e-6 + 1000 / DEFAULT_BATCH_SIZE))
+    for papers, per_request, requests in ((10, 10, 1), (25, 10, 3),
+                                          (25, 50, 1)):
+      batched = classification_estimate(
+        papers, tools=False, example_tokens=1000, passage_tokens=70,
+        per_request=per_request)
+      assert batched.requests == requests
+      assert batched.input_tokens[0] == round(
+        papers * 0.1521 / 32 / 2e-6 + requests * 1000 + 70)
+    assert classification_estimate(0, tools=False).input_tokens == (0, 0, 0)
+
+  def test_the_passages_are_measured(self):
+    from types import SimpleNamespace
+
+    shown = ReviewDecision(paper=Paper(title="T", authors=["A"],
+                                       abstract="Short."), provider="p")
+    quote = SimpleNamespace(text="Words of the paper. " * 50, page=3)
+    assert passage_block_tokens([shown], None) == 0
+    assert passage_block_tokens([shown], [[quote]]) \
+      >= 1000 // CHARACTERS_PER_TOKEN
 
   def test_the_ratio_is_the_recordings(self):
     from pathlib import Path
@@ -9237,6 +9297,27 @@ class TestClassificationEstimate:
     plain = classification_estimate(10, tools=False)
     assert plain.input_tokens[2] < classification_estimate(10) \
       .input_tokens[0]
+@
+
+\paragraph{The estimate of a run.}
+[[classify_papers_with_llm]] is the one that knows what a run will ask: which
+papers are left once those that nobody can read are set apart, which
+examples the prompt may show and which passages were found.  So it tells its
+caller these three numbers ([[before_asking]]) once they are known, before
+the model is asked, and [[llm classify]] makes the estimate of them for its
+model and prices (\cref{sec:llm-classify-estimate} in the CLI module).  They
+are measured only for a caller that asks.  The examples are those of the
+session the prompt sees ([[visible]]), so a second screen's are counted
+without the papers it screens.
+
+<<tell what an estimate of the cost is made from>>=
+if before_asking is not None:
+    before_asking(
+        len(to_classify),
+        example_block_tokens(visible, include_llm_examples)
+        if require_examples else 0,
+        passage_block_tokens(to_classify, paper_quotes),
+    )
 @
 
 \subsection{When the provider refuses a request}
@@ -22614,6 +22695,7 @@ def second_screen_with_llm(
     text_unknown: list[tuple[str, str]] | None = None,
     excluded_tags: Collection[str] = (),
     reading: "ReadingWithTools | None" = None,
+    before_asking: Callable[[int, int, int], None] | None = None,
 ) -> SecondScreen | str:
     """Screen decided papers again with the classifier, as a second screener.
 
@@ -22687,7 +22769,7 @@ def second_screen_with_llm(
         title_lookup_max=title_lookup_max, title_lookups=title_lookups,
         after_lookups=save_after_sharing if after_lookups else None,
         grep=grep, text_unknown=text_unknown, excluded_tags=excluded_tags,
-        reading=reading,
+        reading=reading, before_asking=before_asking,
     )
     share_what_was_filled(copies, shown)
     if dry_run:
@@ -29355,9 +29437,9 @@ else:
 
 With tools, the estimate is told first (\cref{sec:synthesis-estimate}),
 for the model now looked up, and kept in the record, so that the
-measured cost can be set beside it.  Nothing is asked: the command
-does not ask before a run of [[llm classify]] either, whose cost it
-does not estimate at all; the estimate is there to be read, and the
+measured cost can be set beside it.  Nothing is asked, as before a run of
+[[llm classify]], which tells its estimate in the same way
+(\cref{sec:classifier-estimate}); the estimate is there to be read, and the
 dry run shows it before anything is spent.  Then every section is
 written in its conversation, or taken from the cache, and then the
 conclusion; the record gathers what each read.  The report's abstract
