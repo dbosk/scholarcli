@@ -706,6 +706,8 @@ seen
   were called when they were asked about, since another process may have renamed
   one. The answer on the last paper ends the
   run, so that one is for the command.
+- (`screener.name` is the default of `--by` where the decision has
+  somebody's name, #821: review-sessions.md, "The person's name".)
 - `scholar sessions undo S --doi D|--paper-id ID [--by NAME] [--note TEXT]
   [--dry-run]`: exactly one paper, only the decider's own decision, only at a
   terminal (exit 2; agents and models have no such tool), y/N, copy `pre-undo`.
