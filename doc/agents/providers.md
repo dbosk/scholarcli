@@ -1297,7 +1297,16 @@ in December 2026 and worded as seen, not as documented (#890,
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
 `get_default_providers()`; exit 0 with findings, 1 if a query is
-unreadable or the session is missing, 2 on usage. Not run in `search`,
+unreadable or the session is missing, 2 on usage. `--count` (#898, cli.nw
+`sec:lint-count`, searching.nw `sec:group-counts`) asks each provider, which
+`-p` must name, how many records the query finds and how many without each
+group (`query.removable_groups`, shared with `sessions explain-miss`): one
+request each, by `searching.read_first_page`, which `try_query` uses too
+(the first page of the unlimited search, never `-l 1`). Exit 1 when a count
+failed ("failed (reason)", no difference); "about" for estimates; fewer
+without a group than with it is told as numbers that do not add up; JSON
+`counts` by provider. Not with `-n`, not for the ranked search, nothing
+recorded. Not run in `search`,
 but for one line: `searching.joined_with_or(query, names)` gives the
 `implicit-or` finding, which `scholar search`, `rq` (stderr, before the
 request) and `add_search` tell; `try_query` has all findings. Scholar

@@ -95,6 +95,9 @@ such words to arXiv says so on stderr and sends them as typed.
 `scholar lint "QUERY" -p arxiv -p openalex` shows how a query is read and
 what its providers do with it, without asking them; it also names phrases
 that Semantic Scholar may widen and queries that may be too long for arXiv.
+With `--count` it does ask them, for how many records the query finds and how
+many without each of its groups, one request each: a group that removes many
+is where a missing wording can hide many.
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 
