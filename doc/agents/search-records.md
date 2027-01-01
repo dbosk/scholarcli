@@ -705,21 +705,30 @@ unlike from the command.
 
 **One path (#853).** `searching.Chain(session, records, direction,
 providers=None, told=)` (searching.nw `sec:follow-citations`) follows
-citations into a session for `sessions chain` and for the TUI's four
-actions; nothing else may call `chain_answer` without a limit,
-`chained_works` or `add_papers_from_snowball`
-(`test_citations_are_followed_by_one_path`). `.ask()` asks and changes
-nothing (any thread); `.add(min_sources)` changes the session (its own
-thread), does not save, and returns the round or None (every answer failed,
-or no source answered whole; `.outcomes` is empty for the second). Only
-sources that every provider answered count (`.answered`), so a stopped run
-(`.stopped`; `add` sets it, and need not wait for the thread) leaves a true
-round. Source ids are led through `current_paper_id` at `add`. The TUI's
-part (tui.nw `sec:tui-follow`): `app.follow` -> `start_chain` (thread,
-`app.chain`, progress in the title line) -> `take_chain`; a question
+citations into a session for `sessions chain` and for the TUI's four actions;
+nothing else may call `chain_answer` without a limit, `chained_works`,
+`add_papers_from_snowball` or a provider's
+`get_paper_citations`/`get_paper_references`
+(`test_citations_are_followed_by_one_path`). `.ask()` asks and changes nothing
+(any thread); `.add(min_sources)` changes the session (its own thread), does
+not save, and returns the round or None (every answer failed, or no source
+answered whole; `.outcomes` is empty for the second). Only sources that every
+provider answered count (`.answered`), so a stopped run (`.stopped`; `add`
+sets it, and need not wait for the thread) leaves a true round. After the stop
+no request is sent, not even the next page: `ask` sets a guard
+(`UntilStopped`, `ratelimit.guarded_requests`) that every limiter asks.
+`.more_than(n)` counts the works that `add` would add, on a deep copy of the
+session (2 s for 11,000 records, made only when more than `n` came). Source
+ids are led through `current_paper_id` at `add`. The TUI's part (tui.nw
+`sec:tui-follow`): `app.follow` -> `start_chain` (thread, `app.chain`,
+progress in the title line) -> `settle_chain` -> `take_chain`; a question
 before more than one source; the key pressed during a run asks whether to
-stop; `end_chain` at a quit, its words printed by `end_review`. It never
-uses a list that `G` fetched, and looks nothing up.
+stop; `end_chain` at a quit, its words printed by `end_review`. A run (ended
+or stopped) with more than `MOST_ADDED_UNASKED` (200) new works adds none:
+`app.chain_kept` holds it, a notice and the title line say so, and the next
+press of a key asks (never the program by itself: a letter being typed would
+answer). No drops them; a quit adds none and prints the `sessions chain`
+command. It never uses a list that `G` fetched, and looks nothing up.
 
 **Following citations (`sessions chain`, #377, cli.nw
 `sec:sessions-chain`, review.nw `sec:session-chain`, providers:
