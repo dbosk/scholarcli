@@ -138,11 +138,12 @@ paper refused alone -> `LLMBatchResult.refused`
 `is_refusal`: `llm.ModelError` + `hasattr(stop_details)`, plugin never
 imported (rq's fake `llm` module without `ModelError` -> False). Any
 other exception of the FIRST request (incl. other ModelErrors such as
-`NeedsKeyException`) still ends the run; after a refusal, a part whose
+`NeedsKeyException`) still ends an undivided run (with `--per-request`
+only its papers are left, below); after a refusal, a part whose
 request fails otherwise is withheld like a failed retry ("request
 failed: <retry_failure_reason>") and the halving goes on, so the paid
 answers and refusals are kept. Each part's answer is parsed against its
-papers; the batch's unreadable answer ends the run as before (text
+papers; the batch's unreadable answer does the same (`UnreadableAnswer`, text
 kept), a part's unreadable answer after a refusal withholds the part
 ("answer unreadable: ..."). Withheld parts are put in batch order and
 asked again in the one retry. A refused retry is halved by the same
@@ -530,12 +531,19 @@ on a keep when it is declared exclusion).
   synthesis's estimate, #811); no cache. Used by `sessions rescreen` and,
   since #854, by every `llm classify` (plain, tools, `--second-screen`;
   cli.nw `sec:llm-classify-estimate`): `classify_papers_with_llm` calls
-  `before_asking(papers, example_tokens, passage_tokens)` once the papers are
+  `before_asking(papers, prompt_tokens=[...])` (plain: the tokens of every
+  prompt of the run, which it builds for this) or `(papers,
+  example_tokens=N)` (tools) once the papers are
   chosen, before the model is asked and on a dry run, and the command prints
   `estimate_line` (last in a dry run, after the prompt); `--prices IN,OUT`
   (`PricesOption`, shared by the three commands); nothing is asked or
-  stopped. `passage_block_tokens` measures the passages of `--full-text` and
-  `--grep`. "The high figure is the likelier" is said of a rescreen only
+  stopped. **The input of a plain run is counted, not estimated** (examples,
+  passages, context and long abstracts are in it), one figure; its output is
+  the evaluation's. `sessions rescreen --no-tools` counts the same prompts
+  (`rescreen_prompt_tokens`, a dry run over the set, 10 papers a request);
+  where the classifier refuses the session (no inclusion or no exclusion
+  label) the
+  evaluation's input is used and called an upper bound (`counted`). "The high figure is the likelier" is said of a rescreen only
   (`doubtful=True`). The evaluation ran
   `--no-examples`, so `example_tokens` (`example_block_tokens(session)`:
   the characters the session's `get_example_decisions` add to
@@ -544,10 +552,8 @@ on a keep when it is declared exclusion).
   a lower bound since the tool definition is in the tokens only, so the
   tokens are an upper bound) is added per paper: with tools times the
   sample's calls bound (input per paper / smallest first call, the
-  sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), without tools
-  once a request of `per_request` papers (default `DEFAULT_BATCH_SIZE`;
-  arm B was measured one paper a request,
-  another upper bound). PR #802 review: costs per paper are rounded to
+  sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), in an uncounted
+  plain estimate once a request of `DEFAULT_BATCH_SIZE` papers. PR #802 review: costs per paper are rounded to
   a hundredth of a cent (not a tenth).
 - **Several requests in one plain run (#882, llm_review.nw
   `sec:classify-in-requests`, cli.nw `sec:classify-per-request`).**
@@ -558,7 +564,13 @@ on a keep when it is declared exclusion).
   request is offered to the next; halving and retry within the part);
   `second_screen_with_llm` takes it too (every prompt blind to the whole
   run). The prompt version is that of a run with `-n N`. A failed request
-  ends the run; what was answered is saved. `merged_batch` joins the parts
+  (or an unreadable answer, `UnreadableAnswer`) leaves its papers, is told
+  (`InRequests.failed`; the reason names the class and the prompt's length)
+  and the run goes on; it stops after `FAILED_IN_A_ROW` = 2 failures in a
+  row, which an unreadable answer is not (`not_asked`); exit 1. An undivided
+  run (`size=None`) raises, as before. Papers decided (second screen:
+  screened by this model) since the run began are left out of later requests
+  (`still_to_ask`, `InRequests.wanted`, `gone`). `merged_batch` joins the parts
   (`batches`, `retries`, `answers_files`): "Requests: 3 batches + 2 retries
   of 5 papers". Without the option one request, saved once, as before.
   Every answer is saved by `cli.ClassifierRun.save` (`sec:classifier-run-saves`;
@@ -2739,7 +2751,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
   keys and the count of the rest (`keys_line`, not charged).
 - **Notes (maintainer, 2026-12-19)**: `read_note` pages the note
-  (`NOTE_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
+  (`TEXT_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
   to b of n of the note on KEY.", framed page, charged like a passage,
   cut at the budget with `BUDGET_CUT_NOTE` and the turn cut short; last
   line "(n more characters: read_note(KEY, offset=k))"; "No note ..."

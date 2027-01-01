@@ -123,7 +123,9 @@ import dataclasses
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NamedTuple
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import (
+    Callable, Collection, Iterable, Iterator, Sequence,
+)
 from pathlib import Path
 import hashlib
 import json
@@ -292,6 +294,10 @@ class LLMBatchResult:
             some of their papers
         answers_files: For several batches, how many files of raw
             answers were kept, of which `answers_file` is the last
+        not_asked: For several batches, the papers not asked about since
+            the run stopped after failed requests
+        gone: For several batches, the papers left out of a later one
+            since they were decided (or screened) meanwhile
         answers_file: Where the raw answers of the run were kept
             because papers were withheld, else `None` (see
             `keep_withheld_answers`)
@@ -357,6 +363,8 @@ class LLMBatchResult:
     batches: int = 1
     retries: int = 0
     answers_files: int = 0
+    not_asked: int = 0
+    gone: int = 0
 @
 
 
@@ -1181,8 +1189,13 @@ stored in those sessions runs to about 95\,000 characters, which is a
 record filled with something else.  It is shown whole too: in a prompt
 it costs what it is long, and a tool's answer gives it by pages
 (\cref{sec:llmtools-session-notes} in the tools' chapter).  A request
-that the model's provider finds too long fails with the provider's
-words, and the run says so; it is never sent shorter than it was.
+that the model's provider finds too long fails, and is never sent shorter than
+it was.  The run says that it failed and how many characters it held, and not
+the provider's words, which may quote a key (\cref{sec:retry-one-paper}).
+
+The cache of [[llm synthesize]] is keyed by what the prompts show.  So after
+the upgrade to the version that shows abstracts whole, the first synthesis of a
+session writes its sections anew, once, and pays for them.
 
 A record that was made while abstracts were cut keeps its mark
 ([[llm_abstract_truncated]], \cref{sec:llm-audit-fields} in the review
@@ -3787,7 +3800,7 @@ def classify_papers_with_llm(
     tools: "PaperConversation | None" = None,
     reading: "ReadingWithTools | None" = None,
     hidden_works: Collection[str] = (),
-    before_asking: Callable[[int, int, int], None] | None = None,
+    before_asking: Callable[..., None] | None = None,
     in_requests: "InRequests | None" = None,
 ) -> LLMBatchResult | str:
     """
@@ -3887,11 +3900,12 @@ def classify_papers_with_llm(
             `papers`: a run with tools asks about one paper of its
             batch at a time and hides the whole batch.
         before_asking: Called once the papers are chosen, before the
-            model is asked and on a dry run, with the number of papers
-            the run asks about and the tokens that the examples add to
-            each prompt and the passages to them all, which an
-            estimate of its cost is made from
-            (`classification_estimate`).
+            model is asked and on a dry run, with what an estimate of
+            its cost is made from (`classification_estimate`): the
+            number of papers the run asks about, and as keywords
+            `prompt_tokens`, those of each prompt of a run without
+            tools, or `example_tokens`, those that the examples add
+            to each prompt of a run with them.
         in_requests: Divide the papers over several requests and tell
             the caller of each as it is answered (`InRequests`); by
             default one request shows them all. A run with tools asks
@@ -3938,6 +3952,8 @@ def classify_papers_with_llm(
         <<tell the run's fetch which papers it may read>>
 
     # Optionally extract full-text supporting passages for each paper.
+    divided = in_requests is not None and in_requests.size is not None
+
     def gather_evidence(decisions):
         if grep is not None:
             return [grep_evidence_of(decision) for decision in decisions]
@@ -3956,11 +3972,16 @@ def classify_papers_with_llm(
     <<set what the run counts once>>
     <<ask about each paper in a conversation of its own>>
 
+    examples_warned: list[bool] = []
+
     def ask_about(
-        to_classify: list[ReviewDecision], paper_quotes: list | None
-    ) -> LLMBatchResult | str:
+        to_classify: list[ReviewDecision], paper_quotes: list | None,
+        requests: RequestTally | None = None,
+        show: list[slice] | None = None,
+    ) -> "LLMBatchResult | Iterator[str]":
         """Ask about these papers in one request, and again about those
-        whose answer was unusable; the prompt on a dry run."""
+        whose answer was unusable, counting in `requests`; or only give
+        the prompts that `show` these parts of them, one by one."""
         # Gather examples (optional)
         if require_examples:
             kept_examples, discarded_examples = get_example_decisions(
@@ -3971,7 +3992,8 @@ def classify_papers_with_llm(
             # counts and continue with whatever was gathered (possibly none),
             # so classification still runs early in a review.
             is_valid, error = validate_examples(kept_examples, discarded_examples)
-            if not is_valid:
+            if not is_valid and not examples_warned:
+                examples_warned.append(True)
                 logger.warning(
                     f"{error} Proceeding with the available examples."
                 )
@@ -4002,29 +4024,12 @@ def classify_papers_with_llm(
                    else {"missing_abstract": tools.missing_abstract}),
             )
 
+        if show is not None:
+            return (prompt_for(to_classify[part],
+                               paper_quotes and paper_quotes[part])
+                    for part in show)
         prompt = prompt_for(to_classify, paper_quotes)
 
-        if dry_run:
-            return prompt
-
-        # Import llm and call
-        try:
-            import llm as llm_module
-        except ImportError:
-            raise ImportError(
-                "The 'llm' package is required for LLM classification. "
-                "Install it with: pip install llm"
-            )
-
-        llm = globals().get("llm", llm_module)
-
-        from scholar.utils import resolve_llm_model, select_model_id
-
-        selected_model_id = model_id
-        if selected_model_id is None and model_selection is not None:
-            selected_model_id = select_model_id(model_selection, "analytic")
-
-        <<choose the model, or the paper's conversation with tools>>
         logger.info(f"Classifying {len(to_classify)} papers with {model.model_id}")
 
         # Log papers being sent for classification
@@ -4034,8 +4039,6 @@ def classify_papers_with_llm(
             logger.info(
                 f"  [{i}] {decision.paper.title[:50]}... ({abstract_status})"
             )
-
-        requests = RequestTally()
 
         # Parse response, keeping the model inside the vocabulary unless new
         # tags are welcome
@@ -4095,7 +4098,7 @@ def classify_papers_with_llm(
                 ),
                 use_fulltext=bool(use_fulltext and session.research_context),
                 max_quotes=max_quotes,
-                count=count if in_requests is None else in_requests.size,
+                count=in_requests.size if divided else count,
                 grep=grep,
                 excluded_tags=excluded_tags,
                 tools=None if tools is None else tools.limits,
@@ -8385,10 +8388,12 @@ class RequestTally:
 
     count: int = 0
     tokens: TokenTally = field(default_factory=TokenTally)
+    last_characters: int = 0
 
     def ask(self, model, prompt: str) -> str:
         """Send `prompt` to `model`, count it, and return the text."""
         self.count += 1
+        self.last_characters = len(prompt)
         response = model.prompt(prompt)
         try:
             text = response.text()
@@ -9167,24 +9172,32 @@ request also held a tool's definition, which the count includes and
 the characters do not, so the true ratio is higher and the examples'
 tokens are an upper bound.
 
-With tools, every model call of a paper's conversation sends the
+In a run with tools, every model call of a paper's conversation sends the
 prompt again, examples and all, so the block counts once per call.
 The calls per paper are not in the table either, but they are bounded
 by it: every call of a paper sends at least that paper's first
 prompt, which is no smaller than the sample's smallest first call, so
 the mean calls per paper are at most its input tokens per paper over
-its smallest first call, from 1.6 (random) to 3.8 (hard).  Without
-tools a prompt holds several papers ([[per_request]],
-[[DEFAULT_BATCH_SIZE]] by default), which share one block, so the block
-counts once a request.  The arm without tools was measured
-one paper a request, so its fixed parts are counted once a paper where
-a batch shares them: again an upper bound.
+its smallest first call, from 1.6 (random) to 3.8 (hard).
 
-\paragraph{The passages.}
-A plain run may show each paper with passages of its full text
-([[--full-text]], [[--grep]]), which the evaluation did not and which can be
-longer than all the rest.  They are gathered before the model is asked, so
-they are measured as the examples are ([[passage_block_tokens]]) and added.
+\paragraph{Without tools.}
+A plain run builds all its prompts itself, so its input is not taken from the
+evaluation but counted: the characters of the very prompts, at the same ratio
+([[prompt_tokens]]).  The examples, the passages of [[--full-text]] or
+[[--grep]], a long research context and long abstracts are then in it, and the
+parts that the papers of a request share are in it once.  The evaluation's
+figures, which were measured one paper a request, were over three times too
+high for 2\,000 abstracts of 1\,300 characters, 50 a request, and about a
+third of the truth for abstracts of 20\,000 characters.  Only the output is taken from the evaluation, since the model
+decides it; so the input is one figure and the output a range.
+
+The prompts are counted as the session is before the first request.  A paper
+asked about again and a request halved add tokens that nobody can know
+before, which the line says in words.
+
+Where no prompt can be built, the evaluation's input per paper is what is left,
+for [[DEFAULT_BATCH_SIZE]] papers a request; it is then said to be an upper
+bound ([[counted]] is false).
 
 <<llm review constants>>=
 EVALUATED_MODEL = "anthropic/claude-sonnet-5-5"
@@ -9242,20 +9255,11 @@ def example_block_tokens(session: ReviewSession,
                      / CHARACTERS_PER_TOKEN)
 
 
-def passage_block_tokens(decisions: list[ReviewDecision],
-                         paper_quotes: list | None) -> int:
-    """The tokens, at most, that the passages of `decisions` add to the
-    prompts that show them, measured as `example_block_tokens` does."""
+def text_tokens(text: str) -> int:
+    """The tokens of `text`, about, by `CHARACTERS_PER_TOKEN`."""
     import math
 
-    if not paper_quotes:
-        return 0
-    shown, without = (
-        len(build_classification_prompt(
-            papers_to_classify=decisions, kept_examples=[],
-            discarded_examples=[], paper_quotes=quotes))
-        for quotes in (paper_quotes, None))
-    return math.ceil((shown - without) / CHARACTERS_PER_TOKEN)
+    return math.ceil(len(text) / CHARACTERS_PER_TOKEN)
 
 
 @dataclass(frozen=True)
@@ -9264,7 +9268,8 @@ class ClassificationEstimate:
     `output_tokens` as (low, mean, high), and `prices` (US dollars a
     million input and output tokens) when known, by which `dollars`
     prices them. `requests` are those of a run without tools (0 with
-    them, where the model decides)."""
+    them, where the model decides); `counted`: the input is that of the
+    run's own prompts, not the evaluation's."""
 
     papers: int
     model_id: str | None
@@ -9273,8 +9278,8 @@ class ClassificationEstimate:
     output_tokens: tuple[int, int, int]
     prices: tuple[float, float] | None
     example_tokens: int = 0
-    passage_tokens: int = 0
     requests: int = 0
+    counted: bool = False
 
     @property
     def dollars(self) -> tuple[float, float, float] | None:
@@ -9291,21 +9296,24 @@ class ClassificationEstimate:
 def classification_estimate(
     papers: int, *, model_id: str | None = None, tools: bool = True,
     prices: tuple[float, float] | None = None, example_tokens: int = 0,
-    passage_tokens: int = 0, per_request: int = DEFAULT_BATCH_SIZE,
+    prompt_tokens: list[int] | None = None,
 ) -> ClassificationEstimate:
     """Estimate the tokens, and with `prices` (or the evaluated model's)
-    the dollars, of classifying `papers` papers from the measured
-    classifications, a prompt's `example_tokens` and the run's
-    `passage_tokens`; without `tools`, `per_request` papers share a
-    prompt. No model is asked."""
-    requests = 0 if tools else -(-papers // per_request)
+    the dollars, of classifying `papers` papers. Without `tools` the input
+    is the sum of the run's `prompt_tokens`; without those, and with
+    tools, it is that of the measured classifications with a prompt's
+    `example_tokens` added. The output is the measured ones'. No model is
+    asked."""
+    counted = not tools and prompt_tokens is not None
+    requests = 0 if tools else len(prompt_tokens) if counted \
+        else -(-papers // DEFAULT_BATCH_SIZE)
 
-    def with_what_is_shown(row):
+    def with_the_examples(row):
         prompts = papers * row[4] if tools else requests
-        added = prompts * example_tokens + passage_tokens
-        return (*row[:2], row[2] + (added / papers if papers else 0), row[3])
+        added = prompts * example_tokens / papers if papers else 0
+        return (*row[:2], row[2] + added, row[3])
 
-    measured = [with_what_is_shown(row)
+    measured = [with_the_examples(row)
                 for row in measured_paper_tokens(tools)]
     total = sum(row[1] for row in measured)
 
@@ -9316,10 +9324,9 @@ def classification_estimate(
 
     return ClassificationEstimate(
         papers=papers, model_id=model_id, tools=tools,
-        input_tokens=figures(2), output_tokens=figures(3),
-        prices=known_prices(model_id, prices),
-        example_tokens=example_tokens, passage_tokens=passage_tokens,
-        requests=requests)
+        input_tokens=(sum(prompt_tokens),) * 3 if counted else figures(2),
+        output_tokens=figures(3), prices=known_prices(model_id, prices),
+        example_tokens=example_tokens, requests=requests, counted=counted)
 @
 
 The prices are looked up in one place, which the estimate of a
@@ -9384,25 +9391,22 @@ class TestClassificationEstimate:
     shown = classification_estimate(10, example_tokens=1000)
     assert shown.input_tokens[0] == round(10 * (5685 + 1000 * 5685 / 3655))
     assert shown.output_tokens == plain.output_tokens
-    for papers, per_request, requests in ((10, 10, 1), (25, 10, 3),
-                                          (25, 50, 1)):
+    for papers, requests in ((10, 1), (25, 3)):
       batched = classification_estimate(
-        papers, tools=False, example_tokens=1000, passage_tokens=70,
-        per_request=per_request)
-      assert batched.requests == requests
+        papers, tools=False, example_tokens=1000)
+      assert (batched.requests, batched.counted) == (requests, False)
       assert batched.input_tokens[0] == round(
-        papers * 0.1521 / 32 / 2e-6 + requests * 1000 + 70)
+        papers * 0.1521 / 32 / 2e-6 + requests * 1000)
     assert classification_estimate(0, tools=False).input_tokens == (0, 0, 0)
 
-  def test_the_passages_are_measured(self):
-    from types import SimpleNamespace
-
-    shown = ReviewDecision(paper=Paper(title="T", authors=["A"],
-                                       abstract="Short."), provider="p")
-    quote = SimpleNamespace(text="Words of the paper. " * 50, page=3)
-    assert passage_block_tokens([shown], None) == 0
-    assert passage_block_tokens([shown], [[quote]]) \
-      >= 1000 // CHARACTERS_PER_TOKEN
+  def test_the_prompts_are_the_input_without_tools(self):
+    plain = classification_estimate(25, tools=False)
+    counted = classification_estimate(25, tools=False,
+                                      prompt_tokens=[700, 41], prices=(1, 0))
+    assert counted.input_tokens == (741, 741, 741)
+    assert counted.output_tokens == plain.output_tokens
+    assert (counted.requests, counted.counted) == (2, True)
+    assert counted.dollars == (741e-6,) * 3
 
   def test_the_ratio_is_the_recordings(self):
     from pathlib import Path
@@ -9454,21 +9458,56 @@ class TestClassificationEstimate:
 [[classify_papers_with_llm]] is the one that knows what a run will ask: which
 papers are left once those that nobody can read are set apart, which
 examples the prompt may show and which passages were found.  So it tells its
-caller these three numbers ([[before_asking]]) once they are known, before
-the model is asked, and [[llm classify]] makes the estimate of them for its
-model and prices (\cref{sec:llm-classify-estimate} in the CLI module).  They
-are measured only for a caller that asks.  The examples are those of the
+caller what an estimate is made from ([[before_asking]]) once it is known,
+before the model is asked, and [[llm classify]] makes the estimate for its
+model and prices (\cref{sec:llm-classify-estimate} in the CLI module).  It
+is measured only for a caller that asks.
+
+Without tools that is the tokens of each prompt of the run, which the run
+builds itself; they are told where the run is divided into requests
+(\cref{sec:classify-in-requests}).  With tools it is the tokens that the
+examples add to a prompt.  The examples are those of the
 session the prompt sees ([[visible]]), so a second screen's are counted
 without the papers it screens.
 
 <<tell what an estimate of the cost is made from>>=
-if before_asking is not None:
+if before_asking is not None and reading is not None:
     before_asking(
         len(to_classify),
-        example_block_tokens(visible, include_llm_examples)
+        example_tokens=example_block_tokens(visible, include_llm_examples)
         if require_examples else 0,
-        passage_block_tokens(to_classify, paper_quotes),
     )
+@
+
+[[sessions rescreen --no-tools]] asks nothing, but its papers can be put to the
+same function for a dry run, which builds the same prompts.  A session that the
+classifier refuses, since it has no inclusion or no exclusion label yet, has no
+prompt to count.
+
+<<llm review statistics>>=
+def rescreen_prompt_tokens(
+    session: ReviewSession, decisions: list[ReviewDecision],
+    per_request: int = DEFAULT_BATCH_SIZE,
+) -> list[int] | None:
+    """The tokens of each prompt that would classify `decisions` again
+    without tools, `per_request` in each, with no model asked and nothing
+    looked up; None when the classifier refuses the session."""
+    if not decisions:
+        return []
+    told: list[int] = []
+    level = logger.level
+    logger.setLevel(logging.ERROR)   # few examples are no news here
+    try:
+        classify_papers_with_llm(
+            session, count=len(decisions), papers=decisions, dry_run=True,
+            enrich_missing=False, without_abstract=True,
+            in_requests=InRequests(per_request),
+            before_asking=lambda _, prompt_tokens: told.extend(prompt_tokens))
+    except ValueError:
+        return None
+    finally:
+        logger.setLevel(level)
+    return told
 @
 
 \subsection{When the provider refuses a request}
@@ -9692,9 +9731,9 @@ for part, part_text in answered:
             session, model.model_id, [], part_text, None,
             "the first answer could not be read", str(error),
         )
-        if kept is None:
-            raise
-        raise ValueError(f"{error} (raw answer kept in {kept})") from error
+        raise UnreadableAnswer(
+            f"{error} (raw answer kept in {kept})" if kept else str(error)
+        ) from error
 decisions: list[LLMDecision] = [
     decision for _, part_decisions in sorted(by_part, key=lambda p: p[0])
     for decision in part_decisions
@@ -12057,11 +12096,28 @@ the run from every request ([[visible]], above), as it hides them from every
 conversation with tools.
 
 The caller is told of each request before it is sent, and is given its result
-when it is answered, to save it, as with tools: a run that is interrupted, or
-whose next request fails, keeps what it has.  A request that fails ends the
-run, as the only request of a run always did, since what made it fail (no
-key, a service that is down, a prompt too long) would most likely make the next
-one fail too.
+when it is answered, to save it, as with tools: a run that is interrupted
+keeps what it has.
+
+A failed request does not end a run of thousands of papers, as a failed paper
+does not end a run with tools.  Its papers are left as they are, the caller is
+told why ([[failed]]), and the next request is sent.  Ended at the first, the
+run would meet the same papers first when it is started again, and one paper
+too long for the model would keep all behind it from being read.  But what
+makes a request fail may be a key that is wrong or a service that is down,
+and then every one fails.  So the run stops when [[FAILED_IN_A_ROW]] requests
+in a row have failed.  An answer that cannot be read ([[UnreadableAnswer]]) is
+no such failure, since the service answered, and ends the row.  The model is
+looked up before the first request: a name that [[llm]] does not know is no
+failed request, but the run's own.  A run that is not divided ends with the
+failure of its only request, as it always did.
+
+A paper may be decided by somebody else while an earlier request is
+answered; the session has it from the save between the two.  Its answer would
+be paid for and not applied, so it is left out of the requests to come
+([[still_to_ask]]): in a first screen every paper of which a copy is no longer
+pending, in a second screen ([[wanted]]) those the same screener has judged
+meanwhile.
 
 The prompt version holds the number of papers a prompt may show, so a run in
 requests of 50 has the version of a run with [[-n 50]]: it is the same
@@ -12072,35 +12128,139 @@ procedure.
 class InRequests:
     """How a run without tools divides its papers over requests.
 
-    Each request shows at most `size` papers. `starting(papers, number,
-    total)` is called before a request with how many papers it shows,
-    and `finished(batch)` with its own result once it is answered; the
-    caller applies and saves it there. A dry run calls neither.
+    Each request shows at most `size` papers; None: one shows them all.
+    `starting(papers, number, total, gone)` is called before a request with
+    how many papers it shows and how many were left out of it as decided
+    meanwhile (none may be left to show), `finished(batch)` with its own
+    result once it is answered, for the caller to apply and save, and
+    `failed(papers, error, reason, batch)` when it failed, `batch` holding
+    what it cost. `wanted(decision)`: whether a second screen still asks
+    about a paper. A dry run calls none of them.
     """
 
-    size: int
-    starting: Callable[[int, int, int], None] | None = None
+    size: int | None
+    starting: Callable[[int, int, int, int], None] | None = None
     finished: Callable[[LLMBatchResult], None] | None = None
+    failed: Callable[[int, Exception, str, LLMBatchResult], None] | None = None
+    wanted: Callable[[ReviewDecision], bool] | None = None
+
+
+class UnreadableAnswer(ValueError):
+    """The answer to a whole request could not be read."""
+
+
+<<llm review constants>>=
+FAILED_IN_A_ROW = 2
 <<ask about the papers in one request or in several>>=
-if in_requests is None:
-    return ask_about(to_classify, paper_quotes)
-parts = [slice(start, start + in_requests.size)
-         for start in range(0, len(to_classify), in_requests.size)]
-answers = []
-for number, part in enumerate(parts, 1):
-    asked_about = to_classify[part]
-    if in_requests.starting is not None and not dry_run:
-        in_requests.starting(len(asked_about), number, len(parts))
-    answer = ask_about(asked_about, paper_quotes and paper_quotes[part])
-    answers.append(answer)
-    if in_requests.finished is not None and not dry_run:
+from scholar.notes import get_paper_id
+
+size = in_requests.size if divided else len(to_classify)
+parts = [slice(start, start + size)
+         for start in range(0, len(to_classify), size)]
+<<show the prompts, or tell what they come to>>
+<<look the model up>>
+if not divided:
+    if in_requests is not None and in_requests.starting is not None:
+        in_requests.starting(len(to_classify), 1, 1, 0)
+    answer = ask_about(to_classify, paper_quotes, RequestTally())
+    if in_requests is not None and in_requests.finished is not None:
         in_requests.finished(answer)
+    return answer
+answers, failed = [], []
+in_a_row = gone = not_asked = 0
+for number, part in enumerate(parts, 1):
+    asked = [(decision, quotes) for decision, quotes in zip(
+        to_classify[part], paper_quotes[part] if paper_quotes
+        else repeat(None)) if still_to_ask(decision)]
+    left_out = len(to_classify[part]) - len(asked)
+    gone += left_out
+    if in_requests.starting is not None:
+        in_requests.starting(len(asked), number, len(parts), left_out)
+    if not asked:
+        continue
+    requests = RequestTally()
+    try:
+        answer = ask_about([decision for decision, _ in asked],
+                           [quotes for _, quotes in asked]
+                           if paper_quotes else None, requests)
+    except Exception as error:
+        <<leave the papers of a failed request>>
+        continue
+    in_a_row = 0
+    answers.append(answer)
+    if in_requests.finished is not None:
+        in_requests.finished(answer)
+merged = merged_batch(answers, model_id=model.model_id, failed=failed)
+merged.gone, merged.not_asked = gone, not_asked
+return of_the_run(merged)
+<<llm review imports>>=
+from itertools import repeat
+@
+
+The result of a failed request has no answer but what it cost.  Its reason is
+the class of the exception alone, as everywhere (\cref{sec:retry-one-paper}: a
+provider's words may hold a key), but with the length of the prompt, which
+tells the user whether that may be why.
+
+<<leave the papers of a failed request>>=
+unreadable = isinstance(error, UnreadableAnswer)
+reason = str(error) if unreadable else (
+    f"{retry_failure_reason(error)} (the prompt had "
+    f"{requests.last_characters:,} characters)")
+answers.append(LLMBatchResult(
+    decisions=[], model_id=model.model_id, timestamp="",
+    requests=requests.count, tokens=requests.tokens))
+failed += [(get_paper_id(decision.paper), reason) for decision, _ in asked]
+if in_requests.failed is not None:
+    in_requests.failed(len(asked), error, reason, answers[-1])
+in_a_row = 0 if unreadable else in_a_row + 1
+if in_a_row == FAILED_IN_A_ROW:
+    not_asked = len(to_classify[part.stop:])
+    break
+@
+
+The prompts are built one by one to be counted, and kept only for a dry run,
+which shows them.
+
+<<show the prompts, or tell what they come to>>=
+if dry_run or before_asking is not None:
+    prompts = ask_about(to_classify, paper_quotes, show=parts)
+    if dry_run:
+        prompts = list(prompts)
+    if before_asking is not None:
+        before_asking(len(to_classify),
+                      prompt_tokens=[text_tokens(prompt)
+                                     for prompt in prompts])
 if dry_run:
-    return "\n\n".join(
-        f"--- Request {number} of {len(parts)} ---\n\n{prompt}"
-        for number, prompt in enumerate(answers, 1)
-    ) if len(parts) > 1 else answers[0]
-return of_the_run(merged_batch(answers, model_id=answers[0].model_id))
+    return prompts[0] if len(prompts) == 1 else "\n\n".join(
+        f"--- Request {number} of {len(prompts)} ---\n\n{prompt}"
+        for number, prompt in enumerate(prompts, 1))
+<<look the model up>>=
+try:
+    import llm as llm_module
+except ImportError:
+    raise ImportError(
+        "The 'llm' package is required for LLM classification. "
+        "Install it with: pip install llm"
+    )
+
+llm = globals().get("llm", llm_module)
+
+from scholar.utils import resolve_llm_model, select_model_id
+
+selected_model_id = model_id
+if selected_model_id is None and model_selection is not None:
+    selected_model_id = select_model_id(model_selection, "analytic")
+
+<<choose the model, or the paper's conversation with tools>>
+
+
+def still_to_ask(decision: ReviewDecision) -> bool:
+    if papers is not None:
+        return in_requests.wanted is None or in_requests.wanted(decision)
+    return all(held.status == DecisionStatus.PENDING
+               for held in pending_copies.get(get_paper_id(decision.paper),
+                                              [decision]))
 @
 
 Let's check it with the stand-in that answers each paper by its title
@@ -12121,6 +12281,7 @@ class TestSeveralRequestsInOneRun:
 
     session = session or TestRetryOnlyTheUnusable()._session()
     fail_on = options.pop("fail_on", ())
+    options.setdefault("require_examples", False)
     model = TitleAnsweringModel(answers or {}, (100, 10), fail_on).install(
       monkeypatch)
     told = []
@@ -12133,10 +12294,10 @@ class TestSeveralRequestsInOneRun:
     options.setdefault("vocabulary", {"t", "off"})
     result = classify_papers_with_llm(
       session, count, model_id="stub-model", enrich_missing=False,
-      require_examples=False,
       in_requests=size and InRequests(
         size, starting=lambda *of: told.append(("starting", *of)),
-        finished=finished), **options)
+        finished=finished, failed=lambda papers, error, reason, batch:
+        told.append(("failed", papers, reason, batch.requests))), **options)
     return session, model, told, result
 
   def test_each_request_is_answered_before_the_next(self, monkeypatch):
@@ -12145,9 +12306,9 @@ class TestSeveralRequestsInOneRun:
       monkeypatch, {"Delta Heaps": [None]})
     assert model.shown == [titles[:2], titles[2:4], ["Delta Heaps"],
                            titles[4:]]
-    assert told == [("starting", 2, 1, 3), ("finished", 1, 2),
-                    ("starting", 2, 2, 3), ("finished", 3, 1),
-                    ("starting", 1, 3, 3), ("finished", 4, 1)]
+    assert told == [("starting", 2, 1, 3, 0), ("finished", 1, 2),
+                    ("starting", 2, 2, 3, 0), ("finished", 3, 1),
+                    ("starting", 1, 3, 3, 0), ("finished", 4, 1)]
     assert [d.status.value for d in session.decisions] == [
       "kept", "kept", "kept", "pending", "kept"]
     assert len(result.decisions) == 4 and len(result.withheld) == 1
@@ -12167,15 +12328,81 @@ class TestSeveralRequestsInOneRun:
     assert "earlier requests, in 1 file(s) beside it" in kept_answers_line(
       result)
 
-  def test_a_failed_request_ends_the_run_after_the_answered(
+  def test_a_failed_request_leaves_its_papers_and_the_run_goes_on(
       self, monkeypatch):
+    session, model, told, result = self._run(
+      monkeypatch, {"Alpha Loops": ["no JSON"]}, size=1, fail_on=(3,))
+    assert [d.status.value for d in session.decisions] == [
+      "pending", "kept", "pending", "kept", "kept"]
+    [unreadable, failed] = [of for of in told if of[0] == "failed"]
+    assert unreadable[1:] == (1, result.failed[0][1], 1)
+    assert unreadable[2].startswith("No JSON found")
+    assert failed[2].endswith(
+      f"(the prompt had {len(model.prompts[2]):,} characters)")
+    assert "SECRET" not in failed[2]
+    assert (len(result.failed), result.not_asked) == (2, 0)
+    assert "Requests: 5 batches; left pending: 0; failed: 2;" \
+      in run_cost_line(result)
+
+  def test_two_failed_requests_in_a_row_stop_the_run(self, monkeypatch):
+    session, model, _, result = self._run(
+      monkeypatch, {"Beta Stacks": ["no JSON"]}, size=1, fail_on=(1, 3, 4))
+    assert len(model.prompts) == 4
+    assert [d.status.value for d in session.decisions] == ["pending"] * 5
+    assert (len(result.failed), result.not_asked) == (4, 1)
+
+  def test_an_answer_between_two_failures_keeps_the_run_going(
+      self, monkeypatch):
+    _, model, _, result = self._run(monkeypatch, size=1, fail_on=(1, 3, 5))
+    assert len(model.prompts) == 5
+    assert (len(result.failed), result.not_asked) == (3, 0)
+
+  def test_the_only_request_of_a_run_fails_as_it_did(self, monkeypatch):
     import requests as http
 
-    session = TestRetryOnlyTheUnusable()._session()
     with pytest.raises(http.ConnectionError):
-      self._run(monkeypatch, session=session, fail_on=(2,))
-    assert [d.status.value for d in session.decisions] == [
-      "kept", "kept", "pending", "pending", "pending"]
+      self._run(monkeypatch, size=None, fail_on=(1,))
+    with pytest.raises(ValueError, match="No JSON found"):
+      self._run(monkeypatch, {"Alpha Loops": ["no JSON"]}, size=None)
+
+  def test_an_unknown_model_is_no_failed_request(self, monkeypatch):
+    import scholar.llm_review as llm_review
+
+    told = []
+    TitleAnsweringModel({}).install(monkeypatch)
+
+    def unknown(*_):
+      raise RuntimeError("no such model")
+
+    monkeypatch.setattr(llm_review.llm, "get_model", unknown)
+    with pytest.raises(RuntimeError):
+      classify_papers_with_llm(
+        TestRetryOnlyTheUnusable()._session(), 5, model_id="stub-model",
+        enrich_missing=False, require_examples=False,
+        in_requests=llm_review.InRequests(
+          1, starting=lambda *of: told.append(of)))
+    assert told == []
+
+  @pytest.mark.parametrize("size", [None, 1, 2, 50])
+  @pytest.mark.parametrize("examples", [False, True])
+  def test_the_tokens_told_are_those_of_the_prompts(
+      self, monkeypatch, size, examples):
+    session = TestRetryOnlyTheUnusable()._session()
+    session.decisions[2].paper.abstract = "A long abstract. " * 3000
+    if examples:
+      for n, (status, tag) in enumerate([
+          (DecisionStatus.KEPT, "t"), (DecisionStatus.DISCARDED, "off")]):
+        session.decisions.append(ReviewDecision(
+          provider="p", status=status, tags=[tag], source=ReviewSource.HUMAN,
+          paper=Paper(title=f"Example {n}", authors=["A"],
+                      doi=f"10.5555/ex-{n}", abstract="An example. " * 90)))
+    counted = []
+    _, model, _, _ = self._run(
+      monkeypatch, size=size, session=session, require_examples=examples,
+      before_asking=lambda papers, prompt_tokens: counted.append(
+        (papers, prompt_tokens)))
+    assert counted == [(5, [text_tokens(text) for text in model.prompts])]
+    assert all("Example 0" in text for text in model.prompts) == examples
 
   def test_a_later_request_is_offered_the_new_theme(self, monkeypatch):
     coined = {"decision": "kept", "tags": ["t", "stack-metaphor"],
@@ -12225,6 +12452,47 @@ class TestSeveralRequestsInOneRun:
     assert sum(gathered) == 5 and len(result.passages) == 5
     for prompt, titles in zip(model.prompts, model.shown):
       assert re.findall(r"PASSAGE OF (\w+ \w+)", prompt) == titles
+
+  @pytest.mark.parametrize("size", [None, 1, 5])
+  def test_two_titles_under_one_doi_keep_their_own_passages(
+      self, monkeypatch, size):
+    """No run shows both, so a dictionary by paper id holds one of them;
+    each decision stores what was shown for its own title."""
+    from types import SimpleNamespace
+    import scholar.llm_review as llm_review
+
+    session = TestRetryOnlyTheUnusable()._session()
+    shown = session.decisions[-1]
+    volume = ReviewDecision(provider="p", paper=Paper(
+      title="Proceedings", authors=["E. Exempel"], doi=shown.paper.doi,
+      abstract="All papers of the volume."))
+    session.decisions.append(volume)
+
+    def passages(decisions, *_, **__):
+      return [[SimpleNamespace(page=1, text=f"PASSAGE OF {d.paper.title}",
+                               text_sha256=None)]
+              * {shown.paper.title: 2, "Proceedings": 3}.get(d.paper.title, 1)
+              for d in decisions]
+
+    monkeypatch.setattr(llm_review, "_gather_supporting_quotes", passages)
+    for turn, (now, title) in enumerate(
+        ((shown, "Epsilon Trees"), (volume, "Proceedings"))):
+      _, model, _, result = self._run(
+        monkeypatch, session=session, size=size, count=6, use_fulltext=True,
+        apply=size is not None)
+      if size is None:
+        apply_llm_decisions(session, result)
+      titles = [title for titles in model.shown for title in titles]
+      assert titles.count(title) == 1
+      assert ("Proceedings" in titles) == bool(turn)
+      assert set(result.passages[now.paper.id]) == {f"PASSAGE OF {title}"}
+      assert now.llm_evidence == {"kind": "full-text", "passages": 2 + turn}
+    assert [d.llm_evidence["passages"] for d in session.decisions] == [
+      1, 1, 1, 1, 2, 3]
+
+  def test_few_examples_are_warned_of_once(self, monkeypatch, caplog):
+    self._run(monkeypatch, require_examples=True, size=1)
+    assert caplog.text.count("Proceeding with the available examples") == 1
 
   def test_a_dry_run_shows_each_request(self, monkeypatch):
     _, model, told, shown = self._run(monkeypatch, dry_run=True)
@@ -23052,14 +23320,20 @@ def second_screen_candidates(
     return selection
 
 
-def has_second_screen_by(decision: ReviewDecision, model_id: str) -> bool:
-    """Whether `model_id` second-screened `decision` since its last reset."""
+def second_screens_by(decision: ReviewDecision, model_id: str) -> int:
+    """How often `model_id` second-screened `decision` since its last
+    reset."""
     from scholar.review import counted_screenings, screener_identity
 
-    return any(
+    return sum(
         screener_identity(record) == ("llm", model_id, True)
         for record in counted_screenings(decision)
     )
+
+
+def has_second_screen_by(decision: ReviewDecision, model_id: str) -> bool:
+    """Whether `model_id` second-screened `decision` since its last reset."""
+    return second_screens_by(decision, model_id) > 0
 @
 
 \paragraph{A paper the model would not screen.}
@@ -23193,7 +23467,7 @@ def second_screen_with_llm(
     text_unknown: list[tuple[str, str]] | None = None,
     excluded_tags: Collection[str] = (),
     reading: "ReadingWithTools | None" = None,
-    before_asking: Callable[[int, int, int], None] | None = None,
+    before_asking: Callable[..., None] | None = None,
     in_requests: InRequests | None = None,
 ) -> SecondScreen | str:
     """Screen decided papers again with the classifier, as a second screener.
@@ -23520,7 +23794,16 @@ if in_requests is not None:
         if caller_saves is not None:
             caller_saves(request_batch)
 
-    in_requests = dataclasses.replace(in_requests, finished=screen_answered)
+    held_by_first = {id(held[0]): held for held in copies.values()}
+    screened_before = {id(d): second_screens_by(d, name)
+                       for held in copies.values() for d in held}
+
+    def not_screened_meanwhile(decision):
+        return all(second_screens_by(held, name) == screened_before[id(held)]
+                   for held in held_by_first[id(decision)])
+
+    in_requests = dataclasses.replace(in_requests, finished=screen_answered,
+                                      wanted=not_screened_meanwhile)
 @
 
 A plain second screen in several requests (\cref{sec:classify-in-requests})

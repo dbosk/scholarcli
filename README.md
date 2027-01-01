@@ -340,7 +340,8 @@ confirms or changes it. Before the model is asked, the run estimates its
 tokens (and its cost, with `--prices`), and `--dry-run` shows that estimate
 with the prompt. Without tools the papers of a run share one request;
 `--per-request N` divides them over several and saves each one's answers
-before it sends the next. `--second-screen` has the model screen decided
+before it sends the next; a request that fails leaves its papers pending.
+`--second-screen` has the model screen decided
 papers again and stores each answer as a screening beside the decision;
 `sessions screen` stores a second screener's verdicts the same way.
 `sessions agreement` gives the agreement between two screeners (with
