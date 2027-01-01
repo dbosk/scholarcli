@@ -702,6 +702,35 @@ entry has a `via`) is counted apart in the report's sentence and the audit
 caption (`hand_machines`, en and sv). A held work gets no entry from it,
 unlike from the command.
 
+**One path (#853).** `searching.Chain(session, records, direction,
+providers=None, told=)` (searching.nw `sec:follow-citations`) follows
+citations into a session for `sessions chain` and for the TUI's four actions;
+nothing else may call `chain_answer` without a limit, `chained_works`,
+`add_papers_from_snowball` or a provider's
+`get_paper_citations`/`get_paper_references`
+(`test_citations_are_followed_by_one_path`). `.ask()` asks and changes nothing
+(any thread); `.add(min_sources)` changes the session (its own thread), does
+not save, and returns the round or None (every answer failed, or no source
+answered whole; `.outcomes` is empty for the second). Only sources that every
+provider answered count (`.answered`), so a stopped run (`.stopped`; `add`
+sets it, and need not wait for the thread) leaves a true round. After the stop
+no request is sent, not even the next page: `ask` sets a guard
+(`UntilStopped`, `ratelimit.guarded_requests`) that every limiter asks.
+`.stop()` (both `add` and `more_than` call it) also leaves the thread its list
+of answers and goes on with a copy, so what was counted is what is added.
+`.more_than(n)` counts the works that `add` would add, on a deep copy of the
+session (2 s for 11,000 records, made only when more than `n` came). Source
+ids are led through `current_paper_id` at `add`. The TUI's part (tui.nw
+`sec:tui-follow`): `app.follow` -> `start_chain` (thread, `app.chain`,
+progress in the title line) -> `settle_chain` -> `take_chain`; a question
+before more than one source; the key pressed during a run asks whether to
+stop; `end_chain` at a quit, its words printed by `end_review`. A run (ended
+or stopped) with more than `MOST_ADDED_UNASKED` (200) new works adds none:
+`app.chain_kept` holds it, a notice and the title line say so, and the next
+press of a key asks (never the program by itself: a letter being typed would
+answer). No drops them; a quit adds none and prints the `sessions chain`
+command. It never uses a list that `G` fetched, and looks nothing up.
+
 **Following citations (`sessions chain`, #377, cli.nw
 `sec:sessions-chain`, review.nw `sec:session-chain`, providers:
 `providers.md` "Citation answers").** `scholar sessions chain S
@@ -718,7 +747,7 @@ file untouched. Else `chained_works` (each returned paper with the one
 `origins` entry of its answer: `{"kind": "chain", "direction",
 "source", "provider", "at"}`; no merging there) ->
 `add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
-one path (TUI calls it without them). It first makes the returned
+one path. It first makes the returned
 forms one (`returned_works`: pairs of forms by `WorkMatcher`, joined by
 `joined_forms` in two steps, so never two works through a copy: forms
 with a DOI among themselves and DOI-less copies among themselves, then
@@ -750,8 +779,8 @@ those of the other titles of its DOI included, #1027) than `min_sources`
 the matcher at once, tags from the origins' directions
 (`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
 provider, direction, hits, error?, total?; `chain_outcome`,
-`chain_outcome_label`), `works_returned` (None = TUI round,
-`.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
+`chain_outcome_label`), `works_returned` (None = a TUI round from before
+January 2027, `.chained`), `already_held`, `left_out`, `same_id`, `title_only`,
 `title_only_titles`, `min_sources`, `by_source_count` {"1","2","3+"}
 (`works_returned` = held + added + left_out + same_id + title_only);
 the command prints "N works could not be told from another record with
@@ -767,15 +796,7 @@ no `--min-sources`), printed under `FOUND-VIA:` after the searches,
 each command once (`chain_commands_given`).
 Report and both synthesis tables: `snowball_direction_label` ("Both")
 and `snowball_shortfalls` (a sentence per round with failed or
-incomplete answers). The TUI keys a/A (one paper; on the list screen
-every kept paper with a DOI) still call `fetch_*` (limit 100, providers
-merged, no entries, no outcomes), but these now ask OpenAlex too, after
-S2: per paper and direction one DOI lookup (memo for the provider's
-life, shared by both directions) plus 1 page of citing works (a 2nd
-only if the 1st is short of limit and total) or up to 2 batches of 50
-reference ids; and their works go through `add_papers_from_snowball`'s
-narrow rule (forms made one, title-alone matches left out,
-`title_only` not stored on TUI rounds).
+incomplete answers).
 
 ## Known studies (`sessions known`, #375)
 

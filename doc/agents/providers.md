@@ -796,22 +796,30 @@ form documented for it).
 ## Citation answers (`chain_answer`, #377)
 
 providers.nw `sec:chain-answers`, `sec:openalex-chain`.
-`fetch_citations`/`fetch_references` (the TUI's `a`, `A` and `G`, never
-`scholar enrich`; one function, `fetch_related`) keep their habits: limit
-100, providers merged. An empty list only when a provider answered none and
-no provider failed (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
+`fetch_related(doi, relation)` (the TUI's `G`, never `scholar enrich`;
+`fetch_references`/`fetch_citations` were removed with #853) has limit
+100 and merges the providers. It returns `RelatedWorks(papers, missing,
+failed)`:
+`missing` names each provider that failed, withholds, or whose works were
+cut (`ChainAnswer.whole`, from `total` and `limit`; S2 gives no total, so
+100 works of it read "100 (capped at 100)"), `failed` tells that one of them
+failed and may answer another time (not: cut,
+a full page of WoS, withheld, unresolved, no record),
+`.note` is both, for `Paper.lists_short`. An empty list only when
+a provider answered none and no provider failed (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
 or its kind `ListWithheld` when the publisher's notice is the only failure:
 the TUI says it, enrichment stores nothing (warning; info without a `fault`:
 withheld, or no provider knows the paper, which S2 and WoS log as info too).
 Each provider is asked through `chain_answer(..., limit)` (a limited call
 leaves `related_fresh` alone). The TUI's `G` can ask for two papers at once,
-so the three `last_related_*` attributes below are kept per thread
+and a chain runs beside it (`a`, `A`, #853), so the three `last_related_*`
+attributes below and `related_fresh` are kept per thread
 (`PerThread` of utils.nw in the mixin `RelatedOutcome`,
 `sec:answers-per-thread`): set and read them in the thread that asked, right
 after the call, and give a new provider with citation methods the mixin. Works with neither title nor DOI are no zero either.
 "No record" (the three constants) is neither failure nor zero; a provider
 that declines counts as absent. Works from one provider while another
-failed are merged and stored without a mark. They include
+failed are merged, with the failed one in `missing`. The providers include
 OpenAlex (`SNOWBALL_PROVIDER_NAMES` = s2, openalex, wos, in that order;
 wos only with the Expanded key). `chain_answer(provider, doi,
 direction)` asks one provider with `limit=None` and returns
@@ -837,8 +845,8 @@ seconds at WoS's 2/s); called by WoS (`RecordsFound`) and OpenAlex
 (citing `meta.count` / page size, references ids / batch), only with
 `limit=None`; S2's related pages carry no total, so S2 says nothing. `chain_answer`
 sets `provider.related_fresh` for the call: S2 and WoS then do not READ
-their cached related answers (they still write them; `fetch_*`, i.e.
-TUI and enrich, read as before). The command calls `start_chain_run`
+their cached related answers (they still write them; `fetch_related`, i.e.
+the TUI's `G`, reads as before). `Chain.ask` calls `start_chain_run`
 first (OpenAlex `forget_chain_sources`). Every paging loop stops as
 incomplete at a page with no new id (`CHAIN_REPEATED_PAGE`) and at
 `CHAIN_PAGE_CAP` (1000) pages (`chain_page_cap_reason`). S2:
