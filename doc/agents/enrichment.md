@@ -387,8 +387,10 @@ account of it.
   when the redirect ended on a host of `PUBLISHER_PDF_LINKS`
   (`link.springer.com` only) at a path that ends in the DOI, and the page is
   no check page, `https://link.springer.com/content/pdf/<doi>.pdf`. By the
-  landing page, not by DOI prefixes. Before, the HTTP/1.1 check page had no
-  link and the DOI ended as "no open copy found". Off campus a closed
+  landing page, not by DOI prefixes. Live on 2027-01-01 at 92f37cc4 through
+  the campus proxy: 3 of 3 papers came (one URL, two DOIs); not looked at:
+  whether the landing page has `citation_pdf_url`. Before, the HTTP/1.1
+  check page had no link and the DOI ended as "no open copy found". Off campus a closed
   Springer DOI costs one more request and fails as `error` ("did not return
   a PDF") instead of `no-open-copy`. Tests: `springer(...)` and the `campus`
   fixture in pdf.nw (cli.nw uses both).
