@@ -260,8 +260,8 @@ no record of what it saw. The mark without such a page is a miss.
 check), `quote_check_tally` (per kind: reasons, checked, unmatched
 counted in reasons; `short_quotes` in quotes), `unmatched_quotes_of`.
 Nothing stored; computed when shown. Limits: an abstract replaced
-since (enrich) no longer matches; the classifier saw only
-`MAX_ABSTRACT_CHARS`; a found quote is the record's words, not a right
+since (enrich) no longer matches; a classifier before #857 may have seen
+only the abstract's start (`llm_abstract_truncated`); a found quote is the record's words, not a right
 decision. `decide --reason/--reasons-file` checks each reason against
 its own record after the ids resolve, before saving: stderr
 `line N, ID: "quote"` (or `ID: "quote"` for `--reason`;

@@ -11,7 +11,7 @@ Each record has every key of `review.SCREENING_KEYS` (`id` uuid4 hex,
 `origin` screen|decision, `kind` llm|agent|human, `name`,
 `confirmed_from`, `confirmed_name`, `status` kept|discarded, `tags`,
 `confidence`, `reason` whole, `at`, `recorded_at`, `prompt_version`,
-`abstract_truncated`, `blind`, `blind_basis` prompt|tui|decide-i|declared,
+`abstract_truncated` (only screenings from before #857), `blind`, `blind_basis` prompt|tui|decide-i|declared,
 `sample_id`, `batch` (#292), `via`), plus `confirmed` (#654, below)
 and `evidence` only when set
 (`SCREENING_KEYS_SAVED_WHEN_SET`; a `llm classify --grep
