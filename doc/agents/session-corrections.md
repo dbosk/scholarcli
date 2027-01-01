@@ -685,8 +685,9 @@ seen
   `record_proposal_answer`); the outermost wins, and it finds what was decided
   by comparing states, so a batch, a work's copies or a proposal is one act. A
   new way to decide must be wrapped too. `take_back` refuses an act on a paper
-  that somebody changed since (the act is then forgotten, and the notice says
-  that `u` takes the one before, if there is one) or that blind review hides
+  that somebody changed since (the act is then forgotten, and the notice names
+  the paper of the act that the next `u` takes back, unless that is a blind
+  verdict or there is none) or that blind review hides
   (kept). On a paper's screen `u` leaves the screen only when something was
   taken back. A recorded proposal is not open again: the notice says that it is
   in
@@ -709,7 +710,8 @@ seen
   which the person decided some, the refusal names those. The state before is
   read from
   the history (`state_before`); where it was not kept, the y/N question says
-  that nothing from before is kept and the paper becomes pending. Labels'
+  "No earlier state of the decision is kept, so the paper becomes pending."
+  (not that nothing is kept: a reset verdict or a screening may be). Labels'
   meanings and kinds given with the decision stay in both.
 - Save's merge: an undo saved beside a process that still holds the decision
   stands (`undone_since`, weight `RESET`); another person's verdict on the
