@@ -1886,11 +1886,10 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   collapse a work / all works, `ctrl+n,alt+n`/`alt+p` next/previous
   work, `alt+t` pick the work (ids `collapse-work`, `collapse-all`,
   `next-work`, `previous-work`, `pick-work`; "Threads" below). Since #688 the list widget
-  also has Enter/Space open (id `open-paper`, replaces ListView's Enter
-  binding), Home/`=` first and End/`*` last paper (`to_end`, ids
+  also has Enter/Space open (id `open-paper`, posts `PaperList.Opened`), Home/`=` first and End/`*` last paper (`to_end`, ids
   `first-paper`/`last-paper`; before, Home/End/PgUp/PgDn scrolled the
   container without the cursor), `z`/PgDn and `Z`/PgUp a page of papers
-  (`page_cursor`: view height // row height; at an end "This is the
+  (`page_cursor`: view height // `ROW_LINES`; at an end "This is the
   last/first paper of the list."; ids `next-page`/`previous-page`,
   mutt's names, NOT the paper screens' `page-down`/`page-up`: mutt binds
   next-page per menu (z/PgDn generic 9.2, Space/PgDn pager 9.4) and
@@ -1910,7 +1909,7 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   giving false is said with the URL. Not refused in blind mode (page shows no
   decision). Tests stand in a `BackgroundBrowser` subclass for
   `webbrowser.get`.
-  (`PaperList(ListView)`, so they act only with the list focused and
+  (`PaperList`, so they act only with the list focused and
   Screen's Tab focus binding loses to the widget's): `/` search
   (`LineModal`, last query prefilled), `n`/`N` next/previous match,
   Tab/Shift+Tab next/previous paper still to be screened
@@ -2300,6 +2299,45 @@ and the label `bears-on-claim`). Stored nowhere: `app.picked` = set of
   keymap-moved key, whose-question once, the save writes once and the
   stored batch is in `stored_batch_check`; test_limit `test_picked_rows`.
 
+## The list widget (#837)
+
+tui.nw `sec:tui-row-text`, `sec:tui-list-drawing`, `TestTheListIsDrawn`.
+Until January 2027 a `ListView` with a widget per row, all made anew at
+every drawing (the issue: 203 s to open a session of 11,162 papers, 461 s
+to come back from a paper). Now `PaperList(ScrollView)` of Textual's Line
+API, which makes the text of the rows in sight only. Measure with
+`doc/eval/paper-list/measure.py`.
+
+- A row's text comes from ONE function, `paper_row_text(row, marks,
+  width)`; `RowMarks` is what the app knows beside the decision
+  (`row_marker()`: what is the same for all rows once per drawing, the
+  rest per row seen). Always two lines (`ROW_LINES`; a row's line is a
+  multiplication, so never let a row wrap). `fit_cells` cuts the title and the
+  authors by terminal cells; marks, year, provider and "N copies" are
+  never cut. Foreign text goes in as plain `Content`, only our marks
+  through `Content.from_markup` (#836's guard looks at it).
+- One cursor: `PaperList.index`. The app's old `current_index` is gone.
+  `_refresh_list(at=, on=)`: `at` a row number, `on` a test of a row
+  (returns whether one was found), neither = the row number stays. A
+  decision, a batch and a closed paper keep the number; a sort and a
+  lookup follow the paper (`keeping_the_row`); a limit starts at 0.
+- A key acts on the drawn row. `get_current_row()` compares
+  `thread_key(session)` with `drawn_key`; when they differ it draws again
+  with the cursor on the same decision (`held_as`, by `decision_id`), or
+  says `ROW_GONE` and returns None. So a key asks for its row ONCE and
+  hands it on (`decides_the_work(row, choice)`): a second question after
+  a refusal gets the neighbour. `chosen_row()` adds the notice for an
+  empty list.
+- Up/Down are `ScrollView`'s bindings (no id); `action_scroll_up/down`
+  move the cursor. A click opens a paper only when press and release are
+  on one row (the whole list is one widget, so a drag ends in a click).
+  Selecting text with the mouse: `apply_offsets` + `get_selection`.
+- Tests read the list with `listed(app)` (all rows, uncut), `cursor_row`
+  and `screen_text(app)` (`sec:tui-reading-the-list`); a "not in text"
+  test that queries `Static` itself does not see the list. What is drawn:
+  `TestTheListIsDrawn.drawn`. Work is tested by counting calls of
+  `paper_row_text`, not by time.
+
 ## Threads: the copies of a work (#641)
 
 tui.nw `sec:tui-threads` (`work_threads`, `ListRow`, `list_rows`,
@@ -2337,7 +2375,8 @@ decide`'s copies rule; expanding lets one copy be decided alone.
   row's 2nd line "N copies" (+ ", decided apart" when two decided
   copies' `decision_verdict` differ, not in blind mode when hidden).
   `get_filtered_decisions()` = the rows' decisions (moves, search, J/K
-  on the paper screen); `get_current_row()`. Works are cached in
+  on the paper screen); `get_current_row()` = the DRAWN row ("The list
+  widget" below). Works are cached in
   `app.works` = (`thread_key(session)`, works), found again when the key
   changes (ids of decisions and papers, titles, `renamed`, `folded`;
   papers are replaced, not changed, by adoption (`replace`, preprint.nw)
