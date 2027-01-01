@@ -5214,6 +5214,232 @@ def two_servers():
     other.close()
 @
 
+\paragraph{Hosts that answer by the version of HTTP.}
+\label{sec:tls-hosts}
+A publisher may answer one version of HTTP with the paper and another with a
+check page (\cref{sec:http2}), and which version is spoken is settled in the
+TLS handshake, so only a server with TLS shows it.
+The fixture [[tls_hosts]] is one local server that answers for every host
+named in [[TLS_NAMES]], with a certificate made for the test run, which
+[[requests]] is told of by its own variable, [[REQUESTS_CA_BUNDLE]].
+It speaks HTTP/2 (with the [[h2]] package's server side) and HTTP/1.1, and
+[[versions]] says which of them it offers.
+[[answer]], which the test sets, is called with the version, the host, the
+path and the headers of a request, and gives the status, the headers and the
+body; [[requests]] lists what arrived, and [[picked]] the version that each
+handshake settled on.
+A body of the class [[BreaksOff]] is sent by half before the connection is
+closed, or, over HTTP/2, the answer's stream is reset.
+
+The names must lead to the server without a lookup, and the way a
+campus user comes to a publisher is a tunnel.
+So the same port is the proxy too: the first byte of a connection tells a
+SOCKS greeting, a [[CONNECT]] of an HTTP proxy and a TLS handshake apart, and
+after the proxy's part the same connection goes on as the host's.
+[[tunnels]] lists what the proxy was asked for, [[proxy]] makes the proxy's
+address, and with [[silent]] set the proxy accepts a connection and says no
+more, as a dead tunnel does.
+
+<<[[conftest.py]]>>=
+
+
+TLS_NAMES = ("link.springer.com", "doi.org", "pub.example", "localhost")
+
+
+@pytest.fixture(scope="session")
+def tls_certificate(tmp_path_factory):
+    """A certificate for `TLS_NAMES` and its key, in one PEM file."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "scholar tests")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    day = datetime.timedelta(days=1)
+    identifier = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - day).not_valid_after(now + day)
+        .add_extension(x509.SubjectAlternativeName(
+            [x509.DNSName(host) for host in TLS_NAMES]), critical=False)
+        .add_extension(x509.BasicConstraints(True, None), critical=True)
+        .add_extension(identifier, critical=False)
+        .sign(key, hashes.SHA256()))
+    path = tmp_path_factory.mktemp("tls") / "hosts.pem"
+    path.write_bytes(
+        certificate.public_bytes(serialization.Encoding.PEM)
+        + key.private_bytes(serialization.Encoding.PEM,
+                            serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()))
+    return path
+
+
+class BreaksOff(bytes):
+    """A body of which half is sent before the connection is closed, or
+    the stream of HTTP/2 reset."""
+
+
+class TlsHosts:
+    """Local hosts with TLS that answer by the version of HTTP, and the
+    proxy that leads to them, on one port.
+
+    `answer(version, host, path, headers)` gives `(status, headers,
+    body)`; `requests` lists `(version, host, path, headers)`.
+    """
+
+    def __init__(self, certificate):
+        import http.server
+        import ssl
+        import threading
+
+        self.requests, self.tunnels, self.picked = [], [], []
+        self.versions = ["h2", "http/1.1"]
+        self.silent, self.over = False, threading.Event()
+        self.answer = lambda version, host, path, headers: (404, {}, b"")
+        hosts = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                self.to_the_host(self.request)
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(certificate)
+                context.set_alpn_protocols(hosts.versions)
+                self.request = context.wrap_socket(
+                    self.request, server_side=True)
+                hosts.picked.append(self.request.selected_alpn_protocol())
+                super().setup()
+
+            def to_the_host(self, connection):
+                """Play the proxy, if the client speaks to one."""
+                import socket
+
+                first = connection.recv(1, socket.MSG_PEEK)
+                if first == b"\x16":  # a TLS handshake
+                    return
+                if hosts.silent:
+                    hosts.over.wait(30)
+                if first == b"C":  # CONNECT host:port
+                    asked = b""
+                    while not asked.endswith(b"\r\n\r\n"):
+                        asked += connection.recv(1)
+                    hosts.tunnels.append(asked.split()[1].decode())
+                    connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                    return
+                connection.recv(connection.recv(2)[1])  # SOCKS 5, methods
+                connection.sendall(b"\x05\x00")
+                *_, kind = connection.recv(4)
+                if kind == 3:
+                    host = connection.recv(connection.recv(1)[0]).decode()
+                else:
+                    family, size = ((socket.AF_INET, 4) if kind == 1
+                                    else (socket.AF_INET6, 16))
+                    host = socket.inet_ntop(family, connection.recv(size))
+                port = int.from_bytes(connection.recv(2))
+                hosts.tunnels.append(f"{host}:{port}")
+                connection.sendall(b"\x05\x00\x00\x01" + bytes(6))
+
+            def handle(self):
+                if self.request.selected_alpn_protocol() == "h2":
+                    hosts.speak_http2(self.request)
+                else:
+                    super().handle()
+
+            def do_GET(self):
+                status, headers, body = hosts.answered(
+                    "1.1", self.headers["Host"], self.path, self.headers)
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(sent_of(body))
+                self.close_connection = isinstance(body, BreaksOff)
+
+            def log_message(self, *args):
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass  # a client that gave up, or distrusts the certificate
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, args=(0.01,),
+                         daemon=True).start()
+
+    def proxy(self, scheme="socks5h"):
+        """The address of the proxy that leads to the hosts."""
+        return f"{scheme}://127.0.0.1:{self.port}"
+
+    def answered(self, version, host, path, headers):
+        """Note a request and give its answer, the headers as pairs."""
+        self.requests.append((version, host, path, {
+            name.lower(): value for name, value in headers.items()}))
+        status, headers, body = self.answer(version, host, path, headers)
+        pairs = headers if isinstance(headers, list) else [*headers.items()]
+        if "Content-Length" not in dict(pairs):
+            pairs = [*pairs, ("Content-Length", str(len(body)))]
+        return status, pairs, body
+
+    def speak_http2(self, connection):
+        """Answer the requests of an HTTP/2 connection."""
+        import h2.config
+        import h2.connection
+        import h2.events
+
+        http2 = h2.connection.H2Connection(h2.config.H2Configuration(
+            client_side=False, header_encoding="utf-8"))
+        http2.initiate_connection()
+        connection.sendall(http2.data_to_send())
+        while data := connection.recv(65536):
+            for event in http2.receive_data(data):
+                if not isinstance(event, h2.events.RequestReceived):
+                    continue
+                asked = dict(event.headers)
+                status, headers, body = self.answered(
+                    "2", asked[":authority"], asked[":path"],
+                    {name: value for name, value in asked.items()
+                     if not name.startswith(":")})
+                http2.send_headers(event.stream_id, [
+                    (":status", str(status)),
+                    *((name.lower(), value) for name, value in headers)])
+                sent = sent_of(body)
+                for start in range(0, len(sent), 16384):
+                    http2.send_data(event.stream_id,
+                                    sent[start:start + 16384])
+                if isinstance(body, BreaksOff):
+                    http2.reset_stream(event.stream_id)
+                else:
+                    http2.end_stream(event.stream_id)
+            connection.sendall(http2.data_to_send())
+
+    def close(self):
+        self.over.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def sent_of(body):
+    """The part of `body` that is sent: half of one that `BreaksOff`."""
+    return body[:len(body) // 2] if isinstance(body, BreaksOff) else body
+
+
+@pytest.fixture
+def tls_hosts(tls_certificate, monkeypatch):
+    """`TlsHosts` whose certificate requests trusts."""
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tls_certificate))
+    hosts = TlsHosts(tls_certificate)
+    yield hosts
+    hosts.close()
+@
+
 \paragraph{Databases that page through their answers.}
 \label{sec:databases-stand-in}
 What a search costs, and what it does when it is ended on the way, shows only
