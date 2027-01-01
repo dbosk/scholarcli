@@ -26,8 +26,9 @@ record, named by `calls_without_verdict`, and `sessions show` says so
 turns the history record "a human reviewed it" into a plain replaced verdict
 (old values under `first_recorded`), and the person's own screening of that
 review goes to the relabel record (`screenings`), when exactly one fits by
-name, time and verdict (`marks_of_the_review`); two alike, or none with a time,
-stay, and so does a snapshot that alone has the call's verdict. The command
+name, time and verdict (`marks_of_the_review`); two alike, none with a time,
+or one without a label that the decision got since (#1032) stay, and so does a
+snapshot that alone has the call's verdict. The command
 says how many stay and why (`screenings_left`), lists the names that go along,
 and counts the reasons that go to a model, which `sessions show` does not
 print; all with `--dry-run` too. A window of an older scholar that was open
@@ -409,11 +410,13 @@ main 18eda86 loads only its three fields by name
 (`dec_data.get(name)`), so it ignores the field and drops it on save
 (read, not run).
 **`scholar sessions set-abstract S (--paper-id ID | --doi D) --file F
---from TEXT [--by NAME] [--replace] [--dry-run]`**, or `--abstracts-file
+--from TEXT [--by NAME] [--replace] [--all-copies] [--dry-run]`**, or `--abstracts-file
 F` (lines `ID<TAB>FROM<TAB>ABSTRACT`, split at the first two tabs, so
 tabs inside the abstract become spaces; fewer than three columns
 refused; the `--reasons-file` conventions: `utf-8-sig`, lines end at
-`\n`, blank/`#` skipped, ID = paper id or DOI bare/`doi:`;
+`\n`, blank/`#` skipped, ID = paper id, decision id or DOI bare/`doi:`;
+an id of two titles is refused, see "The name of a paper whose id another
+has" in `versions-copies-renames.md`;
 `cli.parse_abstracts_file`, every bad line named, exit 2 before
 loading) (#258, cli.nw `sec:sessions-set-abstract`, review.nw
 `sec:set-abstract`) stores an abstract found by hand. `--file -` reads
