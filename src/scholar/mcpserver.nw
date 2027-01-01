@@ -1585,7 +1585,10 @@ processes are ended ([[PatternPool]]), and a search that needs one gives up.
 For the rest the user is told how many calls are waited for, and
 \enquote{Stopped} is said when no call runs any more.  A Ctrl-C ends that
 wait too: the verdicts are saved by then, so the process can end under its
-threads.
+threads.  It raises nothing, but is looked at by the wait ([[impatient]]): an
+exception could come when the last call had just ended, and then it cut the
+closing of the readers and the command's last lines, and the command ended
+with status~130 and without \enquote{Stopped}.
 
 A server whose agents decide saves after it has stopped, which takes a
 while for a large session.  The handler stays for that
@@ -1594,7 +1597,13 @@ and ends the save, once, so that a third cannot cut what the end of the save
 does with the journal; and any other signal is one more from a system that is
 going down, which changes nothing.  Until the first review the handler was
 taken away before the save, and a second signal ended the process without a
-word.
+word.  The exception is raised only in the save itself
+([[interruptible]]), which is ready for it.
+
+Once every call has ended and everything is saved, nothing is left that a
+Ctrl-C could end but the command's last line, so it is ignored until the
+process ends.  A lookup that could not be saved yet is the exception: the
+command tries once more, and a wait for the session's lock can be ended.
 
 <<mcpserver constants>>=
 STOP_SECONDS = 3
@@ -1632,20 +1641,26 @@ def web_server(shared: SharedSession, port: int, token: str):
 class Stopping:
     """What the signals that end a program do while `server` runs and
     after: a context manager. They ask it to stop; once it has
-    (`stopped`), a Ctrl-C interrupts what is being done, once, until
-    `interrupted` is false again, and the others do nothing."""
+    (`stopped`), a Ctrl-C interrupts the last save of `recorder`, once, and
+    at any other time says that the user will not wait (`impatient`); the
+    others do nothing. When nothing is left to end (`over`), a Ctrl-C is
+    ignored from then on, also by the process that goes on."""
 
-    def __init__(self, server):
+    def __init__(self, server, recorder=None):
         self.server = server
+        self.recorder = recorder
         self.stopped = False
-        self.interrupted = False
+        self.impatient = False
+        self.over = False
 
     def __call__(self, number, frame) -> None:
         if not self.stopped:
             self.server.should_exit = True
-        elif number == signal.SIGINT and not self.interrupted:
-            self.interrupted = True
-            raise KeyboardInterrupt
+        elif number == signal.SIGINT:
+            if self.recorder is not None and self.recorder.interruptible:
+                self.recorder.interruptible = False
+                raise KeyboardInterrupt
+            self.impatient = True
 
     def __enter__(self) -> "Stopping":
         self.before = {number: signal.signal(number, self)
@@ -1654,7 +1669,9 @@ class Stopping:
 
     def __exit__(self, *_) -> None:
         for number, handler in self.before.items():
-            signal.signal(number, handler)
+            signal.signal(number, signal.SIG_IGN
+                          if self.over and number == signal.SIGINT
+                          else handler)
 
 
 def serve(shared: SharedSession, bound: socket.socket, token: str,
@@ -1663,13 +1680,14 @@ def serve(shared: SharedSession, bound: socket.socket, token: str,
     """Serve `shared` on the socket `bound` until a signal stops it, then
     save what its agents recorded and close its readers. `ready` is called
     once a signal stops the server in order; `say` shows a line. Returns
-    whether every call has ended; the user need not wait for that."""
+    whether every call has ended; the user need not wait for that. The
+    process is expected to end then, and ignores a further Ctrl-C."""
     recorder = shared.recorder
     server = web_server(shared, bound.getsockname()[1], token)
     if recorder is not None and hasattr(signal, "SIGUSR1"):
         signal.signal(signal.SIGUSR1, recorder.save_now)
-    try:
-        with Stopping(server) as stopping:
+    with Stopping(server, recorder) as stopping:
+        try:
             with (contextlib.nullcontext() if recorder is None
                   else recorder.saving()):
                 ready()
@@ -1680,17 +1698,17 @@ def serve(shared: SharedSession, bound: socket.socket, token: str,
                     shared.searches.stop()
                 if shared.running:
                     say(f"Waiting for {shared.running} call(s) to end.")
-            stopping.interrupted = False
-            try:
-                while shared.running:
-                    time.sleep(PATTERNS_LOOK_EVERY)
-                return True
-            except KeyboardInterrupt:
-                say("Stopped without waiting for "
-                    f"{shared.running} call(s).")
-                return False
-    finally:
-        shared.close()
+            while shared.running and not stopping.impatient:
+                time.sleep(PATTERNS_LOOK_EVERY)
+            left = shared.running
+            if left:
+                say(f"Stopped without waiting for {left} call(s).")
+        finally:
+            shared.close()
+        stopping.over = not left and (
+            recorder is not None or shared.lookups is None
+            or shared.lookups.unsaved is None)
+        return not left
 @
 
 
@@ -2162,6 +2180,7 @@ class VerdictRecorder:
         self.journal = AgentJournal(self.path)
         self.writing = threading.Lock()
         self.closed = False
+        self.interruptible = False  # by a Ctrl-C: in the last save
         self.copied = False
         self.unsaved: list[AgentVerdict | AgentWriting] = []
         self.recorded: dict[str, dict[str, tuple]] = {}
@@ -4901,6 +4920,7 @@ def saving(self):
     finally:
         stop.set()
         try:
+            self.interruptible = True
             if self.unsaved:
                 self.say(f"Saving {counted(self.unsaved)}; wait. "
                          "Ctrl-C ends it without saving, and they stay in "
@@ -4910,6 +4930,7 @@ def saving(self):
             saver.join()
             self.save()
             self.save()  # what the first save found to tell the author
+            self.interruptible = False
         except KeyboardInterrupt:
             self.say("Interrupted while saving.")
         finally:
@@ -7596,9 +7617,9 @@ directory and is asked over HTTP.
 class Command:
   """`scholar mcp ARGUMENTS`, running, and what it printed."""
 
-  def __init__(self, *arguments):
+  def __init__(self, *arguments, program=("-m", "scholar")):
     self.process = subprocess.Popen(
-      [sys.executable, "-X", "faulthandler", "-m", "scholar", "mcp",
+      [sys.executable, "-X", "faulthandler", *program, "mcp",
        *map(str, arguments)],
       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     self.printed = []
@@ -7633,9 +7654,9 @@ class Command:
 
 
 @contextlib.contextmanager
-def running(*arguments):
+def running(*arguments, **how):
   """The command running, killed if the test left it so."""
-  command = Command(*arguments)
+  command = Command(*arguments, **how)
   try:
     yield command
   finally:
@@ -8407,6 +8428,67 @@ def test_stopped_is_said_when_it_is_true(again, tmp_path, monkeypatch):
     assert " slow: search_text(" in lines[-2]
 
 
+STOPPED_AGAIN = """
+import atexit, os, signal
+from scholar import mcpserver
+
+def again_before(owner, name):
+    real = getattr(owner, name)
+    def patched(*arguments, **options):
+        os.kill(os.getpid(), signal.SIGINT)
+        return real(*arguments, **options)
+    setattr(owner, name, patched)
+
+def served(*arguments, real=mcpserver.serve):
+    ended = real(*arguments)
+    os.kill(os.getpid(), signal.SIGINT)
+    return ended
+
+{point}
+from scholar.cli import app
+app()
+"""
+
+
+@pytest.mark.parametrize("point", [
+  'again_before(mcpserver.PatternPool, "stop")',
+  'again_before(mcpserver.AgentJournal, "close")',
+  'again_before(mcpserver.SharedSession, "close")',
+  "mcpserver.serve = served",
+  "atexit.register(os.kill, os.getpid(), signal.SIGINT)",
+], ids=["served", "saved", "waited", "closed", "told"])
+def test_a_second_stop_when_nothing_is_left_changes_nothing(
+  point, tmp_path, monkeypatch
+):
+  """No call runs when the second Ctrl-C comes, which the process sends
+  itself, at a point that no timing decides."""
+  deciding_session(tmp_path, monkeypatch)
+  with running("deciding", "--limit", "~s pending",
+               *(("--decide",) if "Journal" in point else ()),
+               program=("-c", STOPPED_AGAIN.format(point=point))) as command:
+    status, errors = command.stop()
+  assert errors.splitlines()[-1] == "Stopped.", errors
+  assert status == 0 and "Traceback" not in errors
+
+
+@pytest.mark.parametrize("unsaved", [None, "the disk is full"])
+def test_a_lookup_to_save_can_still_be_interrupted(unsaved, tmp_path,
+                                                   monkeypatch):
+  """The command saves it after `serve`, and that wait can be long."""
+  from types import SimpleNamespace
+  shared = SharedSession(kept_session(tmp_path, monkeypatch))
+  shared.lookups = SimpleNamespace(unsaved=unsaved)
+  before = signal.getsignal(signal.SIGINT)
+  try:
+    assert mcpserver.serve(
+      shared, bound_socket(), TOKEN,
+      lambda: os.kill(os.getpid(), signal.SIGINT), print)
+    after = signal.getsignal(signal.SIGINT)
+  finally:
+    signal.signal(signal.SIGINT, before)
+  assert after == (signal.SIG_IGN if unsaved is None else before)
+
+
 @pytest.mark.parametrize("save_ended", [False, True])
 def test_the_wait_for_calls_can_be_ended(save_ended, tmp_path, monkeypatch):
   """A call that does not end is waited for until a Ctrl-C, also when an
@@ -8420,6 +8502,7 @@ def test_the_wait_for_calls_can_be_ended(save_ended, tmp_path, monkeypatch):
   def saving():
     """A last save that a Ctrl-C ends."""
     yield
+    shared.recorder.interruptible = True
     try:
       os.kill(os.getpid(), signal.SIGINT)
       time.sleep(5)
@@ -8427,7 +8510,7 @@ def test_the_wait_for_calls_can_be_ended(save_ended, tmp_path, monkeypatch):
       ended_saves.append(1)
 
   if save_ended:
-    shared.recorder = SimpleNamespace(saving=saving,
+    shared.recorder = SimpleNamespace(saving=saving, interruptible=False,
                                       save_now=signal.SIG_IGN)
   def interrupt():
     for wait in (0.5, 1.5):

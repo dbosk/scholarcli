@@ -1323,8 +1323,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   direction with `snowball_direction_label` ("Both" for a
   `sessions chain --direction both` round) and add, after the table, one
   sentence per round with a failed or incomplete answer
-  (`snowball_shortfalls`); nothing for rounds without outcomes (TUI and
-  old rounds). The table counts the papers each round added; the list
+  (`snowball_shortfalls`); nothing for rounds without outcomes (those
+  before #377, and the TUI's before #853). The table counts the papers
+  each round added; the list
   "Papers Added via Snowballing" counts the kept ones that a chain added
   (`chain_added`, `chain_directions`, review.nw `sec:chain-added`; from
   the label alone until #1003, and a classification or a quick keep
