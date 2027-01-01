@@ -803,7 +803,8 @@ failed)`:
 `missing` names each provider that failed, withholds, or whose works were
 cut (`ChainAnswer.whole`, from `total` and `limit`; S2 gives no total, so
 100 works of it read "100 (capped at 100)"), `failed` tells that one of them
-failed and may answer another time (not: cut, withheld, unresolved, no record),
+failed and may answer another time (not: cut,
+a full page of WoS, withheld, unresolved, no record),
 `.note` is both, for `Paper.lists_short`. An empty list only when
 a provider answered none and no provider failed (`sec:no-list-is-no-zero`); else `ListUnknown` with each provider's reason,
 or its kind `ListWithheld` when the publisher's notice is the only failure:

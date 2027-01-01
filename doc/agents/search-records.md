@@ -717,6 +717,8 @@ provider answered count (`.answered`), so a stopped run (`.stopped`; `add`
 sets it, and need not wait for the thread) leaves a true round. After the stop
 no request is sent, not even the next page: `ask` sets a guard
 (`UntilStopped`, `ratelimit.guarded_requests`) that every limiter asks.
+`.stop()` (both `add` and `more_than` call it) also leaves the thread its list
+of answers and goes on with a copy, so what was counted is what is added.
 `.more_than(n)` counts the works that `add` would add, on a deep copy of the
 session (2 s for 11,000 records, made only when more than `n` came). Source
 ids are led through `current_paper_id` at `add`. The TUI's part (tui.nw
