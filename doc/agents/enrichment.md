@@ -1078,6 +1078,15 @@ lookup has not ended is refused (`app.looking_up`, by paper id).
 Its notice names what was gained, else what is missing, and why a list of
 references or citations is unknown (`LookupOutcome.lists_unknown`, from
 `ListUnknown.why`); "already enriched" only when nothing is missing.
+**Short lists (#853).** A list that lacks works carries what is missing, in
+words: `Paper.lists_short` (`{"citations": "openalex: 100 of 340 (capped
+at 100)"}`), stored beside the lists in a session file and under
+`lists_short` in the cache, absent for a whole list. It goes where its list
+goes (`notes_of_lists_from` in `merge_with` and `with_changes_since`,
+`short_list_notes` when read). `_fetch_refs_cites` asks for such a list again
+each time, looks up only the works that the stored one has not, and keeps the
+short one when nobody answers. Lists without a note (older files) are taken
+as they are. The screen's heading and the notice say "100, not all: ...".
 Tests: `TestEveryLookupRecordsTheSame` (cli.nw `sec:enrich-one-path`:
 every entry point on recorded HTTP answers, with request counts, and the
 held ids; no other module may call `enrich_paper(s)`), `TestLookUpDecisions`, `TestApplyLookup`,
