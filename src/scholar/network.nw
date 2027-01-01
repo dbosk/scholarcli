@@ -1461,6 +1461,11 @@ pool of a host, and we have the pool make connections of a class that can
 speak both versions.
 [[speaking_http2]] derives that class from the one the pool has, since a
 SOCKS proxy has a class of its own.
+A pool without TLS is left as it is.
+The adapter is mounted for [[https]] only, but the pool is looked up by the
+address of the request, which something between the two can have changed: the
+tests' recorded hosts send a request for an [[https]] address to a local
+server without TLS.
 Everything above the connection ([[HTTPAdapter.send]], the redirects, the
 hooks, the errors) is the code that runs for every other request.
 
@@ -1478,7 +1483,8 @@ class Http2Adapter(HTTPAdapter):
 
     def get_connection_with_tls_context(self, *args, **kwargs):
         pool = super().get_connection_with_tls_context(*args, **kwargs)
-        pool.ConnectionCls = speaking_http2(pool.ConnectionCls)
+        if pool.scheme == "https":
+            pool.ConnectionCls = speaking_http2(pool.ConnectionCls)
         return pool
 
 
@@ -1563,8 +1569,18 @@ class SpeaksHttp2:
         if self.sock.selected_alpn_protocol() == "h2":
             import httpcore
 
+            self.stream = TlsStream(self.sock)
             self.http2 = httpcore.HTTP2Connection(
-                self.address_of("/").origin, TlsStream(self.sock))
+                self.address_of("/").origin, self.stream)
+
+    @property
+    def is_connected(self):
+        """Whether the connection can take another request."""
+        if self.http2 is not None and (
+                self.sock is None or self.sock.fileno() < 0
+                or self.stream.leaving):
+            return False
+        return super().is_connected
 
     def address_of(self, target):
         """The address of `target` at the host that is asked."""
@@ -1584,11 +1600,18 @@ class SpeaksHttp2:
         if self.asked is None:
             return super().getresponse()
         (method, url, headers, options), self.asked = self.asked, None
-        import httpcore
-
         <<ask over HTTP/2 and take the head of the answer>>
         <<hand the answer on as one of [[urllib3]]'s>>
+
+    <<HTTP/2 connection methods>>
 @
+
+Before [[urllib3]] uses a connection again, for the next address on the same
+host, it asks [[is_connected]], which polls the socket.
+httpcore closes the socket by itself when the server has said goodbye, and to
+poll a closed socket is a [[ValueError]].
+So a connection whose socket is closed, or whose server is leaving, says that
+it is not connected, and [[urllib3]] makes a new one.
 
 The timeout on the socket is the one [[urllib3]] has just set for reading,
 and it holds for each read of the body too, as with HTTP/1.1; the
@@ -1599,34 +1622,100 @@ The errors of the protocol are httpcore's and [[h2]]'s, which nobody above
 has heard of: [[http2_errors]] makes them [[urllib3]]'s [[ProtocolError]].
 Without it a server that breaks the protocol would end a run of downloads
 with a traceback instead of one failed source.
+The same goes for whatever else the two raise: a status that is no number
+comes out of httpcore as a [[ValueError]], and there may be more that we have
+not met.
+Such a fault is told as an error and gets no second try, since the connection
+did not fail and an answer may have come.
 
 <<ask over HTTP/2 and take the head of the answer>>=
-address = self.address_of(url)
-host = address.host.decode()
-if ":" in host:
-    host = f"[{host}]"
-if address.port != 443:
-    host = f"{host}:{address.port}"
-headers = {"Host": host, **headers}
 self.sock.settimeout(self.timeout)
-asked = httpcore.Request(method, address, headers=[
-    (as_bytes(name), as_bytes(value)) for name, value in headers.items()])
+self.stream.answered = False
 try:
-    with http2_errors():
-        answer = self.http2.handle_request(asked)
+    with http2_errors(Unanswered):
+        answer = self.http2.handle_request(
+            self.request_of(method, url, headers))
 except TimeoutError:
     raise
-except (ProtocolError, OSError) as error:
+except OSError as error:
     raise Unanswered(str(error), error) from error
+<<HTTP/2 connection methods>>=
+def request_of(self, method, url, headers):
+    """The request for `url` at the host that is asked, for httpcore."""
+    import httpcore
+
+    address = self.address_of(url)
+    host = address.host.decode()
+    if ":" in host:
+        host = f"[{host}]"
+    if address.port != 443:
+        host = f"{host}:{address.port}"
+    return httpcore.Request(method, address, headers=[
+        (as_bytes(name), as_bytes(value))
+        for name, value in {"Host": host, **headers}.items()])
+@
+
+A server that wants to close a connection says so with a GOAWAY, and one
+without an error is a goodbye in order: the answer that has begun still comes,
+as Go's server does when it is shut down or closes after each answer.
+[[h2]] takes no more frames after a GOAWAY, so httpcore would give up in the
+middle of a PDF that is on its way, where HTTP/1.1 gets it.
+Neither of them has a setting for it.
+So the stream keeps such a frame from them and notes that the server is
+[[leaving]], so that no other request is sent there.
+It does so only after the head of an answer has come.
+Before that the GOAWAY may say that the request will not be answered, and goes
+on to httpcore, which ends in the second try; so does one with an error, which
+ends the answer.
+
+To leave a frame out, the stream must know where frames begin.
+Each has a head of nine bytes: the length of the rest in three, the type in
+one, then flags and the number of the stream.
+The rest of a GOAWAY is the last stream that the server answers and the code
+of the error, in four bytes each.
+Frames are handed on whole, in the order they came.
+
 <<applying the settings>>=
+FRAME_HEAD = 9
+HEADERS_FRAME, GOAWAY_FRAME = 1, 7
+NO_ERROR = bytes(4)
+
+
 class TlsStream:
-    """The connected socket of urllib3, as httpcore reads and writes one."""
+    """The connected socket of urllib3, as httpcore reads and writes one.
+
+    `answered` is set when the head of an answer comes, and `leaving`
+    when the server said goodbye after it, which is not handed on."""
 
     def __init__(self, sock):
-        self.sock = sock
+        self.sock, self.held = sock, b""
+        self.answered = self.leaving = False
 
     def read(self, max_bytes, timeout=None):
-        return self.sock.recv(max_bytes)
+        """Whole frames that the server sent, b"" at the end."""
+        while data := self.sock.recv(max_bytes):
+            if frames := self.handed_on(data):
+                return frames
+        return b""
+
+    def handed_on(self, data):
+        """The frames that `data` completes, without a goodbye."""
+        data, start, frames = self.held + data, 0, []
+        while len(data) >= start + FRAME_HEAD:
+            size = int.from_bytes(data[start:start + 3], "big")
+            end = start + FRAME_HEAD + size
+            if len(data) < end:
+                break
+            frame, start = data[start:end], end
+            kind, code = frame[3], frame[FRAME_HEAD + 4:FRAME_HEAD + 8]
+            if kind == HEADERS_FRAME:
+                self.answered = True
+            if self.answered and (kind, code) == (GOAWAY_FRAME, NO_ERROR):
+                self.leaving = True
+            else:
+                frames.append(frame)
+        self.held = data[start:]
+        return b"".join(frames)
 
     def write(self, data, timeout=None):
         self.sock.sendall(data)
@@ -1636,17 +1725,21 @@ class TlsStream:
 
 
 @contextmanager
-def http2_errors():
-    """Raise the errors of HTTP/2 in the block as urllib3's."""
+def http2_errors(broken=ProtocolError):
+    """Raise the errors of HTTP/2 in the block as urllib3's: those of the
+    protocol as `broken`, any other but the socket's as `ProtocolError`."""
     import h2.exceptions
     import httpcore
 
     try:
         yield
+    except OSError:
+        raise
     except (httpcore.ProtocolError, httpcore.ConnectionNotAvailable,
             h2.exceptions.H2Error) as error:
-        raise ProtocolError(f"HTTP/2 connection broken: {error!r}",
-                            error) from error
+        raise broken(f"HTTP/2 connection broken: {error!r}", error) from error
+    except Exception as error:
+        raise ProtocolError(f"HTTP/2 failed: {error!r}", error) from error
 
 
 def as_bytes(text: str | bytes) -> bytes:
@@ -1704,7 +1797,8 @@ class Http2Body(io.RawIOBase):
 
     def close(self):
         if not self.closed:
-            self.stream.close()
+            with suppress(Exception):  # nothing is read from it any more
+                self.stream.close()
         super().close()
 @
 
@@ -1937,6 +2031,63 @@ def test_a_connection_that_is_not_made_is_not_asked_for_again(
     get_over_http2(f"https://localhost:{hosts.port}/a", timeout=5,
                    again=told.append)
   assert (told, hosts.requests) == ([], [])
+@
+
+A goodbye without an error leaves the answer it comes in whole.
+With an error it ends the answer, as a reset does.
+
+<<HTTP/2 test methods>>=
+def test_an_answer_outlives_a_goodbye(self, hosts):
+  from conftest import SaysGoodbye
+
+  page = self.PAGE[:9001]
+  hosts.answer = lambda *asked: (200, {}, SaysGoodbye(page))
+  ask = functools.partial(
+    get_over_http2, f"https://localhost:{hosts.port}/a", timeout=10)
+  assert ask().content == page
+  hosts.answer = lambda *asked: (200, {}, SaysGoodbye(page, code=2))
+  with pytest.raises(requests.exceptions.ChunkedEncodingError):
+    ask()
+  assert [version for version, *_ in hosts.requests] == ["2", "2"]
+@
+
+A goodbye after a redirect, with an error or without, closes that connection,
+and the next address of the same host is asked for on a new one.
+
+<<HTTP/2 test methods>>=
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_goodbye_after_a_redirect(self, hosts, code):
+  from conftest import SaysGoodbye
+
+  hosts.answer = lambda version, host, path, headers: (
+    (302, {"Location": "/b"}, SaysGoodbye(code=code)) if path == "/a"
+    else (200, {}, self.PAGE))
+  assert get_over_http2(f"https://localhost:{hosts.port}/a",
+                        timeout=5).content == self.PAGE
+  assert [(version, path) for version, _, path, _ in hosts.requests] == [
+    ("2", "/a"), ("2", "/b")]
+  assert hosts.picked == ["h2", "h2"]
+@
+
+What the layer of HTTP/2 raises for reasons of its own is an error of
+[[requests]] too.
+An answer that it cannot read, a status that is no number here, is not asked
+for again.
+
+<<HTTP/2 test methods>>=
+def test_an_error_of_the_layer_itself(self, hosts, monkeypatch):
+  import h2.connection
+
+  url = f"https://localhost:{hosts.port}/a"
+  hosts.answer = lambda *asked: ("abc", {}, b"")
+  with pytest.raises(requests.ConnectionError, match="ValueError"):
+    get_over_http2(url, timeout=10)
+  hosts.answer = lambda *asked: (200, {}, self.PAGE)
+  monkeypatch.setattr(h2.connection.H2Connection, "acknowledge_received_data",
+                      Mock(side_effect=KeyError("a fault")))
+  with pytest.raises(requests.exceptions.ChunkedEncodingError, match="fault"):
+    get_over_http2(url, timeout=10)
+  assert [version for version, *_ in hosts.requests] == ["2", "2"]
 @
 
 An installation that was upgraded without its new dependencies has httpcore,
@@ -2776,7 +2927,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 import requests

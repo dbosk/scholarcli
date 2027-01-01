@@ -79,12 +79,23 @@ plugins honour is unverified (their code not read): make no claim.
   answer** (reset, GOAWAY, closed: `Unanswered`) gives one more try over
   HTTP/1.1 in `Http2Adapter.send`, so of the failed hop only, after
   `again(url)` (`paced_get` passes `pace_host`) and a debug line; never after
-  the head of an answer of any status, nor after a timeout. Tests: conftest's `tls_hosts` (`TlsHosts`,
+  the head of an answer of any status, nor after a timeout. **A goodbye**
+  (GOAWAY NO_ERROR after the head of an answer) is kept from h2, which takes
+  no frame after one, by `TlsStream.handed_on` (whole frames only), so the
+  answer comes in whole as over HTTP/1.1; `leaving` and `is_connected` keep
+  urllib3 from using that connection again (httpcore closes the socket by
+  itself, and polling it raised ValueError out of a whole run). Anything else
+  httpcore or h2 raise becomes `ProtocolError`, without a second try. Keep
+  `if pool.scheme == "https"` in the adapter: `recorded_hosts` sends https
+  requests to a plain server, so after a change here run its classes in
+  test_pdf too. urllib3 is named in pyproject (2.2.3 is the lowest that
+  TestHttp2 passed with; 2.0.7 fails). Tests: conftest's `tls_hosts` (`TlsHosts`,
   cache.nw `sec:tls-hosts`): one local port that is TLS hosts of any name in
   `TLS_NAMES`, SOCKS5 and CONNECT proxy; `versions`, `answer(version, host,
   path, headers)` (status None: fails before an answer), `requests`,
   `tunnels`, `silent`, body class `BreaksOff(body, how)` with `how` reset,
-  goaway, closed or aborted.
+  goaway, closed or aborted, and `SaysGoodbye(body, code)`, sent whole with a
+  GOAWAY in it.
   A test that stands in for a download patches
   `scholar.pdf.network.get_over_http2` (or `HTTPAdapter.send`, which still
   sees every request), not `requests.get`.
