@@ -553,7 +553,10 @@ manual's limit) ends incomplete with "so make it narrower"
 (`sec:arxiv-deepest`). A query of more than `ARXIV_LONG_QUERY` = 800
 characters begins
 with pages of 50 (`sec:arxiv-long-query`, five requests measured with
-`doc/eval/provider-pages/arxiv_length.py`). Whether the other providers
+`doc/eval/provider-pages/arxiv_length.py`); when it fails with a 5xx all
+the same, its reason names the length and the advice of
+`two_queries_for()` (`sec:arxiv-long-failure`, #890), which the lint's
+`long-query` finding gives beforehand. Whether the other providers
 that page by places (S2 relevance, WoS, Scopus, IEEE, OpenAlex without a
 key) keep their order is not measured: `doc/eval/provider-pages/order.py`
 does it, 6 requests each; DBLP keeps it. A page of known papers
@@ -1161,7 +1164,7 @@ searched again.
 (`has_words`, which refuses a query without words: search-records.md.)
 
 `query.nw` (`scholar.query`, no network; imports `scholar.providers`
-for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
+for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `get_provider` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
 `scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
 (`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
@@ -1212,8 +1215,14 @@ of 4+ words; a leading `?`; counts that differ when hyphenated terms
 are split). `openalex_needs_exact(text)`: any `*`/`?` in the text
 (readable or not). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
-The pinned-preprint providers switch too but get no lint rows
-(`PROVIDER_CHECKS` has only `openalex`; #449). OpenAlex's `~N`: see
+The pinned-preprint providers switch too. **They have OpenAlex's row
+and all its findings in their own name (#415)**: their class says
+`SYNTAX_OF = "openalex"`, and `syntax_row(name)` /
+`query_language(name)` are how the lint looks anything up by provider
+(never `SYNTAX_BY_PROVIDER.get` or `name in IMPLICIT_AND` directly); a
+check of `PROVIDER_CHECKS` takes `(structure, name)`. In the table and
+for models `finding_messages` says once what several providers share;
+the JSON has one finding per provider. OpenAlex's `~N`: see
 "OpenAlex: `--exact` and `~N` proximity" above. `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
@@ -1273,8 +1282,12 @@ provider's check, also inside phrases; a word or a quoted phrase
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
-(`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
-providers are not listed), `implicit-or` (`IMPLICIT_OR`: arxiv, #991;
+(`IMPLICIT_AND`: dblp, hal, openalex, s2 bulk, scopus; the last of each
+page is quoted in query.nw `sec:adjacent-terms`; none for wos and ieee,
+whose help pages refuse programs), `read-two-ways` (no provider: the
+query goes to providers of both kinds, so their counts are of different
+queries), `implicit-or`
+(`IMPLICIT_OR`: arxiv, #991;
 evidence: the title of arXiv's answer to the plain words on 2026-12-28,
 `all:literate OR all:programming`, kept in query.nw's
 `ARXIV_READ_PLAIN_WORDS`, 93,791 papers against 230 with `AND`; its manual
@@ -1282,12 +1295,43 @@ is silent, and a phrase beside a word was not asked; the row's fact is
 `side_by_side_or`, which `adjacent-or` quotes as
 "otherwise"), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
-S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `scholar lint
+S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse),
+`stop-words` (s2, one for all quoted phrases with a word of
+`QUERY_STOP_WORDS`, Lucene's default list, a guess at which words) and
+`long-query` (arxiv, over `ARXIV_LONG_QUERY`), both reported by a review
+in December 2026 and worded as seen, not as documented (#890,
+`sec:seen-not-documented`; no automatic splitting; `stop-words` only when
+fewer than two other words are left in the phrase ("learning by", not
+"state of the art"); `long-query` also for openalex and the pinned servers,
+there as documented: `search=` takes 1,500 characters
+(`OPENALEX_SEARCH_MAX`), its exact and title-abstract forms have no such
+limit, so none for a query with `*` or `?`; the advice
+(`openalex_long_query_advice`) also ends the failed search's reason),
+`not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
 `get_default_providers()`; exit 0 with findings, 1 if a query is
-unreadable or the session is missing, 2 on usage. Not run in `search`.
+unreadable or the session is missing, 2 on usage. `--count` (#898, cli.nw
+`sec:lint-count`, searching.nw `sec:group-counts`) asks each provider, which
+`-p` must name, how many records the query finds and how many without each
+group (`query.removable_groups`, shared with `sessions explain-miss`): one
+request each, by `searching.read_first_page`, which `try_query` uses too
+(the first page of the unlimited search, never `-l 1`). The query without a
+group is asked of the kind of search that the whole goes to:
+`searching.query_without(structure, n, provider, filters)`, the only caller
+of `without_group` for what is sent, adds `exact` where OpenAlex's
+`filters_of_part` says so (the group left out held the only wildcard);
+`sessions explain-miss` uses it too. Exit 1 when a count
+failed ("failed (reason)", no difference); "about" for estimates; fewer
+without a group than with it is told as numbers that do not add up; JSON
+`counts` by provider. Not with `-n`, not for the ranked search, nothing
+recorded. Not run in `search`,
+but for one line: `searching.joined_with_or(query, names)` gives the
+`implicit-or` finding, which `scholar search`, `rq` (stderr, before the
+request) and `add_search` tell; `try_query` has all findings. Scholar
+never writes the AND itself (orchestrator's ruling, 2027-01-01): the
+query is sent as typed, so that the record stays true.
 
 ## Web of Science: filters after a query of its own (#414)
 
