@@ -1204,8 +1204,14 @@ of 4+ words; a leading `?`; counts that differ when hyphenated terms
 are split). `openalex_needs_exact(text)`: any `*`/`?` in the text
 (readable or not). Words are counted between spaces, without
 operators and pieces with no letter/digit, and also split at `-`/`/`.
-The pinned-preprint providers switch too but get no lint rows
-(`PROVIDER_CHECKS` has only `openalex`; #449). OpenAlex's `~N`: see
+The pinned-preprint providers switch too. **They have OpenAlex's row
+and all its findings in their own name (#415)**: their class says
+`SYNTAX_OF = "openalex"`, and `syntax_row(name)` /
+`query_language(name)` are how the lint looks anything up by provider
+(never `SYNTAX_BY_PROVIDER.get` or `name in IMPLICIT_AND` directly); a
+check of `PROVIDER_CHECKS` takes `(structure, name)`. In the table and
+for models `finding_messages` says once what several providers share;
+the JSON has one finding per provider. OpenAlex's `~N`: see
 "OpenAlex: `--exact` and `~N` proximity" above. `read_query(text) -> QueryStructure`: tokens
 with spans (`query_tokens`: phrase, field in three shapes `=`/`()`/`:`
 plus IEEE's `"All Metadata":` (a phrase directly before a colon, shape
@@ -1265,8 +1271,8 @@ provider's check, also inside phrases; a word or a quoted phrase
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
-(`IMPLICIT_AND`: dblp, s2 bulk, openalex; the OpenAlex-pinned preprint
-providers are not listed), `implicit-or` (`IMPLICIT_OR`: arxiv, #991;
+(`IMPLICIT_AND`: dblp, s2 bulk, openalex), `implicit-or`
+(`IMPLICIT_OR`: arxiv, #991;
 evidence: the title of arXiv's answer to the plain words on 2026-12-28,
 `all:literate OR all:programming`, kept in query.nw's
 `ARXIV_READ_PLAIN_WORDS`, 93,791 papers against 230 with `AND`; its manual
