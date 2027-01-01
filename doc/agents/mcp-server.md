@@ -114,10 +114,16 @@ request with two Authorization headers is refused. `Stopping` is our signal
 handler around the server's run and the last save: uvicorn raises a SIGTERM
 again after it stops, which would end the process before the command has
 finished. The first signal stops the server; during the last save only a
-Ctrl-C does something, ending it with the verdicts in the journal, exit 1.
+Ctrl-C does something, ending it with the verdicts in the journal, exit 1
+(`VerdictRecorder.interruptible`, the one place where the handler raises).
 At the stop `PatternPool.stop` ends the pattern processes, so that searches
 end soon; "Stopped." comes when no call runs. A Ctrl-C during that wait ends
-the process at once (`os._exit`, everything saved by then).
+the process at once (`os._exit`, everything saved by then); the wait looks at
+it (`Stopping.impatient`), nothing is raised. Once no call runs, SIGINT is
+ignored until the process ends, so "Stopped." is the last line and the exit
+status is that of an ordinary stop (#909, point 3); only a lookup that no save
+has taken yet keeps the usual Ctrl-C, for the last try to save it. So `serve`
+run inside another program leaves SIGINT ignored after it.
 
 **The terminal**: a line per call on stderr (`ToolCall.line`), `--log
 FILE` JSON lines with the whole answer (new file mode 0600). Whatever an
