@@ -2803,21 +2803,22 @@ def fill_missing_abstracts(
     Returns the number of decisions looked up. With `dry_run` nobody is
     asked: `tally` gets the papers that would be, and 0 is returned.
     """
-    unsettled = set(records_without_completed_lookup(decisions)[1])
-    lacking = [d for d in decisions if get_paper_id(d.paper) in unsettled]
+    unsettled = {id(d) for copies in papers_to_look_up(
+        copies_of_each_paper(decisions)) for d in copies}
+    lacking = [d for d in decisions if id(d) in unsettled]
     if not lacking:
         return 0
     try:
         if dry_run:
             note_dry_lookups(lacking, title_lookup_max, tally)
             return 0
-        from scholar.enrich import enrich_decisions, taken_abstract_lines
+        from scholar.enrich import enrich_decisions, lines_on_other_records
 
         logger.info(f"Enriching {len(lacking)} {purpose}")
         done = enrich_decisions(
             session, lacking, ["abstract"], title_lookup_max=title_lookup_max
         )
-        for line in taken_abstract_lines(done):
+        for line in lines_on_other_records(done):
             logger.warning(line)
         lookup = done.lookup
         if tally is not None and lookup.titles_withheld is None:
@@ -2959,16 +2960,12 @@ def riders_for(
     without an abstract or a completed lookup, that have a DOI."""
     from scholar.utils import derive_arxiv_doi
 
-    first: dict[str, ReviewDecision] = {}
-    candidates = list(candidates)
-    for decision in candidates:
-        first.setdefault(get_paper_id(decision.paper), decision)
     own = get_paper_id(asked.paper)
+    firsts = [copies[0] for copies in papers_to_look_up(
+        copies_of_each_paper(candidates))]
     return [
-        first[paper_id]
-        for paper_id in records_without_completed_lookup(candidates)[1]
-        if paper_id != own and (first[paper_id].paper.doi
-                                or derive_arxiv_doi(first[paper_id].paper))]
+        first for first in firsts if get_paper_id(first.paper) != own
+        and (first.paper.doi or derive_arxiv_doi(first.paper))]
 
 
 class LookupOnDemand:
@@ -3053,9 +3050,8 @@ class LookupOnDemand:
     def is_wanted(self, decision: ReviewDecision) -> bool:
         """Whether a lookup of `decision`'s paper may find an abstract, and
         can be recorded in the session."""
-        paper_id = get_paper_id(decision.paper)
         copies = [d for d in list(self.session.decisions)
-                  if get_paper_id(d.paper) == paper_id]
+                  if one_paper(d.paper, decision.paper)]
         return (any(copy is decision for copy in copies)
                 and bool(records_without_completed_lookup(copies)[1]))
 
@@ -4165,31 +4161,54 @@ candidates at all: one of which a copy was decided by hand (below), and
 one the provider refused to judge before, unless [[retry_refused]]
 asks for it again (\cref{sec:decision-application}).
 
+Of two papers with different titles under one DOI, too, one waits for a later
+run (\cref{sec:titles-under-one-doi} in the review module), and the command says
+which ([[waiting_for_their_doi]]).  When the first cannot be read, because
+nobody could look its abstract up, it is passed over in every run, and the other
+would wait for ever behind it.  So the one that can be read goes first
+([[readable_titles_first]]).  Whether a paper can be read is asked of the
+records of its own title only ([[unread_decisions]]): the abstract of the other
+is not its, and the lack of one is not either.
+
 <<take the pending copies of each paper together>>=
 from scholar.notes import get_paper_id
 
 held_back = {id(d) for d in held_back_decisions(session, candidates)}
 chosen_copies = copies_by_paper_id(
-    [d for d in (session.decisions if candidates is None else candidates)
-     if d.status == DecisionStatus.PENDING
-     and id(d) not in held_back
-     and (retry_refused or not refused_by_classifier(d))],
+    readable_titles_first(
+        d for d in (session.decisions if candidates is None else candidates)
+        if d.status == DecisionStatus.PENDING
+        and id(d) not in held_back
+        and (retry_refused or not refused_by_classifier(d))),
     session.decisions,
 )
 selected = [held[0] for held in chosen_copies.values()]
-in_session: dict[str, list[ReviewDecision]] = {}
-for pending_copy in session.decisions:
-    if (pending_copy.status == DecisionStatus.PENDING
-            and get_paper_id(pending_copy.paper) in chosen_copies):
-        in_session.setdefault(
-            get_paper_id(pending_copy.paper), []
-        ).append(pending_copy)
-pending_copies = {
-    paper_id: copies_by_paper_id([
-        first, *(d for d in in_session.get(paper_id, []) if d is not first)
-    ], session.decisions)[paper_id]
-    for paper_id, first in zip(chosen_copies, selected)
-}
+pending_copies = pending_copies_of(session, selected)
+@
+
+An answer names a paper by its id, and that is not enough to store it: where two
+papers have one DOI, the answer on the second went to the first, which nobody
+had shown to the model.  So a result says which decisions its answers are for
+([[LLMBatchResult.copies]]), also that of a turn in a conversation about one
+paper ([[classification_turn]], [[proposal_batch]] in the tools module).
+
+<<llm review llm interaction>>=
+def pending_copies_of(
+    session: ReviewSession, firsts: Sequence[ReviewDecision]
+) -> dict[str, list[ReviewDecision]]:
+    """By paper id, each of `firsts`, one of an id, with the other pending
+    copies of its paper in `session`: what an answer on it is for."""
+    firsts = {get_paper_id(first.paper): first for first in firsts}
+    pending: dict[str, list[ReviewDecision]] = {}
+    for decision in session.decisions:
+        paper_id = get_paper_id(decision.paper)
+        if decision.status == DecisionStatus.PENDING and paper_id in firsts:
+            pending.setdefault(paper_id, []).append(decision)
+    return {
+        paper_id: copies_by_paper_id(
+            [first, *(d for d in pending.get(paper_id, []) if d is not first)],
+            session.decisions)[paper_id]
+        for paper_id, first in firsts.items()}
 @
 
 \paragraph{A copy decided by hand holds the paper back.}
@@ -4221,7 +4240,7 @@ person's.  The same holds along the session's folds and renames
 screened or noted copy, which a merge keeps beside the renamed one) is
 held back when the id it leads to holds a hand verdict that may be on
 its work ([[plausibly_same_work]]: under a DOI id [[may_be_copies]]
-takes any two papers for copies, and a namesake whose id was renamed
+asks for no year, and a namesake whose id was renamed
 to a DOI would be held back for good).  Otherwise every run would send it, and the check after the answers
 (\cref{sec:classify-decided-meanwhile}) would pay for an answer only
 to drop it.  A copy
@@ -4251,8 +4270,8 @@ def held_back_decisions(
     copy of that one (`may_be_copies`). A copy whose id leads, by folds
     and renames (`paper_id_chain`), to an id holding a decision made by
     hand that may be of its work (`plausibly_same_work`, not
-    `may_be_copies`, which takes any two papers under a DOI id for
-    copies) is held back too.
+    `may_be_copies`, which asks for no year under a DOI id) is held
+    back too.
     """
     by_hand: dict[str, list[ReviewDecision]] = {}
     for decision in session.decisions:
@@ -4386,6 +4405,45 @@ def copies_by_paper_id(
     return copies
 
 
+def readable_titles_first(decisions) -> list[ReviewDecision]:
+    """`decisions`, in their order, but that of papers with different titles
+    under one id those that a model can read (an abstract, or a completed
+    lookup) take the first of the places that these papers have."""
+    decisions = list(decisions)
+    papers = copies_of_each_paper(decisions)
+    unread = {id(d) for copies in papers_to_look_up(papers) for d in copies}
+    places: dict[str, list[int]] = {}
+    if len(papers) > len({get_paper_id(held[0].paper) for held in papers}):
+        for place, decision in enumerate(decisions):
+            places.setdefault(get_paper_id(decision.paper), []).append(place)
+    ordered = list(decisions)
+    for under_id in places.values():
+        for place, decision in zip(under_id, sorted(
+                (decisions[place] for place in under_id),
+                key=lambda d: id(d) in unread)):
+            ordered[place] = decision
+    return ordered
+
+
+def waiting_for_their_doi(
+    session: ReviewSession, candidates: list[ReviewDecision] | None = None,
+    retry_refused: bool = False,
+) -> list[ReviewDecision]:
+    """The pending decisions of `candidates` (the session's when None) that
+    a later run takes, and not this one: a paper with another title has
+    their DOI and is first (`copies_by_paper_id`). `retry_refused` is that
+    of the run."""
+    held_back = {id(d) for d in held_back_decisions(session, candidates)}
+    waiting = first_of_each_paper(readable_titles_first(
+        d for d in (session.decisions if candidates is None else candidates)
+        if d.status == DecisionStatus.PENDING and d.paper.doi
+        and id(d) not in held_back
+        and (retry_refused or not refused_by_classifier(d))))
+    first: dict[str, ReviewDecision] = {}
+    return [d for d in waiting
+            if first.setdefault(get_paper_id(d.paper), d) is not d]
+
+
 def under_current_ids(
     copies: dict[str, list[ReviewDecision]],
 ) -> dict[str, list[ReviewDecision]]:
@@ -4430,7 +4488,7 @@ def share_what_was_filled(
                 other.abstract_lookup = first.abstract_lookup
 <<llm review imports>>=
 from scholar.review import copy_unions, may_be_copies
-from scholar.scholar import plausibly_same_work
+from scholar.scholar import one_paper, plausibly_same_work
 @
 
 \subsubsection{Records nobody could read}
@@ -4581,6 +4639,7 @@ if paper_quotes is not None:
 <<llm review imports>>=
 from scholar.review import (
     PARTLY_ASKED, get_paper_id, has_abstract, lookup_outcome,
+    copies_of_each_paper, papers_to_look_up,
     records_without_completed_lookup, services_asked_in_part,
 )
 <<llm review llm interaction>>=
@@ -4589,16 +4648,29 @@ class NoPaperToSend(ValueError):
 
 
 def unread_paper_ids(session: ReviewSession, decisions) -> set[str]:
-    """The ids among `decisions` with no abstract and no completed lookup.
+    """The ids of the papers of `unread_decisions`."""
+    return {get_paper_id(d.paper)
+            for d in unread_decisions(session, decisions)}
+
+
+def unread_decisions(
+    session: ReviewSession, decisions
+) -> list[ReviewDecision]:
+    """Those of `decisions` with no abstract and no completed lookup.
 
     Every copy of such a paper in `session` is consulted, since a
-    completed lookup on any copy settles the paper.
+    completed lookup on any copy settles the paper; not a paper of another
+    title under its id, which says nothing of this one
+    (`copies_of_each_paper`).
     """
+    decisions = list(decisions)
     wanted = {get_paper_id(d.paper) for d in decisions}
     copies = [
         d for d in session.decisions if get_paper_id(d.paper) in wanted
     ]
-    return set(records_without_completed_lookup([*decisions, *copies])[1])
+    unread = {id(d) for held in papers_to_look_up(
+        copies_of_each_paper([*decisions, *copies])) for d in held}
+    return [d for d in decisions if id(d) in unread]
 
 
 def fill_batch_past_unread(
@@ -4755,7 +4827,7 @@ def test_a_lookup_on_another_copy_settles_it(self, monkeypatch):
   settled = session.decisions[1]
   settled.status, settled.tags = DecisionStatus.DISCARDED, ["t"]
   settled.source = ReviewSource.LLM_UNREVIEWED
-  settled.paper = replace(session.decisions[0].paper, title="Work copy")
+  settled.paper = replace(session.decisions[0].paper, title="WORK NONE")
   unread = []
   classify_papers_with_llm(
     session, model_id="stub-model", enrich_missing=False,
@@ -4763,6 +4835,52 @@ def test_a_lookup_on_another_copy_settles_it(self, monkeypatch):
   )
   assert self._titles(model.prompts[0]) == ["Work none"]
   assert unread == []
+@
+
+A paper with another title under the same DOI neither settles it nor keeps it
+from the model.  Whichever comes first, the one that can be read is sent, and
+the other stays pending.  A lookup for the readable one is not made.
+
+<<classify needs a lookup test methods>>=
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("second", [False, True])
+def test_two_titles_under_one_doi_are_read_apart(
+  self, monkeypatch, order, second
+):
+  model = self._model(monkeypatch)
+  session = self._session(self.STATES[:2])  # with an abstract, and without
+  read, unread = session.decisions
+  unread.paper = Paper(title="Proceedings", authors=["E. Exempel"],
+                       year=1999, doi=read.paper.doi)
+  session.decisions = session.decisions[::order]
+  assert unread_paper_ids(session, [read]) == set()
+  assert unread_paper_ids(session, [unread]) == {read.paper.id}
+  assert riders_for(session.decisions[0], session.decisions) == []
+  other = ReviewDecision(provider="p", paper=Paper(
+    title="Asked", authors=["A. Exempel"], doi="10.5555/asked"))
+  assert riders_for(other, session.decisions) == [unread]
+  demand = LookupOnDemand(session, save=lambda: None)
+  assert (demand.is_wanted(read), demand.is_wanted(unread)) == (False, True)
+  if second:
+    for decision in session.decisions:
+      decision.status, decision.tags = DecisionStatus.DISCARDED, ["t"]
+      decision.source = ReviewSource.HUMAN
+    result = second_screen_with_llm(
+      session, over="all", model_id="stub-model", enrich_missing=False)
+    # the stand-in answers no second screen, so the first is left as well
+    assert (result.remaining, result.unreadable) == (1, 1)
+    read.paper.abstract = None
+    with pytest.raises(NoPaperToSend):
+      second_screen_with_llm(
+        session, over="all", model_id="stub-model", enrich_missing=False)
+    assert len(unread_decisions(session, session.decisions)) == 2
+    return
+  else:
+    assert waiting_for_their_doi(session) == [unread]
+    classify_papers_with_llm(
+      session, model_id="stub-model", enrich_missing=False,
+      require_examples=False)
+  assert self._titles(model.prompts[0]) == [read.paper.title]
 @
 
 The batch is filled past the records passed over, so that a loop of
@@ -12030,7 +12148,7 @@ def rule_only_tags(
         batch for batch, members in batches.items()
         if len({batch_reason_key(d.agent_reason) for d in members}) == 1
         and batch_reason_key(members[0].agent_reason) is not None
-        and len({get_paper_id(d.paper) for d in members})
+        and len(first_of_each_paper(members))
         >= SHARED_REASON_MIN_RECORDS
     }
     left_aside = {t.casefold() for t in excluded} | NOTE_TAGS
@@ -12911,6 +13029,19 @@ def truncate_reason(reasoning: str) -> str | None:
     return reasoning[: MAX_REASON_CHARS - 1].rstrip() + "\u2026"
 
 
+def copies_shown(
+    session: ReviewSession, batch_result: LLMBatchResult
+) -> dict[str, list[ReviewDecision]]:
+    """The copies that each answer of `batch_result` is for, by the paper
+    id it names: those the run grouped for the prompt, else the pending
+    ones of the first pending decision under the id
+    (`copies_by_paper_id`)."""
+    return batch_result.copies or copies_by_paper_id(
+        [d for d in session.decisions if d.status == DecisionStatus.PENDING],
+        session.decisions,
+    )
+
+
 def apply_llm_decisions(
     session: ReviewSession,
     batch_result: LLMBatchResult,
@@ -12921,10 +13052,8 @@ def apply_llm_decisions(
     Apply LLM decisions to session, marking as LLM_UNREVIEWED.
 
     Each answer is given to the copies the run grouped for the prompt
-    (`batch_result.copies`) that the session still holds as the same
-    objects, pending; for a result without groups, to the first
-    pending decision under its paper id and its pending copies of the
-    same work (`copies_by_paper_id`). No other decision gets it.
+    (`copies_shown`) that the session still holds as the same objects,
+    pending. No other decision gets it.
 
     Args:
         session: The review session to update
@@ -12940,10 +13069,7 @@ def apply_llm_decisions(
     """
     updated = []
     in_session = {id(d): d for d in session.decisions}
-    copies = batch_result.copies or copies_by_paper_id(
-        [d for d in session.decisions if d.status == DecisionStatus.PENDING],
-        session.decisions,
-    )
+    copies = copies_shown(session, batch_result)
 
     logger.info(f"Applying LLM decisions for {len(batch_result.decisions)} papers")
 
@@ -13715,6 +13841,38 @@ def test_a_pending_namesake_is_its_own_paper(self, monkeypatch):
   assert namesake.paper is own_paper
 @
 
+So are two titles under one DOI, a paper and the workshop whose DOI it was given
+(\cref{sec:titles-under-one-doi} in the review module): each is shown with its
+own text and answered in its turn, and a person's verdict on the one does not
+hold back the other.
+
+<<classify copies together test methods>>=
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_two_titles_under_one_doi_are_two_papers(self, monkeypatch, by_hand):
+  workshop, paper = (ReviewDecision(
+    paper=Paper(title=title, authors=["Ada Lovelace"], year=2021,
+                doi="10.5555/two-1027", abstract=f"Text of {title}."),
+    provider="openalex") for title in ("The workshop", "Tracing loops"))
+  if by_hand:
+    workshop.status, workshop.tags = DecisionStatus.KEPT, ["on"]
+  session = self._session([workshop, paper])
+  model = TitleAnsweringModel({
+    "The workshop": [{"decision": "kept", "tags": ["on"], "confidence": 0.75,
+                      "reasoning": "On topic."}],
+    "Tracing loops": [{"decision": "discarded", "tags": ["off"],
+                       "confidence": 0.75, "reasoning": "Off topic."}]})
+  model.install(monkeypatch)
+  for decided in ([paper],) if by_hand else ([workshop], [paper]):
+    result = classify_papers_with_llm(
+      session, model_id="stub-model", require_examples=False,
+      allow_new_tags=True, enrich_missing=False)
+    assert apply_llm_decisions(session, result) == decided
+  assert [d.status.value for d in session.decisions] == ["kept", "discarded"]
+  assert model.shown == ([] if by_hand else [["The workshop"]]) + [
+    ["Tracing loops"]]
+  assert "Text of Tracing loops." in model.prompts[-1]
+@
+
 The works are told over all the decisions under the id, decided ones
 too, as the load tells them.  Beside a decided copy of 2020, a pending
 copy without a year is ambiguous between the 2020 and a pending 2024
@@ -13918,6 +14076,10 @@ paper; so does a namesake decided meanwhile under the same hash id,
 though it is another work.  The paper then stays pending, and the next
 run pays for its answer again.  An answer that is not left is applied
 only to the copies that were shown (\cref{sec:decision-application}).
+Another paper that has the same DOI is not the paper: of two titles under one
+DOI (\cref{sec:titles-under-one-doi} in the review module) the one that was
+shown counts ([[copies_shown]]), and a person's verdict on the other takes no
+paid answer away.
 The question, which decisions of a paper were made since, is
 [[decided_since]]'s in the review module, since the merge of a save that
 lets a person's verdict stand asks it of a paper's copies too
@@ -13949,8 +14111,10 @@ def decided_meanwhile(
     the session took in what other processes saved during the run
     (`decided_since`)."""
     decided = decided_since(session, decided_before, moves_before)
+    copies = copies_shown(session, batch_result)
+    papers = {paper_id: shown[0].paper for paper_id, shown in copies.items()}
     return {answer.paper_id for answer in batch_result.decisions
-            if decided(answer.paper_id)}
+            if decided(answer.paper_id, papers.get(answer.paper_id))}
 
 
 def save_llm_decisions(
@@ -14162,6 +14326,40 @@ def test_one_copy_decided_by_hand_leaves_the_paper(self, tmp_path,
                  stored[("twice", "s2")]]) == [
     ("kept", "human", ["by-hand"]), ("pending", "human", [])]
   assert left == {"doi:" + self.PREFIX + "twice"}
+@
+
+Another paper with the DOI is not a copy.  A person decided the volume before
+the run and decides otherwise while the model reads the paper in it: the answer,
+which was paid for, is stored, as it is when the volume has a DOI of its own.
+
+<<hand verdict meanwhile test methods>>=
+@pytest.mark.parametrize("volume_doi", ["once", "volume"])
+def test_a_hand_verdict_on_another_paper_of_the_doi_leaves_the_answer(
+  self, tmp_path, monkeypatch, volume_doi
+):
+  from scholar.review import (
+    read_session_file, record_human_decision, save_session,
+  )
+
+  def decide_the_volume(decision, status):
+    decision.status, decision.tags = status, ["by-hand"]
+    decision.source = ReviewSource.HUMAN
+    record_human_decision(decision, "decide", by="a reviewer")
+
+  def meanwhile(path):
+    other = read_session_file(path, use_registry=False)
+    decide_the_volume(other.decisions[0], DecisionStatus.KEPT)
+    save_session(other)
+
+  volume = self._copy("openalex", "Proceedings", volume_doi)
+  decide_the_volume(volume, DecisionStatus.DISCARDED)
+  _, path, (updated, left) = self._run(
+    tmp_path, monkeypatch, meanwhile,
+    decisions=[volume, self._copy("s2", "Found once", "once")])
+  assert [(d.status.value, d.source.value) for d in read_session_file(
+    path, use_registry=False).decisions] == [
+      ("kept", "human"), ("discarded", "llm")]
+  assert (len(updated), left) == (1, set())
 @
 
 A run that nobody disturbs classifies every paper and leaves none, and
@@ -15520,7 +15718,9 @@ def sample_population(
     no_confidence: bool = False,
     rescreened: bool = False,
 ) -> list[tuple[str, str, ReviewDecision]]:
-    """Return the eligible decisions as sorted `(session, paper id, decision)`.
+    """Return the eligible decisions as sorted `(session, name, decision)`:
+    one of each paper, by its paper id, or by the decision id where that
+    paper id has several titles (`record_names`).
 
     Eligible are unreviewed LLM or agent decisions whose status value is in
     `statuses` and whose confidence lies in `[min_confidence,
@@ -15528,12 +15728,14 @@ def sample_population(
     never a classification the model proposed in a conversation. With
     `rescreened`, only those a rescreen changed (`rescreen_changed`).
     """
-    from scholar.notes import get_paper_id
-    from scholar.review import rescreen_changed
+    from scholar.review import (
+        first_of_each_paper, record_names, rescreen_changed,
+    )
 
     pool: dict[tuple[str, str], ReviewDecision] = {}
     for session in sessions:
-        name = session_label(session)
+        name, names = session_label(session), record_names(session)
+        eligible = []
         for decision in session.decisions:
             if not is_unreviewed_machine(decision):
                 continue
@@ -15550,7 +15752,9 @@ def sample_population(
                 machine_confidence(decision), min_confidence, max_confidence
             ):
                 continue
-            pool.setdefault((name, get_paper_id(decision.paper)), decision)
+            eligible.append(decision)
+        for decision in first_of_each_paper(eligible):
+            pool[name, names[id(decision)]] = decision
     return [(name, pid, d) for (name, pid), d in sorted(pool.items())]
 @
 
@@ -15825,6 +16029,31 @@ def _sessions(self):
         session("draw-b", [(out, llm, 0.95)] * 6
                 + [(out, ReviewSource.LLM_REVIEWED, 0.9)]),
     ]
+
+def test_two_papers_with_one_doi_are_drawn_and_read_each(self):
+    """The second was in no population, and what was found of the first
+    was said of it (#1027)."""
+    from scholar.agreement import sample_bands
+
+    session = self._sessions()[1]
+    del session.decisions[3:]
+    session.decisions[1].paper.doi = session.decisions[2].paper.doi
+    draw = draw_llm_sample([session], statuses={"discarded"}, seed=1, size=3)
+    assert draw.population == 3
+    volume, paper = session.decisions[1:]
+    assert {entry["paper_id"] for entry in session.llm_samples[0].papers} == {
+        session.decisions[0].paper.id, volume.decision_id, paper.decision_id}
+    paper.source = ReviewSource.LLM_REVIEWED
+    paper.status = DecisionStatus.KEPT
+    assert sampled_for_review(session) in (
+        [session.decisions[0], volume], [volume, session.decisions[0]])
+    assert all(d is not paper for d in sampled_for_review(session))
+    [report] = sample_reports([session])
+    assert (report.reviewed, report.changed, report.not_found) == (1, 1, 0)
+    selection = second_screen_candidates(session, sample=draw.sample_id)
+    assert len(selection.decisions) == 3 and not selection.not_in_session
+    assert listed_decisions(session, [volume.decision_id, paper.decision_id],
+                            decided=True).papers == 2
 
 def test_reproducible_and_eligible_only(self):
     first = draw_llm_sample(
@@ -16878,12 +17107,21 @@ whatever its rank, so nothing changes for it.
 def copies_under_ids(
     session: ReviewSession,
 ) -> dict[str, list[ReviewDecision]]:
-    """The decisions of `session` under each paper id, in its order."""
+    """The decisions of `session`, in its order, under each paper id, and
+    those of its paper under each decision id that a sample drew."""
     from scholar.notes import get_paper_id
+    from scholar.review import (
+        decisions_by_id, decisions_by_identity, is_decision_id, records_of,
+    )
 
-    held: dict[str, list[ReviewDecision]] = {}
-    for decision in session.decisions:
-        held.setdefault(get_paper_id(decision.paper), []).append(decision)
+    held = decisions_by_id(session.decisions)
+    drawn = {entry.get("paper_id") for sample in session.llm_samples
+             for entry in sample.papers}
+    if any(map(is_decision_id, drawn)):
+        for name, decision in decisions_by_identity(session).items():
+            if name in drawn:
+                held[name] = records_of(
+                    decision.paper, held[get_paper_id(decision.paper)])
     return held
 
 
@@ -17294,7 +17532,7 @@ def sampled_for_review(session: ReviewSession) -> list[ReviewDecision]:
     """Return the sampled decisions of `session` not yet reviewed."""
     held = copies_under_ids(session)
     queue: list[ReviewDecision] = []
-    queued: set[str] = set()
+    queued: set[str | int] = set()
     for sample in session.llm_samples:
         for entry in sample.papers:
             decision = drawn_copy(held.get(entry["paper_id"], []), entry,
@@ -17303,10 +17541,10 @@ def sampled_for_review(session: ReviewSession) -> list[ReviewDecision]:
                 decision is not None
                 and is_unreviewed_machine(decision)
                 and not reset_since_draw(decision, sample.drawn_at)
-                and entry["paper_id"] not in queued
+                and queued.isdisjoint({entry["paper_id"], id(decision)})
             ):
                 queue.append(decision)
-                queued.add(entry["paper_id"])
+                queued |= {entry["paper_id"], id(decision)}
     return queue
 @
 
@@ -21991,14 +22229,17 @@ def listed_paper_id(entry: str) -> str:
     """The id an entry of a list names, as `Paper.id` writes it.
 
     The entry is cut at its first tab and stripped; a `hash:` id is
-    lower-cased, anything else is read as a DOI (`doi:`, a resolver
-    link or bare) and normalised. An empty entry gives "".
+    lower-cased, the id of a decision (`d:`) is kept as it is, and
+    anything else is read as a DOI (`doi:`, a resolver link or bare) and
+    normalised. An empty entry gives "".
     """
     written = entry.split("\t", 1)[0].strip()
     if not written:
         return ""
     if written.lower().startswith("hash:"):
         return written.lower()
+    if is_decision_id(written):
+        return written
     return f"doi:{Paper._normalize_doi(written)}"
 
 
@@ -22147,9 +22388,15 @@ def listed_decisions(
 
     listed = ListedPapers([])
     chosen: set[int] = set()
-    for given, held in drawn_decisions(session, paper_ids).items():
+    by_identity = decisions_by_identity(session)
+    drawn = drawn_decisions(
+        session, [one for one in paper_ids if one not in by_identity])
+    drawn |= {one: [by_identity[one]] for one in paper_ids
+              if one in by_identity}
+    for given, held in drawn.items():
         fitting = [d for d in held if d.is_decided == decided]
-        if held and get_paper_id(held[0].paper) != given:
+        if held and given not in (get_paper_id(held[0].paper),
+                                  held[0].decision_id):
             listed.followed += 1
         if not held:
             listed.not_in_session += 1
@@ -22159,7 +22406,7 @@ def listed_decisions(
             listed.taken += 1
             chosen.update(id(d) for d in fitting)
     listed.decisions = [d for d in session.decisions if id(d) in chosen]
-    listed.papers = len({get_paper_id(d.paper) for d in listed.decisions})
+    listed.papers = len(first_of_each_paper(listed.decisions))
     return listed
 @
 
@@ -22378,8 +22625,6 @@ def second_screen_candidates(
         ValueError: For none or more than one, an unknown `over` or a
             sample the session lacks.
     """
-    from scholar.notes import get_paper_id
-
     if [over, sample, ids].count(None) != 2:
         raise ValueError(
             "A second screen needs exactly one of over (all or machine), "
@@ -22414,11 +22659,13 @@ def second_screen_candidates(
             selection.reset_since_draw += 1
             if replaced_since_draw(copy, held.drawn_at):
                 selection.replaced_since_draw += 1
+    drawn_as = {id(decision): paper_id for paper_id in drawn
+                if paper_id not in gone
+                for decision in copies.get(paper_id, [])}
     for decision in session.decisions:
-        paper_id = get_paper_id(decision.paper)
-        if paper_id not in drawn or paper_id in gone:
+        if id(decision) not in drawn_as:
             continue
-        held, _ = drawn[paper_id]
+        held, _ = drawn[drawn_as[id(decision)]]
         if decision.is_decided \
                 and not drawn_decision_gone(decision, held.drawn_at):
             selection.decisions.append(decision)
@@ -22610,7 +22857,8 @@ def second_screen_with_llm(
     ]
     already = len(selection.decisions) - len(to_screen)
     <<leave out what the model refused to screen before>>
-    copies = copies_by_paper_id(to_screen, session.decisions)
+    copies = copies_by_paper_id(readable_titles_first(to_screen),
+                                session.decisions)
     if not copies:
         why = []
         if already:
@@ -22743,11 +22991,13 @@ if rescreen:
     result.set_apart = len(apart)
 else:
     left += apart
-unreadable = set() if without_abstract else unread_paper_ids(session, left)
+unreadable = [] if without_abstract else unread_decisions(session, left)
 if reading is not None and unreadable:
     from scholar.llmtools import readable_with_tools
 
-    unreadable -= readable_with_tools(session, left)
+    with_text = readable_with_tools(session, unreadable)
+    unreadable = [d for d in unreadable
+                  if get_paper_id(d.paper) not in with_text]
 result.unreadable = len(unreadable)
 result.remaining = len(left) - result.unreadable
 @
@@ -23434,9 +23684,9 @@ def test_other_records_of_a_screened_work_are_hidden(self, monkeypatch):
   assert "Tracing Tables" in prompt
 @
 
-Copies of one paper under one id are shown once and are each given
-the screening; when the run fills a missing abstract, every copy gets
-the filled paper, as the copy shown does.
+Copies of one paper under one id, here with the title in capitals in one of
+them, are shown once and are each given the screening; when the run fills a
+missing abstract, every copy gets the filled paper, as the copy shown does.
 
 <<second screen test methods>>=
 def test_each_copy_under_one_id_is_screened_and_enriched(
@@ -23449,7 +23699,7 @@ def test_each_copy_under_one_id_is_screened_and_enriched(
   machine = session.decisions[0]
   machine.paper = replace(machine.paper, abstract=None)
   copy = ReviewDecision(
-    paper=replace(machine.paper, title="Compiler Course Design, Again"),
+    paper=replace(machine.paper, title=machine.paper.title.upper()),
     provider="crossref", status=DecisionStatus.DISCARDED,
     tags=["off-topic-false-hit"], source=ReviewSource.LLM_UNREVIEWED,
     llm_model="model-a",
@@ -23971,6 +24221,25 @@ The space is deduplicated by paper id. A session can hold the same paper
 twice (the loader derives arXiv DOIs from URLs, so two records saved as
 distinct can coincide on reload), and two entries under one key make
 biber abort; keeping the first occurrence resolves both citations to it.
+
+It can also hold two different titles under one DOI, perhaps two papers (\cref{sec:titles-under-one-doi} in the review module).  The
+text, the keys and the cached sections name papers by paper id, so only the
+first is written about.  That was silent until December 2026
+(\url{https://github.com/dbosk/scholarcli/issues/1027}); now
+[[generate_literature_synthesis]] names each one that is left out, since a
+synthesis that lacks a kept paper must say so.
+
+<<warn of the kept papers whose id another one has>>=
+written_about = {id(decision) for decision in kept_all}
+for left_out in first_of_each_paper(
+        d for d in session.decisions if d.status == DecisionStatus.KEPT):
+    if id(left_out) not in written_about:
+        logger.warning(
+            f"Left out of the synthesis: {left_out.paper.title!r} "
+            f"({left_out.decision_id}), a kept paper stored under the same "
+            f"DOI as another one ({left_out.paper.doi}). {MAYBE_TWO_WORKS}"
+        )
+@
 
 <<llm review synthesis>>=
 def _unique_by_paper_id(
@@ -25062,19 +25331,17 @@ grouping made.
 def papers_without_theme(groups: dict) -> list[ReviewDecision]:
     """The papers of `groups` (as `_group_kept_papers_by_theme` makes
     them) that have no theme, each once, in their order."""
-    from scholar.notes import get_paper_id
-
-    themed = {get_paper_id(decision.paper)
-              for name, papers in groups.items()
-              if not without_theme_group(name) for decision in papers}
-    unthemed: dict = {}
+    themed, others = [], []
     for name, papers in groups.items():
-        if without_theme_group(name):
-            for decision in papers:
-                paper_id = get_paper_id(decision.paper)
-                if paper_id not in themed:
-                    unthemed.setdefault(paper_id, decision)
-    return list(unthemed.values())
+        (others if without_theme_group(name) else themed).extend(papers)
+    with_theme = {id(decision) for decision in themed}
+    return [decision for decision in first_of_each_paper(themed + others)
+            if id(decision) not in with_theme]
+<<llm review imports>>=
+from scholar.review import (
+    decisions_by_identity, first_of_each_paper, is_decision_id,
+)
+from scholar.scholar import MAYBE_TWO_WORKS
 @
 
 A reader of the synthesis gets a heading that says what the section
@@ -28960,6 +29227,7 @@ def generate_literature_synthesis(
 
     total_kept_papers = len(kept_all)
     kept_decisions = kept_all
+    <<warn of the kept papers whose id another one has>>
     <<warn of the labels read as themes for want of a kind>>
 
     # Limit papers if requested

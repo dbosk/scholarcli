@@ -431,7 +431,7 @@ context (#107). `review.save_session` now:
   loaded verdict when its record has that verdict's time and, where it has a
   name, that name; the same screener twice in one second cannot be told apart
   (`corrections_of`, both sides' relabels together; the later one holds, also over the one who
-  decided), and a record holds it by `verdict_mark` (`records_of`). A decision
+  decided), and a record holds it by `verdict_mark` (`reset_places_of`). A decision
   without a new reset record, a snapshot or a person's review is passed over
   (`may_hold_it_elsewhere`): after `relabel --all` that is nearly every one.
   `correct_replaced_verdict` then sets the example mark on the record, and adds
@@ -513,7 +513,9 @@ context (#107). `review.save_session` now:
   "Meanwhile" is `decided_since(session, decided_before, moves_before)`,
   which `decided_meanwhile` (classify, rq) asks too: a decided state not
   there before (counted per id chain), or a person's under an id that a
-  fold or rename made since leads to. Never yields: a person's verdict, or
+  fold or rename made since leads to; of two papers under one DOI only a
+  verdict on this one counts (`since(paper_id, paper)`, `records_of`, #1027).
+  Never yields: a person's verdict, or
   a machine's that was in the baseline. The states are only computed when
   there is such a verdict (0.2 s on 10,000 decisions). (`hands_stand`
   replaced `yield_to_hand_verdicts`, which

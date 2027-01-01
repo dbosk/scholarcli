@@ -410,11 +410,13 @@ main 18eda86 loads only its three fields by name
 (`dec_data.get(name)`), so it ignores the field and drops it on save
 (read, not run).
 **`scholar sessions set-abstract S (--paper-id ID | --doi D) --file F
---from TEXT [--by NAME] [--replace] [--dry-run]`**, or `--abstracts-file
+--from TEXT [--by NAME] [--replace] [--all-copies] [--dry-run]`**, or `--abstracts-file
 F` (lines `ID<TAB>FROM<TAB>ABSTRACT`, split at the first two tabs, so
 tabs inside the abstract become spaces; fewer than three columns
 refused; the `--reasons-file` conventions: `utf-8-sig`, lines end at
-`\n`, blank/`#` skipped, ID = paper id or DOI bare/`doi:`;
+`\n`, blank/`#` skipped, ID = paper id, decision id or DOI bare/`doi:`;
+an id of two titles is refused, see "The name of a paper whose id another
+has" in `versions-copies-renames.md`;
 `cli.parse_abstracts_file`, every bad line named, exit 2 before
 loading) (#258, cli.nw `sec:sessions-set-abstract`, review.nw
 `sec:set-abstract`) stores an abstract found by hand. `--file -` reads

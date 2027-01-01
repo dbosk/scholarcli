@@ -5,7 +5,7 @@ Agent notes for Scholar; the index is `AGENTS.md` in the repository root.
 ## Preprint Fallback (adopt a preprint when no PDF is found)
 
 When enrichment ends with no `pdf_url` (providers + Unpaywall found
-nothing), `preprint.find_preprint(paper, search=False, failed=None)` (`failed` gets the services that did not answer, #925) tries to locate a
+nothing), `preprint.find_preprint(paper, search=False, failed=None, leave=None)` (`failed` gets the services that did not answer, #925; `leave` says of a replacement that it is another work, and the search goes on to the next version, #1028) tries to locate a
 preprint version and **replace the entry with it** (preprint DOI, venue,
 pdf_url) so citations point at the version actually read. The published
 DOI is kept in `Paper.published_versions`
@@ -223,14 +223,118 @@ sessions, made in memory, not by the merge.
   unregistered, when it is another work than the one held (#513), and the
   load takes anything of the held object only if `may_be_copies`
   (`paper_as_read`, session-integrity.md "a session read again").
-- **One question under one id**: `same_work_under_one_id` (scholar.nw
-  `sec:one-id`) says whether two records with one `Paper.id` are one work:
-  a DOI yes, a hash `plausibly_same_work`, which for two records without a
-  DOI is `same_work_without_doi`. Asked by the registry,
-  `deduplicate_papers`, `may_be_copies` (`copy_unions`, the load) and
-  `is_same_id_namesake`. `Paper.id` calls
+- **Two questions under one id** (#1027). *Is what a search or a lookup found
+  the work held?* `same_work_under_one_id` (scholar.nw `sec:one-id`): a DOI
+  yes, whatever the titles (a subtitle left out must not make two results of
+  one); a hash `plausibly_same_work`, which for two records without a
+  DOI is `same_work_without_doi`. Asked by the registry (`register`),
+  `work_among` (`deduplicate_papers`, `placed_among`, the append),
+  `parts_returning`, `apply_lookup` and `is_same_id_namesake` (hash ids
+  only). *Do two records that a session holds share a paper?* `may_be_copies`
+  (review.nw `sec:titles-under-one-doi`): under a DOI only with one title
+  (`titles_differ`, by `letters_of`; one without a title fits any), so that no
+  load or save writes one work's text over another's; a hash as above. Two
+  titles under one DOI are two unions, two rows in the TUI, two papers for the
+  classifier, and possible copies (`_one_id_pairs`), folded only when a person
+  says so (`--one-work`, below). Titles and surnames are compared by one
+  function everywhere, `letters_of` (scholar.nw: no case, accents, markup or
+  punctuation; `titles_differ` asks it); `letters_only` keeps accents and is
+  for venues alone, since namesakes' stored ids are made with it. `Paper.id` calls
   `legacy_hash_paper_id`, whose formula must not change
   (`test_stored_ids_do_not_move`).
+- **The name of a paper whose id another has** (#1027; cli.nw
+  `sec:a-name-of-two-papers`). The commands that change a record, and the lists
+  of ids, take a decision id (`d:...`) where they take a paper id, also a
+  retired one (`decisions_by_identity`; not `notes show`, `prov found-via` and
+  the pattern `~i`): the
+  shared resolver `decisions_by_doi_and_id`, the lists of ids
+  (`listed_paper_id`, `listed_decisions`), the tools of models. A DOI or paper
+  id whose selected records have different titles is refused, with each one's
+  decision id, title, year and first author, never its verdict
+  (`refuse_two_papers`, `decisions_chosen`; exit 2): `decide` (all forms),
+  `screen`, `set-abstract`, `reset`, with `--all-copies` as the way for one
+  work in two spellings; `relabel`, `withdraw-decision`, `llm ask` and
+  `reconcile --keep-apart` without that way. A bad line of a file refuses the
+  whole run, as any unknown id does. `review.record_names(session)` gives each
+  decision's name (paper id, or decision id where titles differ) and
+  `first_of_each_paper` one decision per paper: use these two, not
+  `get_paper_id`, for anything that lists papers or keys them within a run
+  (sheets, `DecisionApp`, `SessionTools`, `scholar mcp`, the draws of
+  `llm sample`, `rescreen --ids-out`). What a session FILE
+  stores by paper id stays so: notes (`notes.py`: two papers under one DOI
+  share one note), draws of the rest (`--rest-sample`, `tier-sample`: both
+  papers or neither), label proposals. The synthesis names
+  papers by paper id too: it writes about the first and warns of the other.
+- **Which record is this paper's?** (#1027; review.nw, after `record_names`;
+  scholar.nw, after `titles_differ`). Never take a decision by its paper id
+  alone: a verdict, an answer, a copy or a count then goes to the other paper
+  of the DOI. Ask `one_paper(a, b)` of two papers (one id and not two titles)
+  and `records_of(paper, held)` of the decisions held under an id (`held` from
+  `decisions_by_id`): under the paper's own id only those of its title, also
+  when another title is alone there; under an id that a rename or a fold led
+  to, the only paper there whatever its title, and of two papers the one with
+  its title, else none. `paper_key(paper)` where a set or a dictionary needs a
+  key, `len(first_of_each_paper(...))` for a count, `titles_by_id` for a line
+  that has only the id (it shows both titles). Who asks: `decided_since`,
+  `apply_tombstones`, the pairs of a rename, a fold or a version link
+  (`went_into`), `retirements_of_folds`, `keep_lost_records`,
+  `drawn_decisions`, the journal of `scholar mcp`, `keep_lookup_of_papers`,
+  `set-abstract`. By the id on purpose: PDFs, full texts and citation lists
+  (one DOI, one answer), chains of renames and folds.
+- **A DOI that two different works come with** (#1027; scholar.nw
+  `sec:two-works-one-doi`). *Clearly* two works (`two_works_under_one_doi`):
+  the titles differ and neither begins or ends with the other
+  (`title_in_the_other`: a subtitle, "[Retracted]"), and so do the first
+  authors' surnames, or the years by more than 1, or the kinds (thesis or not);
+  a missing field says nothing. No measure of how alike two titles are, so
+  every message says `MAYBE_TWO_WORKS` ("They may be two works, or one with two
+  titles."), never that a DOI is wrong. Of 240,315 DOIs in the maintainer's
+  sessions 33 are two works by this rule (December 2026; 61 before `letters_of`
+  and `title_in_the_other`).
+  A search, an add or a chain that meets such a work under a held DOI makes no
+  record and writes nothing on the held one but the link to the search, and
+  tells it (`note_other_work`, `told_other_works`, inside `told_renames`, so at
+  every place that tells renames). Two services in one search: the first is
+  kept, with a WARNING (`deduplicate_papers`); in a chain `one_doi_apart` parts
+  the forms of one DOI, so that each title of the session gets its own entry and
+  the second of two new works is told, not merged into the first; two forms with
+  one title are never apart; a form without the DOI goes with its title, and the
+  sources of the DOI count together for
+  `--min-sources`. When two titles are HELD under
+  the DOI, what is found goes to the record of its title (`work_among` prefers
+  it, then one that begins or ends with it or the reverse; also `find_session_work` and `matching_entries`: `sessions check`,
+  `--cited-from`), and to neither when it has neither. Lookups: "A DOI that two
+  papers of the session have" in `enrichment.md`. Shown: `sessions show` and
+  its JSON (`two_titles_one_doi`), the report, `sessions reconcile`; no
+  conflicting copies, whatever their verdicts. `llm classify` takes the first
+  and says which one a later run takes (`waiting_for_their_doi`). Counts of
+  papers go by `copies_of_each_paper`. An ADOPTED DOI that a record holds which is
+  not clearly another work: the paper takes that record's title
+  (`DoiHolder.title`, in `apply_lookup`, enrich.nw `sec:title-of-the-held`), so
+  that the next reconcile folds the two. Not told apart: the Crossref check
+  (`verify`, `enrich`), which puts what it finds for a DOI on both. No command
+  corrects a wrong DOI. An older scholar (before #1027) that saves the session
+  writes the first title and its text over the second again, and this one cannot
+  see that it happened.
+- **Two titles that a person says are one work** (review.nw `sec:one-work`):
+  `sessions reconcile S --one-work d:A d:B [--dry-run]`, in the hint of
+  `sessions show` and `sessions reconcile` (`one_work_commands`). Every record
+  with B's title is folded into A's by `reconcile_copies(pairs=...)`
+  (`join_as_one_work`, tie `one-work`); A's paper stands and B's fills its gaps,
+  with A's abstract unless only B's was looked at. Nothing else is folded or
+  recorded. `NotOneWork` (exit 1): two DOIs, one title, a pair kept apart under
+  an id that either had, or two verdicts that `_fold_direction` does not fold.
+  The refusal says what differs (`differing_fields`, by `told_verdict`, which
+  `copy_verdict` compares). Two records that one or two persons gave the same
+  verdict and labels in two commands ARE joined: a person's time, name and
+  reason are no part of `copy_verdict`. Two that an agent decided in two commands
+  are not: its reason and time are. The way out (`way_to_one_verdict`, printed
+  only where a run showed that it works): one agent, or one person, decides
+  both `d:` ids again in one `sessions decide ... --force`, then `--one-work`.
+  None after a reset, and none for two deciders: whoever decides over another's
+  verdict leaves it in the history of each record, and the histories differ.
+  The joined record keeps A's decision id, or B's when only B was decided
+  (the decided record is the one that stays; A's title stands all the same).
 
 **Namesakes: two works of one title and first author, without a DOI** (#949,
 #513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;
@@ -448,6 +552,20 @@ session or a path). The second reading gives what was saved during the wait
 for the lock (`test_a_reconcile_that_waited_undoes_nothing`); since #958 every
 second reading does, so it needs no registry of its own.
 
+**What a lookup did about a pair kept apart** (#1028, review.nw
+`sec:lookups-and-pairs`, `TestLookupsOfPairsKeptApart`). `--undo` drops a
+`title-kept-apart` record that no pair supports any more
+(`forget_lookups_let_go`: in `let_papers_join`, at each load, and at the end of
+the merge that each save makes, since a save prefers any lookup record to none). It drops a `doi-of-another` record too, when no record with another
+title has the DOI any more. `--keep-apart` names an
+abstract that one of the two got from the other: taken from its record, or
+given by a service for its DOI (`abstracts_of_the_other`: the origin with the
+text's digest; not one given by hand). `--drop-abstract` takes it away with the
+lookup's record (`drop_abstract`), also for a pair kept apart before; never
+unasked. A process that had loaded the text does not write it back (the last
+case of "settle the abstract against the file's hand records": the only
+abstract that a file can take away).
+
 **Pairs kept apart** (#952, review.nw `sec:kept-apart`,
 `TestPapersKeptApart`): `sessions reconcile S --keep-apart ID ID [--by]
 [--note] [--dry-run]`, `--undo` takes it back; folds nothing in that run.
@@ -601,7 +719,8 @@ notes; since #942 also a preprint's DOI copy, `_doi_copy_pairs` with
 `versions=True`, paper by `one_entry_of`, all under `one_work_for_sure`;
 copies of one work under one id, `_one_id_pairs`, which leave no tombstone
 but a retirement, under a DOI only if the file stored one title for both,
-`stored_title`; and a pending decision into the one that links its DOI,
+`stored_title` (a further title is paired with the first record and listed
+as a possible copy); and a pending decision into the one that links its DOI,
 `_linked_pairs`; repeated until no pair is left, so a second reconcile folds nothing),
 saves (its save meets the file it loaded, so `file_as_loaded`
 keeps the merge from taking anything from a file copy, and the
@@ -1106,9 +1225,9 @@ under its own DOI beside the old record.
 `read_session_file` reads all of a file's papers first and
 `copy_unions` (or `united_copies`, papers only) makes the copies of one
 work under one id one `Paper`: per id, a copy joins the union it may be
-a copy of (`may_be_copies`: any copy under a `doi:` id, since one DOI
-is one work whatever the years; else `plausibly_same_work` against the
-union so far) or starts one; a copy that may be of 2+ unions (a yearless
+a copy of (`may_be_copies`: under a `doi:` id any copy of one title
+(`titles_differ`, #1027), whatever the years; else `plausibly_same_work`
+against the union so far) or starts one; a copy that may be of 2+ unions (a yearless
 copy beside a 2020 and a 2024 work) is in none and keeps its own paper
 (told after all unions are formed: members are re-judged against the
 other unions, unions that lost one are merged again). Each union: its

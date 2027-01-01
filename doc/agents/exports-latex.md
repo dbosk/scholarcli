@@ -296,7 +296,7 @@ sheet (refused, status 2). Each document says it is a selection:
   body of a `\section{Selection}` before the lists.
 - Audit table (`build_audit_table_latex(selection=)`, review.nw "A
   table of a selection"): rows = the whole table's rows (built from
-  all copies) that hold a selected copy (`AuditRow.paper_ids`);
+  all copies) that hold a selected copy (`AuditRow.records`);
   the screening and hand-added sentences get the decisions of those
   works only; searches, dates, samples stay the session's. Caption:
   template `caption_selected` ("Hit list" / "Träfflista", not "Full
@@ -1049,10 +1049,11 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   no or another edition takes the records naming that edition
   (`same_edition=True`) when there are any; a DOI match stands;
   `audit_work_key` and `sessions check` deliberately unchanged)
-  → `CitedEntry.works` (the paper ids of the matched decisions; work keys
+  → `CitedEntry.works` (the `record_names` of the matched decisions: their paper
+  ids, or decision ids where one DOI has two titles, #1027; work keys
   until December 2026, which marked the row of a namesake too, #949) →
   `collect_audit_rows(..., cited_works=)`: a row is cited when one of its
-  `AuditRow.paper_ids` is; ask rows by these ids, never by `audit_work_key`.
+  `AuditRow.names` is; ask rows by these names, never by `audit_work_key`.
   Of namesakes (several rows of one work key) `cited_namesake` takes the one
   matched by DOI, else the one of the nearest year; an entry that fits
   several alike cites none (`CitedEntry.namesakes`, named on stderr, counted
