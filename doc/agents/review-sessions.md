@@ -171,8 +171,9 @@ a collapsed work's row, `;`) goes through `discard_dialog` (tui.nw
 (`discard_carried(d)` = `decision_tags(d.tags, d.status != DISCARDED)`,
 what decide keeps: a keep's themes, a discarded paper's motivations and
 category; over the decisions `label_hider` does not hide). The kept
-papers' themes (`discard_themes`/`own_themes`) come first, marked
-"(theme)", and are no motivation (the converse of #195, as decide's own
+papers' labels (`discard_themes`/`own_themes`) come first, each marked
+with its declared kind (`kind_words`: "(theme)", "(inclusion label)", "(no
+declared kind)"; #957), and are no motivation (the converse of #195, as decide's own
 `--tag` rule). The answer is a `DiscardTags(chosen, carried)`;
 `.given` = the ticked tags no picked paper carries (decide's `--tag`);
 `.of(d)` = `tags_after_decision(d's own ticked carried tags in d's
@@ -1920,6 +1921,13 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   search and jumps wrap ("Wrapped to the top./bottom."; "No other paper in
   the list matches 'q'./is still to be screened." when only the paper
   under the cursor matches).
+- Labels are not called themes (#957): `T` is "Keep with labels" (its id
+  `keep-with-themes` stays), the dialogs of `T` and `d` are titled by
+  `labels_title(keep)` ("Keep with labels"/"Discard with labels") wherever
+  one opens, decide -i too, and the paper screen shows the labels by kind
+  (`label_sections` over review.nw's `labels_by_kind`, which asks
+  `declared_kind`): "Reasons to keep"/"Reasons to discard" (the verdict's own
+  first), "Themes", "Labels without a declared kind", "Notes and marks".
 - Paper screen (`AbstractScreen`): `s` keep, `T`, `d`, `p`, `e` notes,
   `G` enrich (was `e`; "press G to enrich it"), `C`, `r`, `a`/`A`, `?`,
   `m`, `c`, `J`/`K` next/previous paper of the filtered list

@@ -396,7 +396,7 @@ without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and s/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
 ("B"), no status/machine mark/confidence; detail screen omits tags +
-Themes/Motivations heading; `f` refused in blind mode
+the headings of the labels' kinds; `f` refused in blind mode
 (`<<refuse the decision filters in blind mode>>`: every status/source/
 example filter selects by decision; PR B's conflict filter `x` is in the
 same dialog, so refused too, tested), `F` (year, venue, citations, OA,
