@@ -879,7 +879,9 @@ before `paper_id`, #544): empty when unset,
   p = 0, where disagreement rates live. The sentence says the rate
   covers only the reviewed part while some is unreviewed.
   **Which copy was drawn** (#577, llm_review.nw `sec:drawn-copy`): an
-  entry names a paper id, which copies decided apart can share, so the
+  entry names a paper id (or, of two papers under one DOI, a decision id:
+  `record_names`, which `copies_under_ids` finds too; each is drawn by itself,
+  #1027), which copies decided apart can share, so the
   readers of a sample (`sampled_for_review` = the TUI's blind queue,
   `sample_reports`, agreement's `sample_bands`) ask
   `drawn_copy(copies_under_ids(session)[id], entry, drawn_at)`: a

@@ -15718,7 +15718,9 @@ def sample_population(
     no_confidence: bool = False,
     rescreened: bool = False,
 ) -> list[tuple[str, str, ReviewDecision]]:
-    """Return the eligible decisions as sorted `(session, paper id, decision)`.
+    """Return the eligible decisions as sorted `(session, name, decision)`:
+    one of each paper, by its paper id, or by the decision id where that
+    paper id has several titles (`record_names`).
 
     Eligible are unreviewed LLM or agent decisions whose status value is in
     `statuses` and whose confidence lies in `[min_confidence,
@@ -15726,12 +15728,14 @@ def sample_population(
     never a classification the model proposed in a conversation. With
     `rescreened`, only those a rescreen changed (`rescreen_changed`).
     """
-    from scholar.notes import get_paper_id
-    from scholar.review import rescreen_changed
+    from scholar.review import (
+        first_of_each_paper, record_names, rescreen_changed,
+    )
 
     pool: dict[tuple[str, str], ReviewDecision] = {}
     for session in sessions:
-        name = session_label(session)
+        name, names = session_label(session), record_names(session)
+        eligible = []
         for decision in session.decisions:
             if not is_unreviewed_machine(decision):
                 continue
@@ -15748,7 +15752,9 @@ def sample_population(
                 machine_confidence(decision), min_confidence, max_confidence
             ):
                 continue
-            pool.setdefault((name, get_paper_id(decision.paper)), decision)
+            eligible.append(decision)
+        for decision in first_of_each_paper(eligible):
+            pool[name, names[id(decision)]] = decision
     return [(name, pid, d) for (name, pid), d in sorted(pool.items())]
 @
 
@@ -16023,6 +16029,29 @@ def _sessions(self):
         session("draw-b", [(out, llm, 0.95)] * 6
                 + [(out, ReviewSource.LLM_REVIEWED, 0.9)]),
     ]
+
+def test_two_papers_with_one_doi_are_drawn_and_read_each(self):
+    """The second was in no population, and what was found of the first
+    was said of it (#1027)."""
+    from scholar.agreement import sample_bands
+
+    session = self._sessions()[1]
+    del session.decisions[3:]
+    session.decisions[1].paper.doi = session.decisions[2].paper.doi
+    draw = draw_llm_sample([session], statuses={"discarded"}, seed=1, size=3)
+    assert draw.population == 3
+    volume, paper = session.decisions[1:]
+    assert {entry["paper_id"] for entry in session.llm_samples[0].papers} == {
+        session.decisions[0].paper.id, volume.decision_id, paper.decision_id}
+    paper.source = ReviewSource.LLM_REVIEWED
+    paper.status = DecisionStatus.KEPT
+    assert sampled_for_review(session) in (
+        [session.decisions[0], volume], [volume, session.decisions[0]])
+    assert all(d is not paper for d in sampled_for_review(session))
+    [report] = sample_reports([session])
+    assert (report.reviewed, report.changed, report.not_found) == (1, 1, 0)
+    selection = second_screen_candidates(session, sample=draw.sample_id)
+    assert len(selection.decisions) == 3 and not selection.not_in_session
 
 def test_reproducible_and_eligible_only(self):
     first = draw_llm_sample(
@@ -17076,12 +17105,21 @@ whatever its rank, so nothing changes for it.
 def copies_under_ids(
     session: ReviewSession,
 ) -> dict[str, list[ReviewDecision]]:
-    """The decisions of `session` under each paper id, in its order."""
+    """The decisions of `session`, in its order, under each paper id, and
+    those of its paper under each decision id that a sample drew."""
     from scholar.notes import get_paper_id
+    from scholar.review import (
+        decisions_by_id, decisions_by_identity, is_decision_id, records_of,
+    )
 
-    held: dict[str, list[ReviewDecision]] = {}
-    for decision in session.decisions:
-        held.setdefault(get_paper_id(decision.paper), []).append(decision)
+    held = decisions_by_id(session.decisions)
+    drawn = {entry.get("paper_id") for sample in session.llm_samples
+             for entry in sample.papers}
+    if any(map(is_decision_id, drawn)):
+        for name, decision in decisions_by_identity(session).items():
+            if name in drawn:
+                held[name] = records_of(
+                    decision.paper, held[get_paper_id(decision.paper)])
     return held
 
 
@@ -17492,7 +17530,7 @@ def sampled_for_review(session: ReviewSession) -> list[ReviewDecision]:
     """Return the sampled decisions of `session` not yet reviewed."""
     held = copies_under_ids(session)
     queue: list[ReviewDecision] = []
-    queued: set[str] = set()
+    queued: set[str | int] = set()
     for sample in session.llm_samples:
         for entry in sample.papers:
             decision = drawn_copy(held.get(entry["paper_id"], []), entry,
@@ -17501,10 +17539,10 @@ def sampled_for_review(session: ReviewSession) -> list[ReviewDecision]:
                 decision is not None
                 and is_unreviewed_machine(decision)
                 and not reset_since_draw(decision, sample.drawn_at)
-                and entry["paper_id"] not in queued
+                and queued.isdisjoint({entry["paper_id"], id(decision)})
             ):
                 queue.append(decision)
-                queued.add(entry["paper_id"])
+                queued |= {entry["paper_id"], id(decision)}
     return queue
 @
 
@@ -22366,7 +22404,7 @@ def listed_decisions(
             listed.taken += 1
             chosen.update(id(d) for d in fitting)
     listed.decisions = [d for d in session.decisions if id(d) in chosen]
-    listed.papers = len({get_paper_id(d.paper) for d in listed.decisions})
+    listed.papers = len(first_of_each_paper(listed.decisions))
     return listed
 @
 
@@ -22585,8 +22623,6 @@ def second_screen_candidates(
         ValueError: For none or more than one, an unknown `over` or a
             sample the session lacks.
     """
-    from scholar.notes import get_paper_id
-
     if [over, sample, ids].count(None) != 2:
         raise ValueError(
             "A second screen needs exactly one of over (all or machine), "
@@ -22621,11 +22657,13 @@ def second_screen_candidates(
             selection.reset_since_draw += 1
             if replaced_since_draw(copy, held.drawn_at):
                 selection.replaced_since_draw += 1
+    drawn_as = {id(decision): paper_id for paper_id in drawn
+                if paper_id not in gone
+                for decision in copies.get(paper_id, [])}
     for decision in session.decisions:
-        paper_id = get_paper_id(decision.paper)
-        if paper_id not in drawn or paper_id in gone:
+        if id(decision) not in drawn_as:
             continue
-        held, _ = drawn[paper_id]
+        held, _ = drawn[drawn_as[id(decision)]]
         if decision.is_decided \
                 and not drawn_decision_gone(decision, held.drawn_at):
             selection.decisions.append(decision)
