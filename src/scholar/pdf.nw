@@ -1555,7 +1555,8 @@ def resolve_doi_landing(
     Resolve a DOI to a PDF URL through the publisher's landing page.
 
     Follows the DOI redirect. Returns the final URL if it is a PDF,
-    else the page's `citation_pdf_url`, else None. The URL may be
+    else the page's `citation_pdf_url`, else the link that its
+    publisher makes from the DOI, else None. The URL may be
     open only from a subscribing institution's network.
     """
     if progress_callback:
@@ -1581,11 +1582,12 @@ def resolve_doi_landing(
             if response is not None:
                 response.close()
         match = CITATION_PDF_URL.search(head.decode("utf-8", "replace"))
-        if not match:
-            if retried_at is not None:
-                agents.stop_at(retried_at)
-            return None
-    return html.unescape(match.group(1) or match.group(2))
+        if match:
+            return html.unescape(match.group(1) or match.group(2))
+        link = publisher_pdf_link(doi, response.url, head) if head else None
+        if link is None and retried_at is not None:
+            agents.stop_at(retried_at)
+        return link
 
 
 def landing_page_response(doi: str, user_agent: str | None = None):
@@ -1597,6 +1599,54 @@ def landing_page_response(doi: str, user_agent: str | None = None):
     return paced_get(
         doi_resolver_url(doi), headers=headers, timeout=30, stream=True
     )
+@
+
+\label{sec:publisher-pdf-link}
+\paragraph{A page that does not name its PDF.}
+For one publisher we know where the PDF is when the page does not say so.
+[[pdf fetch]] of a Springer DOI ended in \enquote{no open copy found} through
+a campus proxy that gives the PDF
+(\url{https://github.com/dbosk/scholarcli/issues/838}).
+The tests of \cref{sec:pdf-http2} show how: Springer answers HTTP/1.1 with a
+check page, which has status 200 and names no PDF, and this resolver took it
+for an article without a link.
+Over HTTP/2 the article's page comes, and its link is used when it has one.
+We have no recording of that page and do not know whether it has one, so we do
+not lean on the link alone: the address
+[[https://link.springer.com/content/pdf/<doi>.pdf]] gave the PDF over HTTP/2
+in the runs of the issue, to every name but a browser's.
+Live runs of 2027-01-01 through a subscribing university's proxy (version
+92f37cc4, scholar's own User-Agent) got the PDFs of the three papers they
+asked for: one by the address of its PDF, and two by their DOIs
+([[10.1007/s00145-022-09427-1]] and [[10.1007/3-540-46035-7_35]]), by this
+route.
+
+Who the publisher is, the redirect says: the page is at
+[[link.springer.com]], and its address ends in the DOI, as an article's or a
+chapter's does.
+A list of DOI prefixes would have to be kept, and would be wrong for a journal
+that changed hands.
+A check page or a login form at that address is a stop, so no link is made
+from it.
+Without a subscription the link leads to an HTML page, and the source is told
+as one whose link gave no PDF, as for every publisher whose page names a PDF
+that it does not open.
+
+<<pdf constants>>=
+PUBLISHER_PDF_LINKS = {
+    "link.springer.com": "https://link.springer.com/content/pdf/{doi}.pdf",
+}
+<<doi resolution functions>>=
+def publisher_pdf_link(doi: str, page_url: str, page: bytes) -> str | None:
+    """The link of the PDF of `doi` at a publisher that makes it from
+    the DOI (`PUBLISHER_PDF_LINKS`), when `page_url` is the work's own
+    page there and `page`, its beginning, is no check page."""
+    parts = urlsplit(page_url)
+    link = PUBLISHER_PDF_LINKS.get((parts.hostname or "").lower())
+    own_page = unquote(parts.path).lower().endswith("/" + doi.lower())
+    if link is None or not own_page or page_protection(page):
+        return None
+    return link.format(doi=network.quote_identifier(doi))
 @
 
 Let's verify that both resolvers that put the DOI into a path send it
@@ -1825,7 +1875,7 @@ def resolve_doi_to_pdf(
 \subsection{Testing DOI resolution}
 
 The Semantic Scholar step sends its request through the provider's
-session, which a patch of [[requests.get]] does not reach, so the tests
+session, which a patch of [[get_over_http2]] does not reach, so the tests
 that get as far as that step serve it, and the publisher's resolver,
 from the [[request_targets]] stand-in, with the recorded answer of the
 previous section where a PDF must be found.
@@ -1944,7 +1994,7 @@ class TestDOICandidates:
             b"<META content='https://p.example/a.pdf?x=1&amp;y=2' name='citation_pdf_url'/>",
         ):
             page = self.page("text/html; charset=utf-8", b"<head>" + tag)
-            with patch("scholar.pdf.requests.get", return_value=page):
+            with patch("scholar.pdf.network.get_over_http2", return_value=page):
                 assert resolve_doi_landing("10.1/x") == (
                     "https://p.example/a.pdf?x=1&y=2"
                 )
@@ -1957,10 +2007,10 @@ class TestDOICandidates:
             self.page("text/html", b"<head><title>Log in</title>"),
             self.page("application/json", b"{}"),
         ):
-            with patch("scholar.pdf.requests.get", return_value=response):
+            with patch("scholar.pdf.network.get_over_http2", return_value=response):
                 assert resolve_doi_landing("10.1/x") is None
         with patch(
-            "scholar.pdf.requests.get",
+            "scholar.pdf.network.get_over_http2",
             side_effect=real_requests.exceptions.ConnectionError,
         ):
             assert resolve_doi_landing("10.1/x") is None
@@ -1968,7 +2018,7 @@ class TestDOICandidates:
     def test_doi_redirecting_to_a_pdf(self):
         """A repository DOI may resolve to the PDF itself."""
         pdf = self.page("application/pdf", url="https://repo.example/a.pdf")
-        with patch("scholar.pdf.requests.get", return_value=pdf):
+        with patch("scholar.pdf.network.get_over_http2", return_value=pdf):
             assert resolve_doi_landing("10.1/x") == "https://repo.example/a.pdf"
 
     def test_candidates_are_lazy_and_distinct(self, monkeypatch):
@@ -2337,21 +2387,22 @@ The download function handles HTTP requests with proper error handling and
 content-type validation. We verify the response is actually a PDF before
 saving it.
 
-Every request in this module goes through [[network.get]]
-(\cref{ch:network}), by way of [[paced_get]], which paces the hosts
+Every request in this module goes through [[network.get_over_http2]]
+(\cref{sec:http2}), by way of [[paced_get]], which paces the hosts
 that publish a rate (\cref{sec:pdf-host-limits}), for two reasons
 that matter more here than anywhere else.
 The route: a publisher that admits subscribers by address serves the
 PDF only to a request that leaves from the subscribing network, so
 [[--proxy]] or [[SCHOLAR_PROXY]] must reach the download, not just the
 searches.
-And the name: publishers that admit scripts at all turn away the
-[[python-requests]] default, which is why the downloads used to fail
-through a working campus tunnel while [[curl]] succeeded.
+And the name: a publisher can tell who asks.
+Downloads under the [[python-requests]] default failed through a working
+campus tunnel while [[curl]] succeeded; at Springer, later runs showed, that
+was the version of HTTP and not the name (\cref{sec:pdf-http2}).
 Scholar's own User-Agent is honest about being a tool; where a publisher
-answers it with a bot challenge (HTTP 403, \cref{sec:pdf-refused}) or a
-login page, the download fails, as a refusal or at the content-type
-check below, and that is where it stops: scholar does not imitate a
+answers it with a bot challenge (\cref{sec:pdf-refused}) or a login page
+(\cref{sec:pdf-check-pages}), the download fails as a refusal, and that is
+where it stops: scholar does not imitate a
 browser to get past a publisher's refusal on its own.
 The one exception is the person's: after a plain refusal, the retry's
 User-Agent they chose gets one more try of that link, and a challenge
@@ -2391,7 +2442,7 @@ class PDFDownloadError(Exception):
     Exception raised when PDF download fails.
 
     Contains a descriptive error message suitable for display to users.
-    `refusals` are the routes that answered HTTP 403 on the way
+    `refusals` are the routes that refused on the way
     (`PDFRefusedError`), empty when none did.
     """
 
@@ -2469,7 +2520,7 @@ def download_into_cache(
 
     Raises:
         PDFDownloadError: If the download fails (`PDFRefusedError` for
-            HTTP 403).
+            what `refusal_of` takes for a refusal).
     """
     logger.info("Downloading PDF from %s", url)
     if progress_callback:
@@ -2483,6 +2534,9 @@ def download_into_cache(
         # Validate content type
         content_type = response.headers.get("content-type", "")
         if "pdf" not in content_type.lower() and "octet-stream" not in content_type.lower():
+            refusal = refusal_of(url, response)
+            if refusal is not None:
+                raise refusal
             logger.warning("URL did not return PDF content-type: %s", content_type)
             raise PDFDownloadError(
                 f"URL did not return a PDF. Content-Type: {content_type}\nURL: {url}"
@@ -2499,10 +2553,9 @@ def download_into_cache(
     except requests.exceptions.HTTPError as e:
         logger.warning("HTTP error downloading PDF: %s %s",
                       e.response.status_code, e.response.reason)
-        if e.response.status_code == REFUSED_STATUS:
-            raise PDFRefusedError(
-                url, refusal_protection(e.response), e.response.url
-            )
+        refusal = refusal_of(url, e.response)
+        if refusal is not None:
+            raise refusal
         raise PDFDownloadError(
             f"HTTP error {e.response.status_code}: {e.response.reason}\nURL: {url}"
         )
@@ -2644,7 +2697,8 @@ So the message says what is certain, that the publisher refused the
 download, and offers the import only to a user who has access, without
 calling the paper open.
 
-[[download_pdf]] raises [[PDFRefusedError]] for a 403, a
+[[download_pdf]] raises [[PDFRefusedError]] for a 403 (and for a check
+page with another status, \cref{sec:pdf-check-pages}), a
 [[PDFDownloadError]] like any other failure, so every caller that
 handled failures still does; what it adds is that the refusal can be
 seen.
@@ -2719,9 +2773,10 @@ received, and the read is bounded as the landing page's is.
 
 <<the refusal of a download>>=
 class PDFRefusedError(PDFDownloadError):
-    """A route answered HTTP 403: the publisher refused the download.
+    """The publisher refused the download: HTTP 403, or a check page or
+    login form with another `status`.
 
-    `url` is the route, `refused_at` the URL that answered 403 (where
+    `url` is the route, `refused_at` the URL that refused (where
     a redirect ended; `url` itself without one), `protection` the bot
     protection its answer named (a key of `REFUSAL_PROTECTIONS`), or
     None. `retried` is how the one retry with a User-Agent the user
@@ -2734,8 +2789,10 @@ class PDFRefusedError(PDFDownloadError):
         protection: str | None = None,
         refused_at: str | None = None,
         retried: str | None = None,
+        status: int = REFUSED_STATUS,
     ):
         self.url = url
+        self.status = status
         self.protection = protection
         self.refused_at = refused_at or url
         self.retried = retried
@@ -2749,7 +2806,8 @@ class PDFRefusedError(PDFDownloadError):
     def reason(self) -> str:
         """The refusal in words, without the way out."""
         named = REFUSAL_PROTECTIONS.get(self.protection)
-        reason = f"refused by the publisher (HTTP 403{', ' + named if named else ''})"
+        answer = f"HTTP {self.status}" + (f", {named}" if named else "")
+        reason = f"refused by the publisher ({answer})"
         if self.retried:
             reason += f"; once more with the retry's User-Agent: {self.retried}"
         return reason
@@ -2762,25 +2820,36 @@ def import_hint(url: str | None = None, doi: str | None = None) -> str:
 
 
 def refusal_protection(response) -> str | None:
-    """The bot protection that a 403 `response` names, if any we know."""
+    """The bot protection that `response`, a 403 or an HTML page, names,
+    if any we know."""
+    status = response.status_code
     if response.headers.get("cf-mitigated", "").strip().lower() == "challenge":
         return "cloudflare-challenge"
-    if "akamai-grn" in response.headers:
+    if "akamai-grn" in response.headers and status == REFUSED_STATUS:
         return "akamai-denied"
     try:
         head = next(response.iter_content(REFUSAL_PAGE_BYTES), b"")
     except requests.exceptions.RequestException:
         return None
-    page = html.unescape(head.decode("utf-8", "replace"))
-    if AKAMAI_ERROR_HOST in page:
+    named = page_protection(head)
+    if named == "login-form" and status >= 400 and status not in LOGIN_STATUSES:
+        return None
+    return named
+
+
+def page_protection(page: bytes) -> str | None:
+    """The bot protection that the beginning of an HTML `page` names."""
+    text = html.unescape(page[:REFUSAL_PAGE_BYTES].decode("utf-8", "replace"))
+    if AKAMAI_ERROR_HOST in text:
         return "akamai-denied"
-    if CLIENT_CHALLENGE_TITLE.search(page):
+    if CLIENT_CHALLENGE_TITLE.search(text):
         return "client-challenge"
-    if PASSWORD_FIELD.search(page):
+    if PASSWORD_FIELD.search(text):
         return "login-form"
     return None
 <<pdf constants>>=
 REFUSED_STATUS = 403
+LOGIN_STATUSES = (401, 403)
 REFUSAL_PAGE_BYTES = 8 * 1024
 AKAMAI_ERROR_HOST = "errors.edgesuite.net"
 CLIENT_CHALLENGE_TITLE = re.compile(
@@ -3072,9 +3141,9 @@ conditions:
   challenge; Akamai's denial and Springer's Client Challenge are the
   same kind of answer, a protection that has recognised a script, so
   they are treated alike.  A 403 whose page holds a password field is a
-  login form, and is not tried again either.  A login form that comes
-  with status 200 is no refusal: it fails the content-type check, which
-  never leads to a retry.  What scholar detects is these markers in the
+  login form, and is not tried again either.  The same pages with another
+  status, 200 for one, are stops too (\cref{sec:pdf-check-pages}).  What
+  scholar detects is these markers in the
   first eight kilobytes of the answer; a login page or a challenge
   without them is taken for a plain refusal.  Nothing is solved and
   nothing is waited out.
@@ -3899,6 +3968,284 @@ def test_a_readers_fetch_names_the_retry_agent(self, recorded_hosts):
   assert fetch.retry_agent_of(None) is None
 @
 
+\subsection{A check page or a login form in place of the PDF}
+\label{sec:pdf-check-pages}
+
+A protection need not say 403.
+Springer's \enquote{Client Challenge} came with status 200, and was told as
+\enquote{URL did not return a PDF}, which reads as a wrong address
+(\url{https://github.com/dbosk/scholarcli/issues/1034}).
+The truth is that the publisher has the paper and refused the program, and
+then the next step is the import.
+So [[refusal_of]] looks at every answer that is no PDF.
+A 403 is a refusal whatever it says; an HTML page with another status is one
+when it names a protection, and is the plain failure it was when it does not.
+The refusal keeps the [[status]], so that its reason says what came:
+\enquote{refused by the publisher (HTTP 200, a Client Challenge page)}.
+It is counted with the other refusals, sends the download to the other open
+copies (\cref{sec:pdf-other-copies}), and starts no second try with another
+User-Agent, since it names a protection (\cref{sec:pdf-given-agent}).
+
+Two of the markers mean less when the status is not 403:
+\begin{description}
+\item[Akamai's header] [[Akamai-GRN]] is in the recorded denials, but we have
+  no documentation that says that only denials have it.
+  Any page that Akamai delivers might.
+  So with another status only the reference in the page counts.
+\item[A password field] A page that says 404 is missing, whatever login its
+  header offers.
+  So the field counts when the page came as an answer (a status below 400)
+  or asks for a login (401, 403).
+\end{description}
+An article page with a login in its first eight kilobytes is taken for a login
+form.
+We accept that: such a page is no PDF either, and the next step is the same.
+
+<<the refusal of a download>>=
+
+
+def refusal_of(url: str, response) -> PDFRefusedError | None:
+    """The refusal that the `response` to a download of `url` is: HTTP
+    403, or an HTML page with any status that names a protection."""
+    status = response.status_code
+    content_type = response.headers.get("content-type", "").lower()
+    if status != REFUSED_STATUS and "html" not in content_type:
+        return None
+    protection = refusal_protection(response)
+    if status != REFUSED_STATUS and protection is None:
+        return None
+    return PDFRefusedError(url, protection, response.url, status=status)
+@
+
+The pages are those of the tests above with another status, and the host
+answers them over HTTP/1.1 and HTTP/2 alike.
+One request each: no way into the download tries again, also with an agent
+set for the retry.
+
+<<test functions>>=
+class TestCheckPages:
+  """A check page or login form with any status is a refusal (#1034)."""
+
+  @pytest.mark.parametrize("entry", RETRY_ENTRY_POINTS)
+  def test_no_entry_point_tries_again(self, recorded_hosts, entry):
+    from scholar.network import user_agent
+
+    set_retry_agent(GIVEN_AGENT)
+    recorded_hosts.answer(SPRINGER_PDF, 200, {"Content-Type": "text/html"},
+                          CLIENT_CHALLENGE_403)
+    recorded_hosts.answer(SPRINGER_PDF, 200,
+                          {"Content-Type": "application/pdf"},
+                          pdf_document(), agent=GIVEN_AGENT)
+    try:
+      found = RETRY_ENTRY_POINTS[entry](SPRINGER_PDF)
+    except PDFRefusedError:
+      found = None
+    assert not found
+    assert recorded_hosts.agents_of(SPRINGER_PDF) == [user_agent()]
+
+  @pytest.mark.parametrize("status, headers, body, words", [
+    (200, {}, CLIENT_CHALLENGE_403, "a Client Challenge page"),
+    (200, {}, LOGIN_FORM_403, "a login form"),
+    (401, {}, LOGIN_FORM_403, "a login form"),
+    (200, {}, RECORDED_MDPI_403, "Akamai's Access Denied"),
+    (503, RECORDED_CLOUDFLARE_HEADERS, RECORDED_CLOUDFLARE_403,
+     "a Cloudflare challenge"),
+  ], ids=["challenge", "login", "login-401", "akamai", "cloudflare-503"])
+  def test_a_named_protection_is_a_refusal(self, recorded_hosts, status,
+                                           headers, body, words):
+    recorded_hosts.answer(
+      SPRINGER_PDF, status, {"Content-Type": "text/html", **headers}, body)
+    with pytest.raises(PDFRefusedError) as refused:
+      download_pdf(SPRINGER_PDF)
+    assert str(refused.value).startswith(
+      f"refused by the publisher (HTTP {status}, {words}); if you have "
+      "access, save the PDF from a browser and run `scholar pdf import")
+    assert refused.value.refusals == (refused.value,)
+    assert not get_cached_pdf_path(SPRINGER_PDF).exists()
+
+  @pytest.mark.parametrize("status, headers, body, words", [
+    (200, {"Content-Type": "text/html"}, b"<title>An Article</title>",
+     "URL did not return a PDF"),
+    (200, RECORDED_MDPI_HEADERS, b"<title>An Article</title>",
+     "URL did not return a PDF"),
+    (200, {"Content-Type": "text/plain"}, CLIENT_CHALLENGE_403,
+     "URL did not return a PDF"),
+    (404, {"Content-Type": "text/html"}, LOGIN_FORM_403, "HTTP error 404"),
+  ], ids=["article", "akamai-delivers", "no-html", "missing-page"])
+  def test_an_ordinary_answer_is_none(self, recorded_hosts, status, headers,
+                                      body, words):
+    recorded_hosts.answer(SPRINGER_PDF, status, headers, body)
+    with pytest.raises(PDFDownloadError, match=words) as failed:
+      download_pdf(SPRINGER_PDF)
+    assert failed.value.refusals == ()
+@
+
+\subsection{A publisher that gives the PDF over HTTP/2 only}
+\label{sec:pdf-http2}
+
+Springer answers a request over HTTP/1.1 with the check page and the same
+request over HTTP/2 with the PDF (\cref{sec:http2} in the network module,
+which has the observations and the way HTTP/2 is spoken).
+[[paced_get]] asks over HTTP/2 where the server takes it, so every download
+and the publisher's page do, whichever command starts them.
+
+The tests stand in for Springer on a local server with both versions
+(\cref{sec:tls-hosts}), reached through a SOCKS tunnel as from a campus.
+[[springer]] answers as the issue's observations say: the check page over
+HTTP/1.1; over HTTP/2 a redirect to the same address with
+[[?error=cookies_not_supported]] and then the PDF, and an HTML page for a
+browser's name.
+The article's page is made for the test and names no PDF.
+A connection that fails in the middle of the PDF is a failed download without
+a file, asked for once; one that fails before any answer is followed by one
+try over HTTP/1.1, which waits for its turn at a host with a rate.
+A name that no header can hold is told as it is over HTTP/1.1
+(\cref{sec:pdf-download}).
+
+<<test functions>>=
+SPRINGER_DOI = "10.5555/0000"
+
+
+def springer(pdf, article=b"<title>An Article</title>", over_http2=True):
+  """Springer's answers by the version of HTTP, for `TlsHosts.answer`;
+  without `over_http2`, the check page in both."""
+  page = {"Content-Type": "text/html; charset=utf-8"}
+
+  def answer(version, host, path, headers):
+    if host == "doi.org":
+      return 302, {
+        "Location": f"https://link.springer.com/article{path}"}, b""
+    if version == "1.1" or not over_http2:
+      return 200, page, CLIENT_CHALLENGE_403
+    if path.startswith("/article/") or "Firefox" in headers["user-agent"]:
+      return 200, page, article
+    if "?" not in path:
+      return 303, {"Set-Cookie": "seen=1", "Location":
+                   f"{path}?error=cookies_not_supported&code=0"}, b""
+    return 200, {"Content-Type": "application/pdf"}, pdf
+  return answer
+
+
+@pytest.fixture
+def campus(tls_hosts, tmp_path, monkeypatch):
+  """`TlsHosts` behind the tunnel, asked for by the publisher route."""
+  monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path / "cache"))
+  monkeypatch.setenv("SCHOLAR_PROXY", tls_hosts.proxy())
+  monkeypatch.setenv("SCHOLAR_PDF_ORDER", "publisher")
+  tls_hosts.answer = springer(pdf_document(text=RETRY_TEXT))
+  return tls_hosts
+
+
+class TestPdfOverHttp2:
+  """A PDF that comes over HTTP/2 only (#838)."""
+
+  @pytest.mark.parametrize("entry", RETRY_ENTRY_POINTS)
+  def test_every_entry_point_gets_it(self, campus, entry):
+    from scholar.network import user_agent
+
+    assert RETRY_ENTRY_POINTS[entry](SPRINGER_PDF)
+    assert pdf_file_problem(get_cached_pdf_path(SPRINGER_PDF)) is None
+    assert [(version, path.partition("?")[0], headers["user-agent"])
+            for version, _, path, headers in campus.requests] == [
+      ("2", "/content/pdf/10.5555/0000.pdf", user_agent())] * 2
+
+  def test_a_server_without_http2_is_asked_over_http1(self, campus):
+    campus.versions = ["http/1.1"]
+    campus.answer = lambda *asked: (
+      200, {"Content-Type": "application/pdf"}, pdf_document())
+    assert download_pdf(SPRINGER_PDF).exists()
+    assert [version for version, *_ in campus.requests] == ["1.1"]
+
+  def test_a_check_page_over_http2_is_a_stop(self, campus):
+    set_retry_agent(GIVEN_AGENT)
+    campus.answer = springer(pdf_document(), over_http2=False)
+    with pytest.raises(PDFRefusedError, match="a Client Challenge page"):
+      download_pdf(SPRINGER_PDF)
+    assert [version for version, *_ in campus.requests] == ["2"]
+
+  @pytest.mark.parametrize("how", ["reset", "goaway", "closed"])
+  def test_a_body_that_breaks_off_leaves_no_file(self, campus, how):
+    from conftest import BreaksOff
+
+    campus.answer = lambda *asked: (
+      200, {"Content-Type": "application/pdf"},
+      BreaksOff(pdf_document(), how))
+    with pytest.raises(PDFDownloadError, match="Request failed"):
+      download_pdf(SPRINGER_PDF)
+    assert not list(get_pdf_cache_dir().glob("*"))
+    assert len(campus.requests) == 1
+
+  def test_a_request_that_cannot_be_sent(self, campus):
+    with pytest.raises(PDFDownloadError, match="Request could not be sent"):
+      download_into_cache(SPRINGER_PDF, get_cached_pdf_path(SPRINGER_PDF),
+                          user_agent="Mozilla/5.0 \u2603")
+    assert campus.requests == []
+
+  def test_a_second_try_waits_for_its_turn(self, campus, limiter_clock,
+                                           monkeypatch):
+    from conftest import BreaksOff
+
+    monkeypatch.setitem(HOST_LIMITS, "link.springer.com",
+                        HOST_LIMITS["zenodo.org"])
+    sent = []
+
+    def answer(version, *asked):
+      sent.append((version, limiter_clock[0]))
+      if version == "2":
+        return None, {}, BreaksOff()
+      return 200, {"Content-Type": "application/pdf"}, pdf_document()
+    campus.answer = answer
+    assert download_pdf(SPRINGER_PDF).exists()
+    (first, start), (second, later) = sent
+    assert (first, second) == ("2", "1.1")
+    assert later - start == pytest.approx(ZENODO_INTERVAL)
+
+  <<Springer test methods>>
+@
+
+A Springer DOI goes the whole way: [[doi.org]], the article's page, and the
+PDF that the page does not name (\cref{sec:publisher-pdf-link}).
+A page that names its PDF is believed.
+A check page where the article's page should be ends the route, also at the
+article's own address, and so does a page that is not the work's.
+
+<<Springer test methods>>=
+PAGE_ASKED = [("doi.org", "/10.5555/0000"),
+              ("link.springer.com", "/article/10.5555/0000")]
+
+@staticmethod
+def asked(campus):
+  return [(host, path.partition("?")[0])
+          for _, host, path, _ in campus.requests]
+
+@pytest.mark.parametrize("article", [
+  b"<title>An Article</title>",
+  f'<meta name="citation_pdf_url" content="{SPRINGER_PDF}">'.encode(),
+], ids=["page-without-a-link", "page-with-one"])
+def test_a_springer_doi(self, campus, article):
+  campus.answer = springer(pdf_document(), article)
+  assert get_pdf(SPRINGER_DOI).exists()
+  assert self.asked(campus) == [
+    *self.PAGE_ASKED,
+    *[("link.springer.com", "/content/pdf/10.5555/0000.pdf")] * 2]
+  assert {version for version, *_ in campus.requests} == {"2"}
+
+def test_a_check_page_for_the_article_ends_the_route(self, campus):
+  campus.answer = springer(pdf_document(), over_http2=False)
+  assert resolve_doi_landing(SPRINGER_DOI) is None
+  assert self.asked(campus) == self.PAGE_ASKED
+
+@pytest.mark.parametrize("page", [
+  "https://link.springer.com/search?query=10.5555",
+  "https://link.springer.com/article/10.5555/00001",
+  "https://pub.example/article/10.5555/0000"])
+def test_another_page_gives_no_link(self, campus, page):
+  campus.answer = lambda version, host, path, headers: (
+    (302, {"Location": page}, b"") if host == "doi.org" else
+    (200, {"Content-Type": "text/html"}, b"<title>A Page</title>"))
+  assert resolve_doi_landing(SPRINGER_DOI) is None
+@
+
 \subsection{A host's published rate: Zenodo}
 \label{sec:pdf-host-limits}
 
@@ -4020,10 +4367,13 @@ def pace_the_next_hop(response, *args, **kwargs):
 
 
 def paced_get(url: str, **kwargs) -> requests.Response:
-    """`network.get(url)`, each request, redirects included, paced at
-    its host's published rate (`HOST_LIMITS`)."""
+    """`network.get_over_http2(url)`, each request, redirects and a
+    second try included, paced at its host's published rate
+    (`HOST_LIMITS`)."""
     pace_host(url)
-    return network.get(url, hooks={"response": pace_the_next_hop}, **kwargs)
+    return network.get_over_http2(
+        url, again=pace_host, hooks={"response": pace_the_next_hop},
+        **kwargs)
 @
 
 A refusal of the limiter, a [[RateLimited]] while Zenodo's cooldown
@@ -4457,7 +4807,7 @@ def download_doi_pdf(
     are the Semantic Scholar batch lookups of a run of sources, `order`
     its routes (by default the setting `pdf.order`).
 
-    After a refusal (HTTP 403; `refused` are those met before the call)
+    After a refusal (`PDFRefusedError`; `refused` are those met before the call)
     the other open copies are tried: `preprint_urls`, the PDF links of
     preprints recorded for the work, then OpenAlex's open locations.
     Without `hint` the message leaves out the import line, for a caller
@@ -4468,7 +4818,7 @@ def download_doi_pdf(
     Raises:
         PDFDownloadError: If no source names a PDF, or none delivers;
             the message lists every attempt, and `refusals` the routes
-            that answered 403.
+            that refused.
     """
     for imported in doi_pdf_paths(doi, written):
         if usable_cached_pdf(imported):
@@ -4605,7 +4955,7 @@ A copy on a host that has refused in this download is left out: the
 refusal covered the client, as MDPI's did for its article page, and
 asking the host again for another file goes against it and spends a
 request on the likeliest failure.
-The host is the one that answered 403, after any redirect
+The host is the one that refused, after any redirect
 (\cref{sec:pdf-refused}), and the hosts are read anew for each copy,
 so that a copy refused on the way counts as well.
 A link that was already tried in this download is also left out, since
@@ -4664,7 +5014,7 @@ not the work's (\cref{sec:textsearch-fulltext}).
 
 <<pdf download functions>>=
 def refused_hosts(refusals: Iterable["PDFRefusedError"]) -> set[str]:
-    """The hosts (lower-cased) that answered 403, after any redirect."""
+    """The hosts (lower-cased) that refused, after any redirect."""
     return {urlsplit(refusal.refused_at).netloc.lower() for refusal in refusals}
 
 
@@ -5218,12 +5568,12 @@ class TestPDFDownload:
         """Downloaded PDF is cached."""
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         
-        # Mock requests.get
+        # Mock the request
         mock_response = MagicMock()
         mock_response.headers = {"content-type": "application/pdf"}
         mock_response.iter_content.return_value = [pdf_document()]
         
-        with patch("scholar.pdf.requests.get", return_value=mock_response):
+        with patch("scholar.pdf.network.get_over_http2", return_value=mock_response):
             path = download_pdf("https://example.com/paper.pdf")
         
         assert path.exists()
@@ -5239,7 +5589,7 @@ class TestPDFDownload:
         make_pdf(cache_path)
         
         # Should not make HTTP request
-        with patch("scholar.pdf.requests.get") as mock_get:
+        with patch("scholar.pdf.network.get_over_http2") as mock_get:
             path = download_pdf(url)
             mock_get.assert_not_called()
         
@@ -5251,8 +5601,10 @@ class TestPDFDownload:
         
         mock_response = MagicMock()
         mock_response.headers = {"content-type": "text/html"}
+        mock_response.status_code = 200
+        mock_response.iter_content.return_value = iter([b"<p>A page</p>"])
         
-        with patch("scholar.pdf.requests.get", return_value=mock_response):
+        with patch("scholar.pdf.network.get_over_http2", return_value=mock_response):
             with pytest.raises(PDFDownloadError) as exc_info:
                 download_pdf("https://example.com/not-a-pdf")
         
@@ -5270,7 +5622,7 @@ class TestPDFDownload:
         mock_response.headers = {"content-type": "application/pdf"}
         mock_response.iter_content.return_value = [pdf_document()]
         
-        with patch("scholar.pdf.requests.get", return_value=mock_response):
+        with patch("scholar.pdf.network.get_over_http2", return_value=mock_response):
             path = get_pdf(paper)
         
         assert path.exists()
@@ -5283,7 +5635,7 @@ class TestPDFDownload:
         mock_response.headers = {"content-type": "application/pdf"}
         mock_response.iter_content.return_value = [pdf_document()]
         
-        with patch("scholar.pdf.requests.get", return_value=mock_response):
+        with patch("scholar.pdf.network.get_over_http2", return_value=mock_response):
             path = get_pdf("https://example.com/paper.pdf")
         
         assert path.exists()
@@ -5313,15 +5665,16 @@ class TestDOIDownload:
 
     @staticmethod
     def web(answers):
-        """A fake `requests.get` answering by URL: bytes are a PDF."""
+        """A fake `get_over_http2` answering by URL: bytes are a PDF."""
         def get(url, **kwargs):
-            response = MagicMock()
+            response = MagicMock(status_code=200)
             body = answers[url]
             if isinstance(body, bytes):
                 response.headers = {"content-type": "application/pdf"}
                 response.iter_content.return_value = [body]
             else:
                 response.headers = {"content-type": "text/html"}
+                response.iter_content.return_value = iter([body.encode()])
             return response
         return get
 
@@ -5339,14 +5692,14 @@ class TestDOIDownload:
             {"https://a/": "login page", "https://b/": pdf_document()}
         )
         with self.candidates("https://a/", "https://b/"), \
-             patch("scholar.pdf.requests.get", web):
+             patch("scholar.pdf.network.get_over_http2", web):
             assert download_doi_pdf("10.1/x").read_bytes() == pdf_document()
 
     def test_error_lists_every_attempt(self, tmp_path, monkeypatch):
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         web = self.web({"https://a/": "login", "https://b/": "login"})
         with self.candidates("https://a/", "https://b/"), \
-             patch("scholar.pdf.requests.get", web), \
+             patch("scholar.pdf.network.get_over_http2", web), \
              pytest.raises(PDFDownloadError) as error:
             download_doi_pdf("10.1/x")
         assert "https://a/" in str(error.value)
@@ -5366,7 +5719,7 @@ class TestDOIDownload:
         )
         web = self.web({"https://dead/": "gone", "https://b/": pdf_document()})
         with self.candidates("https://dead/", "https://b/"), \
-             patch("scholar.pdf.requests.get", web) as get:
+             patch("scholar.pdf.network.get_over_http2", web) as get:
             assert get_pdf(paper).read_bytes() == pdf_document()
 
     def test_paper_without_doi_reports_its_pdf_url_failure(
@@ -5374,7 +5727,7 @@ class TestDOIDownload:
     ):
         monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
         paper = MagicMock(title="T", pdf_url="https://dead/", doi=None)
-        with patch("scholar.pdf.requests.get", self.web({"https://dead/": "x"})), \
+        with patch("scholar.pdf.network.get_over_http2", self.web({"https://dead/": "x"})), \
              pytest.raises(PDFDownloadError) as error:
             get_pdf(paper)
         assert "did not return a PDF" in str(error.value)
@@ -5409,7 +5762,7 @@ class TestDownloadsAreWhole:
     monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
     url = "https://pub.example/a.pdf"
     broken = self.breaking_off(real_requests.exceptions.ChunkedEncodingError())
-    with patch("scholar.pdf.requests.get", return_value=broken), \
+    with patch("scholar.pdf.network.get_over_http2", return_value=broken), \
          pytest.raises(PDFDownloadError):
       download_pdf(url)
     assert not get_cached_pdf_path(url).exists()
@@ -5418,7 +5771,7 @@ class TestDownloadsAreWhole:
   def test_an_interrupt_leaves_no_file(self, tmp_path, monkeypatch):
     monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
     broken = self.breaking_off(KeyboardInterrupt())
-    with patch("scholar.pdf.requests.get", return_value=broken), \
+    with patch("scholar.pdf.network.get_over_http2", return_value=broken), \
          pytest.raises(KeyboardInterrupt):
       download_pdf("https://pub.example/a.pdf")
     assert list(get_pdf_cache_dir().iterdir()) == []
@@ -5433,7 +5786,7 @@ class TestDownloadsAreWhole:
     response = MagicMock()
     response.headers = {"content-type": "application/pdf"}
     response.iter_content.return_value = [whole]
-    with patch("scholar.pdf.requests.get", return_value=response) as get:
+    with patch("scholar.pdf.network.get_over_http2", return_value=response) as get:
       assert download_pdf(url).read_bytes() == whole
     get.assert_called_once()
 @
@@ -5476,7 +5829,7 @@ class TestUnreadableDownloads:
     monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
     url = "https://pub.example/locked.pdf"
     response = self.serving(pdf_document(encrypted=True))
-    with patch("scholar.pdf.requests.get", return_value=response) as get:
+    with patch("scholar.pdf.network.get_over_http2", return_value=response) as get:
       for _ in range(3):
         with pytest.raises(PDFDownloadError) as error:
           download_pdf(url)
@@ -5487,7 +5840,7 @@ class TestUnreadableDownloads:
   def test_an_html_page_served_as_a_pdf(self, tmp_path, monkeypatch):
     monkeypatch.setenv("SCHOLAR_CACHE_DIR", str(tmp_path))
     page = b"<!DOCTYPE html><html><title>Checking your browser</title>"
-    with patch("scholar.pdf.requests.get", return_value=self.serving(page)):
+    with patch("scholar.pdf.network.get_over_http2", return_value=self.serving(page)):
       with pytest.raises(PDFDownloadError) as error:
         download_pdf("https://pub.example/a.pdf")
     assert "HTML page" in str(error.value)
@@ -5506,7 +5859,7 @@ def test_an_ignored_copy_is_logged_once(tmp_path, monkeypatch, caplog):
   get_cached_pdf_path(url).write_bytes(pdf_document()[:200])
   paper = MagicMock(title="T", pdf_url=url, doi=None)
   response = TestUnreadableDownloads.serving(pdf_document())
-  with patch("scholar.pdf.requests.get", return_value=response), \
+  with patch("scholar.pdf.network.get_over_http2", return_value=response), \
        caplog.at_level(logging.WARNING, logger="scholar.pdf"):
     get_pdf(paper)
   ignored = [r for r in caplog.records if "Ignoring the cached PDF" in r.message]
@@ -5841,7 +6194,7 @@ still found and still counts as the paper's one copy.
 The old import is made as the code before the change made it: its key
 is the resolver URL with the DOI as the URL wrote it, which an import
 by that spelling of the DOI produces exactly.
-The lookups must find it without a request ([[requests.get]] fails the
+The lookups must find it without a request ([[get_over_http2]] fails the
 test if called), and importing the same file again by the URL must
 answer \enquote{unchanged}, another file must need [[--replace]], and
 the cache must hold one PDF throughout.
@@ -5868,7 +6221,7 @@ class TestImportsUnderTheWrittenKey:
     self, tmp_path, monkeypatch
   ):
     _, old = self._old_import(tmp_path, monkeypatch)
-    with patch("scholar.pdf.requests.get",
+    with patch("scholar.pdf.network.get_over_http2",
                side_effect=AssertionError("no request")):
       assert get_pdf(self.URL) == old
       assert download_doi_pdf(extract_doi(self.URL),
@@ -5940,7 +6293,7 @@ def test_by_url_is_the_download_key(self, tmp_path, monkeypatch):
   assert outcome.path == get_cached_pdf_path("https://pub.example/a.pdf")
   assert outcome.path.read_bytes() == pdf.read_bytes()
   assert pdf.exists()
-  with patch("scholar.pdf.requests.get") as get:
+  with patch("scholar.pdf.network.get_over_http2") as get:
     assert download_pdf("https://pub.example/a.pdf") == outcome.path
   get.assert_not_called()
 
@@ -6410,7 +6763,7 @@ class TestDownloadMeetsImport:
       except BaseException as error:
         errors.append(error)
 
-    patcher = patch("scholar.pdf.requests.get", return_value=response)
+    patcher = patch("scholar.pdf.network.get_over_http2", return_value=response)
     patcher.start()
     thread = threading.Thread(target=run)
     thread.start()
@@ -6749,7 +7102,7 @@ def test_a_download_that_replaces_a_pdf_removes_its_text(
   response = MagicMock()
   response.headers = {"content-type": "application/pdf"}
   response.iter_content.return_value = [new]
-  with patch("scholar.pdf.requests.get", return_value=response):
+  with patch("scholar.pdf.network.get_over_http2", return_value=response):
     assert download_pdf(url).read_bytes() == new
   assert not pdf_text_path(cached).exists()
   assert write_pdf_text(cached).read_text() == "New words\n\f"
@@ -8147,7 +8500,7 @@ class PDFFetch:
     without a text). `text_source` says where the text came from:
     `pdf`, or `europepmc-xml` when no PDF was had and the text is
     Europe PMC's (`path` is then None and `pdf_error` says why there is
-    no PDF). `refusals` are the routes that answered HTTP 403 when no
+    no PDF). `refusals` are the routes that refused when no
     PDF was had, and `not_found` says that no source named a copy.
     `via` names the route that delivered a DOI's PDF, when its download
     record says so, and `other_version` that the copy is another
@@ -8313,7 +8666,8 @@ A run's failures are of three kinds that call for different things
 from the user, and the run counts them apart
 (\url{https://github.com/dbosk/scholarcli/issues/527}).
 A source is \emph{refused} when a route answered HTTP 403
-(\cref{sec:pdf-refused}): a copy exists, and the publisher turned
+(\cref{sec:pdf-refused}), or a check page or login form
+(\cref{sec:pdf-check-pages}): a copy exists, and the publisher turned
 scholar away, so the user who has access imports it.
 It is \emph{not found} when no source named a copy at all
 ([[PDFNotFoundError]]): there is nothing to import from, short of
@@ -9706,7 +10060,7 @@ already knows, and asks no service for one:
   search chooses the order (\cref{sec:textsearch-fulltext}).
 \end{description}
 A download of such a link goes to the host of the PDF through
-[[network.get]] (the proxy route, \cref{ch:network}) and spends no
+[[get_over_http2]] (the proxy route, \cref{ch:network}) and spends no
 quota of an API; a host that publishes a rate, Zenodo, is paced at it
 (\cref{sec:pdf-host-limits}).
 
@@ -9993,7 +10347,7 @@ for the hosts ([[recorded_hosts]], \cref{sec:pdf-refused}): a PDF is
 cached, a recorded Cloudflare refusal and a login page (HTML answered
 with 200) are reasons, and each is asked once.  A timeout cannot be
 answered by the loopback without the test waiting 30 seconds, so it is
-injected where [[download_pdf]] sends the request, [[network.get]]
+injected where [[download_pdf]] sends the request, [[get_over_http2]]
 (the one failure that is not a recorded answer).
 
 <<test functions>>=
@@ -10035,7 +10389,7 @@ class TestKnownLinkFetch:
     def time_out(*args, **kwargs):
       raise requests.exceptions.Timeout("read timed out")
 
-    monkeypatch.setattr(scholar.pdf.network, "get", time_out)
+    monkeypatch.setattr(scholar.pdf.network, "get_over_http2", time_out)
     path, reason = KnownLinkFetch().download(self.PDF)
     assert path is None
     assert reason == "Request timed out after 30 seconds"
