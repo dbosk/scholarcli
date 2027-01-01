@@ -474,8 +474,12 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
     `keys[decision]`, `keys.others(decision)` (aliases). Copies of one paper
     (`copies_of_each_paper`) share a key and one `.bib` entry
     (`build_report_bibtex`, the synthesis's too: `_synthesis_bibliography`);
-    two titles under one DOI have two. `beside` = undecided papers, whose
-    keys are not remembered.
+    two titles under one DOI have two. Records that got keys as two papers:
+    the first given is the key, the rest aliases (order of the map), also when
+    the record that has it is discarded or reset; removing that record does
+    move the key. `beside` = undecided papers: their keys are not stored but
+    told (`_told_keys`, this process only), kept from other papers, and theirs
+    when they are decided (`scholar mcp --decide`, #993 review).
   - Given (`give_cite_keys`) to each decided paper, kept ones first, then
     discarded (`report_order`): at a load with `record_baseline` (files from
     before get the keys of their last report: no difference for 197,808
@@ -484,7 +488,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
     writes no file. Pending papers have no key.
   - Merge (`merge_cite_keys`, `sec:merge-cite-keys`): union; a key that both
     gave stays with the file's paper, ours gets a new one and a warning names
-    both (`tell_keys_lost`). Our keys are followed by the decision object
+    both (`tell_keys_lost`); of two keys of one paper the file's is the key.
+    Our keys are followed by the decision object
     (`keyed`, taken at the start of the merge), not by the id, which the merge
     can give to another paper; a record brought back takes its keys along
     (`give_keys_back`). An older scholar drops the map; the next load
