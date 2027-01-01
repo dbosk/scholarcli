@@ -428,9 +428,12 @@ context (#107). `review.save_session` now:
   record as it first was, `as_first_recorded`, so one that another process
   holds uncorrected is the same); in the snapshots among the screenings; and in
   the `X_reviewed` source of a person's review of the call. A relabel is of the
-  loaded verdict when its record has that verdict's time (`corrections_of`,
-  both sides' relabels together; the later one holds, also over the one who
-  decided), and a record holds it by `verdict_mark` (`records_of`).
+  loaded verdict when its record has that verdict's time and, where it has a
+  name, that name; the same screener twice in one second cannot be told apart
+  (`corrections_of`, both sides' relabels together; the later one holds, also over the one who
+  decided), and a record holds it by `verdict_mark` (`records_of`). A decision
+  without a new reset record, a snapshot or a person's review is passed over
+  (`may_hold_it_elsewhere`): after `relabel --all` that is nearly every one.
   `correct_replaced_verdict` then sets the example mark on the record, and adds
   a record when the same screener changed their mind and the source was wrong.
   The outcome is that of the relabel and the verdict in sequence, but a person's
