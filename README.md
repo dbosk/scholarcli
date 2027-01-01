@@ -286,7 +286,10 @@ It shows what the paper is now and what it becomes, and asks. The paper gets
 back the state it had before the decision, such as an agent's unreviewed
 verdict; the state from before a decision of your own that you changed is not
 kept, and the paper is then pending. The session keeps that the decision was
-made and taken back, and no count of decisions or agreement holds it. An undo
+made and taken back, and no count of decisions or agreement holds it. A blind
+verdict that you gave before you saw the machine's stays recorded and counts:
+you cannot give it blind a second time. Labels that say how a search by
+citations found the paper stay as well. An undo
 is refused when somebody else has decided the paper since.
 
 ## Screening in tiers

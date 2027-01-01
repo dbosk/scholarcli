@@ -100,9 +100,10 @@ alphabetically). An untangled checkout mounts nothing instead of failing.
   state (a listing, `sessions show` groups), never
   words printed only the first time (a second `accept` says "defines
   ... already", a second census finds nothing to sample). A check names
-  the paper, not the number (#941 round 2): a person's decision can be
-  changed but never taken back to pending, so "Kept (6)" left a learner
-  who decided one paper more stuck for good; a check looks for the
+  the paper, not the number (#941 round 2): "Kept (6)" left a learner who
+  decided one paper more stuck (until #642 a person's decision could be
+  changed but not taken back to pending, and the lessons do not teach the
+  undo); a check looks for the
   paper in its group with its labels, `\(\d+\)` where only the
   heading matters, and each walk has a retry with a decision more than
   asked. A step marked `by_hand: [N]` is also typed a key at a time

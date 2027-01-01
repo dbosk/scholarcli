@@ -153,7 +153,9 @@ sessions decide replaced ..." (dry run too; test
 returns the count; clears nothing (a separate command, not
 a reset option, because reset selects decisions and clears them).
 `review.reset_decision(decision, at, note, by, redo=False, by_the_decider=False)`: status →
-pending, tags → [], `llm_confidence` → None, `clear_machine_audit`, `clear_human_record` (#739),
+pending, tags → [] but a chain's labels (`snowball-cites`, `snowball-refs`:
+they say how the paper came and are no part of a verdict; `clear_verdict`, so
+undo and redo keep them too), `llm_confidence` → None, `clear_machine_audit`, `clear_human_record` (#739),
 `is_example` → False, source → `human` (the default of an undecided
 paper; a pending `llm` would still get "(LLM, unreviewed)" from
 `unreviewed_mark`); paper, provider, `found_by`, `same_id_copies`,
@@ -659,9 +661,24 @@ same act, a recorded proposal). An older scholar reads it as a reset. Nothing
 is erased, and readers skip what was taken back:
 `records_taken_back` (the undo's record and those the act made of what it
 replaced), `standing_screenings`, `record_verdicts`; `as_it_stands` is the
-decision with both left out. What a person has seen stays seen
+decision with both left out. `judged_papers` and the stored batches of
+`check-batches` read `standing_screenings` too. What a person has seen stays
+seen
 (`counted_screenings(d, taken_back=True)` in `screenings_ending_the_hiding`).
 
+- **The state from before comes from one function**, `state_before(decision,
+  held=None)`, for `u` (which gives its memory, `held`) and for `sessions undo`:
+  first what the act's own record in the history holds, then `held`, else
+  pending. The history comes first because the memory may be old: somebody may
+  decide the paper while it is on the person's screen, and the merge keeps
+  that verdict as one the answer went over. A record that `held` has already is
+  another act's of the same second. A recorded proposal's own call never stood:
+  pending. `call_too` is for a reviewed call only, never a person's verdict.
+  When the history has nothing, `u` still gives back what it remembers (a
+  decision of the same person that they changed), and the command cannot.
+- A verdict given later than the decision but saved before it is in the history
+  and does not stand after the undo; `standing_words` then says whose it is
+  (`history_keeps_verdict_of`), not what, and nothing on a hidden paper.
 - TUI, `u`: `one_act(decisions)` wraps every place that records a person's
   decision (`decide_as_human`, `confirm_as_human`, `apply_batch`,
   `record_proposal`, `edit_proposal`, decide -i's `record_now` and
@@ -670,19 +687,27 @@ decision with both left out. What a person has seen stays seen
   new way to decide must be wrapped too. `take_back` refuses an act on a paper
   that somebody changed since (the act is then forgotten, and the notice says
   that `u` takes the one before, if there is one) or that blind review hides
-  (kept). A recorded proposal is not open again: the notice says that it is in
+  (kept). On a paper's screen `u` leaves the screen only when something was
+  taken back. A recorded proposal is not open again: the notice says that it is
+  in
   the history. A blind verdict of `sessions resume` is not taken back: the
   person has seen the machine's verdict, and no command takes it back either
   (`withdraw-decision` selects replaced human verdicts only).
 - decide -i loads the session again before the undo and saves after it. The
   blind verdict recorded in the same visit goes with its answer
   (`screens_at_visit`); one of an earlier visit stays. The closing line says
-  "Your answer (kept) was taken back." The answer on the last paper ends the
+  "Your answer (kept) was taken back.", or, when an earlier answer of the run
+  stands again, that one and "Your later answer (kept) was taken back."; the
+  paper then counts as decided (`earlier_answer`). Papers are called what they
+  were called when they were asked about, since another process may have renamed
+  one. The answer on the last paper ends the
   run, so that one is for the command.
 - `scholar sessions undo S --doi D|--paper-id ID [--by NAME] [--note TEXT]
   [--dry-run]`: exactly one paper, only the decider's own decision, only at a
   terminal (exit 2; agents and models have no such tool), y/N, copy `pre-undo`.
-  Copies decided at the same time are one act. The state before is read from
+  Copies decided at the same time are one act; where a DOI names copies of
+  which the person decided some, the refusal names those. The state before is
+  read from
   the history (`state_before`); where it was not kept, the y/N question says
   that nothing from before is kept and the paper becomes pending. Labels'
   meanings and kinds given with the decision stay in both.
