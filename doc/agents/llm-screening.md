@@ -567,7 +567,9 @@ on a keep when it is declared exclusion).
   (or an unreadable answer, `UnreadableAnswer`) leaves its papers, is told
   (`InRequests.failed`; the reason names the class and the prompt's length)
   and the run goes on; it stops after `FAILED_IN_A_ROW` = 2 failures in a
-  row, which an unreadable answer is not (`not_asked`); exit 1. An undivided
+  row, which an unreadable answer is not, or `UNANSWERED_IN_A_ROW` = 3
+  requests in a row with no usable verdict (`stopped`, `not_asked`; a
+  refusal is an answer); exit 1. An undivided
   run (`size=None`) raises, as before. Papers decided (second screen:
   screened by this model, `still_wanted`) since the run began are not asked
   about, here and in a run with tools (`still_to_ask`, `gone`). `merged_batch` joins the parts
