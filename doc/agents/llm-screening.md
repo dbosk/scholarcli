@@ -1324,7 +1324,9 @@ judged by the session in memory.
   count; each pre-run id's states are added to every id on its chain,
   so a rename or fold alone is not new), or a fold/rename made DURING
   the run (not in `moves_before`) led it to an id with a
-  `decided_by_hand` copy. Errs on leaving: a decided copy edited
+  `decided_by_hand` copy. Only what was decided on the paper that the model was
+  shown counts, not on another title of its DOI (`copies_shown`, `records_of`,
+  #1027). Errs on leaving: a decided copy edited
   meanwhile (tags only) or a namesake decided meanwhile under the same
   hash id leaves the paper, and the next run pays again.
 - **apply_llm_decisions** (merged with #482): decides only the copies
@@ -2144,7 +2146,10 @@ both record paths apply it again. Each refusal is a
 (`PaperTools.proposal`, `Proposal(answer, at, excluded, limits)`, the limits
 it was made under, since the tools may change before it is recorded; a later one
 replaces it); nothing is stored. `proposal_batch(proposal)` makes the
-`LLMBatchResult` that `apply_llm_decisions` stores: evidence =
+`LLMBatchResult` that `apply_llm_decisions` stores: its `copies` are those of
+the conversation's paper (`pending_copies_of`, which `classification_turn` sets
+too: without them the answer went to the first pending title of the DOI, #1027),
+evidence =
 `record()` + `proposed: at`, version `proposal_version(...)` (a
 procedure of kind "proposal": limits, `ASK_GUIDELINE`, research
 context, excluded tags, tool examples; `TestProposalVersionPinned`

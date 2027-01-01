@@ -310,7 +310,10 @@ stands, and the merge keeps the agent's beside it (session-integrity.md,
 that a process added meanwhile: the agent's copy is as it was before, its
 verdict beside it (an agent never decides a paper held twice under one title,
 `only_decision`; two titles under one DOI are two papers, named by decision
-id, #1027; `put_verdict` and `save_verdicts` ask
+id, #1027: the journal keeps the last verdict of each title, and
+`decision_of` finds a verdict's record by its decision id, else by its title,
+so a person's verdict on one, or a kill, costs none on the other;
+`put_verdict` and `save_verdicts` ask
 `copies_decided_by_hand`). On a paper that two servers, or a server
 and `sessions decide`, decided, the later save stands and the other verdict
 is in the paper's history. A verdict put in from a left journal goes beside
