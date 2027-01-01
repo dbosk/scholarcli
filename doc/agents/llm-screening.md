@@ -73,17 +73,24 @@ cache_written)`: `input` = `usage().input` + the details'
 cache on, Anthropic's `input_tokens` is only the part after the
 breakpoint; llm-anthropic 0.31 `set_usage` passes the provider's usage
 as `details` when `prompt.options.cache`, llm keeps the dict as is);
-`RequestTally`/`LLMBatchResult` gained `cache_read_tokens`/
-`cache_written_tokens` (None unless reported; `merged_batch` sums
-them); `usage_left_by_failure` reads `token_details` too;
+`usage_left_by_failure` reads `token_details` too;
 `TokenUse.as_reported()` is the inverse (what `ToolChainAnswer`
 exposes as `input_tokens`/`token_details`/`usage()`, so the tally
 counts a tool turn like any response, the cache's share once). `LLMBatchResult`
-gained `requests`, `retried` (paper ids asked again),
-`input_reported`/`output_reported` (requests with that count);
-`prompt_tokens`/`completion_tokens` are now the run's sums (before,
-they read `response.prompt_tokens`, an attribute llm 0.38's responses
-do not have, so they were None). `run_cost_line(batch, withheld_as)` → "Requests:
+gained `requests`, `retried` (paper ids asked again).
+**One tally of tokens (#855)**: `TokenTally(calls, use: TokenUse,
+input_reported, output_reported)`, with `add(use)` (one model call),
+`join(tally)`, `joined(tallies)` and `text()`, the ONE wording of a total
+("1,500 in (reported for 1 of 2 requests) (of which ...), out not
+reported"; "not reported by the model"; "none" for no call; `{:,}`
+numbers). Held by `RequestTally.tokens`, `LLMBatchResult.tokens`,
+`Turn.spent`, `ToolChainAnswer.spent`; `CountedTurns.spent()` joins a
+conversation's turns and its `cost_line` ends with it (paper, themes;
+`WritingConversation` has its own line). It counts MODEL CALLS, not turns,
+so `RequestTally.ask` joins an answer's `spent` and counts any other
+response as one call. A synthesis's record holds it as `token_record`
+(adds `requests`, `input_reported`, `output_reported`; older records are
+read as complete, `spent_of`). Never add tokens up another way. `run_cost_line(batch, withheld_as)` → "Requests:
 1 batch + 1 retry of 9 papers; left pending: 1; tokens: 300 in, 30 out"
 (per direction: " (reported for k of n requests)" when partial, "out
 not reported" when none of that direction; "tokens: not reported by
@@ -131,11 +138,12 @@ paper refused alone -> `LLMBatchResult.refused`
 `is_refusal`: `llm.ModelError` + `hasattr(stop_details)`, plugin never
 imported (rq's fake `llm` module without `ModelError` -> False). Any
 other exception of the FIRST request (incl. other ModelErrors such as
-`NeedsKeyException`) still ends the run; after a refusal, a part whose
+`NeedsKeyException`) still ends an undivided run (with `--per-request`
+only its papers are left, below); after a refusal, a part whose
 request fails otherwise is withheld like a failed retry ("request
 failed: <retry_failure_reason>") and the halving goes on, so the paid
 answers and refusals are kept. Each part's answer is parsed against its
-papers; the batch's unreadable answer ends the run as before (text
+papers; the batch's unreadable answer does the same (`UnreadableAnswer`, text
 kept), a part's unreadable answer after a refusal withholds the part
 ("answer unreadable: ..."). Withheld parts are put in batch order and
 asked again in the one retry. A refused retry is halved by the same
@@ -152,7 +160,7 @@ named in the file under "refused after an unusable answer: N").
 5 requests after 3 refusals" (`refused_split`, used for the batch too).
 `ask_halving_refusals(..., 0)` sends no request, and `llm classify -n`
 and `rq --count` take `min=1` (typer exits 2 before any request). Tally: after a failed `text()`,
-`RequestTally.ask` reads `response.input_tokens/output_tokens`
+`RequestTally.ask` reads an answer's `spent`, or `response.input_tokens/output_tokens`
 (`usage_left_by_failure`), NEVER `usage()`, which re-runs the request in
 llm 0.38 (tested with a real `llm.Model`). `run_cost_line`: "Requests: 1
 batch split into N requests after R refusals + 1 retry of ...; left
@@ -520,7 +528,23 @@ on a keep when it is declared exclusion).
   sample, high = dearest, mean weighted by papers; dollars only for
   `EVALUATED_MODEL` (anthropic/claude-sonnet-5-5, $2/$10) or given
   prices (`known_prices`, `priced`: one pricing path, shared with the
-  synthesis's estimate, #811); no cache. Used by `sessions rescreen`. The evaluation ran
+  synthesis's estimate, #811); no cache. Used by `sessions rescreen` and,
+  since #854, by every `llm classify` (plain, tools, `--second-screen`;
+  cli.nw `sec:llm-classify-estimate`): `classify_papers_with_llm` calls
+  `before_asking(papers, prompt_tokens=[...])` (plain: the tokens of every
+  prompt of the run, which it builds for this) or `(papers,
+  example_tokens=N)` (tools) once the papers are
+  chosen, before the model is asked and on a dry run, and the command prints
+  `estimate_line` (last in a dry run, after the prompt); `--prices IN,OUT`
+  (`PricesOption`, shared by the three commands); nothing is asked or
+  stopped. **The input of a plain run is counted, not estimated** (examples,
+  passages, context and long abstracts are in it), one figure; its output is
+  the evaluation's. `sessions rescreen --no-tools` counts the same prompts
+  (`rescreen_prompt_tokens`, a dry run over the set, 10 papers a request);
+  where the classifier refuses the session (no inclusion or no exclusion
+  label) the
+  evaluation's input is used and called an upper bound (`counted`). "The high figure is the likelier" is said of a rescreen only
+  (`doubtful=True`). The evaluation ran
   `--no-examples`, so `example_tokens` (`example_block_tokens(session)`:
   the characters the session's `get_example_decisions` add to
   `build_classification_prompt`, over `CHARACTERS_PER_TOKEN` = 7425/2739
@@ -528,10 +552,34 @@ on a keep when it is declared exclusion).
   a lower bound since the tool definition is in the tokens only, so the
   tokens are an upper bound) is added per paper: with tools times the
   sample's calls bound (input per paper / smallest first call, the
-  sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), without tools
-  over `DEFAULT_BATCH_SIZE` (arm B was measured one paper a request,
-  another upper bound). PR #802 review: costs per paper are rounded to
+  sixth field of `MEASURED_CLASSIFICATIONS`: 1.6-3.8), in an uncounted
+  plain estimate once a request of `DEFAULT_BATCH_SIZE` papers. PR #802 review: costs per paper are rounded to
   a hundredth of a cent (not a tenth).
+- **Several requests in one plain run (#882, llm_review.nw
+  `sec:classify-in-requests`, cli.nw `sec:classify-per-request`).**
+  `llm classify --no-tools -n TOTAL --per-request N` (exit 2 with tools):
+  `classify_papers_with_llm(in_requests=InRequests(size, starting,
+  finished))` chooses, looks up and gathers passages once, then `ask_about`
+  each part (examples and vocabulary gathered anew, so a theme coined in one
+  request is offered to the next; halving and retry within the part);
+  `second_screen_with_llm` takes it too (every prompt blind to the whole
+  run). The prompt version is that of a run with `-n N`. A failed request
+  (or an unreadable answer, `UnreadableAnswer`) leaves its papers, is told
+  (`InRequests.failed`; the reason names the class and the prompt's length)
+  and the run goes on; it stops after `FAILED_IN_A_ROW` = 2 failures in a
+  row, which an unreadable answer is not, or `UNANSWERED_IN_A_ROW` = 3
+  requests in a row with no usable verdict (`stopped`, `not_asked`; a
+  refusal is an answer); exit 1. An undivided
+  run (`size=None`) raises, as before. Papers decided (second screen:
+  screened by this model, `still_wanted`) since the run began are not asked
+  about, here and in a run with tools (`still_to_ask`, `gone`). `merged_batch` joins the parts
+  (`batches`, `retries`, `answers_files`): "Requests: 3 batches + 2 retries
+  of 5 papers". Without the option one request, saved once, as before.
+  Every answer is saved by `cli.ClassifierRun.save` (`sec:classifier-run-saves`;
+  `EachPaperWithTools` and `EachRequest` are its subclasses), which keeps the
+  pre-classify/pre-screen copy of a run that saves as it goes. After a failed
+  request of several papers the command names `--per-request` (Scholar does
+  not know a model's window and cuts no text to fit).
 - **`llm sample --rescreened`** (`sec:llm-sample-rescreened`): only
   decisions a rescreen changed (`review.rescreen_changed`), criterion
   `rescreened: true`; not with `--bands`.
@@ -543,8 +591,9 @@ Each decision applied by `llm classify` records `llm_model`,
 `classification_prompt_version`, the hash of `classification_procedure`'s
 dict (#593 split them, so tests can see what an option adds): the prompt
 built for a fixed probe plus the run options and research context; not
-the session's tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500) and
-`llm_abstract_truncated` (#168), and `llm_evidence` with `--grep`
+the session's tags or examples), `llm_reason` (cut to `MAX_REASON_CHARS` = 500),
+`llm_abstract_truncated` (#168; only decisions from before #857 hold it,
+a new one is None; the report still counts those), and `llm_evidence` with `--grep`
 (#544, below) or with tools (`kind: tools`, #564/#580). They live on
 `ReviewDecision`, named
 once in `review.LLM_AUDIT_FIELDS` (`llm_audit_of()`), which load, save,
@@ -607,7 +656,8 @@ failed, causes ONE lookup; one that never asks causes none.
   by title, the services that were asked, by title and by its DOI (#988). No tool's
   docstring changed, so no version moved.
 - *Told that it is on offer*: `TurnTools.how_to_look_up(decision, call)` is in
-  the paper's line of the classifier's prompt with tools (for "[Not available]";
+  the paper's line of the classifier's prompt with tools (for the plain
+  "none stored (why)"; `missing_abstract`;
   the model's own paper is looked up by `search_text` with `abstract` in
   `fields`, never by `read_abstract`) and of a section's opening
   (`read_abstract`), only where the run looks up and the paper has no completed
@@ -797,7 +847,7 @@ before `paper_id`, #544): empty when unset,
   answer as a screening (`kind` llm, `name` = the model's reported
   `model_id`, status, tags, confidence, `reason` cut by
   `truncate_reason`, `at` = batch time, `prompt_version` (the ordinary
-  one), `abstract_truncated`, `blind` True, `blind_basis` "prompt",
+  one), `blind` True, `blind_basis` "prompt",
   `sample_id`, `via` "classify") via `record_screening` (snapshot
   first); never `apply_llm_decisions`, decisions untouched (tested on
   `decision_state`/`human_record_of` and the saved JSON); with
@@ -850,9 +900,23 @@ before `paper_id`, #544): empty when unset,
   `keep_copy_before_run(session, "pre-screen")`. Dry run prints the
   prompt, stores nothing (resolves the model, to skip what it
   screened). Prints "Left to screen: N".
-- **Abstracts.** `MAX_ABSTRACT_CHARS` = 4000 for papers to classify
-  (marked `[abstract truncated]` in the prompt), `EXAMPLE_ABSTRACT_CHARS`
-  = 1000 for examples.
+- **A paper's record (#857, `sec:paper-record`).** `paper_record(decision,
+  missing=, abstract=True)` formats every paper a model is shown: papers to
+  classify, examples, the plain synthesis, `question_prompt`, `paper_info`
+  (without the abstract) and `label_examples`. Lines Title, Authors (`; `,
+  the first `RECORD_AUTHORS` = 20 "; and N more"), Year, Venue, DOI, each
+  "none recorded" when missing, and the WHOLE abstract, or "none stored
+  (`why_no_abstract`)". A new prompt or tool that shows a paper calls it.
+- **Nothing shown to a model is cut (#857).** No cap on an abstract, a
+  reason or a summary. A tool's long text goes through
+  `TurnTools.text_page` (`sec:llmtools-pages`): whole when it fits in
+  `TEXT_PAGE` = `READ_PER_CALL`, else a page with its place, what is left
+  and the call with the `offset` that reads on; charged. Used by
+  `read_abstract`, `read_note`, `label_examples`, `read_context`,
+  `read_draft`. A request too long for the model fails with the
+  provider's words; it is never shortened. Lists and search passages are
+  selections that say what they leave out, no cuts. `_fallback_summary`
+  is gone: a section without a summary goes whole to the conclusion.
 - **Examples** are only `human`/`llm_reviewed`/`agent_reviewed` decisions
   (`CONFIRMED_SOURCES`, compared by value); `--include-llm-examples`
   adds unreviewed `llm`/`agent` ones after them.
@@ -1060,7 +1124,7 @@ order (review round 2026-12-07: text order gave p.1 title passages and
 related-work mentions first); a passage whose every match lies in the
 title or one abstract sentence (`repeats_only`, word for word,
 punctuation/line breaks/marks ignored; a PDF-hyphenated word does not
-match, so such a passage is kept; abstract cut at MAX_ABSTRACT_CHARS)
+match, so such a passage is kept)
 is no candidate and counted as `repeats`. Groups take turns, one passage
 a round; a passage over the remaining budget is skipped (next tried); a
 passage of several groups is taken once, listed under each group that
@@ -1394,8 +1458,9 @@ layout guess on PDF text), `search_text(query, fields, context,
 patterns, near, per_group, offset)` (the options of `sessions grep`,
 "The search tool's options" below), `read_passage(start, length)`,
 `read_section(index)` (from an outline heading to the next heading or
-the references), `label_examples(label, n)` (at most 5: title,
-decision, tags, "Decided by:" line, reason, abstract cut to 400; pool =
+the references), `label_examples(label, n, offset)` (at most 5: the
+paper's record with its whole abstract (`paper_record`), decision, tags,
+"Decided by:" line, reason; by pages, charged, `text_page`; pool =
 `example_candidates(session, include_unreviewed=True)` since #583:
 human corrections, other confirmed, then unreviewed machine decisions,
 each marked (`example_decider`: "a human", "a human, who
@@ -1411,8 +1476,7 @@ or marked proposed meaning kept, no count, label spelled as glossary,
 proposal or the model's argument (the pool is empty; a decision's
 spelling would tell no more than the prompt's vocabulary, which lists
 every decided tag as stored)), a
-machine's example with its own reason cut
-(`cut_reason`); a machine decision the caller hides (`machine_hidden`
+machine's example with its own reason; a machine decision the caller hides (`machine_hidden`
 predicate, always `cli.hidden_from_model(session, rule)`, over the whole
 session: decide -i `is_hidden`, on papers outside the run too since #913; its
 `label_counts`/`hidden_labels` keep to the works of the run,
@@ -1585,9 +1649,8 @@ a stop before the first model call (during a classification's
 lookups) sends nothing (`prompt` raises `TurnStopped`; `ask` returns an
 empty stopped answer, `classify` None), and the classifier's retry
 meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper (input incl. the
-prompt cache's share; `Turn.cache_read_tokens`/`cache_written_tokens`,
-`conversation.cache_tokens()`, `tokens_text(in, out, read, written)`
-in the model-call line and `cost_line`; `text_read()` gives the
+prompt cache's share; `Turn.spent`, `conversation.spent()`, a
+`TokenTally`, in the model-call line and `cost_line`; `text_read()` gives the
 text's (characters, percent) or None, `read_text()` words it); one
 warning past
 200,000 input tokens (of the whole input). **Classification**: `conversation.classify(...)`
@@ -2039,8 +2102,8 @@ one it read" / "cannot be read now", no text), framed, cut at
 per-paper passage bound) with "cut at ...: N characters more, from
 position P on, are not shown; read_passage reads them"; `kind: grep` →
 the query and fields and the passage count (passages are not stored);
-none → "not recorded beyond the quotes in its reason". Reasons cut at
-`STORED_REASON_MAX` = `MAX_ABSTRACT_CHARS` (4000) with "[cut at ...]".
+none → "not recorded beyond the quotes in its reason". Reasons are told
+whole (#857).
 Never told: screenings (so a second screener's question shows nothing
 of the first screen), earlier calls kept by `--keep-trace`, the human's
 name (personal data). Hiding: `PaperConversation.ask(question,
@@ -2374,8 +2437,8 @@ a call whose `response.text()` raises (`count_call`): llm-anthropic
 refused call (`ClaudeRefusal`, often the turn's largest input) has its
 usage on the response; it is read with `usage_left_by_failure` (never
 `usage()`, which re-sends), added to the answer's
-`input_tokens`/`output_tokens`/`token_details` (what `RequestTally.ask`
-reads after a failure) and passed to `on_model_call`, so the turn, the
+`spent` (what `RequestTally.ask` joins) and
+`input_tokens`/`output_tokens`/`token_details` and passed to `on_model_call`, so the turn, the
 cost line, `spent_without_answer` and the run tally hold it and it is a
 model call. A failed call that recorded nothing (overloaded, connection)
 is not counted, neither tokens nor model call, as before. Before, the
@@ -2459,6 +2522,16 @@ of a full-text passage "matches at P, Q" (`GrepPassage.matches`, the first
 `MATCHES_PLACED` 10). `sessions grep` prints what it did. The ** marks stand
 where the match does, so they may split a number ("g+ **=0.3**9"): widening
 them would change `sessions grep` too, and was left.
+
+**Pins moved by #857** (one record with the whole abstract, `offset` in
+`label_examples` and `read_abstract`, no cut reasons): plain b20705c58497ab13
+-> 33333a26c79e7c65, with new tags 363fb21ae94564fc -> 4ec014d86c25fd1f, text
+search 3c199b8f5f858e4d -> 26da971d49647cea, tools fc0ab0acf1583f3e ->
+5f097c084be79383, with new tags f5b44678268fd185 -> b0b7590e256193d3, with
+images 7dd25fa32dfc2a8e -> 639f97f0f01e2207, proposal 4caa696cff3ad3bc ->
+c1504c1c2bcc42a7, session f43c3da7ab7791cf -> 70a90fcdceff2b45, with images
+89a9d598cbbbad72 -> 577730e702c0ba10, plain synthesis's dry runs
+a138ca3b6a21d8dc -> bfe7fbf6f4e1637d.
 
 **Pins moved by #920** (the description of `search_text`: words side by side
 must all be in the paper, are counted each, passages with more of them and
@@ -2570,7 +2643,7 @@ list of `sessions labels`) for both (#929); a question about a paper has it
 until its conversation has told the labels (`not_in_prompt`,
 `labels_told`, `NOT_IN_A_QUESTION`; mcp-server.md, "Which tools"), blind when
 the asker is, without a label whose meaning is withheld (`told_entry`).
-`label_examples(label, n)` of a session's tools is the paper's
+`label_examples(label, n, offset)` of a session's tools is the paper's
 tool without a paper. `SessionTools(blind=True)`: no themes, no examples,
 `note_of` None, `search_notes` nothing, `paper_info` only the paper's own
 details, `list_labels` without counts, by the alphabet, with the criteria,
@@ -2660,8 +2733,8 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   year, venue, DOI, status, labels with `label_kind`, `example_decider`,
   `example_reason`, confidence, full text, the start of the
   maintainer's note via `notes.get_note(paper, session)`),
-  `read_abstract(paper)` (looked up when missing, #844; whole up to `READ_PER_CALL`, charged, cut at
-  the budget), `read_note(paper, offset=0)`, `search_text(query, paper=None, fields,
+  `read_abstract(paper, offset=0)` (looked up when missing, #844; whole, by
+  `text_page`), `read_note(paper, offset=0)`, `search_text(query, paper=None, fields,
   context, ...)` (#892, above), `outline(paper)`, `read_passage(paper, start, length)`,
   `read_section(paper, index)` (the paper's own methods via `on_paper`,
   which applies that paper's `told_version`).
@@ -2673,16 +2746,14 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   holds beside the header is cut with `LINE_CUT_MARK` " (cut)" by
   `cut_line`, so a page always shows a line and moves on: before #816 an
   over-long theme meaning gave the header alone and the same offset
-  again); `paper_info` cuts the reason with `cut_reason`
-  (`STORED_REASON_MAX`, 1,500, "[cut at ...]"); the note is not cut by
-  `cut_reason`: it shows the note's first `NOTE_START` (1,500)
-  characters and "(cut: read_note(KEY, offset=1500))"; it lists
-  `PAPER_INFO_AUTHORS` = 20 authors and the
-  count of the rest, and is charged (`within_budget`); a line of keys in
+  again); `paper_info` gives the paper's record (`paper_record`), the
+  reason whole and the note's first `NOTE_START` (4,000) characters with
+  "(cut: read_note(KEY, offset=4000))", or all of it to a reader without
+  `read_note`, and is charged (`within_budget`); a line of keys in
   the search (left out, not searched) shows `SESSION_NAMES_SHOWN` = 30
   keys and the count of the rest (`keys_line`, not charged).
 - **Notes (maintainer, 2026-12-19)**: `read_note` pages the note
-  (`NOTE_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
+  (`TEXT_PAGE` = `READ_PER_CALL`, not measured; header "Characters a
   to b of n of the note on KEY.", framed page, charged like a passage,
   cut at the budget with `BUDGET_CUT_NOTE` and the turn cut short; last
   line "(n more characters: read_note(KEY, offset=k))"; "No note ..."
@@ -2719,8 +2790,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   / `SessionTools.as_dict()` (specs of `SessionTools`, guideline,
   limits, read/search/session-search caps, outline headings);
   `session_tools_version(limits)` pinned in
-  `TestSessionToolsVersionPinned`: `f43c3da7ab7791cf` since #920 (all pins of
-  that change: "#920" above; #953's tools are in no pin of a run without them);
+  `TestSessionToolsVersionPinned`: `70a90fcdceff2b45` since #857, before it
+  `f43c3da7ab7791cf` since #920 (all pins of both changes: "Pins moved by"
+  above; #953's tools are in no pin of a run without them);
   before it `a6b81c7674df4f45`, `fa3bb9fcf2c5f253` since #892 (the
   search's options); before it `8669de11d76db59f` since #860
   (`list_themes` and `papers_by_theme` docstrings name the inclusion
@@ -2899,8 +2971,8 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   and LaTeX, only when N > 0; the dry run's first line always;
   `SynthesisResult.unthemed_count`, printed as "Papers without a theme"
   after `-o`.
-- **Prompt**: a paper's lines say `**Themes:**` (its themes) and
-  `**Other labels:**` (the rest); "Return your answer in five marked
+- **Prompt**: a paper's lines are its record (`paper_record`), `Themes:`
+  (its themes) and `Other labels:` (the rest); "Return your answer in five marked
   blocks" (it said four and showed five; the test stand-ins dispatch on
   that sentence). The theme cache key adds each paper's
   `synthesis_themes` (`_theme_cache_key(label_kinds=)`), since the kinds
@@ -2915,7 +2987,9 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   here as `synthesis_themes`). v9 -> v10 with #860, defensive: the
   inclusion sections have keys of their own (`group_key_data`) and the
   rest's key holds other papers now, so an old entry is a miss or
-  still right; the bump marks the change of grouping.
+  still right; the bump marks the change of grouping. v10 -> v11 with
+  #857, needed: the keys hash the whole abstract, of which the old prompt
+  showed 1500 characters.
 - `complete_theme_label` (cli.nw, `-t` completion) offers the themes by
   this rule (#812; no longer the group's name, #814); `-t` values are
   folded (`_resolve_themes`, #815). `NO_THEME_PHRASES` lost its
@@ -3138,6 +3212,7 @@ with tools": options, progress, the record file).
   unchanged (`<<write the sections and the conclusion in plain
   requests>>`); its dry-run prompts are pinned byte for byte
   (`test_the_plain_prompts_are_unchanged`, sha256[:16]
+  `bfe7fbf6f4e1637d` since #857 (the papers' records), before it
   `a138ca3b6a21d8dc` since #860, whose diff of the two dry runs changed
   only the unthemed group's header, focus, heading, conclusion
   placeholder and count line; before `1f322d5ca16d89e3`, computed on
@@ -3298,7 +3373,7 @@ with tools": options, progress, the record file).
   LaTeX: the key only). No abstracts: the model reads them.
   `conclusion_opening` lists the drafts (number, title, sub-questions,
   summary) framed.
-- **Cache** (`SYNTHESIS_CACHE_VERSION` v8 -> v9; v10 since #860). Key
+- **Cache** (`SYNTHESIS_CACHE_VERSION` v8 -> v9; v10 since #860, v11 since #857). Key
   (`_tools_cache_key`): the plain key (`_theme_cache_key`) + kind
   `theme-tools` + `writing_tools_version` (procedure, guideline,
   limits, and the stop's constants and words: `CONTEXT_SHARE`,
@@ -3322,7 +3397,7 @@ with tools": options, progress, the record file).
   `<stem>.evidence.json`, and a run without it says on stderr that no
   record is written and that `-o` writes one): model, format, grouping,
   context window, per section and the conclusion `conversation_record`
-  = title, group, papers, model calls, turns, tokens, + `reading_record`
+  = title, group, papers, model calls, turns, tokens (`token_record`), + `reading_record`
   (`kind` = the tools' kind, tools version, limits, every call,
   `read_from` per key: spans read and searched, sha256 or "unknown",
   fetched; `told_to_submit`, `submissions_refused`); conclusion adds
@@ -3387,8 +3462,8 @@ with tools": options, progress, the record file).
   `sessions rescreen`; `SynthesisReading.prices`), else "no measured
   prices for this model (give --prices IN,OUT)"; without the prompt
   cache. Shown in the dry run and told first in a real run (before
-  "Section 1/N"), no confirmation asked (`llm classify` asks none and
-  shows no estimate); kept in the record as `estimate`. `--prices` is
+  "Section 1/N"), no confirmation asked (`llm classify` asks none
+  either); kept in the record as `estimate`. `--prices` is
   refused with `--no-tools` (exit 2), which has no estimate; the plain
   prompts' pin is unchanged.
 - **Refusals by kind** (#811): `SubmissionProblem` (a `str` with

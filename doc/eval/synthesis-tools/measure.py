@@ -268,9 +268,9 @@ def plain_run(usage_path: Path, arguments: list[str]) -> int:
             0 if end.code is None else 1)
     finally:
         sys.argv = saved_argv
-        total = llm_review.TokenUse()
+        total = llm_review.TokenTally()
         for response in responses:
-            total = total.plus(llm_review.response_usage(response))
+            total.add(llm_review.response_usage(response))
         usage_path.write_text(json.dumps({
             "model_calls": len(responses),
             "tokens": llm_review.token_record(total),
@@ -292,6 +292,19 @@ def cost(tokens: dict, prices) -> float | None:
 def number(value) -> str:
     """A count for the table; a dash when not reported."""
     return "-" if value is None else f"{value:,}"
+
+
+def token_cells(spent) -> list[str]:
+    """The table's four token counts of `spent` (a `TokenTally`), input and
+    output with how many requests reported them when some did not."""
+    def partial(reported):
+        return "" if reported in (0, spent.calls) else (
+            f" (reported for {reported} of {spent.calls} requests)")
+
+    use = spent.use
+    return [number(use.input) + partial(spent.input_reported),
+            number(use.output) + partial(spent.output_reported),
+            number(use.cache_read), number(use.cache_written)]
 
 
 def dollars(value) -> str:
@@ -326,14 +339,15 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
     """The Markdown table of a measured run: the record `evidence` of the
     run with tools, the counts `plain` of the run without, at `prices`
     (the estimate's when None)."""
+    from scholar.llm_review import TokenTally, spent_of
+
     estimate = evidence.get("estimate") or {}
     if prices is None and estimate.get("prices"):
         prices = (estimate["prices"]["input"], estimate["prices"]["output"])
     rows = []
     records = evidence["sections"] + [evidence["conclusion"]]
-    totals = {"input": None, "output": None, "cache_read": None,
-              "cache_written": None}
-    calls = tools = 0
+    paid = TokenTally()
+    tools = 0
     texts, by_retry = set(), set()
     refused = [0] * len(REFUSAL_KINDS)
     stops = []
@@ -344,17 +358,14 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
         rows.append([
             "tools",
             record["title"] + (" (reused, not paid)" if reused else ""),
-            *(number(tokens[name]) for name in totals),
+            *token_cells(spent_of(record)),
             dollars(cost(tokens, prices)), str(record["model_calls"]),
             str(len(record["calls"])), str(len(record["read_from"])),
             str(len(retried(record["read_from"]))),
             *counts, record.get("told_to_submit") or "no", "", ""])
         if reused:
             continue
-        for name in totals:
-            if tokens[name] is not None:
-                totals[name] = (totals[name] or 0) + tokens[name]
-        calls += record["model_calls"]
+        paid.join(spent_of(record))
         tools += len(record["calls"])
         texts.update(record["read_from"])
         by_retry.update(retried(record["read_from"]))
@@ -365,14 +376,11 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
     if "abstract" in evidence:
         tokens = evidence["abstract"]["tokens"]
         rows.append(["tools", "report abstract",
-                     *(number(tokens[name]) for name in totals),
+                     *token_cells(spent_of(evidence["abstract"])),
                      dollars(cost(tokens, prices)),
                      str(evidence["abstract"]["model_calls"]), "0", "0", "0",
                      *["0"] * len(REFUSAL_KINDS), "no", "", ""])
-        for name in totals:
-            if tokens[name] is not None:
-                totals[name] = (totals[name] or 0) + tokens[name]
-        calls += evidence["abstract"]["model_calls"]
+        paid.join(spent_of(evidence["abstract"]))
 
     def bound(name):
         if not estimate:
@@ -381,9 +389,9 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
         return (f"{tokens['input']:,} in, {tokens['output']:,} out, "
                 f"{dollars(cost(tokens, prices))}")
 
-    rows.append(["tools", "total paid", *(number(totals[name])
-                                          for name in totals),
-                 dollars(cost(totals, prices)), str(calls), str(tools),
+    rows.append(["tools", "total paid", *token_cells(paid),
+                 dollars(cost(paid.use._asdict(), prices)), str(paid.calls),
+                 str(tools),
                  str(len(texts)), str(len(by_retry)),
                  *(str(n) for n in refused),
                  ", ".join(sorted(set(stops))) or "no",
@@ -391,7 +399,7 @@ def table(evidence: dict, plain: dict | None, prices=None) -> str:
     if plain is not None:
         tokens = plain["tokens"]
         rows.append(["no tools", "total paid",
-                     *(number(tokens[name]) for name in totals),
+                     *token_cells(spent_of(plain)),
                      dollars(cost(tokens, prices)),
                      str(plain["model_calls"]), "0", "0", "0",
                      *["-"] * len(REFUSAL_KINDS), "no", "", ""])

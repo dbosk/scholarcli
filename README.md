@@ -322,6 +322,7 @@ of the whole rest, and which group has the highest share.
 ```bash
 scholar llm context my-review "Does literate programming improve program documentation?"
 scholar llm classify my-review --top 50 --count 20
+scholar llm classify my-review --no-tools -n 2000 --per-request 50
 scholar llm classify my-review --second-screen --over machine
 scholar sessions screen my-review --as human --by "a colleague" --verdicts-file verdicts.tsv
 scholar sessions agreement my-review
@@ -335,7 +336,12 @@ scholar llm sample my-review --report
 decide pending papers, with the human decisions as examples. Each
 decision stores the model, the time, a prompt version, the model's
 reason and its confidence, and is marked unreviewed until a human
-confirms or changes it. `--second-screen` has the model screen decided
+confirms or changes it. Before the model is asked, the run estimates its
+tokens (and its cost, with `--prices`), and `--dry-run` shows that estimate
+with the prompt. Without tools the papers of a run share one request;
+`--per-request N` divides them over several and saves each one's answers
+before it sends the next; a request that fails leaves its papers pending.
+`--second-screen` has the model screen decided
 papers again and stores each answer as a screening beside the decision;
 `sessions screen` stores a second screener's verdicts the same way.
 `sessions agreement` gives the agreement between two screeners (with
