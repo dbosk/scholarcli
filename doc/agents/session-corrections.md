@@ -668,8 +668,10 @@ decision with both left out. What a person has seen stays seen
   `record_proposal_answer`); the outermost wins, and it finds what was decided
   by comparing states, so a batch, a work's copies or a proposal is one act. A
   new way to decide must be wrapped too. `take_back` refuses an act on a paper
-  that somebody changed since (the act is then forgotten) or that blind review
-  hides (kept). A blind verdict of `sessions resume` is not taken back: the
+  that somebody changed since (the act is then forgotten, and the notice says
+  that `u` takes the one before, if there is one) or that blind review hides
+  (kept). A recorded proposal is not open again: the notice says that it is in
+  the history. A blind verdict of `sessions resume` is not taken back: the
   person has seen the machine's verdict, and no command takes it back either
   (`withdraw-decision` selects replaced human verdicts only).
 - decide -i loads the session again before the undo and saves after it. The
@@ -679,11 +681,11 @@ decision with both left out. What a person has seen stays seen
   run, so that one is for the command.
 - `scholar sessions undo S --doi D|--paper-id ID [--by NAME] [--note TEXT]
   [--dry-run]`: exactly one paper, only the decider's own decision, only at a
-  terminal (exit 2; agents and models have no such tool), y/N, copy
-  `pre-undo`. Copies decided at the same time are one act. The state before is
-  read from the history (`state_before`); where it was not kept, the question
-  says that the paper becomes pending. Labels' meanings and kinds given with
-  the decision stay in both.
+  terminal (exit 2; agents and models have no such tool), y/N, copy `pre-undo`.
+  Copies decided at the same time are one act. The state before is read from
+  the history (`state_before`); where it was not kept, the y/N question says
+  that nothing from before is kept and the paper becomes pending. Labels'
+  meanings and kinds given with the decision stay in both.
 - Save's merge: an undo saved beside a process that still holds the decision
   stands (`undone_since`, weight `RESET`); another person's verdict on the
   paper stands over the undo, even an older one (session-integrity.md).
