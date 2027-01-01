@@ -61,9 +61,9 @@ plugins honour is unverified (their code not read): make no claim.
   page), the APIs stay on `get` and sessions. Why: Springer answers HTTP/1.1
   with a check page (status 200, "Client Challenge") and HTTP/2 with the PDF,
   whatever the User-Agent but a browser's (table in the section, issue 838).
-  One TLS handshake offers `h2` and `http/1.1` (ALPN), the server picks; no
-  second request, scholar's own name, urllib3's own TLS settings: never add a
-  browser's fingerprint. urllib3 makes the connection (proxies of all
+  One TLS handshake offers `h2` and `http/1.1` (ALPN), the server picks;
+  scholar's own name, urllib3's own TLS settings: never add a browser's
+  fingerprint. urllib3 makes the connection (proxies of all
   schemes, certificates, timeouts as before) and `SpeaksHttp2`, mixed into
   the pool's `ConnectionCls` by `speaking_http2`, hands the socket to
   `httpcore.HTTP2Connection` when `h2` was picked; otherwise it is urllib3's
@@ -73,10 +73,18 @@ plugins honour is unverified (their code not read): make no claim.
   proxy), `urllib3.http2` (no proxies, no HTTP/1.1, whole body in memory),
   the `curl` program. Protocol errors become urllib3's `ProtocolError`
   (`http2_errors`). GET only (no body is sent). httpcore and h2 are imported
-  at the first HTTP/2 connection. Tests: conftest's `tls_hosts` (`TlsHosts`,
+  at the first download. **Without h2** (an upgrade without dependencies;
+  httpcore alone would raise RuntimeError) `http2_is_installed()` is False and
+  the plain adapter is used, with one debug line. **Failing before any
+  answer** (reset, GOAWAY, closed: `Unanswered`) gives one more try over
+  HTTP/1.1 in `Http2Adapter.send`, so of the failed hop only, after
+  `again(url)` (`paced_get` passes `pace_host`) and a debug line; never after
+  the head of an answer of any status, nor after a timeout. Tests: conftest's `tls_hosts` (`TlsHosts`,
   cache.nw `sec:tls-hosts`): one local port that is TLS hosts of any name in
   `TLS_NAMES`, SOCKS5 and CONNECT proxy; `versions`, `answer(version, host,
-  path, headers)`, `requests`, `tunnels`, `silent`, body class `BreaksOff`.
+  path, headers)` (status None: fails before an answer), `requests`,
+  `tunnels`, `silent`, body class `BreaksOff(body, how)` with `how` reset,
+  goaway, closed or aborted.
   A test that stands in for a download patches
   `scholar.pdf.network.get_over_http2` (or `HTTPAdapter.send`, which still
   sees every request), not `requests.get`.

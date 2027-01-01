@@ -1416,7 +1416,8 @@ Client and name & HTTP & Answer\\
 So the downloads ask with [[get_over_http2]]: HTTP/2 where the server takes
 it, HTTP/1.1 otherwise.
 The client offers both versions in the TLS handshake and the server picks one
-(ALPN), so there is no second request and nothing to remember about a host.
+(ALPN), so there is no request to find out with and nothing to remember about
+a host.
 This is no disguise.
 The request keeps scholar's name and the TLS settings stay those of
 [[urllib3]]; only the version is offered.
@@ -1464,12 +1465,18 @@ hooks, the errors) is the code that runs for every other request.
 <<applying the settings>>=
 class Http2Adapter(HTTPAdapter):
     """An adapter of requests that speaks HTTP/2 with the servers that
-    take it, for requests without a body."""
+    take it, for requests without a body. `again(url)` is called before
+    a second try, over HTTP/1.1."""
+
+    def __init__(self, again):
+        self.again, self.http1 = again, HTTPAdapter()
+        super().__init__()
+
+    <<a second try over HTTP/1.1>>
 
     def get_connection_with_tls_context(self, *args, **kwargs):
         pool = super().get_connection_with_tls_context(*args, **kwargs)
-        if pool.scheme == "https":
-            pool.ConnectionCls = speaking_http2(pool.ConnectionCls)
+        pool.ConnectionCls = speaking_http2(pool.ConnectionCls)
         return pool
 
 
@@ -1480,6 +1487,41 @@ def speaking_http2(connection_class: type) -> type:
         return connection_class
     return type(f"Http2{connection_class.__name__}",
                 (SpeaksHttp2, connection_class), {})
+@
+
+A server can pick HTTP/2 and then fail at it, where HTTP/1.1, which
+[[requests]] alone would have offered, works.
+So a connection that fails before any answer has come, by a reset, a GOAWAY or
+a close, is followed by one try of the same request with [[requests]]' own
+adapter.
+It is made here, below the redirects, so that only the address that failed is
+asked again.
+It cannot get past a refusal: an answer of any status is an answer, and then
+[[Unanswered]] is not raised.
+A host that takes too long gets no second try either, since it would only be
+given the same time again.
+The second try is a request like any other at the host, so the caller's
+[[again]] is told first and can wait for the host's rate.
+
+<<a second try over HTTP/1.1>>=
+def send(self, request, *args, **kwargs):
+    try:
+        return super().send(request, *args, **kwargs)
+    except requests.ConnectionError as error:
+        if not isinstance(error.args[0], Unanswered):
+            raise
+        logger.debug("%s failed over HTTP/2 before it answered (%s); "
+                     "once more over HTTP/1.1",
+                     urlsplit(request.url).hostname, error.args[0])
+    self.again(request.url)
+    return self.http1.send(request, *args, **kwargs)
+
+def close(self):
+    self.http1.close()
+    super().close()
+<<applying the settings>>=
+class Unanswered(ProtocolError):
+    """An HTTP/2 connection that failed before any answer."""
 @
 
 [[urllib3]] sets the versions it offers on the TLS context just before the
@@ -1497,8 +1539,8 @@ Ours do both steps in the second, since httpcore does them in one call.
 [[h2]], under httpcore, drops the headers that HTTP/2 does not have, such as
 [[Connection]]; [[Host]] is ours to give, since [[http.client]] adds it on
 the other way.
-httpcore is imported when a server has picked HTTP/2, so that the commands
-that download nothing do not load it.
+httpcore is imported with the first download, so that the commands that
+download nothing do not load it.
 
 <<applying the settings>>=
 class SpeaksHttp2:
@@ -1565,11 +1607,15 @@ if address.port != 443:
     host = f"{host}:{address.port}"
 headers = {"Host": host, **headers}
 self.sock.settimeout(self.timeout)
-with http2_errors():
-    answer = self.http2.handle_request(httpcore.Request(
-        method, address, headers=[
-            (as_bytes(name), as_bytes(value))
-            for name, value in headers.items()]))
+asked = httpcore.Request(method, address, headers=[
+    (as_bytes(name), as_bytes(value)) for name, value in headers.items()])
+try:
+    with http2_errors():
+        answer = self.http2.handle_request(asked)
+except TimeoutError:
+    raise
+except (ProtocolError, OSError) as error:
+    raise Unanswered(str(error), error) from error
 <<applying the settings>>=
 class TlsStream:
     """The connected socket of urllib3, as httpcore reads and writes one."""
@@ -1660,19 +1706,42 @@ class Http2Body(io.RawIOBase):
         super().close()
 @
 
+httpcore can be there without [[h2]], since httpx needs only the first: an
+installation that is upgraded without its dependencies is in that state.
+httpcore's HTTP/2 connection then raises a [[RuntimeError]] when it is made,
+which would end a run.
+So HTTP/2 is offered only when it can be spoken, which trying the import tells
+better than looking for the package, since [[h2]] needs two more.
+
+<<applying the settings>>=
+@functools.cache
+def http2_is_installed() -> bool:
+    """Whether the packages for HTTP/2 can be imported."""
+    try:
+        import h2.connection  # noqa: F401
+        import httpcore  # noqa: F401
+    except ImportError as error:
+        logger.debug("downloads use HTTP/1.1 only: %s", error)
+        return False
+    return True
+@
+
 [[get_over_http2]] is [[get]] with this adapter.
 It is a function of its own because the downloads alone use it: the services
 that scholar searches have been answering HTTP/1.1, and there is no reason to
 change how they are asked.
 
 <<applying the settings>>=
-def get_over_http2(url: str, **kwargs) -> requests.Response:
+def get_over_http2(url: str, *, again=lambda url: None,
+                   **kwargs) -> requests.Response:
     """`get(url)` over HTTP/2 when the server takes it, over HTTP/1.1
-    otherwise: the same identity, route, redirects and errors."""
+    otherwise: the same identity, route, redirects and errors.
+
+    When HTTP/2 fails before an answer, `again(url)` is called and the
+    request is made once more over HTTP/1.1."""
     with requests.Session() as session:
-        adapter = Http2Adapter()
-        session.mount("https://", adapter)
-        session.mount("http://", adapter)
+        if http2_is_installed():
+            session.mount("https://", Http2Adapter(again))
         return session.get(url, **request_options(kwargs))
 @
 
@@ -1795,6 +1864,100 @@ def test_an_answer_shorter_than_it_says(self, hosts):
   with pytest.raises(requests.exceptions.ChunkedEncodingError):
     get_over_http2(f"https://localhost:{hosts.port}/a", timeout=10)
   assert [version for version, *_ in hosts.requests] == ["2"]
+@
+
+A server can also pick HTTP/2 and then fail at it.
+When that happens before any answer, in whichever way, the same address is
+asked once more over HTTP/1.1, after [[again]] has been told; a second failure
+is the end.
+What came before, a redirect here, is not asked again.
+
+<<HTTP/2 test methods>>=
+@pytest.mark.parametrize("works", [True, False], ids=["works", "fails-too"])
+@pytest.mark.parametrize("how", ["reset", "goaway", "closed", "aborted"])
+def test_a_failure_before_an_answer(self, hosts, how, works, caplog):
+  from conftest import BreaksOff
+
+  def answer(version, host, path, headers):
+    if path == "/a":
+      return 302, {"Location": "/b"}, b""
+    if version == "2" or not works:
+      return None, {}, BreaksOff(b"", how)
+    return 200, {}, self.PAGE
+  hosts.answer, told = answer, []
+  ask = functools.partial(
+    get_over_http2, f"https://localhost:{hosts.port}/a", timeout=10,
+    again=lambda url: told.append((url, len(hosts.requests))))
+  with caplog.at_level("DEBUG", logger="scholar.network"):
+    if works:
+      assert ask().content == self.PAGE
+    else:
+      with pytest.raises(requests.ConnectionError):
+        ask()
+  assert [(version, path) for version, _, path, _ in hosts.requests] == [
+    ("2", "/a"), ("2", "/b"), ("1.1", "/b")]
+  assert told == [(f"https://localhost:{hosts.port}/b", 2)]
+  [line] = [r.getMessage() for r in caplog.records
+            if r.name == "scholar.network"]
+  assert "localhost" in line and "HTTP/1.1" in line
+@
+
+After the head of an answer, whatever its status, there is no second request
+(an aborted connection is left out here: the reset can throw away an answer
+that was on its way, and then none has come),
+and neither is there one for a host that takes too long: that is no failure of
+the protocol, and HTTP/1.1 would wait as long.
+A connection that was never made, here for its certificate, is not asked for
+again either.
+
+<<HTTP/2 test methods>>=
+@pytest.mark.parametrize("status", [200, 403])
+@pytest.mark.parametrize("how", ["reset", "goaway", "closed"])
+def test_a_failure_after_an_answer_is_the_end(self, hosts, how, status):
+  from conftest import BreaksOff
+
+  hosts.answer = lambda *asked: (status, {}, BreaksOff(self.PAGE, how))
+  with pytest.raises(requests.exceptions.ChunkedEncodingError):
+    get_over_http2(f"https://localhost:{hosts.port}/a", timeout=10)
+  assert [version for version, *_ in hosts.requests] == ["2"]
+
+def test_a_host_that_takes_too_long_is_not_asked_again(self, hosts):
+  hosts.answer = lambda *asked: hosts.over.wait(10)
+  with pytest.raises(requests.exceptions.ReadTimeout):
+    get_over_http2(f"https://localhost:{hosts.port}/a", timeout=0.5)
+  assert [version for version, *_ in hosts.requests] == ["2"]
+
+def test_a_connection_that_is_not_made_is_not_asked_for_again(
+    self, hosts, monkeypatch):
+  monkeypatch.delenv("REQUESTS_CA_BUNDLE")
+  told = []
+  with pytest.raises(requests.exceptions.SSLError):
+    get_over_http2(f"https://localhost:{hosts.port}/a", timeout=5,
+                   again=told.append)
+  assert (told, hosts.requests) == ([], [])
+@
+
+An installation that was upgraded without its new dependencies has httpcore,
+which came with httpx, and no [[h2]].
+Then HTTP/2 is not offered, and the log says so once.
+
+<<HTTP/2 test methods>>=
+def test_without_h2_it_is_http1(self, hosts, monkeypatch, caplog):
+  import sys
+
+  monkeypatch.setitem(sys.modules, "h2", None)  # its import fails
+  http2_is_installed.cache_clear()
+  try:
+    with caplog.at_level("DEBUG", logger="scholar.network"):
+      for _ in range(2):
+        assert get_over_http2(f"https://localhost:{hosts.port}/a",
+                              timeout=10).content == self.PAGE
+  finally:
+    http2_is_installed.cache_clear()
+  assert [version for version, *_ in hosts.requests] == ["1.1", "1.1"]
+  [line] = [r.getMessage() for r in caplog.records
+            if r.name == "scholar.network"]
+  assert "h2" in line
 @
 
 An address without TLS is asked as before, and a command that downloads
