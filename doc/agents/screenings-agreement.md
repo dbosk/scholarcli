@@ -489,9 +489,9 @@ Details: llm-screening.md "A question about a decided paper".
 (llm-screening.md "A question noted"), whether or not the model was
 told the decision (`told_decision` kept for the record), as decide -i
 ends blindness on any question about a hidden paper. `sessions screen`
-(`<<find the screenings made after a sight>>`): `seen_evidence(d, by)`
-= `{"kind": "seen", "seen_by": seen_entries(d, by)}` (entries of that
-name since the last declared redo, `counted_seen` via
+(`<<find the screenings made after a sight>>`): `seen_evidence(d, by, kind)`
+= `{"kind": "seen", "seen_by": seen_entries(d, by, kind)}` (entries of that
+screener, name and kind (`is_sight_of`, #1031), since the last declared redo, `counted_seen` via
 `since_last_redo`; a plain reset or a replaced-verdict record
 (`REPLACED_NOTE`) no longer ends a sight, since #665 compares the
 cleared verdict seen; any via: llm-ask, decide-i, tui) or None. Test
@@ -504,7 +504,7 @@ None, evidence: <that>` whatever `--blind/--not-blind`/nothing said
 screening(s) are (would be, dry run) recorded as not blind: BY asked a
 model about the paper (scholar llm ask) or saw its machine verdict in
 the review screens, with no redo declared since." With `--blind` and
-no own sight but an unnamed entry (`seen_entries(d, None)`): yellow "N
+no own sight but an unnamed entry (`seen_entries(d, None, kind)`): yellow "N
 of the papers screened was/were asked about with scholar llm ask
 without --by, with no redo declared since: if that was BY, record the
 screening(s)

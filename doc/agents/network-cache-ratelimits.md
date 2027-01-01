@@ -55,6 +55,50 @@ plugins honour is unverified (their code not read): make no claim.
   pyalex release removes it while a proxy is set). Every provider uses
   these, `DBLPProvider` included (search pages and probe call
   `network.post`, #94).
+- **Downloads speak HTTP/2 where the server takes it** (#838, network.nw
+  `sec:http2`): `network.get_over_http2(url, **kw)` = `get` on a session with
+  `Http2Adapter`; only `pdf.paced_get` uses it (downloads and the publisher's
+  page), the APIs stay on `get` and sessions. Why: Springer answers HTTP/1.1
+  with a check page (status 200, "Client Challenge") and HTTP/2 with the PDF,
+  whatever the User-Agent but a browser's (table in the section, issue 838).
+  One TLS handshake offers `h2` and `http/1.1` (ALPN), the server picks;
+  scholar's own name, urllib3's own TLS settings: never add a browser's
+  fingerprint. urllib3 makes the connection (proxies of all
+  schemes, certificates, timeouts as before) and `SpeaksHttp2`, mixed into
+  the pool's `ConnectionCls` by `speaking_http2`, hands the socket to
+  `httpcore.HTTP2Connection` when `h2` was picked; otherwise it is urllib3's
+  HTTP/1.1. So redirects, hooks, cookies, `RedirectRefused`, errors are
+  requests'. Rejected: httpx (its SOCKS handshake has no timeout: a dead
+  tunnel hangs for ever, measured; no socks4; `socks5` resolves at the
+  proxy), `urllib3.http2` (no proxies, no HTTP/1.1, whole body in memory),
+  the `curl` program. Protocol errors become urllib3's `ProtocolError`
+  (`http2_errors`). GET only (no body is sent). httpcore and h2 are imported
+  at the first download. **Without h2** (an upgrade without dependencies;
+  httpcore alone would raise RuntimeError) `http2_is_installed()` is False and
+  the plain adapter is used, with one debug line. **Failing before any
+  answer** (reset, GOAWAY, closed: `Unanswered`) gives one more try over
+  HTTP/1.1 in `Http2Adapter.send`, so of the failed hop only, after
+  `again(url)` (`paced_get` passes `pace_host`) and a debug line; never after
+  the head of an answer of any status, nor after a timeout. **A goodbye**
+  (GOAWAY NO_ERROR after the head of an answer) is kept from h2, which takes
+  no frame after one, by `TlsStream.handed_on` (whole frames only), so the
+  answer comes in whole as over HTTP/1.1; `leaving` and `is_connected` keep
+  urllib3 from using that connection again (httpcore closes the socket by
+  itself, and polling it raised ValueError out of a whole run). Anything else
+  httpcore or h2 raise becomes `ProtocolError`, without a second try. Keep
+  `if pool.scheme == "https"` in the adapter: `recorded_hosts` sends https
+  requests to a plain server, so after a change here run its classes in
+  test_pdf too. urllib3 is named in pyproject (2.2.3 is the lowest that
+  TestHttp2 passed with; 2.0.7 fails). Tests: conftest's `tls_hosts` (`TlsHosts`,
+  cache.nw `sec:tls-hosts`): one local port that is TLS hosts of any name in
+  `TLS_NAMES`, SOCKS5 and CONNECT proxy; `versions`, `answer(version, host,
+  path, headers)` (status None: fails before an answer), `requests`,
+  `tunnels`, `silent`, body class `BreaksOff(body, how)` with `how` reset,
+  goaway, closed or aborted, and `SaysGoodbye(body, code)`, sent whole with a
+  GOAWAY in it.
+  A test that stands in for a download patches
+  `scholar.pdf.network.get_over_http2` (or `HTTPAdapter.send`, which still
+  sees every request), not `requests.get`.
 - **A key stays with its service** (#992, network.nw
   `sec:keyed-redirects`, with the table of what each request carries):
   `request_options` adds a response hook, before the caller's own, that

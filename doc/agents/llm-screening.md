@@ -929,7 +929,9 @@ before `paper_id`, #544): empty when unset,
   p = 0, where disagreement rates live. The sentence says the rate
   covers only the reviewed part while some is unreviewed.
   **Which copy was drawn** (#577, llm_review.nw `sec:drawn-copy`): an
-  entry names a paper id, which copies decided apart can share, so the
+  entry names a paper id (or, of two papers under one DOI, a decision id:
+  `record_names`, which `copies_under_ids` finds too; each is drawn by itself,
+  #1027), which copies decided apart can share, so the
   readers of a sample (`sampled_for_review` = the TUI's blind queue,
   `sample_reports`, agreement's `sample_bands`) ask
   `drawn_copy(copies_under_ids(session)[id], entry, drawn_at)`: a
@@ -1305,6 +1307,13 @@ the model's: the final save's merge keeps this process's change when
 both changed a decision (it only logs a WARNING), and "pending" was
 judged by the session in memory.
 
+- **Two papers with different titles under one DOI** (#1027): a run takes
+  one (`copies_by_paper_id`), `llm classify` names the other
+  (`waiting_for_their_doi`), and the next run takes it. The one that can be
+  read goes first (`readable_titles_first`, also in a second screen), else a
+  first one that nobody can look up would hold the other back for good.
+  "Unread" is a question about a record and those of its title
+  (`unread_decisions`), not about an id.
 - **Held back before the model** (`held_back_decisions(session,
   candidates)`, told over ALL session decisions, candidates only
   filter): a pending copy is held back when, under its id
@@ -1315,7 +1324,7 @@ judged by the session in memory.
   a hand verdict on an ambiguous copy); and when its `paper_id_chain`
   (folded/renamed) leads to an id with a hand verdict that
   `plausibly_same_work` (NOT `may_be_copies`, True for any two papers
-  under a doi: id, which held a namesake renamed to a DOI back for
+  of one title under a doi: id, which held a namesake renamed to a DOI back for
   good) (a reset/screened copy left under an old id; else every run
   paid for an answer and dropped it). A namesake decided by hand (another
   union) holds nothing back; an LLM/agent-decided copy holds nothing
@@ -1367,7 +1376,9 @@ judged by the session in memory.
   count; each pre-run id's states are added to every id on its chain,
   so a rename or fold alone is not new), or a fold/rename made DURING
   the run (not in `moves_before`) led it to an id with a
-  `decided_by_hand` copy. Errs on leaving: a decided copy edited
+  `decided_by_hand` copy. Only what was decided on the paper that the model was
+  shown counts, not on another title of its DOI (`copies_shown`, `records_of`,
+  #1027). Errs on leaving: a decided copy edited
   meanwhile (tags only) or a namesake decided meanwhile under the same
   hash id leaves the paper, and the next run pays again.
 - **apply_llm_decisions** (merged with #482): decides only the copies
@@ -2186,7 +2197,10 @@ both record paths apply it again. Each refusal is a
 (`PaperTools.proposal`, `Proposal(answer, at, excluded, limits)`, the limits
 it was made under, since the tools may change before it is recorded; a later one
 replaces it); nothing is stored. `proposal_batch(proposal)` makes the
-`LLMBatchResult` that `apply_llm_decisions` stores: evidence =
+`LLMBatchResult` that `apply_llm_decisions` stores: its `copies` are those of
+the conversation's paper (`pending_copies_of`, which `classification_turn` sets
+too: without them the answer went to the first pending title of the DOI, #1027),
+evidence =
 `record()` + `proposed: at`, version `proposal_version(...)` (a
 procedure of kind "proposal": limits, `ASK_GUIDELINE`, research
 context, excluded tags, tool examples; `TestProposalVersionPinned`
@@ -2303,6 +2317,10 @@ other status).
 `llm ask` notes its question on the paper's decision as a `seen_by`
 entry: `seen_record(name, "asked", at, via="llm-ask",
 told_decision=, model=)`, `name` = `--by` stripped or None (unnamed).
+The entry has no `kind`, since a person or an agent may have asked, and so it
+counts for whoever has the name (`is_sight_of`, #1031, on the careful side: a
+blind screening is then stored as informed). Entries of the review screens have
+`kind` "human"; an older one of `decide-i` or `tui` counts as such.
 `question_note(conversation, by, told, read_only)`: None with
 `--read-only` (issue 583's trace-free question; it opens the session
 `reading`, so a newer-format file could not be saved) or when no turn
@@ -2324,7 +2342,7 @@ screening of it is warned of this." Effects, all through `seen_by`
 (merge: union by `add_seen`; fold, append as for #564; since #682's
 review only a declared redo ends a sight, not a plain reset, and not
 the record of a replaced verdict):
-`seen_by_names` (names only, so an unnamed entry counts for nobody)
+`seen_by_names` (the people's names, so an unnamed entry counts for nobody)
 makes decide -i, the TUI blind mode (`seen_line`, `SEEN_VIA["llm-ask"]`
 "with scholar llm ask") and `llm ask --by NAME` itself treat the
 verdict as seen by NAME, so NAME's next `llm ask --by` is told it (as
@@ -2663,8 +2681,12 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   (that, and the context stop, are #810).
 - **`SessionTools(session, decisions=None, limits=None, *, themes=None,
   keys=None, frame_id, watcher, fetch)`**: scope = `decisions`
-  (default `session.kept_papers()`), first per paper id (as
-  `_unique_by_paper_id`); `themes` = `{label: [decisions]}`, default
+  (default `session.kept_papers()`), first per paper id and title
+  (`first_of_each_paper`, #1027), held by `id_of(decision)`: the paper id, or
+  the decision id where another title has that paper id, unless the caller's
+  `keys` name it by paper id (the synthesis, one per id:
+  `_unique_by_paper_id`); a shared DOI is refused (`shared`, `SHARED_NAME`);
+  what is written to the session has `paper_id_of(held id)`; `themes` = `{label: [decisions]}`, default
   **the synthesis's own grouping** (`_group_kept_papers_by_theme(scope,
   session.label_kinds)` from llm_review, i.e. `synthesis_themes`:
   undeclared labels are themes, a dropped default keeps its kind,

@@ -430,6 +430,8 @@ instead (`TestIndexLeavesOut`).
 `poetry.lock` was removed (#907).
 
 - `requests` - HTTP client (PySocks, optional, for `socks5h://` proxies)
+- `httpcore[http2]` - The HTTP/2 connection of the PDF downloads (brings
+  `h2`); imported at the first download; HTTP/1.1 without it
 - `typer` - CLI framework
 - `rich` - Terminal formatting
 - `pyalex`, `arxiv` - Provider-specific clients (Semantic Scholar is
