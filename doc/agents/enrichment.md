@@ -320,7 +320,17 @@ account of it.
   same 8 KB, case-insensitive; NO recordings: tests use hand-written
   pages, `CLIENT_CHALLENGE_403`, `LOGIN_FORM_403`; #730 MUST 1); else
   None (PMC's bare 403). No retry, no other headers: never past the
-  protection. Every `PDFDownloadError` has `refusals` (tuple of
+  protection. **A check page with any status is a refusal too** (#1034,
+  `sec:pdf-check-pages`): `refusal_of(url, response)` is the one judge of an
+  answer that is no PDF: 403 always; an HTML page with another status when
+  `refusal_protection` names one (`.status` on the error, "refused by the
+  publisher (HTTP 200, a Client Challenge page)"); else the old "URL did not
+  return a PDF" / "HTTP error N". Away from 403 the `Akamai-GRN` header alone
+  names nothing (only the page's reference does), and a password field counts
+  only below 400 and for 401/403 (a 404 page may have a login in its header).
+  `page_protection(bytes)` is the part that reads the page. The publisher's
+  page (`resolve_doi_landing`) still says nothing of a refusal: a check page
+  or 403 there ends as "no open copy found". Every `PDFDownloadError` has `refusals` (tuple of
   `PDFRefusedError`); `download_doi_pdf` collects them, ends its message
   with `If you have access, ... --doi DOI` (by DOI: found by every later
   lookup), `hint=False` lets `get_pdf` put "The paper's own link: ..."
@@ -362,14 +372,26 @@ account of it.
   after a refusal is no failure but keeps `.refused`). `pdf fetch`
   JSON always has `failure` and `refused` ([{url, refused_at,
   protection}]); stderr
-  line `F of N sources failed: R refused by the publisher (HTTP 403), M
-  no open copy found, E with another error` (zero kinds left out); exit
+  line `F of N sources failed: R refused by the publisher (HTTP 403, a check
+  page or a login form), M no open copy found, E with another error` (zero kinds left out); exit
   status unchanged. Tests: `recorded_hosts` (pdf.nw) is a loopback for
   named hosts answering trimmed recorded 403s (ids zeroed, Cloudflare
   page cut after its title), redirects, and OpenAlex/arXiv, and gives
   each response the URL asked (not the loopback's); `no_open_locations`
   seeds OpenAlex's cache so a test with a 403 makes no OpenAlex
   request (the Europe PMC fetch tests need it).
+- **Springer** (#838, pdf.nw `sec:pdf-http2`, `sec:publisher-pdf-link`):
+  downloads and the publisher's page go over HTTP/2 where the server takes it
+  (`paced_get` -> `network.get_over_http2`, network-cache-ratelimits.md).
+  `resolve_doi_landing` uses `citation_pdf_url`, else `publisher_pdf_link`:
+  when the redirect ended on a host of `PUBLISHER_PDF_LINKS`
+  (`link.springer.com` only) at a path that ends in the DOI, and the page is
+  no check page, `https://link.springer.com/content/pdf/<doi>.pdf`. By the
+  landing page, not by DOI prefixes. Before, the HTTP/1.1 check page had no
+  link and the DOI ended as "no open copy found". Off campus a closed
+  Springer DOI costs one more request and fails as `error` ("did not return
+  a PDF") instead of `no-open-copy`. Tests: `springer(...)` and the `campus`
+  fixture in pdf.nw (cli.nw uses both).
 - **A User-Agent for one more try** (#628, pdf.nw `sec:pdf-given-agent`,
   cli.nw `sec:pdf-fetch-user-agent-cli`): `pdf fetch --user-agent STR`
   (fetch only: exit 2 with another action, empty, or anything but
@@ -383,7 +405,7 @@ account of it.
   (test `test_apis_never_see_the_given_agent`). Rules (`may_retry`):
   the first request is always scholar's name; only a 403 with
   `protection` None (Cloudflare challenge, Akamai denial, Client
-  Challenge page and 403 login form are stops)
+  Challenge page and login form, with any status, are stops)
   is retried, once per link per run (`retried`), never on a host in
   `stopped`; a retry that fails in any way (403, login page, unreadable)
   `stop_at`s the refusing host and re-raises the refusal with
@@ -718,7 +740,8 @@ model's tools (`llm ask`, `llm classify` with tools), since #676
   either); a bad value warns once and counts as on. A dry run gets
   `pdf.dry_fetch(fetch)`, which asks nobody (#831, llm-screening.md).
 - Tests: loopback `recorded_hosts` (test_pdf) serving `pages_pdf` PDFs
-  and the recorded Cloudflare 403; timeout injected at `network.get`.
+  and the recorded Cloudflare 403; timeout injected at
+  `network.get_over_http2`.
   Since #692 `RecordedHosts` also answers a POST (`answer_post(url,
   function(body))`); `serve_s2_batch(recorded_hosts, entries)` stands in
   for `POST /graph/v1/paper/batch` with bodies from
@@ -868,7 +891,8 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
   have made it bare from `zenodo.json`). Every request of
   `download_into_cache` and `landing_page_response` goes through
   `paced_get`: `pace_host(url)`
-  (acquire for a `HOST_LIMITS` host or subdomain) then `network.get(...,
+  (acquire for a `HOST_LIMITS` host or subdomain) then
+  `network.get_over_http2(...,
   hooks={"response": pace_the_next_hop})`; the hook (requests 2.34.2:
   `Session.send` dispatches it per response, redirects included, before
   `resolve_redirects` sends the next hop with the same hooks) calls
