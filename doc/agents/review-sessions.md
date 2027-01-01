@@ -1921,6 +1921,9 @@ bindings, table 2.5 page-based menus, ch. 2 sec. 4.1 for `^G`).
   search and jumps wrap ("Wrapped to the top./bottom."; "No other paper in
   the list matches 'q'./is still to be screened." when only the paper
   under the cursor matches).
+- `u` (id `undo`, #642, mutt's undelete) takes back the person's last act
+  of the run, in the list, on a paper's screen and in decide -i; details in
+  session-corrections.md, "Taking back one's own decision".
 - Labels are not called themes (#957): `T` is "Keep with labels" (its id
   `keep-with-themes` stays), the dialogs of `T` and `d` are titled by
   `labels_title(keep)` ("Keep with labels"/"Discard with labels") wherever

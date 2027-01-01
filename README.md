@@ -198,7 +198,8 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
 `n`/`N` find the next or previous match, `J`/`K` move to the next or
 previous paper, `p` opens a paper's PDF, Tab goes to the next paper
-still to be screened, Enter or Space opens a paper, Home/End or `=`/`*`
+still to be screened, `u` takes back your last decision of the run (again:
+the one before), Enter or Space opens a paper, Home/End or `=`/`*`
 go to the first/last paper, `z`/`Z` a page down/up, `l` filters as `f`
 does, `O` sorts in reverse, and `B` opens a paper's page in a browser;
 on a paper's screen `J` and `K` show the next and the previous paper,
@@ -221,7 +222,8 @@ human` would save it. `--pdf` opens each paper's PDF in your viewer as
 it is shown (the key `p` or `o` opens it on demand). The keys are
 the review TUI's: `s` keeps, `d` discards, `J` goes to the next paper
 without answering, `K` back to the previous one, Tab to the next one
-not yet answered, `q` quits. An agent's earlier
+not yet answered, `u` takes back your last answer and asks that paper
+again, `q` quits. An agent's earlier
 verdict is shown only after yours, which is kept as a blind
 screening, and so is the machine's record kept on a decision a human
 already made (`--show-machine` shows both first). The keys `?` and
