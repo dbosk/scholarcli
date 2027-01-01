@@ -93,7 +93,8 @@ phrase. Words side by side are not the same search everywhere: most
 providers require all of them, arXiv any of them. A search that sends
 such words to arXiv says so on stderr and sends them as typed.
 `scholar lint "QUERY" -p arxiv -p openalex` shows how a query is read and
-what its providers do with it, without asking them.
+what its providers do with it, without asking them; it also names phrases
+that Semantic Scholar may widen and queries that may be too long for arXiv.
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 

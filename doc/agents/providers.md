@@ -553,7 +553,10 @@ manual's limit) ends incomplete with "so make it narrower"
 (`sec:arxiv-deepest`). A query of more than `ARXIV_LONG_QUERY` = 800
 characters begins
 with pages of 50 (`sec:arxiv-long-query`, five requests measured with
-`doc/eval/provider-pages/arxiv_length.py`). Whether the other providers
+`doc/eval/provider-pages/arxiv_length.py`); when it fails with a 5xx all
+the same, its reason names the length and the advice of
+`two_queries_for()` (`sec:arxiv-long-failure`, #890), which the lint's
+`long-query` finding gives beforehand. Whether the other providers
 that page by places (S2 relevance, WoS, Scopus, IEEE, OpenAlex without a
 key) keep their order is not measured: `doc/eval/provider-pages/order.py`
 does it, 6 requests each; DBLP keeps it. A page of known papers
@@ -1284,7 +1287,12 @@ is silent, and a phrase beside a word was not asked; the row's fact is
 `side_by_side_or`, which `adjacent-or` quotes as
 "otherwise"), `provider-code` (`PROVIDER_CHECKS`:
 the WoS provider's `_format_query` wraps a `TS = (...)` with a space;
-S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `scholar lint
+S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse),
+`stop-words` (s2, one for all quoted phrases with a word of
+`QUERY_STOP_WORDS`, Lucene's default list, a guess at which words) and
+`long-query` (arxiv, over `ARXIV_LONG_QUERY`), both reported by a review
+in December 2026 and worded as seen, not as documented (#890,
+`sec:seen-not-documented`; no automatic splitting), `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
