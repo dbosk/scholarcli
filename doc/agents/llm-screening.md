@@ -2254,6 +2254,10 @@ other status).
 `llm ask` notes its question on the paper's decision as a `seen_by`
 entry: `seen_record(name, "asked", at, via="llm-ask",
 told_decision=, model=)`, `name` = `--by` stripped or None (unnamed).
+The entry has no `kind`, since a person or an agent may have asked, and so it
+counts for whoever has the name (`is_sight_of`, #1031, on the careful side: a
+blind screening is then stored as informed). Entries of the review screens have
+`kind` "human"; an older one of `decide-i` or `tui` counts as such.
 `question_note(conversation, by, told, read_only)`: None with
 `--read-only` (issue 583's trace-free question; it opens the session
 `reading`, so a newer-format file could not be saved) or when no turn
@@ -2275,7 +2279,7 @@ screening of it is warned of this." Effects, all through `seen_by`
 (merge: union by `add_seen`; fold, append as for #564; since #682's
 review only a declared redo ends a sight, not a plain reset, and not
 the record of a replaced verdict):
-`seen_by_names` (names only, so an unnamed entry counts for nobody)
+`seen_by_names` (the people's names, so an unnamed entry counts for nobody)
 makes decide -i, the TUI blind mode (`seen_line`, `SEEN_VIA["llm-ask"]`
 "with scholar llm ask") and `llm ask --by NAME` itself treat the
 verdict as seen by NAME, so NAME's next `llm ask --by` is told it (as

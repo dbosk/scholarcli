@@ -26,8 +26,9 @@ record, named by `calls_without_verdict`, and `sessions show` says so
 turns the history record "a human reviewed it" into a plain replaced verdict
 (old values under `first_recorded`), and the person's own screening of that
 review goes to the relabel record (`screenings`), when exactly one fits by
-name, time and verdict (`marks_of_the_review`); two alike, or none with a time,
-stay, and so does a snapshot that alone has the call's verdict. The command
+name, time and verdict (`marks_of_the_review`); two alike, none with a time,
+or one without a label that the decision got since (#1032) stay, and so does a
+snapshot that alone has the call's verdict. The command
 says how many stay and why (`screenings_left`), lists the names that go along,
 and counts the reasons that go to a model, which `sessions show` does not
 print; all with `--dry-run` too. A window of an older scholar that was open
