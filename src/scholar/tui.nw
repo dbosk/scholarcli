@@ -563,19 +563,27 @@ def test_a_papers_screen_shows_them(self):
 @
 
 The notices: a search that finds nothing, a refusal that names a label,
-a lookup that fails and one that does not, a reason that cannot be
+a provider that fails and one that does not, a reason that cannot be
 kept, and what the viewer of PDFs says.
 
 <<brackets test methods>>=
 def test_the_notices_show_them(self, monkeypatch):
-  def fail(*args, **kwargs):
-    raise RuntimeError(f"no answer {self.NAME}")
+  class Fails:
+    name = "one"
+    def get_paper_references(self, doi, limit):
+      raise RuntimeError(f"no answer {self.said}")
+    get_paper_citations = get_paper_references
+    said = self.NAME
+
+  class Answers(Fails):
+    name = "two"
+    def get_paper_references(self, doi, limit):
+      return []
+    get_paper_citations = get_paper_references
 
   session = self.session()
-  session.decisions[0].paper.references = None
-  session.decisions[0].paper.citations = None
-  monkeypatch.setattr("scholar.providers.fetch_references", fail)
-  monkeypatch.setattr("scholar.providers.fetch_citations", fail)
+  monkeypatch.setattr("scholar.providers.get_snowball_providers",
+                      lambda: [Fails(), Answers()])
   monkeypatch.setattr("scholar.tui.set_human_reason",
                       lambda *args: fail_with(ValueError(self.NAME)))
   monkeypatch.setattr("scholar.tui.open_pdf_saying",
@@ -591,23 +599,22 @@ def test_the_notices_show_them(self, monkeypatch):
     app.record_blind_verdict(first, kept, [self.NAME])
     app._take_reason(first, "words", None)
     first.status = second.status = kept
-    await app.action_add_all_references()
-    await app.action_add_all_citations()
 
   line = TestDecideInTheTUI.line
-  told = self.run("slash", line(self.NAME), decide, "enter", "a", "A",
+  ended, yes = TestFollowing.ended, TestFollowing.answers("y")
+  told = self.run("slash", line(self.NAME), decide, "a", yes, ended,
+                  "enter", "a", ended, "A", ended,
                   "p", "escape", session=session)
   text = "\n".join(told)
   assert f"No paper in the list matches {self.NAME!r}." in told
   assert text.count(f'carry "{self.NAME.lower()}": remove it') == 2, text
   assert f"Reason not recorded: {self.NAME}" in told
-  assert told.count(f"Error: no answer {self.NAME}") == 2
   cut = session.decisions[0].paper.title_preview(30)
-  assert told.count(f"Error for {cut}: no answer {self.NAME}") == 2
-  assert f"Found {len(BRACKETS)} refs for " \
-    + session.decisions[1].paper.title_preview(30) in told
-  assert f"Found {len(BRACKETS)} cites for " \
-    + session.decisions[1].paper.title_preview(30) in told
+  for words in ("References", "Citing works"):
+    assert (f"{words} of '{cut}': one: failed (no answer "
+            f"{self.NAME}); two: 0. ") in text
+  assert (f"References of 2 papers: one failed for 2 (no answer "
+          f"{self.NAME}). ") in text
   assert self.NAME in told
 
 def test_an_enrichment_says_which_paper(self, monkeypatch):
@@ -654,10 +661,6 @@ OUR_MARKUP = {
     "status_indicator", "pick", "note_indicator", "llm_indicator",
     "branch", "provider", "copies", "year"},
   "AbstractScreen._render_paper_entry": {"year", "citations"},
-  "AbstractScreen.action_add_references": {"added"},
-  "AbstractScreen.action_add_citations": {"added"},
-  "PaperReviewApp.action_add_all_references": {"added"},
-  "PaperReviewApp.action_add_all_citations": {"added"},
   "SortModal.compose": {"title"},
   "TagSelectionModal.compose": {"help_text"},
   "PaperReviewApp._update_status": {
@@ -744,6 +747,9 @@ The abstract screen provides several actions:
   paper with those chosen, then return
 \item[Discard (\texttt{d})] Open the same dialog for a discard, then return
 \item[Notes (\texttt{e})] Open external editor for paper notes
+\item[References (\texttt{a}), citing works (\texttt{A})] Add all of them to
+  the session, pending (\cref{sec:tui-follow}); in the list, those of every
+  kept paper
 \item[PDF (\texttt{p})] Download and open the paper's PDF
 \item[Enrich (\texttt{G})] Fetch missing abstract from Semantic Scholar or OpenAlex
 \item[Ask the model (\texttt{?})] Open the conversation with a model
@@ -1061,14 +1067,14 @@ class AbstractScreen(PagedScreen):
             # Show references if paper has them
             if paper.references:
                 yield Static("")
-                yield Static(f"[bold blue]─── References ({len(paper.references)}) ───[/bold blue] [dim]Press [bold yellow]a[/bold yellow] to add to session.[/dim]")
+                yield Static(f"[bold blue]─── References ({as_plain_markup(links_counted(paper, 'references'))}) ───[/bold blue] [dim]Press [bold yellow]a[/bold yellow] to ask for all and add them to the session.[/dim]")
                 for ref_paper in paper.references:
                     yield self._render_paper_entry(ref_paper)
             
             # Show citations if paper has them
             if paper.citations:
                 yield Static("")
-                yield Static(f"[bold magenta]─── Citing Papers ({len(paper.citations)}) ───[/bold magenta] [dim]Press [bold yellow]A[/bold yellow] to add to session.[/dim]")
+                yield Static(f"[bold magenta]─── Citing Papers ({as_plain_markup(links_counted(paper, 'citations'))}) ───[/bold magenta] [dim]Press [bold yellow]A[/bold yellow] to ask for all and add them to the session.[/dim]")
                 for cite_paper in paper.citations:
                     yield self._render_paper_entry(cite_paper)
             
@@ -1154,7 +1160,9 @@ class AbstractScreen(PagedScreen):
                 app.notify(
                     f"'{title_preview}': {words}" if words
                     else f"'{title_preview}' already enriched",
-                    severity="warning" if unknown else "information",
+                    severity="warning" if unknown or any(
+                        "(not all: " in part for part in gained)
+                    else "information",
                     markup=False,
                 )
                 # Refresh screen if still mounted
@@ -1197,86 +1205,12 @@ class AbstractScreen(PagedScreen):
         )
 
     def action_add_references(self) -> None:
-        """Add references of this paper to the session for review."""
-        paper = self.decision.paper
-
-        # Ensure we have references on the paper
-        if paper.references is None:
-            if not paper.doi:
-                self.notify("No DOI available", severity="warning")
-                return
-
-            self.notify("Fetching references...", severity="information")
-            from scholar.providers import fetch_references
-
-            try:
-                refs = fetch_references(paper.doi)
-                refs = self.app.links_looked_up(refs)
-                # Store on the paper object
-                self.decision.paper = replace(paper, references=refs)
-                paper = self.decision.paper
-            except Exception as e:
-                self.notify(f"Error: {e}", severity="error",
-                            markup=False)
-                return
-
-        if not paper.references:
-            self.notify("No references found", severity="warning")
-            return
-
-        # Add references to session
-        from scholar.review import get_paper_id
-
-        source_id = get_paper_id(paper)
-        added = self.session.add_papers_from_snowball(
-            papers=paper.references,
-            source_paper_ids=[source_id],
-            direction="references",
-        )
-        self.app.keep_link_lookups()
-        self.app.tell_renames()
-        self.notify(f"Added {added} new papers from references", severity="information")
+        """Add the paper's references to the session for review."""
+        self.app.follow([self.decision], "references")
 
     def action_add_citations(self) -> None:
-        """Add citing papers of this paper to the session for review."""
-        paper = self.decision.paper
-
-        # Ensure we have citations on the paper
-        if paper.citations is None:
-            if not paper.doi:
-                self.notify("No DOI available", severity="warning")
-                return
-
-            self.notify("Fetching citing papers...", severity="information")
-            from scholar.providers import fetch_citations
-
-            try:
-                cites = fetch_citations(paper.doi)
-                cites = self.app.links_looked_up(cites)
-                # Store on the paper object
-                self.decision.paper = replace(paper, citations=cites)
-                paper = self.decision.paper
-            except Exception as e:
-                self.notify(f"Error: {e}", severity="error",
-                            markup=False)
-                return
-
-        if not paper.citations:
-            self.notify("No citing papers found", severity="warning")
-            return
-
-        # Add citations to session
-        from scholar.review import get_paper_id
-
-        source_id = get_paper_id(paper)
-        added = self.session.add_papers_from_snowball(
-            papers=paper.citations,
-            source_paper_ids=[source_id],
-            direction="citations",
-        )
-        self.app.keep_link_lookups()
-        self.app.tell_renames()
-        self.notify(f"Added {added} new papers from citations", severity="information")
+        """Add the works citing the paper to the session for review."""
+        self.app.follow([self.decision], "citations")
 
     def action_keep(self) -> None:
         """Quick keep---keep the paper; a kept one keeps its themes."""
@@ -1570,21 +1504,39 @@ and the reason why a list of references or citations is unknown, once when it
 is the same for both.
 Such a list is not stored, so another [[G]] asks for it again.
 
+A list that lacks works ([[lists_short]], \cref{sec:enrichment-cache} in the
+enrichment module) is shown with what is missing, both in the notice and over
+the list on the screen.  A reader who sees 100 citing works would else take
+them for all.  Another [[G]] asks for it again when a provider had failed
+([[asked_again]]), and not when it was cut: that answer would be the same.
+
 <<tui abstract helpers>>=
+def links_counted(paper: Paper, name: str) -> str:
+    """How many works the list `name` ("references" or "citations") of
+    `paper` has, and what is missing from it, if anything."""
+    from scholar.scholar import missing_from
+
+    number, missing = len(getattr(paper, name)), missing_from(paper, name)
+    return f"{number}, not all: {missing}" if missing else str(number)
+
+
 def enriched_words(before: Paper, after: Paper, done) -> list[str]:
     """What the lookup of one paper brought, as the parts of a sentence;
     `done` is what `apply_lookup` returned."""
     from scholar.enrich import lines_on_shared_dois
+    from scholar.scholar import asked_again, missing_from
 
     words = []
     if after.abstract and after.abstract != before.abstract:
         words.append("abstract")
     if after.pdf_url and after.pdf_url != before.pdf_url:
         words.append("PDF URL")
-    if after.references is not None and before.references is None:
-        words.append(f"{len(after.references)} refs")
-    if after.citations is not None and before.citations is None:
-        words.append(f"{len(after.citations)} cites")
+    for name, short in (("references", "refs"), ("citations", "cites")):
+        missing = missing_from(after, name)
+        if getattr(after, name) is not None and (
+                getattr(before, name) is None or asked_again(before, name)):
+            words.append(f"{len(getattr(after, name))} {short}"
+                         + (f" (not all: {missing})" if missing else ""))
     for change in done.changes:
         words.append(
             f"DOI {change.new.doi} found by its title" if change.by_title
@@ -1622,38 +1574,9 @@ def unknown_words(unknown: dict[str, str]) -> list[str]:
             for why, lists in names.items()]
 @
 
-[[a]] and [[A]] put what they fetched on a copy of the paper.  Until December
-2026 they listed the fields of the copy one by one, and the paper lost its
-keywords, its version links and its Crossref notices, and would have lost the
-surnames that its citation key is made of.
+The words for a change of the id are checked on made-up changes.
 
 <<test functions>>=
-@pytest.mark.parametrize("key,field", [
-  ("references", "references"), ("citations", "citations")])
-def test_a_paper_keeps_its_fields_when_its_links_are_fetched(
-  monkeypatch, key, field
-):
-  from types import SimpleNamespace
-
-  paper = Paper(
-    title="Loops", authors=["Ana García López"], doi="10.5555/l",
-    surnames={"Ana García López": "García López"}, keywords=["loops"],
-    preprint_versions=[{"doi": "10.5555/p", "pdf_url": None}])
-  link = Paper(title="Another", authors=["Bo Lind"])
-  monkeypatch.setattr(f"scholar.providers.fetch_{key}", lambda doi: [link])
-  told = []
-  screen = SimpleNamespace(
-    decision=SimpleNamespace(paper=paper),
-    notify=lambda message, **kw: told.append(message),
-    session=SimpleNamespace(add_papers_from_snowball=lambda **kw: 1),
-    app=SimpleNamespace(links_looked_up=list, keep_link_lookups=lambda: None,
-                        tell_renames=lambda: None))
-  getattr(AbstractScreen, f"action_add_{key}")(screen)
-  assert told[-1].startswith("Added 1")
-  now = screen.decision.paper
-  assert getattr(now, field) == [link] and getattr(paper, field) is None
-  assert now.to_dict() == paper.to_dict()
-
 def test_the_words_for_a_changed_id():
   from types import SimpleNamespace
   from scholar.enrich import IdentityChange, LookupOutcome, PaperLookup
@@ -1715,14 +1638,14 @@ def keeping_the_row(self, change):
 @
 
 \paragraph{References and citations.}
-[[a]] and [[A]], on the paper screen and in the list, look up a paper's
-references or citations before they are added to the session, so no
-decision holds them yet.  The application keeps these lookups, and those
-that [[G]] made of the references it fetched, and writes them on the
-decisions once there are any ([[keep_lookup_of_papers]],
-\cref{sec:keep-lookup-of-papers} in the enrichment module).  It keeps them
-for the whole run, since [[a]] adds the references [[G]] has fetched
-without looking them up again; writing one twice changes nothing.  The
+[[G]] looks up the references and citing works that it shows, and no decision
+holds those yet.  The application keeps these lookups for the whole run and
+writes them on the decisions once there are any ([[keep_lookup_of_papers]],
+\cref{sec:keep-lookup-of-papers} in the enrichment module), when [[a]] or
+[[A]] has added the works (\cref{sec:tui-follow}); writing one twice changes
+nothing.  So a work that no service had an abstract for when [[G]] asked is
+not asked about again by the classifier; the abstract that a service had is
+not on the work that the chain added, and is looked up when it is needed.  The
 references that a session file or the cache of an earlier run holds were
 looked up then, and what was found has not been kept: such a record has no
 lookup, and the classifier makes one.  None is looked up by title, as in
@@ -1732,21 +1655,9 @@ lookup, and the classifier makes one.  None is looked up by title, as in
 self.link_lookups: list = []
 self.looking_up: set[str] = set()
 <<app methods for the lookups>>=
-def links_looked_up(self, papers: list[Paper]) -> list[Paper]:
-    """`papers`, references or citations not in the session yet, with
-    what the services add to them; the lookup is kept for their
-    decisions (`keep_link_lookups`)."""
-    from scholar.enrich import look_up_papers
-
-    lookup = look_up_papers(papers, ["abstract", "pdf_url"],
-                            title_lookup=False)
-    self.link_lookups.append(lookup)
-    return lookup.after
-
-
 def keep_link_lookups(self) -> None:
-    """Write the lookups made of references and citations on the
-    decisions that hold them by now."""
+    """Write the lookups that G made of references and citations on
+    the decisions that hold them by now."""
     from scholar.enrich import keep_lookup_of_papers
 
     for lookup in self.link_lookups:
@@ -1838,22 +1749,19 @@ A paper that lacks nothing, and only such a paper, is already enriched.
 ])
 def test_an_enrichment_says_why_a_list_is_unknown(
     said, told, tmp_path, monkeypatch):
-  from scholar.providers import ListUnknown, ListWithheld
+  from scholar.providers import ListUnknown, ListWithheld, RelatedWorks
 
   asked = []
-  def fetch(name):
-    def ask(doi, limit=100):
-      asked.append(name)
-      if said[name] == "withheld":
-        raise ListWithheld(name)
-      if said[name] == "failed":
-        raise ListUnknown(name, {"s2": "HTTP 503"})
-      return said[name]
-    return ask
+  def fetch(doi, name):
+    asked.append(name)
+    if said[name] == "withheld":
+      raise ListWithheld(name)
+    if said[name] == "failed":
+      raise ListUnknown(name, {"s2": "HTTP 503"})
+    return RelatedWorks(said[name])
 
   monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
-  for name in said:
-    monkeypatch.setattr(f"scholar.providers.fetch_{name}", fetch(name))
+  monkeypatch.setattr("scholar.providers.fetch_related", fetch)
   app = PaperReviewApp(ReviewSession(
     query="q", providers=["m"], timestamp=datetime(2026, 12, 29),
     decisions=[ReviewDecision(provider="m", paper=Paper(
@@ -1878,39 +1786,61 @@ def test_an_enrichment_says_why_a_list_is_unknown(
   assert asked == ["references", "citations", *unknown]
 @
 
-The keys for all kept papers say that nothing was found only when every paper
-was answered for.
+A list that lacks works says so, in the notice and over the list.  One that was
+cut keeps its words on the screen, and another [[G]] asks nobody.  One that
+lacks the answer of a provider that failed is asked for again each time, until
+it is whole.
 
 <<test functions>>=
-@pytest.mark.parametrize("key, name, nothing", [
-  ("a", "references", "No references found"),
-  ("A", "citations", "No citing papers found")])
-@pytest.mark.parametrize("failing", [0, 1, 2])
-def test_nothing_was_found_only_when_no_paper_failed(
-    key, name, nothing, failing, monkeypatch):
-  from scholar.providers import ListWithheld
+@pytest.mark.parametrize("failed", [True, False])
+def test_a_short_list_says_what_is_missing(failed, databases):
+  databases.links(1, [500], range(500, 502 if failed else 630))
+  session = TestFollowing.session(
+    1, abstract="An invented abstract. " * 9, year=2020, venue="V",
+    pdf_url="https://example.org/a.pdf")
+  shown, asked = [], []
+  lacks = "s2: HTTP 403" if failed else (
+    "s2: 100 (capped at 100); openalex: 100 of 130 (capped at 100)")
+  if failed:
+    databases.broken = {"s2": 403}
 
-  asked = []
-  def fetch(doi, limit=100):
-    asked.append(doi)
-    if len(asked) <= failing:
-      raise ListWithheld(name)
-    return []
+  def notice(app, number):
+    return len([m for m, _ in app.notices if m.startswith("'Paper")]) \
+      == number
 
-  monkeypatch.setattr(f"scholar.providers.fetch_{name}", fetch)
-  app = PaperReviewApp(ReviewSession(
-    query="q", providers=["m"], timestamp=datetime(2026, 12, 29),
-    decisions=[ReviewDecision(
-      provider="m", status=DecisionStatus.KEPT, tags=["t"],
-      paper=Paper(title=f"Kept {i}", authors=["Ada Lovelace"],
-                  doi=f"10.5555/tui-kept-{i}")) for i in range(2)]))
-  TestDecideInTheTUI.run_for_real(app, [key, TestPaging.leave])
-  told = [message for message, _ in app.notices]
-  assert len(asked) == 2 and (nothing in told) == (failing == 0)
-  assert len([m for m in told if "the publisher withholds" in m]) == failing
+  def look(number, then=lambda: None):
+    def step(app, pilot):
+      shown.append(next(
+        line for line in TestBracketsAreText.shown(app).splitlines()
+        if "Citing Papers" in line))
+      asked.append(len(databases.requests))
+      then()
+    step.needs = ("the end of the lookup", lambda app: notice(app, number))
+    return step
+
+  app = TestFollowing.run(
+    session, "enter", "G", look(1), "G", look(2, databases.broken.clear),
+    "G", look(3), "G", look(4))
+  told = [(m, s) for m, s in app.notices if m.startswith("'Paper")]
+  enriched = ("'Paper number 1' already enriched", "information")
+  note = f"(not all: {lacks})"
+  if not failed:
+    assert told == [(f"'Paper number 1': 1 refs, 100 cites {note}", "warning"),
+                    *[enriched] * 3]
+    assert len(set(asked)) == 1
+    assert all(f"(100, not all: {lacks}) " in line for line in shown)
+    return
+  again = (f"'Paper number 1': 1 refs {note}, 2 cites {note}", "warning")
+  assert told == [
+    again, again, ("'Paper number 1': 1 refs, 2 cites", "information"),
+    enriched]
+  assert asked[0] < asked[1] < asked[2] == asked[3]
+  assert [f"(2, not all: {lacks}) " in line for line in shown] == [
+    True, True, False, False]
+  assert "Citing Papers (2) " in shown[2]
 @
 
-That every key leaves the same on the records as the commands do is
+That [[G]] leaves the same on the records as the commands do is
 tested with them, on recorded answers (\cref{sec:enrich-one-path} in the
 CLI module).  Here is the row under the cursor, in the real application.
 The session holds a preprint, a published paper and two more.  The
@@ -1968,6 +1898,722 @@ def test_a_lookup_keeps_the_row_under_the_cursor(monkeypatch):
     "before": "Another", "after": "Another",
     "drawn": ["The preprint", "Another", "The last"],
     "highlighted": "Another"}
+@
+
+\subsection{Following references and citations}
+\label{sec:tui-follow}
+
+[[a]] and [[A]] add the references of a paper, or the works that cite it, to
+the session: on the paper screen those of its paper, in the list those of
+every kept paper.  They follow them as [[sessions chain]] does, through
+[[Chain]] (\cref{sec:follow-citations} in the chapter on searching), so they
+ask every provider with no limit, and leave the same works, origins and round.
+What is the TUI's own is the thread, the question and the words.
+
+The keys always ask the providers, also for a paper whose list [[G]] has
+shown or a file holds.  A work that is added says which provider returned it
+and when, and such a list does not tell: it has been made one of all the
+providers' answers.  It can also be cut (\cref{sec:no-list-is-no-zero} in the
+providers chapter).
+Nor are the works looked up before they are added, as they were until January
+2027, one request or more for each of what could be hundreds of works.
+Nobody has asked for any of them yet; what lacks an abstract is looked up when
+the classifier or the reviewer comes to it.
+
+\paragraph{The thread.}
+The requests of a long list of papers take minutes, and the reviewer goes on
+with the review meanwhile.  So [[Chain.ask]] runs in a thread, and the
+works are added on the application's thread when the answers are in
+([[take_chain]]), to the session as it is by then.  Every screen's title line
+says how far it has come.  One run is made at a time: two would compete for
+the same services.
+
+\paragraph{The question.}
+Nothing is asked before the references of one paper, as the reviewer has that
+paper on the screen.  The same key in the list may start some hundred
+requests, which count against the person's quotas, and it is a single
+letter.  So for more than one source it says first how many papers and
+which services.
+
+\paragraph{Stopping.}
+The key pressed again while a run is made asks whether to stop it.  A yes takes
+effect at once: the papers that every provider has answered for are added, and
+the answer under way is not waited for.  A quit does the same without a
+question, and a line after the review says what was added
+([[followed_at_exit]]).
+
+\paragraph{More works than were expected.}
+How many works cite a paper is known only when they have come, and it can be
+thousands: each would be a paper to screen, and no key takes them out again.
+So a run that would add more than [[MOST_ADDED_UNASKED]] new works adds none by
+itself ([[settle_chain]]).  It is kept, a notice and the title line say how
+many wait, and the next press of the key asks whether to add them.
+The question does not come by itself, since the reviewer may be typing at that
+moment, and a letter meant for something else would answer it.
+What was stopped, by a yes or an error, is treated alike, for nobody has been
+told its number either.
+A no drops the works.
+A quit adds none of them, and the line after the review has the command that
+fetches them ([[end_chain]]).
+
+<<app state for the lookups>>=
+self.chain = None  # the `Chain` being asked for, if any
+# The `Chain` that waits for a yes, and how many new works it has.
+self.chain_kept: tuple | None = None
+self.followed_at_exit: str | None = None
+<<app methods for the lookups>>=
+def follow(self, decisions, direction: str) -> None:
+    """Follow the `direction` ("references" or "citations") of the
+    papers of `decisions` into the session, in the background; asks
+    first when there are several, or whether to stop a run under way or
+    to add what an ended one has kept."""
+    from scholar.searching import Chain
+
+    if not self.review_mode:
+        self.notify("Snowballing disabled in notes mode",
+                    severity="warning")
+        return
+    if self.chain is not None:
+        self.ask_to_stop_the_chain()
+        return
+    if self.chain_kept is not None:
+        self.ask_to_add_the_kept()
+        return
+    chain = Chain(self.session, decisions, direction,
+                  told=lambda *_: self.from_turn(self.tell_progress))
+    if not chain.sources:
+        self.notify(
+            "No kept papers to snowball from" if not decisions else
+            "No DOI available" if len(decisions) == 1 else
+            "No kept papers have DOIs", severity="warning")
+    elif len(chain.sources) == 1:
+        self.start_chain(chain)
+    else:
+        self.push_screen(ConfirmModal(following_question(chain)),
+                         lambda yes: self.start_chain(chain) if yes else None)
+
+def start_chain(self, chain) -> None:
+    """Have `chain` ask the providers in a thread of its own."""
+    def work() -> None:
+        error = None
+        try:
+            chain.ask()
+        except Exception as failure:
+            error = fault_text(failure)
+        self.from_turn(self.chain_ended, chain, error)
+
+    self.chain = chain
+    self.tell_progress()
+    self.notify(f"Asking {followed_providers(chain)} for the "
+                f"{FOLLOWED_WORDS[chain.direction]} of "
+                f"{followed_papers(chain, len(chain.sources))}", markup=False)
+    threading.Thread(target=work, daemon=True,
+                     name="scholar-chain").start()
+
+def tell_progress(self) -> None:
+    """Say in the title line how far the chain has come, or what waits."""
+    if self.chain is not None:
+        self.sub_title = (
+            f"{FOLLOWED_WORDS[self.chain.direction]}: {self.chain.came} of "
+            f"{self.chain.wanted} answers")
+    elif self.chain_kept is not None:
+        chain, new = self.chain_kept
+        self.sub_title = (f"{FOLLOWED_WORDS[chain.direction]}: {new} new "
+                          f"works wait ({self.chain_key(chain)})")
+    else:
+        self.sub_title = ""
+
+def chain_key(self, chain) -> str:
+    """The key that follows the direction of `chain`."""
+    return self.key_of(PaperReviewApp, f"add-{chain.direction}")
+
+def ask_to_stop_the_chain(self) -> None:
+    """Ask whether to stop the run under way, and stop it on a yes."""
+    chain = self.chain
+
+    def answered(yes: bool | None) -> None:
+        if yes and self.chain is chain:
+            self.settle_chain("Stopped. ")
+
+    self.push_screen(ConfirmModal(
+        f"Still asking for the {FOLLOWED_WORDS[chain.direction]} of "
+        f"{followed_papers(chain, len(chain.sources))}: {chain.came} of "
+        f"{chain.wanted} answers are here. Stop, and add only the works of "
+        "the papers that every provider has answered for?"), answered)
+
+def chain_ended(self, chain, error: str | None) -> None:
+    """Add what `chain` brought, unless it was stopped before."""
+    if self.chain is chain:
+        self.settle_chain(
+            f"Stopped by an error ({error}). " if error else "")
+
+def settle_chain(self, before: str) -> None:
+    """End the run: add its works, or keep them for a yes when there are
+    more than `MOST_ADDED_UNASKED` new ones; say so after `before`."""
+    chain, self.chain = self.chain, None
+    new = chain.more_than(MOST_ADDED_UNASKED)
+    if not new:
+        self.take_chain(chain, before)
+        return
+    self.chain_kept = (chain, new)
+    self.tell_progress()
+    self.notify(f"{before}{kept_works(chain, new)} came. None is added yet: "
+                f"press {self.chain_key(chain)} to be asked about them.",
+                markup=False, severity="warning", timeout=RULE_NOTICE_TIMEOUT)
+
+def ask_to_add_the_kept(self) -> None:
+    """Ask whether to add the works that wait; a no drops them."""
+    chain, new = self.chain_kept
+
+    def answered(yes: bool | None) -> None:
+        self.chain_kept = None
+        if yes:
+            self.take_chain(chain)
+            return
+        self.tell_progress()
+        self.notify(f"Dropped {kept_works(chain, new)}; nothing was added.",
+                    markup=False)
+
+    self.push_screen(ConfirmModal(
+        f"Add {new} new works to the session? They are "
+        f"{kept_works(chain)}. A no drops them."), answered)
+
+def take_chain(self, chain, before: str = "") -> None:
+    """Add the works of `chain` to the session, and say so after the
+    words `before`."""
+    done = self.keeping_the_row(chain.add)
+    self.keep_link_lookups()
+    self.tell_progress()
+    self.tell_renames()
+    short = before or any(o.get("error") for o in chain.outcomes)
+    self.notify(before + followed_words(chain, done), markup=False,
+                severity="error" if done is None and not before
+                else "warning" if short else "information",
+                timeout=RULE_NOTICE_TIMEOUT)
+
+def end_chain(self) -> None:
+    """As the application ends: add what is answered whole, if it is no
+    more than may be added unasked, and keep the words for the line after
+    it."""
+    chain, new = self.chain_kept or (self.chain, None)
+    if chain is None:
+        return
+    self.chain = self.chain_kept = None
+    if new is None:
+        new = chain.more_than(MOST_ADDED_UNASKED)
+    if new:
+        self.followed_at_exit = (
+            f"Not added, as the review ended before a yes: "
+            f"{kept_works(chain, new)}. To fetch and add them: "
+            f"{command_following(chain)}")
+        return
+    done = chain.add()
+    self.keep_link_lookups()
+    self.followed_at_exit = (
+        "Stopped as the review ended. " + followed_words(chain, done))
+<<tui data structures>>=
+MOST_ADDED_UNASKED = 200  # new works of one run
+@
+
+A dialog can be open when a run ends: that of the stop itself, whose yes then
+finds another run or none and does nothing.
+
+The words name each provider's answer when one paper was followed.  For many
+papers they count the answers that lack something, by provider and reason; the
+report names each of them (\cref{sec:report-snowballing} in the review
+chapter).  A failed provider is so never told as one that had no works.
+
+<<tui data structures>>=
+FOLLOWED_WORDS = {"references": "references", "citations": "citing works"}
+
+
+def followed_providers(chain) -> str:
+    """The providers that `chain` asks, in words."""
+    return " and ".join(provider.name for provider in chain.providers)
+
+
+def followed_papers(chain, number: int) -> str:
+    """`number` of the papers that `chain` follows, in words."""
+    of = len(chain.sources)
+    if of == 1:
+        return f"'{chain.sources[0].paper.title_preview(30)}'"
+    return f"{number} papers" if number == of else f"{number} of {of} papers"
+
+
+def following_question(chain) -> str:
+    """The question before the papers of `chain` are followed."""
+    left = len(chain.without_doi)
+    return (f"Ask {followed_providers(chain)} for the "
+            f"{FOLLOWED_WORDS[chain.direction]} of {len(chain.sources)} "
+            f"papers? Each of the {chain.wanted} answers takes at least one "
+            "request." + (f" Without a DOI, and not followed: {left}."
+                          if left else ""))
+
+
+def kept_works(chain, new: int | None = None) -> str:
+    """The works of `chain` in words, with the number of `new` ones."""
+    whole = len(chain.answered)
+    words = (f"{FOLLOWED_WORDS[chain.direction]} of "
+             f"{followed_papers(chain, whole)}")
+    return f"the {words}" if new is None else f"{new} new {words}"
+
+
+def command_following(chain) -> str:
+    """The command that follows what `chain` followed."""
+    from scholar.cli import chain_command
+    from scholar.review import current_paper_id
+
+    return chain_command(
+        chain.session, chain.direction,
+        current_paper_id(chain.session, chain.asks[0][0])
+        if len(chain.asks) == 1 else None)
+
+
+def followed_words(chain, done) -> str:
+    """What `chain` brought: `done` is the round that it added, or None."""
+    from scholar.review import chain_outcome_failed, chain_outcome_label
+
+    outcomes = chain.outcomes
+    if not outcomes:
+        return "No paper was answered for whole; nothing was added."
+    if len(chain.sources) == 1:
+        came = [f"{o['provider']}: {chain_outcome_label(o)}"
+                for o in outcomes]
+    else:
+        lacks = Counter(
+            (o["provider"],
+             "failed" if chain_outcome_failed(o) else "was incomplete",
+             o["error"]) for o in outcomes if o.get("error"))
+        came = [f"{name} {how} for {number} ({why})"
+                for (name, how, why), number in lacks.items()] \
+            or ["every provider answered"]
+    asked = FOLLOWED_WORDS[chain.direction]
+    words = (f"{asked[0].upper()}{asked[1:]} of "
+             + followed_papers(chain, len(outcomes) // len(chain.providers))
+             + f": {'; '.join(came)}. ")
+    if done is None:
+        return words + "Every answer failed; nothing was added."
+    words += (f"{done.works_returned} works, {done.papers_added} added, "
+              f"{done.already_held} in the session already")
+    if done.title_only:
+        words += (f", {done.title_only} left out that may be another "
+                  "record's work")
+    left = len(chain.without_doi)
+    return words + "." + (
+        f" Without a DOI, and not followed: {left}." if left else "")
+@
+
+The tests press the keys in the real application, with the real providers and
+the services' answers in place of the services ([[databases]],
+\cref{sec:databases-stand-in} in the cache chapter).  A paper that cites, and
+is cited by, more works than the 100 that the keys once stopped at is
+followed by each of the four ways, and the session must then hold what the
+command makes of the same session, to the last origin and count.  Only the
+requests of the command were made: none looks a work up.
+
+<<test functions>>=
+class TestFollowing:
+  """The keys a and A follow citations as `sessions chain` does (#853)."""
+
+  <<following test methods>>
+<<following test methods>>=
+@staticmethod
+def session(*numbers, name="followed", **fields):
+  """A saved session that keeps the papers `numbers`."""
+  from scholar.review import load_session, save_session
+
+  save_session(ReviewSession(
+    query="q", providers=["openalex"], timestamp=datetime(2027, 1, 1),
+    name=name, decisions=[ReviewDecision(
+      provider="openalex", status=DecisionStatus.KEPT, tags=["loops"],
+      paper=Paper(title=f"Paper number {n}", authors=["Ada Lovelace"],
+                  doi=f"10.5555/{n}", keywords=["loops"], **fields))
+      for n in numbers]))
+  return load_session(name)
+
+@staticmethod
+def ended(app, pilot):
+  """A step that waits until nothing is being followed."""
+ended.needs = ("the end of the chain", lambda app: app.chain is None)
+
+@staticmethod
+def answers(key):
+  """`key` for the question before or during a run."""
+  return (key, "the question", lambda app: isinstance(
+    app.screen, ConfirmModal))
+
+@classmethod
+def run(cls, session, *steps, end=None):
+  """Run the steps on `session`, then `end`: a key, or an exit."""
+  app = PaperReviewApp(session)
+  TestDecideInTheTUI.run_for_real(app, [*steps, end or TestPaging.leave])
+  assert app.return_code == 0  # it did not stop on an error
+  return app
+
+@staticmethod
+def grown(session):
+  """What a chain leaves in a session, but for the times and the names
+  of the decisions."""
+  return ([(d.paper.to_dict(), d.status, d.provider, d.tags,
+            [{k: v for k, v in o.items() if k != "at"} for o in d.origins],
+            d.abstract_lookup) for d in session.decisions],
+          [{k: v for k, v in vars(r).items() if k != "timestamp"}
+           for r in session.snowball_rounds])
+
+@pytest.mark.parametrize("key, direction", [
+  ("a", "references"), ("A", "citations")])
+@pytest.mark.parametrize("where", ["paper", "list"])
+def test_each_key_does_what_the_command_does(
+    self, key, direction, where, databases):
+  from scholar import isolated_registry
+  from scholar.cli import app as command
+  from scholar.review import load_session
+  from typer.testing import CliRunner
+
+  databases.links(1, range(100, 230), range(300, 450))
+  databases.links(2, range(220, 240), range(440, 460))
+  followed = [1] if where == "paper" else [1, 2]
+  with isolated_registry():
+    session = self.session(*followed, name="by-key")
+    app = self.run(session, *(
+      ["enter", key, self.ended] if where == "paper"
+      else [key, self.answers("y"), self.ended]))
+    by_key = databases.requests[:]
+  databases.requests.clear()
+  with isolated_registry():
+    self.session(*followed, name="by-command")
+    result = CliRunner().invoke(command, [
+      "sessions", "chain", "by-command", "--direction", direction])
+    assert result.exit_code == 0, result.output
+    by_command = load_session("by-command")
+    assert self.grown(session) == self.grown(by_command)
+  assert by_key == databases.requests
+  added = [d for d in session.decisions if d.provider == "snowball"]
+  assert len(added) == {
+    ("paper", "a"): 130, ("list", "a"): 140,
+    ("paper", "A"): 150, ("list", "A"): 160}[where, key]
+  assert all(o["at"] for d in added for o in d.origins)
+  assert {o["provider"] for o in added[0].origins} == {"s2", "openalex"}
+  words, severity = app.notices[-1]
+  assert severity == "information"
+  assert f"{len(added)} works, {len(added)} added, 0 in the session" in words
+@
+
+The label of a chain is dropped when a reviewer or the classifier gives the
+paper other labels.  The direction in which it was found is in its origins
+then, for a paper that a key added as for one of the command
+(\cref{sec:chain-added} in the review chapter), and the paper that was
+followed has kept all its fields, and has no list that it did not have.
+
+<<following test methods>>=
+@pytest.mark.parametrize("key, direction", [
+  ("a", "references"), ("A", "citations")])
+@pytest.mark.parametrize("where", ["paper", "list"])
+def test_the_direction_outlives_the_label(
+    self, key, direction, where, databases):
+  from scholar.review import chain_directions
+
+  databases.links(1, [100], [100])
+  session = self.session(1)
+  source = session.decisions[0].paper
+  self.run(session, *(["enter"] if where == "paper" else []),
+           key, self.ended)
+  held, found = session.decisions
+  assert held.paper is source and source.keywords == ["loops"]
+  assert (source.references, source.citations) == (None, None)
+  found.tags = ["another"]
+  assert chain_directions(found) == [direction]
+@
+
+A provider that fails is told as failed and is in the round, and the works of
+the other are added.  When all fail nothing is.
+
+<<following test methods>>=
+@pytest.mark.parametrize("where", ["paper", "list"])
+@pytest.mark.parametrize("failing", [["s2"], ["s2", "openalex"]])
+def test_a_failure_is_no_zero(self, where, failing, databases):
+  databases.links(1, [100, 101])
+  databases.links(2, [101])
+  databases.broken = dict.fromkeys(failing, 403)
+  session = self.session(1, 2)
+  app = self.run(session, *(
+    ["enter", "a"] if where == "paper" else ["a", self.answers("y")]),
+    self.ended)
+  words, severity = app.notices[-1]
+  told = ("s2: failed (" if where == "paper" else "s2 failed for 2 (")
+  assert words.startswith("References of ") and told in words
+  if len(failing) == 2:
+    assert words.endswith("Every answer failed; nothing was added.")
+    assert severity == "error" and session.snowball_rounds == []
+    assert len(session.decisions) == 2
+    return
+  assert severity == "warning" and "2 works, 2 added" in words
+  [done] = session.snowball_rounds
+  assert {o["provider"] for o in done.outcomes if o.get("error")} == {"s2"}
+
+def test_no_works_are_told_as_none(self, databases):
+  databases.links(1)
+  session = self.session(1)
+  app = self.run(session, "a", self.ended)
+  assert app.notices[-1] == (
+    "References of 'Paper number 1': s2: 0; openalex: 0. 0 works, 0 added, "
+    "0 in the session already.", "information")
+  assert len(session.snowball_rounds) == 1
+@
+
+Many papers are asked about only after a yes, and the question says how many,
+and how many cannot be.  Where nothing can be asked the reason is said.
+
+<<following test methods>>=
+@pytest.mark.parametrize("no", ["n", "escape"])
+def test_many_papers_after_a_yes(self, no, databases):
+  session = self.session(1, 2, 3)
+  session.decisions[2].paper = Paper(title="No DOI", authors=["A"])
+  asked = []
+  app = self.run(session, "A", TestDecideInTheTUI.needs(
+    "the question", lambda app: isinstance(app.screen, ConfirmModal))(
+      lambda app, pilot: asked.append(app.screen.question)), no)
+  assert asked == [
+    "Ask s2 and openalex for the citing works of 2 papers? Each of the 4 "
+    "answers takes at least one request. Without a DOI, and not followed: 1."]
+  assert databases.requests == [] and app.notices == []
+  assert session.snowball_rounds == []
+
+@pytest.mark.parametrize("dois, steps, said", [
+  ([], ["a"], "No kept papers to snowball from"),
+  ([None], ["a"], "No DOI available"),
+  ([None, None], ["A"], "No kept papers have DOIs"),
+  ([None], ["enter", "A"], "No DOI available")])
+def test_why_nothing_is_asked(self, dois, steps, said, databases):
+  session = self.session(*range(len(dois)))
+  for n, decision in enumerate(session.decisions):
+    decision.paper = Paper(title=f"No DOI {n}", authors=["A"])
+  app = self.run(session, *steps)
+  assert app.notices == [(said, "warning")] and databases.requests == []
+
+def test_notes_mode_follows_nothing(self, databases):
+  app = PaperReviewApp(self.session(1), review_mode=False)
+  TestDecideInTheTUI.run_for_real(app, ["a", "enter", "A", TestPaging.leave])
+  assert app.notices == [
+    ("Snowballing disabled in notes mode", "warning")] * 2
+  assert databases.requests == []
+@
+
+The answer of the second paper's first provider is held back.  The reviewer
+discards that paper meanwhile, sees how far the run has come, and stops it, or
+quits.  The first paper's works are in the session, in a round of that paper
+alone, and the verdict stands.  Left alone the run adds both.
+
+<<following test methods>>=
+@pytest.mark.parametrize("how", ["stop", "go on", "quit"])
+def test_what_is_answered_whole_is_kept(
+    self, how, databases, monkeypatch, capsys):
+  databases.links(1, [100, 101])
+  databases.links(2, [102])
+  waits, go_on = threading.Event(), threading.Event()
+  seen = []
+
+  def before(name, path):
+    if name == "s2" and "10.5555/2/" in path:
+      waits.set()
+      assert go_on.wait(60)
+
+  def look(app, pilot):
+    seen.append((app.sub_title, app.screen.question))
+
+  def discard(app, pilot):
+    app.decide_as_human(app.session.decisions[1], DecisionStatus.DISCARDED,
+                        ["off-topic"])
+  discard.needs = ("the second paper", lambda app: waits.is_set())
+  databases.before = before
+  session = self.session(1, 2)
+  session.label_kinds = {"off-topic": "exclusion"}
+  steps = ["a", self.answers("y"), discard]
+  if how != "quit":
+    steps += ["a", TestDecideInTheTUI.needs(
+      "the question", lambda app: isinstance(app.screen, ConfirmModal))(look)]
+  if how == "go on":
+    steps += ["n", lambda app, pilot: go_on.set(), self.ended]
+  elif how == "stop":
+    steps += ["y", self.ended, lambda app, pilot: go_on.set()]
+  app = self.run(session, *steps,
+                 end="q" if how == "quit" else TestPaging.leave)
+  go_on.set()
+  end_review(app, session)
+  printed = " ".join(capsys.readouterr().out.split())
+  [done] = session.snowball_rounds
+  whole = 2 if how == "go on" else 1
+  assert len(done.source_papers) == whole and len(done.outcomes) == 2 * whole
+  assert len(session.decisions) == 2 + (3 if how == "go on" else 2)
+  assert session.decisions[1].status == DecisionStatus.DISCARDED
+  words = app.notices[-1][0]
+  if how == "quit":
+    words = app.followed_at_exit
+    assert words in printed
+  else:
+    assert seen[0][0] == "references: 2 of 4 answers"
+    assert "2 of 4 answers are here. Stop" in seen[0][1]
+    assert app.sub_title == "" and "Stopped" not in printed
+  assert words.startswith({
+    "stop": "Stopped. References of 1 of 2 papers: every provider answered. ",
+    "go on": "References of 2 papers: every provider answered. 3 works, 3 ",
+    "quit": "Stopped as the review ended. References of 1 of 2 papers: ",
+  }[how])
+@
+
+A run can end while the question whether to stop it is on the screen.  The
+works are then added, and the yes comes too late to do anything.
+
+<<following test methods>>=
+def test_a_yes_after_the_end(self, databases):
+  databases.links(1, [100])
+  asked, go_on = threading.Event(), threading.Event()
+
+  def before(name, path):
+    asked.set()
+    assert go_on.wait(60)
+
+  databases.before = before
+  session = self.session(1)
+  again = ("a", "the run", lambda app: asked.is_set())
+  end = TestDecideInTheTUI.needs("the question", lambda app: isinstance(
+    app.screen, ConfirmModal))(lambda app, pilot: go_on.set())
+  app = self.run(session, "a", again, end, self.ended, "y")
+  assert len(session.decisions) == 2 and len(session.snowball_rounds) == 1
+  assert [words.split()[0] for words, _ in app.notices] == [
+    "Asking", "References"]
+@
+
+More than 200 new works wait for a yes.  The session holds one of the works, so
+the 201 that came for one paper are 200 new ones and are added at once, as
+before; with one more, or over two papers, nothing is added, and the dialog is
+not there until a key is pressed.  Either key and either screen asks the same.
+A no, or a quit, adds nothing and says so.
+
+<<following test methods>>=
+@pytest.mark.parametrize("how", ["y", "n", "escape", "quit"])
+@pytest.mark.parametrize("papers", [1, 2])
+def test_many_new_works_wait_for_a_yes(
+    self, papers, how, databases, capsys):
+  databases.links(1, [], [2, *range(300, 501)][:202 if papers == 1 else 150])
+  databases.links(2, [], [*range(400, 501), *range(600, 651)])
+  new = 201 if papers == 1 else 149 + 101 + 51 - 49
+  session = self.session(1, 2)
+  if papers == 1:
+    session.decisions[1].status = DecisionStatus.DISCARDED
+  seen = []
+
+  def waiting(app, pilot):
+    seen.append((isinstance(app.screen, ConfirmModal), app.sub_title,
+                 len(app.session.decisions), app.session.snowball_rounds[:]))
+
+  def question(app, pilot):
+    seen.append(app.screen.question)
+
+  steps = ["A", *([self.answers("y")] if papers == 2 else []),
+           self.ended, waiting]
+  if how != "quit":
+    steps += [*(["enter"] if papers == 2 else []), "a" if papers == 2 else "A",
+              TestDecideInTheTUI.needs("the question", lambda app: isinstance(
+                app.screen, ConfirmModal))(question), how]
+  app = self.run(session, *steps,
+                 end="q" if how == "quit" else TestPaging.leave)
+  end_review(app, session)
+  printed = capsys.readouterr().out
+  works = f"{new} new citing works of " + (
+    "'Paper number 1'" if papers == 1 else "2 papers")
+  assert seen[0] == (
+    False, f"citing works: {new} new works wait (A)", 2, [])
+  kept = [words for words, _ in app.notices if "None is added yet" in words]
+  assert kept == [
+    f"{works} came. None is added yet: press A to be asked about them."]
+  asked = len(databases.requests)
+  if how != "quit":
+    assert seen[1].startswith(f"Add {new} new works to the session? They ")
+    assert app.sub_title == "" and "Not added" not in printed
+  if how == "y":
+    assert len(session.decisions) == 2 + new
+    assert len(session.snowball_rounds) == 1
+    assert f" {new} added, 1 in the session already" in app.notices[-1][0]
+    return
+  assert len(session.decisions) == 2 and session.snowball_rounds == []
+  assert all(d.origins == [] for d in session.decisions)
+  if how == "quit":
+    command = "scholar sessions chain followed --direction citations" + (
+      " --paper-id doi:10.5555/1" if papers == 1 else "")
+    assert f"before a yes: {works}. To fetch and add them: {command}\n" \
+      in printed
+  else:
+    assert app.notices[-1][0] == f"Dropped {works}; nothing was added."
+  assert len(databases.requests) == asked
+
+def test_200_new_works_are_added_at_once(self, databases):
+  databases.links(1, [], [2, *range(300, 500)])
+  session = self.session(1, 2)
+  session.decisions[1].status = DecisionStatus.DISCARDED
+  app = self.run(session, "A", self.ended)
+  assert len(session.decisions) == 202 and app.chain_kept is None
+  assert "200 added, 1 in the session already" in app.notices[-1][0]
+@
+
+A run that is stopped has the same bound, by a yes and by a quit: the first
+paper's 201 works are whole when the second one is asked about.
+
+<<following test methods>>=
+@pytest.mark.parametrize("how", ["stop", "quit"])
+def test_a_stopped_run_has_the_same_bound(self, how, databases, capsys):
+  databases.links(1, range(300, 501))
+  databases.links(2, [102])
+  waits, go_on = threading.Event(), threading.Event()
+
+  def before(name, path):
+    if name == "s2" and "10.5555/2/" in path:
+      waits.set()
+      assert go_on.wait(60)
+
+  databases.before = before
+  session = self.session(1, 2)
+  steps = ["a", self.answers("y")]
+  second = ("the second paper", lambda app: waits.is_set())
+  if how == "stop":
+    steps += [("a", *second), self.answers("y"), self.ended]
+    end = TestPaging.leave
+  else:
+    end = ("q", *second)
+  app = self.run(session, *steps, end=end)
+  go_on.set()
+  end_review(app, session)
+  assert len(session.decisions) == 2 and session.snowball_rounds == []
+  words = "201 new references of 1 of 2 papers"
+  if how == "stop":
+    assert app.notices[-1][0].startswith(f"Stopped. {words} came. None is ")
+  assert (f"before a yes: {words}. To fetch and add them: scholar sessions "
+          "chain followed --direction references\n") in capsys.readouterr().out
+@
+
+A list that [[G]] has shown is not taken for the answer: here it has two of
+the three references, as a list does that was cut.  The works are added as the
+providers of the chain gave them, so an abstract that [[G]] found for one is
+not on it, and its record leaves the lookup open; but that no service has an
+abstract for the other is kept, so that nobody asks for it again.
+
+<<following test methods>>=
+def test_a_list_on_the_paper_is_not_the_answer(self, databases):
+  databases.links(1, [100, 101])
+  databases.knows(101)
+  session = self.session(1, abstract="An invented abstract. " * 9,
+                         pdf_url="https://example.org/a.pdf", year=2020,
+                         venue="V")
+  looked_up = TestDecideInTheTUI.needs(
+    "the end of the lookup", lambda app: app.link_lookups)(
+      lambda app, pilot: databases.links(1, [100, 101, 102]))
+  self.run(session, "enter", "G", looked_up, "a", self.ended)
+  added = session.decisions[1:]
+  assert [d.paper.doi for d in added] == [
+    "10.5555/100", "10.5555/101", "10.5555/102"]
+  assert added[0].abstract_lookup["outcome"] == "none-found"
+  assert [(d.paper.abstract, d.abstract_lookup) for d in added[1:]] == [
+    (None, None)] * 2
 @
 
 \section{Paging without the mouse}
@@ -5637,153 +6283,13 @@ class PaperReviewApp(ChatHost, App):
         if changed:
             self.ask_reason(decision)
 
-    async def action_add_all_references(self) -> None:
-        """Add references from all kept papers to session for review."""
-        if not self.review_mode:
-            self.notify("Snowballing disabled in notes mode", severity="warning")
-            return
+    def action_add_all_references(self) -> None:
+        """Add the references of all kept papers to the session."""
+        self.follow(self.session.kept_papers(), "references")
 
-        kept_papers = self.session.kept_papers()
-        if not kept_papers:
-            self.notify("No kept papers to snowball from", severity="warning")
-            return
-
-        # Only use papers with DOIs
-        papers_with_doi = [d for d in kept_papers if d.paper.doi]
-        if not papers_with_doi:
-            self.notify("No kept papers have DOIs", severity="warning")
-            return
-
-        from scholar.providers import fetch_references
-        from scholar.review import get_paper_id
-
-        self.notify(
-            f"Fetching references from {len(papers_with_doi)} papers...",
-            severity="information"
-        )
-
-        all_refs: list[Paper] = []
-        source_ids: list[str] = []
-        failed = False
-        
-        for decision in papers_with_doi:
-            paper = decision.paper
-            try:
-                # Use cached references if available
-                if paper.references is not None:
-                    refs = paper.references
-                else:
-                    doi = paper.doi
-                    if not doi:
-                        continue
-                    refs = fetch_references(doi)
-                    refs = self.links_looked_up(refs)
-                    paper.references = refs
-                
-                all_refs.extend(refs)
-                source_ids.append(get_paper_id(paper))
-                self.notify(
-                    f"Found {len(refs)} refs for "
-                    f"{paper.title_preview(30)}",
-                    markup=False,
-                )
-            except Exception as e:
-                failed = True
-                self.notify(
-                    f"Error for {paper.title_preview(30)}: {e}",
-                    severity="warning", markup=False,
-                )
-
-        if all_refs:
-            added = self.session.add_papers_from_snowball(
-                papers=all_refs,
-                source_paper_ids=source_ids,
-                direction="references",
-            )
-            self.keep_link_lookups()
-            self.tell_renames()
-            self.notify(
-                f"Added {added} new papers from {len(all_refs)} references",
-                severity="information"
-            )
-            self._refresh_list()
-            self._update_status()
-        elif not failed:
-            self.notify("No references found", severity="warning")
-
-    async def action_add_all_citations(self) -> None:
-        """Add citing papers from all kept papers to session for review."""
-        if not self.review_mode:
-            self.notify("Snowballing disabled in notes mode", severity="warning")
-            return
-
-        kept_papers = self.session.kept_papers()
-        if not kept_papers:
-            self.notify("No kept papers to snowball from", severity="warning")
-            return
-
-        # Only use papers with DOIs
-        papers_with_doi = [d for d in kept_papers if d.paper.doi]
-        if not papers_with_doi:
-            self.notify("No kept papers have DOIs", severity="warning")
-            return
-
-        from scholar.providers import fetch_citations
-        from scholar.review import get_paper_id
-
-        self.notify(
-            f"Fetching citations from {len(papers_with_doi)} papers...",
-            severity="information"
-        )
-
-        all_cites: list[Paper] = []
-        source_ids: list[str] = []
-        failed = False
-        
-        for decision in papers_with_doi:
-            paper = decision.paper
-            try:
-                # Use cached citations if available
-                if paper.citations is not None:
-                    cites = paper.citations
-                else:
-                    doi = paper.doi
-                    if not doi:
-                        continue
-                    cites = fetch_citations(doi)
-                    cites = self.links_looked_up(cites)
-                    paper.citations = cites
-                
-                all_cites.extend(cites)
-                source_ids.append(get_paper_id(paper))
-                self.notify(
-                    f"Found {len(cites)} cites for "
-                    f"{paper.title_preview(30)}",
-                    markup=False,
-                )
-            except Exception as e:
-                failed = True
-                self.notify(
-                    f"Error for {paper.title_preview(30)}: {e}",
-                    severity="warning", markup=False,
-                )
-
-        if all_cites:
-            added = self.session.add_papers_from_snowball(
-                papers=all_cites,
-                source_paper_ids=source_ids,
-                direction="citations",
-            )
-            self.keep_link_lookups()
-            self.tell_renames()
-            self.notify(
-                f"Added {added} new papers from {len(all_cites)} citations",
-                severity="information"
-            )
-            self._refresh_list()
-            self._update_status()
-        elif not failed:
-            self.notify("No citing papers found", severity="warning")
+    def action_add_all_citations(self) -> None:
+        """Add the works citing any kept paper to the session."""
+        self.follow(self.session.kept_papers(), "citations")
 
     def action_sort(self, reversed_: bool = False) -> None:
         """Open sort modal; with `reversed_`, the choice is reversed."""
@@ -18688,6 +19194,7 @@ twice.
 def on_unmount(self) -> None:
     self.abandon_turns()
     self.end_added_searches()
+    self.end_chain()
     self.settle_at_exit()
 
 def settle_at_exit(self) -> None:
@@ -36184,6 +36691,9 @@ def end_review(app: "PaperReviewApp", session: ReviewSession) -> None:
         say_cut_off_turns(app, session, refusal)
         raise
     say_cut_off_turns(app, session, None)
+    followed = getattr(app, "followed_at_exit", None)
+    if followed is not None:
+        Console().print(Text(followed), soft_wrap=True)
     from scholar.llm_review import lookups_line
 
     lookups = getattr(app, "lookups", ())
