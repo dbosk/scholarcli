@@ -259,11 +259,28 @@ sessions, made in memory, not by the merge.
   decision's name (paper id, or decision id where titles differ) and
   `first_of_each_paper` one decision per paper: use these two, not
   `get_paper_id`, for anything that lists papers or keys them within a run
-  (sheets, `DecisionApp`, `SessionTools`, `scholar mcp`). What a session FILE
+  (sheets, `DecisionApp`, `SessionTools`, `scholar mcp`, the draws of
+  `llm sample`, `rescreen --ids-out`). What a session FILE
   stores by paper id stays so: notes (`notes.py`: two papers under one DOI
-  share one note), draws of samples (both papers or neither), an agent's
-  verdict (with its `decision_id`), label proposals. The synthesis names
+  share one note), draws of the rest (`--rest-sample`, `tier-sample`: both
+  papers or neither), label proposals. The synthesis names
   papers by paper id too: it writes about the first and warns of the other.
+- **Which record is this paper's?** (#1027; review.nw, after `record_names`;
+  scholar.nw, after `titles_differ`). Never take a decision by its paper id
+  alone: a verdict, an answer, a copy or a count then goes to the other paper
+  of the DOI. Ask `one_paper(a, b)` of two papers (one id and not two titles)
+  and `records_of(paper, held)` of the decisions held under an id (`held` from
+  `decisions_by_id`): under the paper's own id only those of its title, also
+  when another title is alone there; under an id that a rename or a fold led
+  to, the only paper there whatever its title, and of two papers the one with
+  its title, else none. `paper_key(paper)` where a set or a dictionary needs a
+  key, `len(first_of_each_paper(...))` for a count, `titles_by_id` for a line
+  that has only the id (it shows both titles). Who asks: `decided_since`,
+  `apply_tombstones`, the pairs of a rename, a fold or a version link
+  (`went_into`), `retirements_of_folds`, `keep_lost_records`,
+  `drawn_decisions`, the journal of `scholar mcp`, `keep_lookup_of_papers`,
+  `set-abstract`. By the id on purpose: PDFs, full texts and citation lists
+  (one DOI, one answer), chains of renames and folds.
 - **A DOI that two different works come with** (#1027; scholar.nw
   `sec:two-works-one-doi`). *Clearly* two works (`two_works_under_one_doi`):
   the titles differ and neither begins or ends with the other
@@ -304,9 +321,17 @@ sessions, made in memory, not by the merge.
   with A's abstract unless only B's was looked at. Nothing else is folded or
   recorded. `NotOneWork` (exit 1): two DOIs, one title, a pair kept apart under
   an id that either had, or two verdicts that `_fold_direction` does not fold.
-  The last has no way out yet: two records decided each on its own (another
-  reason is enough) keep their histories apart, also after `--all-copies` or a
-  reset, as any two copies do.
+  The refusal says what differs (`differing_fields`, by `told_verdict`, which
+  `copy_verdict` compares). Two records that one or two persons gave the same
+  verdict and labels in two commands ARE joined: a person's time, name and
+  reason are no part of `copy_verdict`. Two that an agent decided in two commands
+  are not: its reason and time are. The way out (`way_to_one_verdict`, printed
+  only where a run showed that it works): one agent, or one person, decides
+  both `d:` ids again in one `sessions decide ... --force`, then `--one-work`.
+  None after a reset, and none for two deciders: whoever decides over another's
+  verdict leaves it in the history of each record, and the histories differ.
+  The joined record keeps A's decision id, or B's when only B was decided
+  (the decided record is the one that stays; A's title stands all the same).
 
 **Namesakes: two works of one title and first author, without a DOI** (#949,
 #513, #984; scholar.nw `sec:namesakes`, review.nw `sec:session-copies`;
