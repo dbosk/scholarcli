@@ -88,6 +88,12 @@ providers ignore it with a warning. OpenAlex is sent a phrase with
 `~N` (`"insecure code"~3`, the words within 3 of each other); scholar
 refuses the other `~N` forms for it: OpenAlex documents them, but its
 answers on 2026-12-07 did not behave so (`scholar lint` says why).
+Write `AND` between words that must all be found, and quotes around a
+phrase. Words side by side are not the same search everywhere: most
+providers require all of them, arXiv any of them. A search that sends
+such words to arXiv says so on stderr and sends them as typed.
+`scholar lint "QUERY" -p arxiv -p openalex` shows how a query is read and
+what its providers do with it, without asking them.
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 

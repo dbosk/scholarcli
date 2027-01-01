@@ -1153,7 +1153,7 @@ searched again.
 (`has_words`, which refuses a query without words: search-records.md.)
 
 `query.nw` (`scholar.query`, no network; imports `scholar.providers`
-for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `PROVIDERS` and
+for `SCOPUS_FIELD_CODES`, `SCOPUS_NUMERIC_FIELD_CODES`, `get_provider` and
 `s2_hyphen_wildcard`) reads a query as stored. **The rows of
 `scholar syntax`'s first two tables are data here**: `SYNTAX_TABLE`
 (`ProviderSyntax`: marks `SYNTAX_YES/NO/IMPLICIT`, `wildcards` cell
@@ -1271,7 +1271,11 @@ provider's check, also inside phrases; a word or a quoted phrase
 counts only where the row lists it, `$` before a digit never; a
 comparison is a Scopus field code; lower-case and/or/not between terms
 where the Notes say UPPERCASE), `phrase-and-proximity`, `implicit-and`
-(`IMPLICIT_AND`: dblp, s2 bulk, openalex), `implicit-or`
+(`IMPLICIT_AND`: dblp, hal, openalex, s2 bulk, scopus; the last of each
+page is quoted in query.nw `sec:adjacent-terms`; none for wos and ieee,
+whose help pages refuse programs), `read-two-ways` (no provider: the
+query goes to providers of both kinds, so their counts are of different
+queries), `implicit-or`
 (`IMPLICIT_OR`: arxiv, #991;
 evidence: the title of arXiv's answer to the plain words on 2026-12-28,
 `all:literate OR all:programming`, kept in query.nw's
@@ -1285,7 +1289,12 @@ S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse), `not-in-syntax`). `
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
 `get_default_providers()`; exit 0 with findings, 1 if a query is
-unreadable or the session is missing, 2 on usage. Not run in `search`.
+unreadable or the session is missing, 2 on usage. Not run in `search`,
+but for one line: `searching.joined_with_or(query, names)` gives the
+`implicit-or` finding, which `scholar search`, `rq` (stderr, before the
+request) and `add_search` tell; `try_query` has all findings. Scholar
+never writes the AND itself (orchestrator's ruling, 2027-01-01): the
+query is sent as typed, so that the record stays true.
 
 ## Web of Science: filters after a query of its own (#414)
 
