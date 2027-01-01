@@ -297,7 +297,10 @@ sessions, made in memory, not by the merge.
   every place that tells renames). Two services in one search: the first is
   kept, with a WARNING (`deduplicate_papers`); in a chain `one_doi_apart` parts
   the forms of one DOI, so that each title of the session gets its own entry and
-  the second of two new works is told, not merged into the first. When two titles are HELD under
+  the second of two new works is told, not merged into the first; two forms with
+  one title are never apart; a form without the DOI goes with its title, and the
+  sources of the DOI count together for
+  `--min-sources`. When two titles are HELD under
   the DOI, what is found goes to the record of its title (`work_among` prefers
   it, then one that begins or ends with it or the reverse; also `find_session_work` and `matching_entries`: `sessions check`,
   `--cited-from`), and to neither when it has neither. Lookups: "A DOI that two

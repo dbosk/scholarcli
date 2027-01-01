@@ -745,7 +745,8 @@ held record or another returned work, or `fits_two` -> `title_only`
 that could not be told from another record with certainty) (+ titles in
 `title_only_titles`), neither annotated nor added; same id but another
 work -> added as a namesake (rounds before December 2026: counted in
-`same_id`, not added); new with fewer distinct sources than `min_sources`
+`same_id`, not added); new with fewer distinct sources (`ReturnedWork.sources`,
+those of the other titles of its DOI included, #1027) than `min_sources`
 -> `left_out` (no record); else pending, provider `snowball`, put into
 the matcher at once, tags from the origins' directions
 (`snowball_tags`). `SnowballRound` gains `outcomes` (dicts: source,
