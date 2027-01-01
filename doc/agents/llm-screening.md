@@ -569,8 +569,8 @@ on a keep when it is declared exclusion).
   and the run goes on; it stops after `FAILED_IN_A_ROW` = 2 failures in a
   row, which an unreadable answer is not (`not_asked`); exit 1. An undivided
   run (`size=None`) raises, as before. Papers decided (second screen:
-  screened by this model) since the run began are left out of later requests
-  (`still_to_ask`, `InRequests.wanted`, `gone`). `merged_batch` joins the parts
+  screened by this model, `still_wanted`) since the run began are not asked
+  about, here and in a run with tools (`still_to_ask`, `gone`). `merged_batch` joins the parts
   (`batches`, `retries`, `answers_files`): "Requests: 3 batches + 2 retries
   of 5 papers". Without the option one request, saved once, as before.
   Every answer is saved by `cli.ClassifierRun.save` (`sec:classifier-run-saves`;
