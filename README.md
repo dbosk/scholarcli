@@ -88,6 +88,16 @@ providers ignore it with a warning. OpenAlex is sent a phrase with
 `~N` (`"insecure code"~3`, the words within 3 of each other); scholar
 refuses the other `~N` forms for it: OpenAlex documents them, but its
 answers on 2026-12-07 did not behave so (`scholar lint` says why).
+Write `AND` between words that must all be found, and quotes around a
+phrase. Words side by side are not the same search everywhere: most
+providers require all of them, arXiv any of them. A search that sends
+such words to arXiv says so on stderr and sends them as typed.
+`scholar lint "QUERY" -p arxiv -p openalex` shows how a query is read and
+what its providers do with it, without asking them; it also names phrases
+that Semantic Scholar may widen and queries that may be too long for arXiv.
+With `--count` it does ask them, for how many records the query finds and how
+many without each of its groups, one request each: a group that removes many
+is where a missing wording can hide many.
 `scholar providers check` probes each configured provider once and
 exits 1 when one of them fails, so it can stand before a long search.
 
@@ -198,7 +208,8 @@ decided (`human`, `agent` or `llm`), and a discard needs a tag.
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
 `n`/`N` find the next or previous match, `J`/`K` move to the next or
 previous paper, `p` opens a paper's PDF, Tab goes to the next paper
-still to be screened, Enter or Space opens a paper, Home/End or `=`/`*`
+still to be screened, `u` takes back your last decision of the run (again:
+the one before), Enter or Space opens a paper, Home/End or `=`/`*`
 go to the first/last paper, `z`/`Z` a page down/up, `l` filters as `f`
 does, `O` sorts in reverse, and `B` opens a paper's page in a browser;
 on a paper's screen `J` and `K` show the next and the previous paper,
@@ -221,7 +232,8 @@ human` would save it. `--pdf` opens each paper's PDF in your viewer as
 it is shown (the key `p` or `o` opens it on demand). The keys are
 the review TUI's: `s` keeps, `d` discards, `J` goes to the next paper
 without answering, `K` back to the previous one, Tab to the next one
-not yet answered, `q` quits. An agent's earlier
+not yet answered, `u` takes back your last answer and asks that paper
+again, `q` quits. An agent's earlier
 verdict is shown only after yours, which is kept as a blind
 screening, and so is the machine's record kept on a decision a human
 already made (`--show-machine` shows both first). The keys `?` and
@@ -272,6 +284,23 @@ ID` removes a note;
 with shell completion installed, Tab after `--tag` offers the session's
 labels (in zsh and fish with their meanings), only those that fit when
 `--keep` or `--discard` is already on the line.
+
+A decision of an earlier run is taken back with a command, for one paper
+at a time and only if it is your own:
+
+```bash
+scholar sessions undo my-review --doi 10.5555/example.3 --by alice
+```
+
+It shows what the paper is now and what it becomes, and asks. The paper gets
+back the state it had before the decision, such as an agent's unreviewed
+verdict; the state from before a decision of your own that you changed is not
+kept, and the paper is then pending. The session keeps that the decision was
+made and taken back, and no count of decisions or agreement holds it. A blind
+verdict that you gave before you saw the machine's stays recorded and counts:
+you cannot give it blind a second time. Labels that say how a search by
+citations found the paper stay as well. An undo
+is refused when somebody else has decided the paper since.
 
 ## Screening in tiers
 

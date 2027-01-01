@@ -396,7 +396,7 @@ without the reviewer's screening shows `seen_line` (how, via) in the
 "Blind review" block, and s/T/d decide it as outside blind mode (no
 screening). Hidden: row shows `BLIND_MARK`
 ("B"), no status/machine mark/confidence; detail screen omits tags +
-Themes/Motivations heading; `f` refused in blind mode
+the headings of the labels' kinds; `f` refused in blind mode
 (`<<refuse the decision filters in blind mode>>`: every status/source/
 example filter selects by decision; PR B's conflict filter `x` is in the
 same dialog, so refused too, tested), `F` (year, venue, citations, OA,
@@ -1070,7 +1070,7 @@ call").
   mark-redo count skips it), `relabel_after_reset`, decide's "kept N
   replaced verdict(s)" line, `screenings_summary` (says "N machine
   call(s) a human reviewed, compared as their screeners'"), and the
-  samples (`set_back_records` in llm_review.nw, llm-screening.md).
+  samples (`resets_and_replacements`, llm-screening.md).
   `record_verdicts` reads it as any cleared verdict (the call's kind,
   name, status, tags, confidence, reason, time, prompt version).
   `sessions show` marks the paper "(reviewed a kept decision by llm)".

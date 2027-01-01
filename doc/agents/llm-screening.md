@@ -2836,7 +2836,7 @@ A human's review of a machine's call keeps the call as a reset record
 (`REVIEWED_NOTE`, screenings-agreement.md "A human's review of a
 machine's call (#764)") and records the human's screening. The sample
 report is unchanged: `reset_since_draw` and `first_record_since_draw`
-read `set_back_records(decision)` (llm_review.nw), which skips that
+read `resets_and_replacements(decision)` (review.nw), which skips that
 record, so `reviewed`, agreement/accuracy and `replaced_since_draw` are
 what they were. Tested: cli.nw `TestLLMSampleReportAfterReviews` (the
 report, its text and `sessions agreement --sample`'s bands without

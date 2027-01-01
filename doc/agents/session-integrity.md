@@ -535,8 +535,11 @@ context (#107). `review.save_session` now:
   only gained a mark
   keeps its verdict with no warning; until #737 it logged the
   "decided by another process" warning, though nothing was
-  overwritten. The file's verdict is compared with ours as well as
-  with the baseline's: when both sides made the same change and only
+  overwritten. A decision taken back since the load (`undone_since`, #642)
+  weighs as a reset: it stands over a side that only holds the decision, and
+  yields, with a warning, to a verdict that the other side gave; the labels of
+  the side that took back are not carried. The file's verdict is compared
+  with ours as well as with the baseline's: when both sides made the same change and only
   one also marked, nothing is logged
   (`test_the_same_change_and_a_mark_logs_nothing`, #751); and
   `unmarked_state` drops the marks of every reset record, not the last
