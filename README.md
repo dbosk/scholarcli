@@ -666,7 +666,10 @@ scholar sessions export my-review -f csv --spreadsheet-safe -o decisions
 ```
 
 `-f all` writes a CSV with one row per decision and a LaTeX report with
-its BibTeX file. `-f table` writes an audit table, a LaTeX fragment
+its BibTeX file. A paper keeps its citation key in every later export
+and in the synthesis, so your own document can cite from that file; when
+two records of a paper are folded, the key that goes is kept in the
+entry's `ids`, which biblatex reads with biber. `-f table` writes an audit table, a LaTeX fragment
 with one row per work, the decision on it, the reason given for it and
 its themes; with
 `--cited-from` a row counts as cited when the text's `.bib` cites the

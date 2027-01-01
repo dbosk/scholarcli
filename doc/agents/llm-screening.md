@@ -2713,8 +2713,9 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   its count and meaning) and resolved by `papers_by_theme(label)`; its
   papers stay among `unthemed()` when they have no theme. A label
   `unthemed` is a theme like any other since #814. A theme member outside the scope →
-  `ValueError`. `keys` = `{paper id: key}` (default `assign_cite_keys`
-  over the scope in order; a missing key → `ValueError`). Paper names
+  `ValueError`. `keys` = `{paper id: key}` (default the session's keys,
+  for a blind reader `assign_cite_keys` over the scope, exports-latex.md; a
+  missing key → `ValueError`). A folded paper's old key finds it too. Paper names
   (key, paper id `doi:...`, bare DOI) go through `named_once`: exact
   match first, else a unique case-insensitive one, else a framed
   `ToolInputError` listing the candidates; unknown → `PAPER_NAMES`.
@@ -2827,9 +2828,7 @@ llmtools.nw `sec:llmtools-session` (and "The turn and the paper" in
   their `InclusionGroup` entries as the inclusion sections (#860).
   Pass the kept decisions of the chosen themes as `decisions=` and the
   synthesis's BibTeX keys as `keys=` (by paper id); the default keys
-  equal `assign_cite_keys` over the scope in order, which is the
-  synthesis key space when the scope is its included kept papers in
-  order. The undeclared-kind warning stays the synthesis's.
+  are the same, those of the session. The undeclared-kind warning stays the synthesis's.
 
 ## Samples and reviewed calls (#764)
 
@@ -3239,11 +3238,10 @@ with tools": options, progress, the record file).
 - **Papers that change in mid-run (#844, `sec:synthesis-follows-lookups`).**
   A lookup on demand can change ids, years and abstracts. `follow_new_ids` puts
   the citation keys under the new ids after each conversation; the keys
-  themselves stay for the run, also in the bibliography (`keys_beside`). A
+  themselves stay, since the session remembers them (exports-latex.md). A
   section is cached under the key its papers give when it is accepted, and
   all sections are put under their keys of now before the conclusion
-  (`keep_under_keys_of_now`), so the next run reuses them; not when a citation
-  key itself would be another now (a year was filled in).
+  (`keep_under_keys_of_now`), so the next run reuses them.
 - **The stop.** No budget by default (maintainer's decision). After
   each model call (`model_call_done`), when that request's input
   tokens reach `CONTEXT_SHARE` (0.8) of the window
