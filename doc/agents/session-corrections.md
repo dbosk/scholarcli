@@ -676,6 +676,9 @@ seen
   pending. `call_too` is for a reviewed call only, never a person's verdict.
   When the history has nothing, `u` still gives back what it remembers (a
   decision of the same person that they changed), and the command cannot.
+- An undo leaves the session's `cite_keys` as they are: the paper keeps its key
+  while it is pending and has the same one when it is kept again
+  (`test_the_paper_keeps_its_citation_key`, both ways).
 - A verdict given later than the decision but saved before it is in the history
   and does not stand after the undo; `standing_words` then says whose it is
   (`history_keeps_verdict_of`), not what, and nothing on a hidden paper.
