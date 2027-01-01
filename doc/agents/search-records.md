@@ -892,7 +892,8 @@ M." when above. Steps (`explain_record`,
 alone (no / failed -> every record of the provider), 2 query + stored
 filters ("returned now; " + `record_then`: failed / broke off / capped
 / unknown outcome / index changed), 3 query without the restricting
-filters (only if any), 4 `without_group(n)` without them
+filters (only if any), 4 `searching.query_without(n)` (same kind of search
+as the whole query, see `providers.md` on `--count`) without them
 (`explain_by_groups`: one group -> `explain_the_only_group`: with
 restricting filters asks the work alone (query None) with the filters
 minus `search_in` and `exact`; not returned -> "excluded by group 1, the query's

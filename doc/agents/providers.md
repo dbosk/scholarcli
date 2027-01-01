@@ -1292,7 +1292,14 @@ S2's `s2_hyphen_wildcard` and DBLP's `dblp_refusal` refuse),
 `QUERY_STOP_WORDS`, Lucene's default list, a guess at which words) and
 `long-query` (arxiv, over `ARXIV_LONG_QUERY`), both reported by a review
 in December 2026 and worded as seen, not as documented (#890,
-`sec:seen-not-documented`; no automatic splitting), `not-in-syntax`). `scholar lint
+`sec:seen-not-documented`; no automatic splitting; `stop-words` only when
+fewer than two other words are left in the phrase ("learning by", not
+"state of the art"); `long-query` also for openalex and the pinned servers,
+there as documented: `search=` takes 1,500 characters
+(`OPENALEX_SEARCH_MAX`), its exact and title-abstract forms have no such
+limit, so none for a query with `*` or `?`; the advice
+(`openalex_long_query_advice`) also ends the failed search's reason),
+`not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
 records only, each query with its providers, merged records'
 `merged_providers` each); default providers =
@@ -1302,7 +1309,12 @@ unreadable or the session is missing, 2 on usage. `--count` (#898, cli.nw
 `-p` must name, how many records the query finds and how many without each
 group (`query.removable_groups`, shared with `sessions explain-miss`): one
 request each, by `searching.read_first_page`, which `try_query` uses too
-(the first page of the unlimited search, never `-l 1`). Exit 1 when a count
+(the first page of the unlimited search, never `-l 1`). The query without a
+group is asked of the kind of search that the whole goes to:
+`searching.query_without(structure, n, provider, filters)`, the only caller
+of `without_group` for what is sent, adds `exact` where OpenAlex's
+`filters_of_part` says so (the group left out held the only wildcard);
+`sessions explain-miss` uses it too. Exit 1 when a count
 failed ("failed (reason)", no difference); "about" for estimates; fewer
 without a group than with it is told as numbers that do not add up; JSON
 `counts` by provider. Not with `-n`, not for the ranked search, nothing
