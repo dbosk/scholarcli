@@ -262,15 +262,9 @@ class LLMBatchResult:
         decisions: List of individual paper decisions
         model_id: Identifier of the LLM model used
         timestamp: When the classification was performed
-        prompt_tokens: Input tokens the model reported, summed over
-            the run's requests, the prompt cache's share included;
-            `None` when no request reported any
-        completion_tokens: Output tokens, summed likewise
-        cache_read_tokens: Of the input, the tokens read from the
-            provider's prompt cache; `None` when no request reported
-            them (see `TokenUse`)
-        cache_written_tokens: Of the input, the tokens written to the
-            prompt cache, likewise
+        tokens: The tokens the model reported, summed over the run's
+            requests (over every model call, for a run with tools),
+            and how many of them reported (see `TokenTally`)
         withheld: Decisions not applied because the answer was
             unusable or broke the one-category rule even after the
             retry; their papers stay pending
@@ -281,9 +275,6 @@ class LLMBatchResult:
             their first answer was unusable
         retry_requests: How many of the requests were the retry's
         retry_refusals: How many of those were refused
-        input_reported: How many of the requests reported an input
-            token count
-        output_reported: How many reported an output token count
         prompt_version: Hash of the prompt template and run options
             (see `classification_prompt_version`)
         passages: The full-text passages shown to the model, by paper
@@ -331,17 +322,12 @@ class LLMBatchResult:
     decisions: list[LLMDecision]
     model_id: str
     timestamp: str
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
-    cache_read_tokens: int | None = None
-    cache_written_tokens: int | None = None
+    tokens: "TokenTally" = field(default_factory=lambda: TokenTally())
     withheld: list[LLMDecision] = field(default_factory=list)
     prompt_version: str | None = None
     passages: dict[str, list[str]] = field(default_factory=dict)
     requests: int = 0
     retried: list[str] = field(default_factory=list)
-    input_reported: int = 0
-    output_reported: int = 0
     unread: list[str] = field(default_factory=list)
     title_lookups: int = 0
     answers_file: Path | None = None
@@ -4046,14 +4032,9 @@ def classify_papers_with_llm(
         decisions=decisions,
         model_id=model.model_id,
         timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        prompt_tokens=requests.input_tokens,
-        completion_tokens=requests.output_tokens,
-        cache_read_tokens=requests.cache_read_tokens,
-        cache_written_tokens=requests.cache_written_tokens,
+        tokens=requests.tokens,
         requests=requests.count,
         retried=retried,
-        input_reported=requests.input_reported,
-        output_reported=requests.output_reported,
         withheld=withheld,
         refused=refused,
         refusals=refusals,
@@ -8033,11 +8014,7 @@ and for the answer);
 [[llm-gpt4all]] does not, so its runs report no tokens.  Whether
 [[llm-azure]] and [[llm-github-copilot]] report usage depends on the
 classes they reuse and override, which we did not trace; the line
-says when a run's model reported nothing.  The batch result's
-[[prompt_tokens]] and [[completion_tokens]] hold the run's sums; they
-used to read attributes of those names from the last response, which
-the [[llm]] package's responses do not have, so they were always
-[[None]].
+says when a run's model reported nothing.
 
 [[llm-ollama]] is the plugin for models served by a local Ollama
 (\url{https://github.com/dbosk/scholar/issues/367}); without it such a
@@ -8173,17 +8150,92 @@ def response_usage(response) -> TokenUse:
                              getattr(reported, "details", None))
 
 
-@dataclass
-class RequestTally:
-    """The requests one classifier run sent and the tokens reported."""
+@
 
-    count: int = 0
+\paragraph{One way to add tokens up.}  The tokens of several model calls are
+added up in many places: a run of the classifier over its requests, a
+conversation over its turns, a synthesis over its sections.  In each a call
+may report nothing, and a sum that leaves calls out understates what was
+spent without a sign of it.  The classifier's line has always said
+\enquote{reported for 1 of 2 requests}, while a conversation's and a
+synthesis's printed the partial sum as the whole
+(\url{https://github.com/dbosk/scholarcli/issues/855}).  So there is one
+tally, [[TokenTally]], which counts the calls beside their tokens, and every
+total is made and worded by it: the line of [[llm classify]], of
+[[llm ask]] and the TUI's pane, of [[llm themes]] and of
+[[llm synthesize]], and the record that a synthesis keeps of what it read
+(\cref{sec:synthesis-cost-record}).  It counts model calls, each a request to
+the provider, and not turns: a turn with tools makes several, and one that
+reported nothing would hide in a turn whose others did.
+
+<<llm review llm interaction>>=
+@dataclass
+class TokenTally:
+    """Model calls and the tokens they reported.
+
+    `calls` are the calls, `use` the sums of what was reported, and
+    `input_reported` and `output_reported` how many calls reported
+    each.
+    """
+
+    calls: int = 0
+    use: TokenUse = TokenUse()
     input_reported: int = 0
     output_reported: int = 0
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_read_tokens: int | None = None
-    cache_written_tokens: int | None = None
+
+    def add(self, use: TokenUse) -> None:
+        """Count one call that reported `use`."""
+        self.join(TokenTally(1, use, int(use.input is not None),
+                             int(use.output is not None)))
+
+    def join(self, other: "TokenTally") -> None:
+        """Count the calls of `other` too."""
+        self.calls += other.calls
+        self.use = self.use.plus(other.use)
+        self.input_reported += other.input_reported
+        self.output_reported += other.output_reported
+
+    @classmethod
+    def joined(cls, tallies) -> "TokenTally":
+        """One tally of the calls of all `tallies`."""
+        total = cls()
+        for tally in tallies:
+            total.join(tally)
+        return total
+
+    def text(self, none: str = "not reported by the model") -> str:
+        """The tokens in words, saying when some calls reported none;
+        `none` when none of them did."""
+        if not self.calls:
+            return "none"
+        if not self.input_reported and not self.output_reported:
+            return none
+
+        def part(total, reported, direction):
+            if not reported:
+                return f"{direction} not reported"
+            return f"{total:,} {direction}" + (
+                f" (reported for {reported:,} of {self.calls:,} requests)"
+                if reported < self.calls else "")
+
+        return (part(self.use.input, self.input_reported, "in")
+                + cache_note(self.use.cache_read, self.use.cache_written)
+                + ", "
+                + part(self.use.output, self.output_reported, "out"))
+@
+
+A classifier's run adds its requests up as it sends them.  A turn with
+tools is one request of the run and several model calls, which its answer has
+counted ([[spent]]); any other response is one call.
+
+<<llm review llm interaction>>=
+@dataclass
+class RequestTally:
+    """The requests one classifier run sent, `count` of them, and the
+    tokens of their model calls."""
+
+    count: int = 0
+    tokens: TokenTally = field(default_factory=TokenTally)
 
     def ask(self, model, prompt: str) -> str:
         """Send `prompt` to `model`, count it, and return the text."""
@@ -8192,22 +8244,19 @@ class RequestTally:
         try:
             text = response.text()
         except Exception:
-            self._add(usage_left_by_failure(response))
+            self._add(response, usage_left_by_failure)
             raise
-        self._add(response_usage(response))
+        self._add(response, response_usage)
         return text
 
-    def _add(self, use: TokenUse) -> None:
-        """Add one request's reported tokens to the sums."""
-        if use.input is not None:
-            self.input_reported += 1
-            self.input_tokens = (self.input_tokens or 0) + use.input
-        if use.output is not None:
-            self.output_reported += 1
-            self.output_tokens = (self.output_tokens or 0) + use.output
-        self.cache_read_tokens = added(self.cache_read_tokens, use.cache_read)
-        self.cache_written_tokens = added(self.cache_written_tokens,
-                                          use.cache_written)
+    def _add(self, response, usage) -> None:
+        """Add the model calls of `response`, or the one that it is, whose
+        tokens `usage` reads."""
+        spent = getattr(response, "spent", None)
+        if spent is None:
+            self.tokens.add(usage(response))
+        else:
+            self.tokens.join(spent)
 @
 
 The cache's share is said after the input it is part of, and only when
@@ -8223,8 +8272,7 @@ that is not, as on a conversation's first call (nothing read, all
 written), is said, since it tells how the input was billed.
 
 <<llm review llm interaction>>=
-def cache_note(read: int | None, written: int | None,
-               number: Callable[[int], str] = str) -> str:
+def cache_note(read: int | None, written: int | None) -> str:
     """Say what of an input sum the prompt cache read and wrote, if any.
 
     Nothing when neither count was reported, or both are 0.
@@ -8233,10 +8281,10 @@ def cache_note(read: int | None, written: int | None,
         return ""
     parts = []
     if read is not None:
-        parts.append(f"{number(read)} read from the prompt cache")
+        parts.append(f"{read:,} read from the prompt cache")
     if written is not None:
-        parts.append(f"{number(written)} written to it" if parts
-                     else f"{number(written)} written to the prompt cache")
+        parts.append(f"{written:,} written to it" if parts
+                     else f"{written:,} written to the prompt cache")
     return f" (of which {' and '.join(parts)})" if parts else ""
 @
 
@@ -8301,10 +8349,9 @@ def test_the_cache_share_is_part_of_the_input():
     "cache_read_input_tokens": 2735, "cache_creation_input_tokens": 107})
   assert usage_left_by_failure(response) == use
   tally = RequestTally()
-  tally._add(use)
-  tally._add(TokenUse(100, 10))
-  assert (tally.input_tokens, tally.output_tokens, tally.cache_read_tokens,
-          tally.cache_written_tokens) == (2944, 53, 2735, 107)
+  tally._add(response, response_usage)
+  tally.tokens.add(TokenUse(100, 10))
+  assert tally.tokens == TokenTally(2, TokenUse(2944, 53, 2735, 107), 2, 2)
 
 
 def test_without_the_cache_the_input_is_the_plugins():
@@ -8317,10 +8364,10 @@ def test_without_the_cache_the_input_is_the_plugins():
   assert cache_note(None, None) == ""
   assert cache_note(0, 0) == "" and cache_note(0, None) == ""
   assert cache_note(0, 3651) == (
-    " (of which 0 read from the prompt cache and 3651 written to it)")
+    " (of which 0 read from the prompt cache and 3,651 written to it)")
   assert cache_note(9000, 4511) == (
-    " (of which 9000 read from the prompt cache and 4511 written to it)")
-  assert cache_note(None, 4295, "{:,}".format) == (
+    " (of which 9,000 read from the prompt cache and 4,511 written to it)")
+  assert cache_note(None, 4295) == (
     " (of which 4,295 written to the prompt cache)")
 @
 
@@ -8370,29 +8417,8 @@ def run_cost_line(
     if batch.proposed_labels or batch.notes_written:
         parts.append(f"labels proposed: {batch.proposed_labels}; notes for "
                      f"the author: {batch.notes_written}")
-    if batch.input_reported or batch.output_reported:
-        parts.append("tokens: " + ", ".join([
-            _token_sum(batch.prompt_tokens, batch.input_reported,
-                       batch.requests, "in")
-            + cache_note(batch.cache_read_tokens,
-                         batch.cache_written_tokens),
-            _token_sum(batch.completion_tokens, batch.output_reported,
-                       batch.requests, "out"),
-        ]))
-    else:
-        parts.append("tokens: not reported by the model")
+    parts.append(f"tokens: {batch.tokens.text()}")
     return "; ".join(parts)
-
-
-def _token_sum(total: int | None, reported: int, requests: int,
-               direction: str) -> str:
-    """Say a token sum, or that none was reported, and over how much."""
-    if not reported:
-        return f"{direction} not reported"
-    text = f"{total} {direction}"
-    if reported < requests:
-        text += f" (reported for {reported} of {requests} requests)"
-    return text
 @
 
 \paragraph{A run with tools.}  A model that reads with tools is asked
@@ -8433,8 +8459,7 @@ requests += (
 The run's line is printed once, for all its papers, so the results of
 the papers' conversations are merged into one: their answers, withheld
 and refused papers, passages and evidence one after another, their
-counts summed.  A token sum stays [[None]] when no conversation
-reported one, as a batch's does.  The prompt version is the first
+counts summed, their tokens in one tally.  The prompt version is the first
 paper's; every paper of a run is classified under the same options,
 so all have the one version.  [[unread]], [[title_lookups]] and the
 other counts of the selection are the run's, not a paper's, and the
@@ -8449,12 +8474,6 @@ def merged_batch(
     failed: list[tuple[str, str]] = (),
 ) -> LLMBatchResult:
     """One result for a run that asked about each paper apart."""
-
-    def summed(name):
-        values = [getattr(b, name) for b in batches
-                  if getattr(b, name) is not None]
-        return sum(values) if values else None
-
     answered = [b for b in batches if b.decisions or b.withheld]
     return LLMBatchResult(
         decisions=[d for b in batches for d in b.decisions],
@@ -8462,10 +8481,7 @@ def merged_batch(
         timestamp=(answered[-1].timestamp if answered
                    else datetime.now(timezone.utc).isoformat(
                        timespec="seconds")),
-        prompt_tokens=summed("prompt_tokens"),
-        completion_tokens=summed("completion_tokens"),
-        cache_read_tokens=summed("cache_read_tokens"),
-        cache_written_tokens=summed("cache_written_tokens"),
+        tokens=TokenTally.joined(b.tokens for b in batches),
         withheld=[d for b in batches for d in b.withheld],
         prompt_version=next(
             (b.prompt_version for b in batches if b.prompt_version), None
@@ -8473,8 +8489,6 @@ def merged_batch(
         passages={k: v for b in batches for k, v in b.passages.items()},
         requests=sum(b.requests for b in batches),
         retried=[i for b in batches for i in b.retried],
-        input_reported=sum(b.input_reported for b in batches),
-        output_reported=sum(b.output_reported for b in batches),
         answers_file=next(
             (b.answers_file for b in batches if b.answers_file), None
         ),
@@ -8686,8 +8700,9 @@ def test_two_unusable_of_five_are_asked_again_together(self,
   assert result.withheld == []
   assert result.retried == self._ids(session, "Beta Stacks",
                                      "Delta Heaps")
-  assert (result.requests, result.input_reported, result.output_reported,
-          result.prompt_tokens, result.completion_tokens) \
+  assert (result.requests, result.tokens.input_reported,
+          result.tokens.output_reported, result.tokens.use.input,
+          result.tokens.use.output) \
     == (2, 2, 2, 200, 20)
   assert run_cost_line(result) == ("Requests: 1 batch + 1 retry of 2 "
                                    "papers; left pending: 0; tokens: "
@@ -8764,9 +8779,7 @@ partial sum is not read as the run's total.
 <<retry only the unusable test methods>>=
 def test_tokens_not_reported(self, monkeypatch):
   session, model, result = self._run(monkeypatch, {}, usage=None)
-  assert (result.prompt_tokens, result.completion_tokens,
-          result.input_reported, result.output_reported) \
-    == (None, None, 0, 0)
+  assert result.tokens == TokenTally(calls=1)
   assert run_cost_line(result).endswith(
     "; tokens: not reported by the model")
 
@@ -8776,8 +8789,7 @@ def test_a_failing_usage_is_not_reported(self, monkeypatch):
 
   session, model, result = self._run(monkeypatch, {}, usage=broken)
   assert len(result.decisions) == 5 and result.withheld == []
-  assert (result.requests, result.input_reported,
-          result.output_reported) == (1, 0, 0)
+  assert (result.requests, result.tokens) == (1, TokenTally(calls=1))
   assert run_cost_line(result).endswith(
     "; tokens: not reported by the model")
 
@@ -8786,7 +8798,7 @@ def test_input_only_says_output_not_reported(self, monkeypatch):
 
   session, model, result = self._run(
     monkeypatch, {}, usage=lambda: Usage(input=120))
-  assert (result.prompt_tokens, result.completion_tokens) == (120, None)
+  assert result.tokens == TokenTally(1, TokenUse(120), 1, 0)
   assert run_cost_line(result).endswith(
     "; tokens: 120 in, out not reported")
 
@@ -8798,22 +8810,21 @@ def test_mixed_reports_say_how_many_requests_reported(self,
   session, model, result = self._run(
     monkeypatch, {"Beta Stacks": [None]},
     usage=lambda: next(reports))
-  assert (result.requests, result.input_reported,
-          result.output_reported) == (2, 1, 1)
+  assert (result.requests, result.tokens) == (
+    2, TokenTally(2, TokenUse(300, 30), 1, 1))
   assert run_cost_line(result).endswith(
     "; tokens: 300 in (reported for 1 of 2 requests), 30 out "
     "(reported for 1 of 2 requests)")
 
 def test_tokens_reported_for_some_requests(self):
   batch = LLMBatchResult(
-    decisions=[], model_id="m", timestamp="t", prompt_tokens=250,
-    completion_tokens=None, requests=2, input_reported=1,
-    output_reported=0, retried=["doi:a"],
+    decisions=[], model_id="m", timestamp="t", requests=2,
+    tokens=TokenTally(2, TokenUse(12500), 1, 0), retried=["doi:a"],
     withheld=[LLMDecision("doi:a", "", [], None, "")],
   )
   assert run_cost_line(batch, withheld_as="no screening stored") == (
     "Requests: 1 batch + 1 retry of 1 paper; no screening stored: 1; "
-    "tokens: 250 in (reported for 1 of 2 requests), out not reported"
+    "tokens: 12,500 in (reported for 1 of 2 requests), out not reported"
   )
 @
 
@@ -8835,7 +8846,7 @@ def test_a_failed_retry_request_loses_no_other_answer(self, monkeypatch):
     "(ConnectionError)"
   ]
   assert "SECRET" not in result.withheld[0].problem
-  assert (result.requests, result.input_reported) == (2, 1)
+  assert (result.requests, result.tokens.input_reported) == (2, 1)
   apply_llm_decisions(session, result)
   assert [d.status for d in session.decisions].count(
     DecisionStatus.KEPT) == 4
@@ -9709,8 +9720,8 @@ def test_a_refused_request_is_counted_once_with_its_tokens(self):
   assert is_refusal(refused.value)
   assert refusal_category(refused.value) == "cyber"
   assert model.runs == 1
-  assert (tally.count, tally.input_tokens, tally.output_tokens) \
-    == (1, 1234, 0)
+  assert (tally.count, tally.tokens) \
+    == (1, TokenTally(1, TokenUse(1234, 0), 1, 1))
   response = model.prompt("Classify these papers.")
   with pytest.raises(ClaudeRefusal):
     response.text()
@@ -27330,16 +27341,13 @@ its tokens.
 <<llm review synthesis>>=
 def conversation_record(chat, *, title: str, group, papers) -> dict:
     """The record of the conversation `chat` that wrote `title`."""
-    total_in, total_out = chat.tokens()
-    read, written = chat.cache_tokens()
     return {
         "title": title,
         "group": group_key_data(group),
         "papers": papers,
         "model_calls": sum(turn.model_calls for turn in chat.turns),
         "turns": len(chat.turns),
-        "tokens": {"input": total_in, "output": total_out,
-                   "cache_read": read, "cache_written": written},
+        "tokens": token_record(chat.spent()),
         **chat.tools.reading_record(),
     }
 @
@@ -27578,7 +27586,6 @@ def reading_appendix_latex(evidence: dict,
                 if listed]
 
     def described(record) -> str:
-        tokens = record["tokens"]
         papers = list(record["papers"])
         parts = [
             f"{len(papers)} paper(s)" if record["kind"] != "conclusion-tools"
@@ -27589,7 +27596,7 @@ def reading_appendix_latex(evidence: dict,
             *paper_notes(record["read_from"]),
             f"tool calls: {len(record['calls'])}",
             f"model calls: {record['model_calls']}",
-            "tokens: " + escape_latex(tokens_text_of(tokens)),
+            "tokens: " + escape_latex(spent_of(record).text()),
         ]
         if record.get("told_to_submit"):
             parts.append("told to submit: " + {
@@ -27687,14 +27694,30 @@ def tool_list(tools) -> str:
 DRY_RUN_FRAME = "dry-run"
 @
 
-What a run with tools paid is said from its record: a request's
-tokens as the record keeps them, and the run's line over its sections.
+\paragraph{What the run paid.}
+\label{sec:synthesis-cost-record}
+What a run with tools paid is said from its record: the tokens of a
+conversation as the record keeps them, with how many of its requests
+reported them, and the run's line over its sections.  A record made before
+the counts were kept (in an older cache entry) says nothing of calls that
+reported no tokens, so it is read as complete, which is how it was shown.
 
 <<llm review synthesis>>=
-def token_record(use: "TokenUse") -> dict:
-    """A request's tokens as the record keeps them."""
-    return {"input": use.input, "output": use.output,
-            "cache_read": use.cache_read, "cache_written": use.cache_written}
+def token_record(spent: "TokenTally") -> dict:
+    """The tokens `spent` as the record keeps them."""
+    return {**spent.use._asdict(), "requests": spent.calls,
+            "input_reported": spent.input_reported,
+            "output_reported": spent.output_reported}
+
+
+def spent_of(record: dict) -> "TokenTally":
+    """What the conversation or request of `record` spent."""
+    tokens, calls = record["tokens"], record["model_calls"]
+    use = TokenUse(*(tokens[name] for name in TokenUse._fields))
+    return TokenTally(
+        tokens.get("requests", calls), use,
+        tokens.get("input_reported", calls if use.input is not None else 0),
+        tokens.get("output_reported", calls if use.output is not None else 0))
 
 
 def synthesis_cost_line(evidence: dict) -> str:
@@ -27703,28 +27726,14 @@ def synthesis_cost_line(evidence: dict) -> str:
     paid = [r for r in records if not r.get("reused")]
     requests = paid + ([evidence["abstract"]] if "abstract" in evidence
                        else [])
-    totals = {name: None for name in ("input", "output", "cache_read",
-                                      "cache_written")}
-    for record in requests:
-        for name in totals:
-            totals[name] = added(totals[name], record["tokens"][name])
     reused = sum(1 for r in evidence["sections"] if r.get("reused"))
-    tokens = tokens_text_of(totals)
     return (
         f"Total: {len(evidence['sections'])} section(s), {reused} reused "
         f"from the cache; model calls: "
         f"{sum(r['model_calls'] for r in requests)}; tool calls: "
         f"{sum(len(r['calls']) for r in paid)}; "
-        + (tokens if tokens.startswith("tokens") else f"tokens: {tokens}")
+        f"tokens: {TokenTally.joined(map(spent_of, requests)).text()}"
     )
-
-
-def tokens_text_of(tokens: dict) -> str:
-    """A record's tokens in words."""
-    from scholar.llmtools import tokens_text
-
-    return tokens_text(tokens["input"], tokens["output"],
-                       tokens["cache_read"], tokens["cache_written"])
 @
 
 \subsubsection{What the synthesis would cost, before it is run}
@@ -29154,12 +29163,13 @@ def generate_literature_synthesis(
             conclusion=conclusion_text,
             output_format=output_format,
         )
-        abstract_response = model.prompt(abstract_prompt)
-        report_abstract = parse_report_abstract(abstract_response.text())
+        request = RequestTally()
+        report_abstract = parse_report_abstract(
+            request.ask(model, abstract_prompt))
         if evidence is not None:
             evidence["abstract"] = {
-                "model_calls": 1,
-                "tokens": token_record(response_usage(abstract_response)),
+                "model_calls": request.tokens.calls,
+                "tokens": token_record(request.tokens),
             }
     if evidence is not None:
         reading.tell(synthesis_cost_line(evidence))
@@ -29416,14 +29426,15 @@ ABSTRACT = "===REPORT_ABSTRACT_START===\nAll of it.\n===REPORT_ABSTRACT_END==="
 CONCLUSION = "In all, as [Tolvansson, 2026] shows, recursion is read."
 
 @staticmethod
-def _run(tmp_path, monkeypatch, steps, session=None, sees=False, **options):
+def _run(tmp_path, monkeypatch, steps, session=None, sees=False,
+         usage=(100, 10), **options):
   import scholar.llm_review as llm_review
   from types import SimpleNamespace
   from test_llmtools import ScriptedModel, SeeingModel, kept_session
   from scholar.llmtools import ToolLimits
 
   session = session or kept_session(tmp_path, monkeypatch)
-  model = (SeeingModel if sees else ScriptedModel)(steps)
+  model = (SeeingModel if sees else ScriptedModel)(steps, usage)
   monkeypatch.setattr(llm_review, "llm", SimpleNamespace(
     get_model=lambda *_: model), raising=False)
   shown = []
@@ -29533,6 +29544,38 @@ calls of both its turns once: its cost line says what the record holds
 and the total sums.
 
 <<synthesis with tools test methods>>=
+def test_a_partial_total_is_said_everywhere(self, tmp_path, monkeypatch):
+  """A section's line, the total, the record, the appendix made of it and
+  the measured run's table."""
+  from test_llmtools import submission
+  import scholar.llm_review as llm_review
+  _, _, result, shown = self._run(
+    tmp_path, monkeypatch, [
+      "In words.", [submission("As [Tolvansson, 2026] shows.")],
+      *self._concluded()],
+    usage=[None, *[(1500, 10)] * 3], selected_themes=["tracing"])
+  partial = ("1,500 in (reported for 1 of 2 requests), 10 out (reported for "
+             "1 of 2 requests)")
+  assert shown[2].endswith(f"; tokens: {partial}")
+  assert shown[-1].endswith(
+    "; tokens: 4,500 in (reported for 3 of 4 requests), 30 out (reported "
+    "for 3 of 4 requests)")
+  tokens = {"input": 1500, "output": 10, "cache_read": None,
+            "cache_written": None}
+  [section] = result.evidence["sections"]
+  assert section["tokens"] == tokens | {
+    "requests": 2, "input_reported": 1, "output_reported": 1}
+  assert result.evidence["abstract"]["tokens"] == tokens | {
+    "requests": 1, "input_reported": 1, "output_reported": 1}
+  assert f"tokens: {partial}" in "\n".join(
+    llm_review.reading_appendix_latex(
+      json.loads(json.dumps(result.evidence))))
+  table = TestMeasuredRun._script().table(result.evidence, None)
+  assert "| 1,500 (reported for 1 of 2 requests) | 10 (reported" in table
+  assert "| tools | total paid | 4,500 (reported for 3 of 4 " in table
+  assert llm_review.spent_of({"tokens": tokens, "model_calls": 2}).text() \
+    == "1,500 in, 10 out"
+
 def test_a_reminded_section_counts_its_calls_once(self, tmp_path,
                                                   monkeypatch):
   from test_llmtools import call, submission
@@ -29585,7 +29628,7 @@ def test_the_cache_is_used_until_a_text_read_changes(self, tmp_path,
                    "Conclusion: reused from the cache, its texts "
                    "unchanged",
                    "Total: 1 section(s), 1 reused from the cache; model "
-                   "calls: 0; tool calls: 0; tokens not reported"]
+                   "calls: 0; tool calls: 0; tokens: none"]
   assert again.evidence["sections"][0]["reused"] is True
   cache_text(session.decisions[1].paper,
              other_paper_text() + "\fA new page.")
@@ -30076,7 +30119,22 @@ The second run must ask the model for the abstract only, and the third,
 again in a fresh module, must ask for nothing: the second run saved the
 abstract.
 
+A reload makes every class of the module anew, while the modules that
+imported them keep the old ones, so that later tests would compare a tally of
+tokens with one of another class of the same name and find them different.
+The module is therefore given its own objects back after such a test.
+
 <<test functions>>=
+@pytest.fixture
+def module_as_it_was():
+  import scholar.llm_review as llm_review
+
+  before = dict(vars(llm_review))
+  yield
+  vars(llm_review).update(before)
+
+
+@pytest.mark.usefixtures("module_as_it_was")
 class TestSynthesisSavesAbstractOfACachedConclusion:
     """A report abstract added to a cached conclusion reaches the disk."""
 
@@ -30274,6 +30332,7 @@ class TestSynthesisOrchestration:
         assert f"--- {WITHOUT_THEME_HEADER} ---" in result
 
 
+@pytest.mark.usefixtures("module_as_it_was")
 class TestSynthesisCaching:
     def test_synthesis_cache_persists_to_disk(self, tmp_path, monkeypatch):
         """Theme and conclusion caches are persisted via the cache module."""

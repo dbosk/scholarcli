@@ -73,17 +73,24 @@ cache_written)`: `input` = `usage().input` + the details'
 cache on, Anthropic's `input_tokens` is only the part after the
 breakpoint; llm-anthropic 0.31 `set_usage` passes the provider's usage
 as `details` when `prompt.options.cache`, llm keeps the dict as is);
-`RequestTally`/`LLMBatchResult` gained `cache_read_tokens`/
-`cache_written_tokens` (None unless reported; `merged_batch` sums
-them); `usage_left_by_failure` reads `token_details` too;
+`usage_left_by_failure` reads `token_details` too;
 `TokenUse.as_reported()` is the inverse (what `ToolChainAnswer`
 exposes as `input_tokens`/`token_details`/`usage()`, so the tally
 counts a tool turn like any response, the cache's share once). `LLMBatchResult`
-gained `requests`, `retried` (paper ids asked again),
-`input_reported`/`output_reported` (requests with that count);
-`prompt_tokens`/`completion_tokens` are now the run's sums (before,
-they read `response.prompt_tokens`, an attribute llm 0.38's responses
-do not have, so they were None). `run_cost_line(batch, withheld_as)` → "Requests:
+gained `requests`, `retried` (paper ids asked again).
+**One tally of tokens (#855)**: `TokenTally(calls, use: TokenUse,
+input_reported, output_reported)`, with `add(use)` (one model call),
+`join(tally)`, `joined(tallies)` and `text()`, the ONE wording of a total
+("1,500 in (reported for 1 of 2 requests) (of which ...), out not
+reported"; "not reported by the model"; "none" for no call; `{:,}`
+numbers). Held by `RequestTally.tokens`, `LLMBatchResult.tokens`,
+`Turn.spent`, `ToolChainAnswer.spent`; `CountedTurns.spent()` joins a
+conversation's turns and its `cost_line` ends with it (paper, themes;
+`WritingConversation` has its own line). It counts MODEL CALLS, not turns,
+so `RequestTally.ask` joins an answer's `spent` and counts any other
+response as one call. A synthesis's record holds it as `token_record`
+(adds `requests`, `input_reported`, `output_reported`; older records are
+read as complete, `spent_of`). Never add tokens up another way. `run_cost_line(batch, withheld_as)` → "Requests:
 1 batch + 1 retry of 9 papers; left pending: 1; tokens: 300 in, 30 out"
 (per direction: " (reported for k of n requests)" when partial, "out
 not reported" when none of that direction; "tokens: not reported by
@@ -152,7 +159,7 @@ named in the file under "refused after an unusable answer: N").
 5 requests after 3 refusals" (`refused_split`, used for the batch too).
 `ask_halving_refusals(..., 0)` sends no request, and `llm classify -n`
 and `rq --count` take `min=1` (typer exits 2 before any request). Tally: after a failed `text()`,
-`RequestTally.ask` reads `response.input_tokens/output_tokens`
+`RequestTally.ask` reads an answer's `spent`, or `response.input_tokens/output_tokens`
 (`usage_left_by_failure`), NEVER `usage()`, which re-runs the request in
 llm 0.38 (tested with a real `llm.Model`). `run_cost_line`: "Requests: 1
 batch split into N requests after R refusals + 1 retry of ...; left
@@ -1590,9 +1597,8 @@ a stop before the first model call (during a classification's
 lookups) sends nothing (`prompt` raises `TurnStopped`; `ask` returns an
 empty stopped answer, `classify` None), and the classifier's retry
 meets it too (the review TUI, #565, calls it the same way). Tokens per turn and per paper (input incl. the
-prompt cache's share; `Turn.cache_read_tokens`/`cache_written_tokens`,
-`conversation.cache_tokens()`, `tokens_text(in, out, read, written)`
-in the model-call line and `cost_line`; `text_read()` gives the
+prompt cache's share; `Turn.spent`, `conversation.spent()`, a
+`TokenTally`, in the model-call line and `cost_line`; `text_read()` gives the
 text's (characters, percent) or None, `read_text()` words it); one
 warning past
 200,000 input tokens (of the whole input). **Classification**: `conversation.classify(...)`
@@ -2372,8 +2378,8 @@ a call whose `response.text()` raises (`count_call`): llm-anthropic
 refused call (`ClaudeRefusal`, often the turn's largest input) has its
 usage on the response; it is read with `usage_left_by_failure` (never
 `usage()`, which re-sends), added to the answer's
-`input_tokens`/`output_tokens`/`token_details` (what `RequestTally.ask`
-reads after a failure) and passed to `on_model_call`, so the turn, the
+`spent` (what `RequestTally.ask` joins) and
+`input_tokens`/`output_tokens`/`token_details` and passed to `on_model_call`, so the turn, the
 cost line, `spent_without_answer` and the run tally hold it and it is a
 model call. A failed call that recorded nothing (overloaded, connection)
 is not counted, neither tokens nor model call, as before. Before, the
@@ -3328,7 +3334,7 @@ with tools": options, progress, the record file).
   `<stem>.evidence.json`, and a run without it says on stderr that no
   record is written and that `-o` writes one): model, format, grouping,
   context window, per section and the conclusion `conversation_record`
-  = title, group, papers, model calls, turns, tokens, + `reading_record`
+  = title, group, papers, model calls, turns, tokens (`token_record`), + `reading_record`
   (`kind` = the tools' kind, tools version, limits, every call,
   `read_from` per key: spans read and searched, sha256 or "unknown",
   fetched; `told_to_submit`, `submissions_refused`); conclusion adds

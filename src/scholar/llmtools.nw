@@ -125,8 +125,7 @@ from scholar.llm_review import (
     GREP_PER_GROUP,
     RECORD_AUTHORS,
     TokenUse,
-    added,
-    cache_note,
+    TokenTally,
     category_contradicts_status,
     example_candidates,
     is_confirmed,
@@ -239,7 +238,8 @@ class ScriptedModel(llm.Model):
   """A model whose turns are written in advance, run by llm's own loop.
 
   A step is the answer's text, a list of `llm.ToolCall`s, or a function
-  of the prompt returning either. `prompts` keeps every prompt sent.
+  of the prompt returning either. `usage` is what every call reports, or a
+  list of what each does. `prompts` keeps every prompt sent.
   """
 
   model_id = "scripted-tools"
@@ -255,8 +255,10 @@ class ScriptedModel(llm.Model):
     step = self.steps.pop(0)
     if callable(step):
       step = step(prompt)
-    if self.usage is not None:
-      response.set_usage(input=self.usage[0], output=self.usage[1])
+    usage = (self.usage.pop(0) if isinstance(self.usage, list)
+             else self.usage)
+    if usage is not None:
+      response.set_usage(input=usage[0], output=usage[1])
     if isinstance(step, str):
       return iter([step])
     for tool_call in step:
@@ -7323,13 +7325,13 @@ def line_watcher(show: Callable[[str], None]) -> TurnWatcher:
     """A watcher that tells every event as a line of text to `show`."""
 
     def model_call(turn, conversation):
-        so_far = tokens_text(*conversation.tokens(),
-                             *conversation.cache_tokens())
+        call = TokenTally()
+        call.add(turn.last_tokens)
+        none = "tokens not reported"
         show(
-            f"  model call {turn.model_calls}: "
-            f"{tokens_text(*turn.last_tokens)}; "
+            f"  model call {turn.model_calls}: {call.text(none)}; "
             f"{getattr(conversation, 'so_far', 'this paper')} so far: "
-            f"{so_far}; this turn read "
+            f"{conversation.spent().text(none)}; this turn read "
             + out_of(turn.read_characters, conversation.limits.max_read,
                      " of ")
             + f" characters; {conversation.read_text()}"
@@ -7532,7 +7534,8 @@ def test_a_watcher_is_told_every_event_in_order():
     tool_result=lambda name, characters, error:
       events.append(("result", name, error is None)),
     model_call=lambda turn, conversation:
-      events.append(("model", turn.model_calls, conversation.tokens())),
+      events.append(("model", turn.model_calls,
+                     conversation.spent().use[:2])),
     answer=lambda turn, text: events.append(("answer", turn.kind, text)),
   )
   session, decision = session_with_paper()
@@ -8291,27 +8294,31 @@ class Turn:
     `told_groups` what its prompt says of a change of them;
     `read_characters` what the turn's tools returned and
     were charged for.
-    Tokens are `None` while no model call reported any; the input
-    tokens include those read from and written to the prompt cache.
+    `spent` counts the turn's model calls and their tokens, and
+    `last_tokens` are those of the last one.
     """
 
     kind: str
     asked: str = ""
     groups: tuple[str, ...] = ()
     told_groups: str | None = None
-    model_calls: int = 0
+    spent: TokenTally = field(default_factory=TokenTally)
     tool_calls: int = 0
     read_characters: int = 0
     cut_short: bool = False
     stopped: bool = False
     last_tokens: TokenUse = TokenUse()
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_read_tokens: int | None = None
-    cache_written_tokens: int | None = None
+
+    @property
+    def model_calls(self) -> int:
+        """How many times the turn called the model."""
+        return self.spent.calls
 
 
-class PaperConversation(ChosenTools):
+<<the turns of a conversation and what they cost>>
+
+
+class PaperConversation(CountedTurns, ChosenTools):
     """One paper's turns with a model that reads it with tools.
 
     Keep it while the paper is open: each turn (`ask`, `go_on`,
@@ -8502,8 +8509,9 @@ call after the tools' results is made only when its text is read
 images that a tool returned are noted on the response that answered them
 ([[attachments]]), where one plugin looks for them when it builds the later
 requests (\cref{sec:llmtools-page-image}); the others do not read it.  The
-tokens read so far are kept as attributes too, which is where the request tally looks after a failure
-([[usage_left_by_failure]]).  Both the attributes and [[usage()]] give
+tokens read so far are kept as attributes too, which is where
+[[usage_left_by_failure]] looks after a failure; the request tally takes the
+answer's own tally of its calls ([[spent]]).  Both the attributes and [[usage()]] give
 them as a plugin's [[set_usage]] records them, the cache's share in the
 details ([[TokenUse.as_reported]]), so that the tally reads a turn as it
 reads any response and counts that share once.
@@ -8553,7 +8561,7 @@ class ToolChainAnswer:
         self.tools = tools
         self.on_model_call = on_model_call
         self.on_end = on_end or (lambda text: None)
-        self.used = TokenUse()
+        self.spent = TokenTally()
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
         self.token_details: dict | None = None
@@ -8643,9 +8651,9 @@ class ToolChainAnswer:
 
     def count_call(self, use: TokenUse) -> None:
         """Add one model call's tokens to the turn's and tell of the call."""
-        self.used = self.used.plus(use)
+        self.spent.add(use)
         (self.input_tokens, self.output_tokens,
-         self.token_details) = self.used.as_reported()
+         self.token_details) = self.spent.use.as_reported()
         self.on_model_call(use)
 
     def usage(self):
@@ -8782,20 +8790,12 @@ PAPER_INPUT_TOKENS_WARNING = 200_000
 <<paper conversation methods>>=
 def model_call_done(self, turn: Turn, use: TokenUse) -> None:
     """Count a model call to `turn`; show it and the paper's total."""
-    turn.model_calls += 1
-    turn.input_tokens = added(turn.input_tokens, use.input)
-    turn.output_tokens = added(turn.output_tokens, use.output)
-    turn.cache_read_tokens = added(turn.cache_read_tokens, use.cache_read)
-    turn.cache_written_tokens = added(turn.cache_written_tokens,
-                                      use.cache_written)
-    turn.tool_calls = self.tools.turn_calls
-    turn.read_characters = self.tools.turn_read
+    note_model_call(turn, self.tools, use)
     turn.cut_short = self.tools.turn_cut_short
     turn.stopped = self.tools.turn_stopped
-    turn.last_tokens = use
     self.note_change(turn)
     self.watcher.tell("model_call", turn, self)
-    total_in, _ = self.tokens()
+    total_in = self.spent().use.input
     if (
         not self.warned
         and total_in is not None
@@ -8808,24 +8808,6 @@ def model_call_done(self, turn: Turn, use: TokenUse) -> None:
             f"(over {self.token_warning:,}); every further turn sends all "
             "of it again",
         )
-
-
-def tokens(self) -> tuple[int | None, int | None]:
-    """The input and output tokens of all turns, `None` if none reported."""
-    total_in = total_out = None
-    for turn in self.turns:
-        total_in = added(total_in, turn.input_tokens)
-        total_out = added(total_out, turn.output_tokens)
-    return total_in, total_out
-
-
-def cache_tokens(self) -> tuple[int | None, int | None]:
-    """Of all turns' input, the tokens read from and written to the cache."""
-    read = written = None
-    for turn in self.turns:
-        read = added(read, turn.cache_read_tokens)
-        written = added(written, turn.cache_written_tokens)
-    return read, written
 
 
 def text_read(self) -> tuple[int, int] | None:
@@ -8849,38 +8831,47 @@ def read_text(self) -> str:
     return (f"text read: {read[0]:,} characters ({read[1]} percent)"
             + pages_text(len(self.tools.pages_seen)))
 
-
-def cost_line(self) -> str:
-    """The paper's turns, model calls, tool calls, reading and tokens."""
-    total_in, total_out = self.tokens()
-    return (
-        f"Turns: {len(self.turns)}; model calls: "
-        f"{sum(t.model_calls for t in self.turns)}; tool calls: "
-        f"{sum(t.tool_calls for t in self.turns)}; {self.read_text()}; "
-        f"tokens: {tokens_text(total_in, total_out, *self.cache_tokens())}"
-    )
 <<llmtools definitions>>=
 def pages_text(number: int) -> str:
     """How many pages were looked at as images, as a further part of a
     line; nothing for none."""
     return f", {number} page(s) looked at" if number else ""
+@
+
+Every conversation counts its turns in the same way, a paper's, the one that
+groups the themes and those that write a synthesis: [[note_model_call]]
+enters a call in its turn's tally, and [[CountedTurns]] joins the turns' and
+says the line that ends a conversation.  A sum over calls of which some
+reported nothing says so, as every total of tokens does ([[TokenTally]],
+\cref{sec:classifier-run-cost} in the LLM review module).
+
+<<the turns of a conversation and what they cost>>=
+def note_model_call(turn: Turn, tools, use: TokenUse) -> None:
+    """Count a model call of `use` tokens to `turn`, with what `tools`
+    have spent in it so far."""
+    turn.spent.add(use)
+    turn.tool_calls = tools.turn_calls
+    turn.read_characters = tools.turn_read
+    turn.last_tokens = use
 
 
-def tokens_text(
-    tokens_in: int | None,
-    tokens_out: int | None,
-    cache_read: int | None = None,
-    cache_written: int | None = None,
-) -> str:
-    """Tokens in, the prompt cache's share of them, and out."""
-    if tokens_in is None and tokens_out is None:
-        return "tokens not reported"
-    shown = lambda n: "not reported" if n is None else f"{n:,}"
-    return (
-        f"{shown(tokens_in)} in"
-        f"{cache_note(cache_read, cache_written, '{:,}'.format)}, "
-        f"{shown(tokens_out)} out"
-    )
+class CountedTurns:
+    """What the `turns` of a conversation cost together; the conversation
+    says what it has read (`read_text`)."""
+
+    def spent(self) -> TokenTally:
+        """The model calls of all turns and their tokens."""
+        return TokenTally.joined(turn.spent for turn in self.turns)
+
+    def cost_line(self) -> str:
+        """The conversation's turns, model calls, tool calls, reading and
+        tokens."""
+        spent = self.spent()
+        return (
+            f"Turns: {len(self.turns)}; model calls: {spent.calls}; "
+            f"tool calls: {sum(t.tool_calls for t in self.turns)}; "
+            f"{self.read_text()}; tokens: {spent.text()}"
+        )
 @
 
 The scripted model reports 100 tokens in and 10 out for every call.
@@ -8901,9 +8892,9 @@ def test_tokens_per_turn_and_per_paper_and_the_warning():
   )
   conversation.ask("First?")
   conversation.ask("Second?")
-  assert [(t.input_tokens, t.output_tokens, t.model_calls, t.tool_calls)
-          for t in conversation.turns] == [(200, 20, 2, 1), (200, 20, 2, 1)]
-  assert conversation.tokens() == (400, 40)
+  assert [(t.spent.use[:2], t.model_calls, t.tool_calls)
+          for t in conversation.turns] == [((200, 20), 2, 1)] * 2
+  assert conversation.spent() == TokenTally(4, TokenUse(400, 40), 4, 4)
   assert any(re.fullmatch(
     r"  model call 2: 100 in, 10 out; this paper so far: 400 in, 40 out; "
     r"this turn read [1-9][\d,]* of 200,000 characters; text read: 0 "
@@ -8939,6 +8930,59 @@ def test_a_model_without_tools_is_refused():
   with pytest.raises(ToolsNotSupported, match="no-tools cannot use tools"):
     PaperConversation(session, decision, NoToolsModel(),
                       full_text=full_text())
+@
+
+A call that reported nothing is no call that cost nothing, so a sum that
+leaves it out says so, in every conversation and for every turn of it: here
+the first call of a turn is silent, and its second is not.
+
+<<test functions>>=
+PARTIAL = ("1,500 in (reported for 1 of 2 requests), 10 out (reported for 1 "
+           "of 2 requests)")
+
+
+def half_silent(*steps):
+  """A model of whose two `steps` the first reports no tokens."""
+  return ScriptedModel(steps, usage=[None, (1500, 10)])
+
+
+def test_a_partial_total_of_a_paper_says_so():
+  session, decision = session_with_paper()
+  model, shown = half_silent([call("outline")], "One."), []
+  conversation = PaperConversation(
+    session, decision, model, full_text=full_text(),
+    watcher=line_watcher(shown.append))
+  conversation.ask("First?")
+  assert conversation.cost_line().endswith(f"; tokens: {PARTIAL}")
+  calls = [line for line in shown if line.startswith("  model call")]
+  assert calls[0].startswith("  model call 1: tokens not reported; this "
+                             "paper so far: tokens not reported; ")
+  assert calls[1].startswith("  model call 2: 1,500 in, 10 out; this paper "
+                             f"so far: {PARTIAL}; ")
+
+
+def test_a_partial_total_of_a_grouping_says_so(tmp_path, monkeypatch):
+  session = kept_session(tmp_path, monkeypatch)
+  chat = ThemesConversation(session,
+                            half_silent([call("list_themes")], "None."))
+  chat.ask(chat.opening()).text()
+  assert chat.cost_line().endswith(f"; tokens: {PARTIAL}")
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_partial_total_of_a_run_with_tools_says_so(
+  tmp_path, monkeypatch, answered
+):
+  from scholar.llm_review import classify_papers_with_llm, run_cost_line
+  session, decision = saved_session_with_paper(tmp_path, monkeypatch)
+  cache_the_text(tmp_path, monkeypatch, decision.paper)
+  model = half_silent([call("outline")], one_answer(
+    "kept", "supports-claim", "On topic.") if answered else "No JSON.")
+  batch = classify_papers_with_llm(
+    session, 10, require_examples=False, enrich_missing=False,
+    vocabulary={"supports-claim"}, reading=ReadingWithTools(model))
+  assert len(batch.decisions) == answered
+  assert run_cost_line(batch).endswith(f"; tokens: {PARTIAL}")
 @
 
 
@@ -9330,10 +9374,9 @@ def test_the_prompt_caches_share_is_counted_and_shown():
                                    watcher=line_watcher(shown.append))
   conversation.ask("Which methods?")
   conversation.ask("And which not?")
-  assert conversation.tokens() == (2739 + 2844 + 2913, 48 + 43 + 155)
-  assert conversation.cache_tokens() == (2735 + 2842, 2735 + 107 + 67)
-  assert [(t.input_tokens, t.output_tokens, t.cache_read_tokens,
-           t.cache_written_tokens) for t in conversation.turns] == [
+  assert conversation.spent().use == (
+    2739 + 2844 + 2913, 48 + 43 + 155, 2735 + 2842, 2735 + 107 + 67)
+  assert [t.spent.use for t in conversation.turns] == [
     (2739 + 2844, 48 + 43, 2735, 2735 + 107), (2913, 155, 2842, 67)]
   assert [t.last_tokens for t in conversation.turns] == [
     TokenUse(2844, 43, 2735, 107), TokenUse(2913, 155, 2842, 67)]
@@ -9384,9 +9427,8 @@ def test_a_refused_call_of_a_turn_keeps_its_tokens():
   assert usage_left_by_failure(answer) == TokenUse(
     2739 + 2844, 48 + 43, 2735, 2735 + 107)
   turn, = conversation.turns
-  assert (turn.model_calls, turn.input_tokens, turn.output_tokens,
-          turn.cache_read_tokens, turn.cache_written_tokens) == (
-    2, 2739 + 2844, 48 + 43, 2735, 2735 + 107)
+  assert turn.spent == TokenTally(
+    2, TokenUse(2739 + 2844, 48 + 43, 2735, 2735 + 107), 2, 2)
   assert any(line.startswith("  model call 2: 2,844 in") for line in shown)
   assert conversation.cost_line().endswith(
     "tokens: 5,583 in (of which 2,735 read from the prompt cache and "
@@ -12022,16 +12064,9 @@ def spent_without_answer(conversation):
     from scholar.llm_review import LLMBatchResult
 
     turns = conversation.turns
-    inputs = [t.input_tokens for t in turns if t.input_tokens is not None]
-    outputs = [t.output_tokens for t in turns if t.output_tokens is not None]
-    read, written = conversation.cache_tokens()
     batch = LLMBatchResult(
         decisions=[], model_id=conversation.model_id, timestamp="",
-        prompt_tokens=sum(inputs) if inputs else None,
-        completion_tokens=sum(outputs) if outputs else None,
-        cache_read_tokens=read, cache_written_tokens=written,
-        requests=len(turns), input_reported=len(inputs),
-        output_reported=len(outputs),
+        requests=len(turns), tokens=conversation.spent(),
     )
     tally_turns(batch, turns)
     return batch
@@ -12250,18 +12285,17 @@ def test_a_runs_line_names_the_prompt_caches_share(tmp_path, monkeypatch):
     session, 10, require_examples=False, enrich_missing=False,
     vocabulary={"supports-claim"}, reading=ReadingWithTools(model))
   assert all(p.options.cache for p in model.prompts)
-  assert (batch.prompt_tokens, batch.completion_tokens) == (
-    2739 + 2844 + 2913 + 2739, 48 + 43 + 155 + 48)
-  assert (batch.cache_read_tokens, batch.cache_written_tokens) == (
-    2735 + 2842, 2735 + 107 + 67 + 2735)
+  assert batch.tokens == TokenTally(4, TokenUse(
+    2739 + 2844 + 2913 + 2739, 48 + 43 + 155 + 48,
+    2735 + 2842, 2735 + 107 + 67 + 2735), 4, 4)
   assert run_cost_line(batch).endswith(
-    "failed: 1; tokens: 11235 in (of which 5577 read from the prompt "
-    "cache and 5644 written to it), 294 out")
+    "failed: 1; tokens: 11,235 in (of which 5,577 read from the prompt "
+    "cache and 5,644 written to it), 294 out")
 @
 
 A paper refused at its second model call is refused, not failed: the
 classifier keeps it pending ([[refused]]), and the run's tally reads
-its tokens from the turn's answer ([[usage_left_by_failure]]).  Both of
+its tokens from the turn's answer ([[spent]]).  Both of
 its calls are counted, the refused one with the recorded second call's
 usage, and both are model calls of the run.
 
@@ -12278,14 +12312,12 @@ def test_a_paper_refused_mid_turn_keeps_the_refused_calls_tokens(
     session, 10, require_examples=False, enrich_missing=False,
     vocabulary={"supports-claim"}, reading=ReadingWithTools(model))
   assert [r.category for r in batch.refused] == ["cyber"]
-  assert (batch.prompt_tokens, batch.completion_tokens) == (
-    2739 + 2844, 48 + 43)
-  assert (batch.cache_read_tokens, batch.cache_written_tokens) == (
-    2735, 2735 + 107)
+  assert batch.tokens == TokenTally(2, TokenUse(
+    2739 + 2844, 48 + 43, 2735, 2735 + 107), 2, 2)
   assert batch.model_calls == 2
   assert run_cost_line(batch).endswith(
-    "tokens: 5583 in (of which 2735 read from the prompt cache and "
-    "2842 written to it), 91 out")
+    "tokens: 5,583 in (of which 2,735 read from the prompt cache and "
+    "2,842 written to it), 91 out")
 @
 
 Two pending copies of one paper, found by two providers, are one paper
@@ -20526,7 +20558,7 @@ a limit unless one is asked for, by the maintainer's decision that a
 synthesis's reading is not capped by default.
 
 <<llmtools definitions>>=
-class ThemesConversation(ChosenTools):
+class ThemesConversation(CountedTurns, ChosenTools):
     """A conversation about grouping the themes of `session` with a
     model that reads with `GroupingTools`; `proposal` is the last valid
     grouping it proposed. Nothing is written but what the model proposes
@@ -20643,7 +20675,7 @@ def model_call_done(self, turn: Turn, use: TokenUse) -> None:
     note_model_call(turn, self.tools, use)
     self.note_change(turn)
     self.watcher.tell("model_call", turn, self)
-    total_in, _ = self.tokens()
+    total_in = self.spent().use.input
     if (not self.warned and total_in is not None
             and total_in > self.token_warning):
         self.warned = True
@@ -20664,52 +20696,10 @@ def turn_done(self, turn: Turn, text: str) -> None:
     self.watcher.tell("answer", turn, text)
 
 
-def tokens(self) -> tuple[int | None, int | None]:
-    """The input and output tokens of all turns, `None` if none reported."""
-    total_in = total_out = None
-    for turn in self.turns:
-        total_in = added(total_in, turn.input_tokens)
-        total_out = added(total_out, turn.output_tokens)
-    return total_in, total_out
-
-
-def cache_tokens(self) -> tuple[int | None, int | None]:
-    """Of all turns' input, the tokens read from and written to the cache."""
-    read = written = None
-    for turn in self.turns:
-        read = added(read, turn.cache_read_tokens)
-        written = added(written, turn.cache_written_tokens)
-    return read, written
-
-
 def read_text(self) -> str:
     """How many papers' full texts the conversation has read from."""
     return (f"full texts read from: {len(self.tools.paper_tools)} paper(s)"
             + pages_text(self.tools.pages_looked_at()))
-
-
-def cost_line(self) -> str:
-    """The conversation's turns, model calls, tool calls and tokens."""
-    total_in, total_out = self.tokens()
-    return (
-        f"Turns: {len(self.turns)}; model calls: "
-        f"{sum(t.model_calls for t in self.turns)}; tool calls: "
-        f"{sum(t.tool_calls for t in self.turns)}; {self.read_text()}; "
-        f"tokens: {tokens_text(total_in, total_out, *self.cache_tokens())}"
-    )
-<<llmtools definitions>>=
-def note_model_call(turn: Turn, tools, use: TokenUse) -> None:
-    """Count a model call of `use` tokens to `turn`, with what `tools`
-    have spent in it so far."""
-    turn.model_calls += 1
-    turn.input_tokens = added(turn.input_tokens, use.input)
-    turn.output_tokens = added(turn.output_tokens, use.output)
-    turn.cache_read_tokens = added(turn.cache_read_tokens, use.cache_read)
-    turn.cache_written_tokens = added(turn.cache_written_tokens,
-                                      use.cache_written)
-    turn.tool_calls = tools.turn_calls
-    turn.read_characters = tools.turn_read
-    turn.last_tokens = use
 @
 
 \subsection{Testing the grouping}
@@ -21950,7 +21940,7 @@ class NotSubmitted(ValueError):
     """A conversation that writes ended without an accepted submission."""
 
 
-class WritingConversation:
+class WritingConversation(CountedTurns):
     """A conversation that writes one text with `tools` (a
     `WritingTools`) and `model`, opened with `opening`. `context_window`
     is the model's window in tokens, for the stop
@@ -22013,9 +22003,6 @@ class WritingConversation:
         self.watcher.tell("model_call", turn, self)
         <<tell the model to submit near the window>>
 
-    tokens = ThemesConversation.tokens
-    cache_tokens = ThemesConversation.cache_tokens
-
     def read_text(self) -> str:
         """How many papers' full texts the conversation read from."""
         return (f"full texts read from: "
@@ -22024,12 +22011,11 @@ class WritingConversation:
 
     def cost_line(self) -> str:
         """The conversation's model calls, tool calls and tokens."""
-        total_in, total_out = self.tokens()
+        spent = self.spent()
         return (
-            f"model calls: {sum(t.model_calls for t in self.turns)}; tool "
+            f"model calls: {spent.calls}; tool "
             f"calls: {len(self.tools.calls)}; "
-            f"{self.read_text()}; tokens: "
-            f"{tokens_text(total_in, total_out, *self.cache_tokens())}"
+            f"{self.read_text()}; tokens: {spent.text()}"
         )
 
 @
