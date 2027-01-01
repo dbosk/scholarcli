@@ -1070,7 +1070,7 @@ call").
   mark-redo count skips it), `relabel_after_reset`, decide's "kept N
   replaced verdict(s)" line, `screenings_summary` (says "N machine
   call(s) a human reviewed, compared as their screeners'"), and the
-  samples (`set_back_records` in llm_review.nw, llm-screening.md).
+  samples (`resets_and_replacements`, llm-screening.md).
   `record_verdicts` reads it as any cleared verdict (the call's kind,
   name, status, tags, confidence, reason, time, prompt version).
   `sessions show` marks the paper "(reviewed a kept decision by llm)".

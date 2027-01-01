@@ -648,5 +648,45 @@ OpenAlex had no way to such a zero. With `--zeros` or
 `--doubtful-zeros` the last line begins "K of N searches were answered"
 instead of "now have a result".
 
+**Taking back one's own decision** (#642; review.nw `sec:undo-decision`,
+tui.nw `sec:tui-undo` and `sec:decide-undo`, cli.nw `sec:sessions-undo`).
+`undo_decision(decision, before, at, by, note, screens)` is the one function:
+it puts the whole earlier state back (status, tags, reason, source, machine
+audit fields, human record, example mark) and appends a reset record with note
+`UNDONE_NOTE`, `by`, `why` (the person's note), `screens` (ids of the
+screenings the decision recorded) and `call_too` (a model's call stored by the
+same act, a recorded proposal). An older scholar reads it as a reset. Nothing
+is erased, and readers skip what was taken back:
+`records_taken_back` (the undo's record and those the act made of what it
+replaced), `standing_screenings`, `record_verdicts`; `as_it_stands` is the
+decision with both left out. What a person has seen stays seen
+(`counted_screenings(d, taken_back=True)` in `screenings_ending_the_hiding`).
+
+- TUI, `u`: `one_act(decisions)` wraps every place that records a person's
+  decision (`decide_as_human`, `confirm_as_human`, `apply_batch`,
+  `record_proposal`, `edit_proposal`, decide -i's `record_now` and
+  `record_proposal_answer`); the outermost wins, and it finds what was decided
+  by comparing states, so a batch, a work's copies or a proposal is one act. A
+  new way to decide must be wrapped too. `take_back` refuses an act on a paper
+  that somebody changed since (the act is then forgotten) or that blind review
+  hides (kept). A blind verdict of `sessions resume` is not taken back: the
+  person has seen the machine's verdict, and no command takes it back either
+  (`withdraw-decision` selects replaced human verdicts only).
+- decide -i loads the session again before the undo and saves after it. The
+  blind verdict recorded in the same visit goes with its answer
+  (`screens_at_visit`); one of an earlier visit stays. The closing line says
+  "Your answer (kept) was taken back." The answer on the last paper ends the
+  run, so that one is for the command.
+- `scholar sessions undo S --doi D|--paper-id ID [--by NAME] [--note TEXT]
+  [--dry-run]`: exactly one paper, only the decider's own decision, only at a
+  terminal (exit 2; agents and models have no such tool), y/N, copy
+  `pre-undo`. Copies decided at the same time are one act. The state before is
+  read from the history (`state_before`); where it was not kept, the question
+  says that the paper becomes pending. Labels' meanings and kinds given with
+  the decision stay in both.
+- Save's merge: an undo saved beside a process that still holds the decision
+  stands (`undone_since`, weight `RESET`); another person's verdict on the
+  paper stands over the undo, even an older one (session-integrity.md).
+
 Together these let scripted/agent-driven systematic reviews produce the same
 session record and `sessions export` audit trail as TUI reviews.

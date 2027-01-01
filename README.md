@@ -610,6 +610,20 @@ file; the number printed on the page is told when it is another. The models
 that `llm ask`, `llm classify` and `llm synthesize` ask can look at the same
 images when they take any.
 
+A decision of an earlier run is taken back with a command, for one paper
+at a time and only if it is your own:
+
+```bash
+scholar sessions undo my-review --doi 10.5555/example.3 --by alice
+```
+
+It shows what the paper is now and what it becomes, and asks. The paper gets
+back the state it had before the decision, such as an agent's unreviewed
+verdict; the state from before a decision of your own that you changed is not
+kept, and the paper is then pending. The session keeps that the decision was
+made and taken back, and no count of decisions or agreement holds it. An undo
+is refused when somebody else has decided the paper since.
+
 ## What protects a session
 
 Every save of a session merges with what another process saved
