@@ -1113,9 +1113,11 @@ file, and every command that opens the session says that it waits.
   tests hand in the true ancestor and get the same decisions.
 - **What `of_copy` changes in the merge** (review.nw `sec:merge-a-copy`):
   `copy_verdict_stands` (a person's over a machine's, else the later, else a
-  fixed rule; the same whoever merges); home's citation keys stand, also those
-  of retired ids (`merge_cite_keys`); what an undo left (a verdict, labels) comes in;
-  nothing is logged as "another process" (`told_of_the_copy` reworks the rest).
+  fixed rule; the same whoever merges); a person's own earlier verdict is kept
+  in the history too (`keep_lost_verdict(of_copy=True)`, a save drops it);
+  home's citation keys stand, also those of retired ids (`merge_cite_keys`);
+  what an undo left (a verdict, labels) comes in; nothing is logged as "another
+  process" (`told_of_the_copy` reworks the rest).
 - **Ids** (`settle_ids`, before the merge): DOI-less papers of the copy first
   get the ids they would get if added here (`part_namesakes`, `with_own_id`),
   and a decision id of their own where a namesake here has that one; a paper
@@ -1126,19 +1128,25 @@ file, and every command that opens the session says that it waits.
   loaded does not bring such a record back (`as_loaded` in
   `merge_concurrent_changes`).
 - **What may come in** (`read_copy`): `read_session_file(check=)` with a table
-  of field types (`refuse_foreign_types`); only a file whose
+  in the shape of the file (`SESSION`, `misfit`, `refuse_foreign_types`): a new
+  field whose wrong type would break a command goes into it. Whatever the merge
+  stumbles over after that is the copy's `SessionFileError`. Only a file whose
   `decision_ids_issued` is the session's (`CopyRefused`, exit 2). A file that a
   scholar from before decision ids *changed* cannot be merged, also when a new
   one has saved it since: its ids are made from the changed text.
 - **What is said** (`MergedCopy`): first the papers decided here with another
-  outcome now; most is found by comparing the session with what it was.
+  outcome now; most is found by comparing the session with what it was. What
+  has no list is counted by field (`field_marks`, `_count_the_rest`), so a new
+  field of `ReviewSession`, `ReviewDecision` or `Paper` has a line with its own
+  name; `TestNothingComesInUnsaid` goes over them all and wants a value for it.
   `changed` compares the text a save would write, tables sorted. Nothing new:
   nothing is written. Before the save a `pre-merge` copy; a refused save leaves
-  neither it nor a kept file.
-- **Tests**: every pair of 16 acts over 4 starts in both directions, and random
+  neither it nor a kept file, and says so (`SessionNotSaved` without
+  `unsaved`).
+- **Tests**: every pair of 16 acts over 6 starts in both directions, and random
   lives of three people (`TestLivesAtRandom`): nothing lost, home's keys
   unchanged, a second merge changes nothing, all end with one set of decisions.
-  Two files of 26 MB (10,000 papers): 301 MB at most, 38 s on a busy machine.
+  Two files of 26 MB (10,000 papers): 310 to 363 MB at most, 16 to 18 s.
 - It is no tool for models or agents, on purpose.
 
 **Listing and deleting copies**

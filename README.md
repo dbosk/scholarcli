@@ -412,9 +412,10 @@ a co-author and its copy merged when it comes back:
 1. You send the session's file; `scholar sessions list -f json` names its
    `path`.
 2. Your co-author puts it into their own sessions directory (`scholar
-   sessions show FILE` says which that is), runs what you asked for, such as
-   `scholar llm classify my-review`, and sends the file back. You can go on
-   with yours meanwhile.
+   sessions show FILE` says which that is) under the name that it has, for the
+   session is found by it (not `my-review (1).json`, as a mail program may
+   save it). They run what you asked for, such as `scholar llm classify
+   my-review`, and send the file back. You can go on with yours meanwhile.
 3. You merge it:
 
 ```bash
@@ -425,9 +426,13 @@ scholar sessions merge my-review ~/Downloads/my-review.json
 No verdict is lost. Where both of you decided a paper, a person's verdict
 stands over a machine's, else the later one, and the other is kept in the
 record; the papers of yours that have another outcome now are listed first.
-Your citation keys do not change, so send the merged file back if you both go
-on. Notes, PDFs and the verdicts that a running `scholar mcp` has not saved are
-not in the file. The same command joins what you did on two computers.
+Your own earlier verdict, from another computer, is kept in the paper's
+history. Whatever else came in is named or counted. Your citation keys do not
+change. If you both go on, send the merged file back, and your co-author puts
+it in the place of theirs; if they have worked on since, they merge it instead,
+and the citation keys that the command lists stay different in the two. Notes,
+PDFs and the verdicts that a running `scholar mcp` has not saved are not in the
+file. The same command joins what you did on two computers.
 
 ## The classifier and second screens
 
