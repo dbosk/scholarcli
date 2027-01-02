@@ -910,7 +910,8 @@ kinds given let the decision pass (decide -i: `rules_refuse` =
 with the kinds given), and Escape skips one label keeping earlier
 answers; no kind given -> nothing declared, the refusal shown (PR #803
 review). A label skipped is not asked again by the `retry` of the same
-decision (`skipped_kinds`, #806); the next key press asks it again. Not asked (no retry): `;`, `C`, the review TUI's
+decision (`skipped_kinds`, #806); the next key press asks it again.
+Not asked (no retry): `;`, `C`, the review TUI's
 blind verdict, `ctrl+t` edit of a proposal. Never a guessed kind
 (`suggested_label_kind` is not used). **A keep over a discard keeps an
 undeclared label silently no more (#800)**: `undeclared_kept_lines(
