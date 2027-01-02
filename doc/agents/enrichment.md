@@ -210,7 +210,9 @@ account of it.
   reason`, with `--text` the text path or `-` (`fetch_row`); `-f json`
   objects `source, path|null, status OK|ERROR, error|null[, text]`
   (`fetch_object`), printed at the end; `-f jsonl` the same objects, one per
-  line, flushed per source like tsv, so a stopped fetch keeps them (#571).
+  line (U+0085, U+2028, U+2029 escaped), flushed per source like tsv, so a
+  stopped fetch keeps them (#571); with `--missing` every format prints all
+  rows at the end, since `fetch_missing` goes route by route.
   Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
   **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
@@ -349,7 +351,8 @@ account of it.
   request, provider cache + limiter; source `OpenAlex (<host>,
   <version>)` when OpenAlex's `version` is not `publishedVersion`,
   else `OpenAlex (<host>)`), skipping links tried and hosts that
-  refused (`refused_hosts`, re-read per copy). Budget: without
+  refused (`refused_hosts`, re-read per copy; hosts compared by
+  `link_host`: no `www.`, no default port). Budget: without
   `OPENALEX_API_KEY` this spends the per-address daily budget (the
   #524/#527 recordings: `X-RateLimit-Limit-USD: 0.1`, a filtered list
   request cost 0.0001, a search 0.001; a one-work lookup's cost was
@@ -415,7 +418,8 @@ account of it.
   `protection` None (Cloudflare challenge, Akamai denial, Client
   Challenge page and login form, with any status, are stops)
   is retried, once per link per run (`retried`), never on a host in
-  `stopped`; a retry that fails in any way (403, login page, unreadable)
+  `stopped` (`link_host`); a retry that fails in any way (403, login
+  page, unreadable)
   `stop_at`s the refusing host and re-raises the refusal with
   `retried` = the retry's reason ("...; once more with the given
   User-Agent: ..."). The landing page gets the same retry

@@ -359,8 +359,8 @@ records. Those among them with neither an inclusion nor an exclusion label
 (#557; a decision from before the kinds) are warned of when a
 classification starts: `unlabelled_examples_notice(session)` (count, the
 first 3, the `sessions decide` and `sessions labels` commands that mend the
-first), on stderr by `llm classify` (both screens; not with
-`--no-examples`), once a run in the TUI's pane before its first `m` (not in
+first, with the stored `human_by` for `--by`, else NAME), on
+stderr by `llm classify` (both screens; not with `--no-examples`), once a run in the TUI's pane before its first `m` (not in
 blind mode). A discard under an inclusion label only ("supports,
 excluded") is not named.
 
