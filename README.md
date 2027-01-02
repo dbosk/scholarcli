@@ -630,7 +630,9 @@ Notes belong to you, not to a session. `notes export` writes all of
 them to a file, and `notes import` adds the notes of such a file to
 yours. When you both have a note on a paper, both texts stay in it:
 yours first, then a line with the file's name, then theirs. Importing a
-file again changes nothing. To restore a backup as it was,
+file again changes nothing. A note that your co-author wrote under
+another id of the paper (before it had its DOI, say) lies beside yours
+until `scholar sessions reconcile` joins them. To restore a backup as it was,
 `notes import FILE --replace` deletes the notes you have; it says how
 many go, and asks.
 

@@ -117,11 +117,15 @@ keeps the kept note's text byte for byte and appends to it as text
 repeated field and folds indented lines). The old note's prose goes
 below `From <old id>:`, unless the kept PROSE holds it as whole lines
 (idempotent). Since #1050 each part of it between such origin lines is looked
-for alone (`_parts_by_origin`), so that two co-authors' notes sent back and
+for alone (`_parts_by_origin`; only an import's line, which has the day of the
+export, starts one: `From Smith 2020:` and `From doi:...:` are text; compared
+but for the ends of lines), so that two co-authors' notes sent back and
 forth settle; compared whole, they grew at every exchange. `notes import` joins
 with `of_another=True`: every addition, a block too, stands below `From <file>,
 exported <date>:`, and a block that records a claim differently is added as
-quoted text (`> `) instead of refused. An import never looks for a former id
+quoted text (`> `) instead of refused (`quoted=` tells; not back to who has the
+block). `test_random_exchanges_lose_nothing_and_settle` tries 2 and 3 people.
+An import never looks for a former id
 (only a session knows it): the note lies beside one's own until `sessions
 reconcile` joins them (`test_an_imported_note_under_a_former_id`). Each old
 block is appended as written unless the kept note has one for the same

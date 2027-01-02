@@ -1146,7 +1146,7 @@ second note on a paper unsaid): `read_notes_export(path)` reads and checks the
 whole file before the lock and any question (`NotesExportError`, one line,
 exit 1: no JSON, a foreign shape, over `NOTES_EXPORT_LIMIT`), then
 `import_notes(export, merge=True)` -> `NotesImport` (came in, same, joined,
-deleted, the `.bak`). Same id: `join_notes(..., of_another=True)`
+of these quoted, deleted, the `.bak`). Same id: `join_notes(..., of_another=True)`
 (versions-copies-renames.md). Nothing new: no write, so the `.bak` stays.
 `--replace` counts what goes (`notes_lost_to`) and asks; `--yes`/`-y`; without
 a terminal exit 2; nothing lost, no question. Notes have only the `.bak`, no
