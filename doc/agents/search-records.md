@@ -737,8 +737,9 @@ nothing up.
 In a blind review (`sec:tui-follow-blind`, #1044) the list's keys leave out
 every kept paper that `label_hider` hides, say how many decisions are hidden
 (the status bar's number, never how many of them are kept), and name no paper
-("1 paper"; `names_followed`, asked when the words are said); the command in
-the line at the exit has no `--paper-id` then. Words alone could not do it:
+("1 paper"; `names_followed`, asked when the words are said). The line at the
+exit gives no `sessions chain` command then, which would follow and name every
+hidden keep, but the key to press again. Words alone could not do it:
 the number of requests, the log and the works added tell a hidden keep too.
 The paper screen's keys follow and name the paper that is on it.
 

@@ -1942,7 +1942,8 @@ ESC [2J), unlike in the commands, whose `printable` (utils.nw) shows the
 escape. Stored texts are unchanged, and a field gives back its text with
 them. `TestControlCharacters` draws the list, the screens and every dialog
 and looks at the strips; a new dialog needs a row in its table. Not covered:
-what the commands print outside the window.
+what the commands print outside the window, but for the line at the exit on
+followed works (`end_review`, through `printable`).
 
 ## The TUI's keys (#618)
 
