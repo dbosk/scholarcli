@@ -125,6 +125,8 @@ with `of_another=True`: every addition, a block too, stands below `From <file>,
 exported <date>:`, and a block that records a claim differently is added as
 quoted text (`> `) instead of refused (`quoted=` tells; not back to who has the
 block). `test_random_exchanges_lose_nothing_and_settle` tries 2 and 3 people.
+After prose with a third person's part the origin line is repeated before the
+first block, which would else stand below that person's line.
 An import never looks for a former id
 (only a session knows it): the note lies beside one's own until `sessions
 reconcile` joins them (`test_an_imported_note_under_a_former_id`). Each old

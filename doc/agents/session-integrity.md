@@ -1147,11 +1147,16 @@ whole file before the lock and any question (`NotesExportError`, one line,
 exit 1: no JSON, a foreign shape, over `NOTES_EXPORT_LIMIT`), then
 `import_notes(export, merge=True)` -> `NotesImport` (came in, same, joined,
 of these quoted, deleted, the `.bak`). Same id: `join_notes(..., of_another=True)`
-(versions-copies-renames.md). Nothing new: no write, so the `.bak` stays.
+(versions-copies-renames.md). Nothing new: no write, so the `.bak` stays,
+also when `--replace` is given the same file again (the `.bak` is then the only
+copy of what it deleted).
 `--replace` counts what goes (`notes_lost_to`) and asks; `--yes`/`-y`; without
 a terminal exit 2; nothing lost, no question. Notes have only the `.bak`, no
 copy that outlives the next save; the question says so. Times with a zone are
 read as local (`note_time`), else one foreign note stops every sorted list.
+A note is another person's text since: `notes list` and `search` show it with
+`printable` (`note_cells`), `notes show` with `utils.printable_lines`, which keeps
+line breaks and tabs (Rich's `Text` lets an escape sequence through).
 Tests `TestImportNotes`, `TestReadNotesExport`, `TestNotesImportCommand`.
 `sessions export` stages all its files with `utils.staged_outputs` and
 moves them into place only if every format succeeded (#83). The moves

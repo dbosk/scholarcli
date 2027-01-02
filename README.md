@@ -622,7 +622,9 @@ the `scholar search` command that repeats the search. Lesson `enrich-verify-expo
 ### Sharing notes with a co-author
 
 ```bash
+# your co-author
 scholar notes export bo.json
+# you
 scholar notes import bo.json
 ```
 
