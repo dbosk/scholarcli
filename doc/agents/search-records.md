@@ -719,7 +719,8 @@ no request is sent, not even the next page: `ask` sets a guard
 `.stop()` (both `add` and `more_than` call it) also leaves the thread its list
 of answers and goes on with a copy, so what was counted is what is added.
 `.more_than(n)` counts the works that `add` would add, on a deep copy of the
-session (2 s for 11,000 records, made only when more than `n` came). Source
+session (2 s for 11,000 records, made only when more than `n` distinct works
+came: by DOI, without one by id, title, year and names, #1044). Source
 ids are led through `current_paper_id` at `add`. The TUI's part (tui.nw
 `sec:tui-follow`): `app.follow` -> `start_chain` (thread, `app.chain`,
 progress in the title line) -> `settle_chain` -> `take_chain`; a question
@@ -729,7 +730,17 @@ or stopped) with more than `MOST_ADDED_UNASKED` (200) new works adds none:
 `app.chain_kept` holds it, a notice and the title line say so, and the next
 press of a key asks (never the program by itself: a letter being typed would
 answer). No drops them; a quit adds none and prints the `sessions chain`
-command. It never uses a list that `G` fetched, and looks nothing up.
+command. When the save at the exit is refused, those words go with the
+`SessionNotSaved` as a note (`add_note`), which `print_session_not_saved`
+prints below the refusal. It never uses a list that `G` fetched, and looks
+nothing up.
+In a blind review (`sec:tui-follow-blind`, #1044) the list's keys leave out
+every kept paper that `label_hider` hides, say how many decisions are hidden
+(the status bar's number, never how many of them are kept), and name no paper
+("1 paper"; `names_followed`, asked when the words are said); the command in
+the line at the exit has no `--paper-id` then. Words alone could not do it:
+the number of requests, the log and the works added tell a hidden keep too.
+The paper screen's keys follow and name the paper that is on it.
 
 **Following citations (`sessions chain`, #377, cli.nw
 `sec:sessions-chain`, review.nw `sec:session-chain`, providers:
@@ -746,8 +757,9 @@ printed as it arrives (`hits_label` words). Every answer failed: exit 1,
 file untouched. Else `chained_works` (each returned paper with the one
 `origins` entry of its answer: `{"kind": "chain", "direction",
 "source", "provider", "at"}`; no merging there) ->
-`add_papers_from_snowball(..., origins=, min_sources=, outcomes=)`, the
-one path. It first makes the returned
+`add_papers_from_snowball(..., origins, min_sources=, outcomes=)`, the
+one path (`origins` is required since #1044; tests use `snowball` of
+test_review.py). It first makes the returned
 forms one (`returned_works`: pairs of forms by `WorkMatcher`, joined by
 `joined_forms` in two steps, so never two works through a copy: forms
 with a DOI among themselves and DOI-less copies among themselves, then
