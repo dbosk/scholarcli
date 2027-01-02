@@ -2326,8 +2326,10 @@ API, which makes the text of the rows in sight only. Measure with
   with the cursor on the same decision (`held_as`, by `decision_id`), or
   says `ROW_GONE` and returns None. So a key asks for its row ONCE and
   hands it on (`decides_the_work(row, choice)`): a second question after
-  a refusal gets the neighbour. Every dialog about one paper carries
-  the decision it was opened for, and its answer goes through `still_held`. `chosen_row()` adds the notice for an
+  a refusal gets the neighbour. Every dialog about a paper carries
+  the decision it was opened for, and its answer goes through `still_held`
+  (one paper) or `still_held_all` (`;` and a work, in `check_then_apply`:
+  the gone are named, the others decided, picks follow the new object). `chosen_row()` adds the notice for an
   empty list.
 - Up/Down are bound in `PaperList` without ids (ListView's words, for
   F1), else `ScrollView` scrolls with them. A click opens a paper only when press and release are
