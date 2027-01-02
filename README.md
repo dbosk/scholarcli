@@ -158,6 +158,7 @@ scholar config tui.keys --settings   # the review TUI's keys and their ids
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | the routes a fetch by DOI asks, in order: `s2`, `publisher`, `unpaywall` |
 | `pdf.retry_user_agent` | `SCHOLAR_PDF_RETRY_USER_AGENT` | User-Agent of one more try of a link a publisher refused with a plain 403 (no retry when unset; `pdf fetch --user-agent` wins) |
 | `tui.keys.<binding id>` | none | keys of the review TUI (see below) |
+| `screener.name` | none | your name, the default of `--by` at a terminal (see "Your name on what you do") |
 | `tools.classify`, `tools.ask`, `tools.tui`, `tools.themes`, `tools.synthesize`, `tools.mcp` | `SCHOLAR_TOOLS_CLASSIFY`, ... | the groups of tools a model or an agent gets there (see "Which tools a model gets"; `--tool-groups` wins over both) |
 
 The environment variable wins over the file, so scripts that set a
@@ -185,6 +186,59 @@ id no binding has, is refused (exit 2), with the id of the binding that
 holds the key. One written into the file by hand is left out, and the
 TUI says so when it starts. A key stored or removed that leaves another
 stored key out is kept, with a warning that names it and why.
+
+### Your name on what you do
+
+When several people screen, every decision needs its screener's name, or
+the agreement between them cannot be counted. Store yours once:
+
+```bash
+scholar config screener.name -s "Ada Example"
+```
+
+Commands then record it where you would give `--by`, and say so: `as Ada
+Example (from your configuration; ...)`. A `--by` you give wins, so a
+colleague at your machine gives theirs. The name is never guessed.
+
+It is used only for a person at a terminal: standard input and output must
+both be one. In a pipe or an agent's shell nothing is signed with it, and
+the command does what it does without a name. Scholar cannot always tell an
+agent from a person, though:
+
+- An agent that works in a terminal of its own (as in `tmux`) passes for you,
+  unless its program marks its shells, as Claude Code does (`CLAUDECODE` or
+  `AI_AGENT`).
+- So does an agent of Claude Code when it opens a window in a `tmux` that you
+  already run: the window does not get the marks.
+- A script that you run at your terminal counts as you, also one that an
+  agent wrote.
+
+So agents should always give `--source agent` and a `--by` of their own.
+
+A file of verdicts (`--verdicts-file`) is never signed with your stored name,
+since the verdicts may be a colleague's or an agent's. Neither is a file of
+abstracts (`--abstracts-file`). Give `--by` with them, also for your own.
+
+| Command | Your name is the default | When, or why not |
+|---|---|---|
+| `sessions decide` | yes | a person's decision, also with `-i`; never with `--source agent` or `llm`, nor with `--verdicts-file` |
+| `sessions screen` | yes | only with `--as human`, and not with `--verdicts-file` |
+| `sessions resume` | yes | the whole review |
+| `search --review` | yes | the whole review (it has no `--by`; `sessions resume` has) |
+| `sessions undo` | yes | a decision without a name is still taken back as one |
+| `sessions relabel` | yes | who corrected the source |
+| `sessions rescreen` | yes | with `--mark` |
+| `sessions retire-search` | yes | who retired the search |
+| `sessions known` | yes | with `--add` |
+| `sessions set-abstract` | yes | who found the abstract; not with `--abstracts-file` |
+| `sessions add` | yes | who found the work |
+| `sessions labels` | yes | with `--untag` |
+| `sessions reconcile` | yes | with `--keep-apart` |
+| `sessions reset` | yes | without `--batch`; with it the name selects whose decisions are reset |
+| `llm ask` | no | the name decides what the model is told |
+| `sessions mark-redo` | no | the name selects the resets |
+| `sessions withdraw-decision` | no | the name selects the decisions |
+| `mcp` | no | the name is an agent's |
 
 ## Sessions
 
@@ -268,7 +322,8 @@ question
 without the dialogue: `scholar llm ask my-review --doi 10.5555/example.3
 "Which language did the students use?"`, told the paper's decision in
 the same way (a machine verdict on a paper of a review sample is not
-told; `--by NAME` tells only what `decide -i --by NAME` would show, and
+told; `--by NAME` tells only what `decide -i --by NAME` would show, so
+`screener.name` is not used here; and
 `--without-decision` tells nothing). The question is noted on a
 decided paper under the `--by` name, and, as in `decide -i`, it ends
 that screener's blind screening: a later `sessions screen` by the same
@@ -622,6 +677,25 @@ key, quotes not found in the cached full text or abstract
 Crossref (`--metadata`); it changes nothing.
 `prov found-via` prints, for each saved session that returned a paper,
 the `scholar search` command that repeats the search. Lesson `enrich-verify-export`.
+
+### Sharing notes with a co-author
+
+```bash
+# your co-author
+scholar notes export bo.json
+# you
+scholar notes import bo.json
+```
+
+Notes belong to you, not to a session. `notes export` writes all of
+them to a file, and `notes import` adds the notes of such a file to
+yours. When you both have a note on a paper, both texts stay in it:
+yours first, then a line with the file's name, then theirs. Importing a
+file again changes nothing. A note that your co-author wrote under
+another id of the paper (before it had its DOI, say) lies beside yours
+until `scholar sessions reconcile` joins them. To restore a backup as it was,
+`notes import FILE --replace` deletes the notes you have; it says how
+many go, and asks.
 
 ## Full texts
 

@@ -116,15 +116,28 @@ keeps the kept note's text byte for byte and appends to it as text
 (never re-rendered: `_split_note_segments` keeps only the last of a
 repeated field and folds indented lines). The old note's prose goes
 below `From <old id>:`, unless the kept PROSE holds it as whole lines
-(idempotent). Each old block is appended as written unless the kept
-note has one for the same CLAIM: same text (trailing whitespace
-aside, header and key included) is skipped, a different one is a
-`NoteJoinConflict`, as is a moved note holding one claim in two
-different blocks; claim-less blocks are skipped when the same, else
-appended. `_note_parts` finds each part's raw text by parsing every
-prefix (the parser is online); `_merge_prov` is not used. On a
-conflict the old note stays under its old id. One WARNING either way
-(naming both ids, and the reason for a conflict). `migrate_paper_id`
+(idempotent). Since #1050 each part of it between such origin lines is looked
+for alone (`_parts_by_origin`; only an import's line, which has the day of the
+export, starts one: `From Smith 2020:` and `From doi:...:` are text; compared
+but for the ends of lines), so that two co-authors' notes sent back and
+forth settle; compared whole, they grew at every exchange. `notes import` joins
+with `of_another=True`: every addition, a block too, stands below `From <file>,
+exported <date>:`, and a block that records a claim differently is added as
+quoted text (`> `) instead of refused (`quoted=` tells; not back to who has the
+block). `test_random_exchanges_lose_nothing_and_settle` tries 2 and 3 people.
+After prose with a third person's part the origin line is repeated before the
+first block, which would else stand below that person's line.
+An import never looks for a former id
+(only a session knows it): the note lies beside one's own until `sessions
+reconcile` joins them (`test_an_imported_note_under_a_former_id`). Each old
+block is appended as written unless the kept note has one for the same
+CLAIM: same text (trailing whitespace aside, header and key included) is
+skipped, a different one is a `NoteJoinConflict`, as is a moved note holding
+one claim in two different blocks; claim-less blocks are skipped when the
+same, else appended. `_note_parts` finds each part's raw text by parsing
+every prefix (the parser is online); `_merge_prov` is not used. On a
+conflict the old note stays under its old id. One WARNING either way (naming
+both ids, and the reason for a conflict). `migrate_paper_id`
 returns a `NoteMove`: MOVED (also nothing to move), JOINED,
 KEPT_APART, LEFT (lock refused, the only false one), and SHARED, which
 only `move_stranded_notes` gives (another session holds the old id;
