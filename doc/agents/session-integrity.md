@@ -1103,9 +1103,15 @@ file, and every command that opens the session says that it waits.
 - **Why a baseline must be made.** Nothing records what two files were when
   they parted, and without a baseline the merge lets this session stand in
   silence. `parted_baseline(session, copy)` makes it from the histories of each
-  decision (`parted_decision`): both have the same verdict, so that is it; one
-  has the other's in its history (`form_it_went_on_from`, also in the form from
-  before a relabel), so the other did nothing; else both decided. Values
+  decision (`parted_decision`): both have the same verdict, so that is it; the
+  oldest that both have had since, standing or taken back (`verdicts_since`);
+  one that the other has in its history as a screening
+  (`form_it_went_on_from`); the earlier of two by one named person
+  (`own_earlier_verdict`); else both decided. A verdict is compared in every
+  form that it has had before a relabel (`forms_of`, `cleared_forms`,
+  `before_relabel`), without its labels: a verdict relabelled from human to
+  agent and then reset must not come back as a person's from a copy sent
+  before (`TestACorrectedSource`, through the real commands). Values
   without a history: what is alike is the baseline, so an addition of either
   side comes in and what differs stays ours. Nothing proves a removal, so what
   only the copy has comes back and is listed with the command that removes it.
@@ -1116,13 +1122,19 @@ file, and every command that opens the session says that it waits.
   fixed rule; the same whoever merges); a person's own earlier verdict is kept
   in the history too (`keep_lost_verdict(of_copy=True)`, a save drops it);
   home's citation keys stand, also those of retired ids (`merge_cite_keys`);
-  what an undo left (a verdict, labels) comes in; nothing is logged as "another
-  process" (`told_of_the_copy` reworks the rest).
+  what an undo left (a verdict, labels) comes in, and a reset stands over an
+  undo; nothing is logged as "another process" (`told_of_the_copy` reworks the
+  rest); a snapshot is not added beside one of the same verdict that counts no
+  more (`unite_screenings(of_copy=True)`). With `of_copy=None`, a save, all is
+  as it was. After the merge `keep_what_stood` puts every verdict that stood on
+  either side and is in no record into the history.
 - **Ids** (`settle_ids`, before the merge): DOI-less papers of the copy first
   get the ids they would get if added here (`part_namesakes`, `with_own_id`),
   and a decision id of their own where a namesake here has that one; a paper
   under two ids (added on both sides, or folded in opposite directions) gets
-  home's (`exchange_ids`); a decision that one side folded while it has a
+  home's (`exchange_ids`); two works under one DOI (`two_works_under_one_doi`)
+  are two decisions (`part_works`, `CopyMerge.apart` to `pair_with_file(new=)`),
+  and the report names the DOI (`_compare_works`); a decision that one side folded while it has a
   verdict, now or in its history, that the survivor lacks comes back under its
   own id (its tombstone and retirement go). A save whose file is as it was
   loaded does not bring such a record back (`as_loaded` in
@@ -1143,9 +1155,14 @@ file, and every command that opens the session says that it waits.
   nothing is written. Before the save a `pre-merge` copy; a refused save leaves
   neither it nor a kept file, and says so (`SessionNotSaved` without
   `unsaved`).
-- **Tests**: every pair of 16 acts over 6 starts in both directions, and random
-  lives of three people (`TestLivesAtRandom`): nothing lost, home's keys
-  unchanged, a second merge changes nothing, all end with one set of decisions.
+- **Tests**: every pair of 17 acts over 6 starts in both directions, 1,000
+  random cases of two acts on each side, and random lives of three people
+  (`TestLivesAtRandom`): nothing lost, home's keys unchanged, a second merge
+  changes no decision, all end with one set of decisions. Known to change in a
+  second merge: the source in an old reset record, where each side relabelled
+  another verdict of the paper (`add_reset` keeps the version with the later
+  stamp whole, as in a save). Known to differ from the true ancestor: a label that was
+  taken off and that an undo on the same side brought back may stay.
   Two files of 26 MB (10,000 papers): 310 to 363 MB at most, 16 to 18 s.
 - It is no tool for models or agents, on purpose.
 

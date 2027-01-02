@@ -427,8 +427,8 @@ No verdict is lost. Where both of you decided a paper, a person's verdict
 stands over a machine's, else the later one, and the other is kept in the
 record; the papers of yours that have another outcome now are listed first.
 Your own earlier verdict, from another computer, is kept in the paper's
-history. Whatever else came in is named or counted. Your citation keys do not
-change. If you both go on, send the merged file back, and your co-author puts
+history. What you took back or corrected after you sent the file stays so.
+Whatever else came in is named or counted. Your citation keys do not change. If you both go on, send the merged file back, and your co-author puts
 it in the place of theirs; if they have worked on since, they merge it instead,
 and the citation keys that the command lists stay different in the two. Notes,
 PDFs and the verdicts that a running `scholar mcp` has not saved are not in the
