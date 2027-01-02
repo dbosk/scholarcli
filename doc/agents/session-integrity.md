@@ -1130,9 +1130,16 @@ file, and every command that opens the session says that it waits.
   decision (`parted_decision`): both have the same verdict, so that is it; the
   oldest that both have had since, standing or taken back (`verdicts_since`);
   one that the other has in its history as a screening
-  (`form_it_went_on_from`); the earlier of two by one named person
-  (`own_earlier_verdict`); else both decided. A verdict is compared in every
-  form that it has had before a relabel (`forms_of`, `cleared_forms`,
+  (`form_it_went_on_from`); one whose giver, a person or an agent by name, has
+  given a later one on the other side, which stands there or did
+  (`own_earlier_verdict`: `sessions decide` keeps nothing of a screener's own
+  earlier verdict; not a classifier's, which decides pending papers only, so
+  two verdicts of one model are two runs; `corrections_in`: a relabel record
+  there names a verdict that was then replaced so; `labels_when_given`: a label
+  put on the old one since comes in; two agents of one name look the same, so
+  `MergedCopy.old` names each such verdict of the copy); else both decided. A
+  verdict is compared in every form that it has had before a relabel
+  (`forms_of`, `cleared_forms`,
   `before_relabel`), without its labels: a verdict relabelled from human to
   agent and then reset must not come back as a person's from a copy sent
   before (`TestACorrectedSource`, through the real commands). Values
