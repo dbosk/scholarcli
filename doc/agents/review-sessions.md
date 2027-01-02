@@ -2227,11 +2227,18 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
     for error places; the chosen records feed both the search and the
     fetch count; JSON `begin` has `"limit"` only when given; stderr
     says the selection line only with `--limit`.
-  - Not moved (other headless selections by status/tag, #865 report):
-    `llm sample --kept/--discarded`, `llm synthesize -t THEME`, the
-    screen sheet's `--pending`/`--sample`/tiers, `sessions show`'s
-    lists; the TUI's export key (`generate_csv_report`/
-    `generate_latex_report` from tui.nw) ignores the list's limit.
+  - The report asked for after the TUI (`sessions resume -R`, `search
+    --review -R`; there is no export key): `prompt_for_report(session,
+    app)` asks "Save only these papers?" (default no) when the list was
+    limited, `report_selection(app)` (#868, tui.nw
+    `sec:tui-report-limit`). The status filter joins as its atom
+    (`FILTER_PATTERNS`); a filter without one is named as left out; in
+    blind review nothing is asked and the report is of the whole session.
+  - Not moved, on purpose (#868): `llm sample --kept/--discarded` (two of
+    six conditions of `sample_population`) and `llm synthesize -t THEME`
+    (one pass makes every theme's group). Tests in llm_review.nw hold them
+    to `~s kept ~U` and `~s kept ~Y '^THEME$'`. Nor the screen sheet's
+    `--pending`/`--sample`/tiers and `sessions show`'s lists.
 - Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
   `~t work ~f smith` one, errors, `~B` with the text search's test
   paper and the real cache, `command_limit`/`select_decisions`); tui
