@@ -909,7 +909,9 @@ kinds given let the decision pass (decide -i: `rules_refuse` =
 `category_refusal` with `answer_kinds`; review TUI: `decision_refusal`
 with the kinds given), and Escape skips one label keeping earlier
 answers; no kind given -> nothing declared, the refusal shown (PR #803
-review). Not asked (no retry): `;`, `C`, the review TUI's
+review). A label skipped is not asked again by the `retry` of the same
+decision (`skipped_kinds`, #806); the next key press asks it again.
+Not asked (no retry): `;`, `C`, the review TUI's
 blind verdict, `ctrl+t` edit of a proposal. Never a guessed kind
 (`suggested_label_kind` is not used). **A keep over a discard keeps an
 undeclared label silently no more (#800)**: `undeclared_kept_lines(
@@ -1871,13 +1873,24 @@ title; with `max-height: 100%` alone it lost its bottom border at
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
 
+**The log while the window is open (#575)**: `ChatHost.run_async` (all
+three applications; a test lists them) runs inside `log_held()`: each root
+handler that writes to the terminal is replaced by a `HeldLines` (a
+`MemoryHandler` that puts each record into words when it comes) and writes
+its records, in order, once the window has closed, also after an error.
+Held, not shown as notices, since a log line may name a verdict that
+blind mode hides. What a thread *prints* goes to Textual's own stream and is
+lost.
+
 Screens too small for the tag dialog (#655; tui.nw "Screens too small
 for the dialog"): `fit_checklist` first calls `shed_chrome`, which
 sheds `SHED_ORDER` (field-margin, keys -> `SHORT_KEYS` "Enter: done;
 Escape: cancel", box, title) while `chrome_rows` (the dialog with the
 list at one label and the box at one line, title and keys measured by
 `wrapped_lines` at the dialog's width, the field `FIELD_ROWS` 3) is
-taller than the screen; if even all shed does not fit, the dialog is
+taller than the screen (the field's margin counted as `FIELD_MARGIN`
+whether shed or not, else two fittings take turns for ever, #1052); if
+even all shed does not fit, the dialog is
 hidden and `#tag-too-small` says "The screen is too small for this
 dialog: it needs N lines and has M. Escape cancels; a larger window
 shows the dialog." While it shows, the focus is None (Textual drops
@@ -1920,6 +1933,17 @@ Rich's `escape` is right only for what is printed on the terminal
 `test_text_reaches_markup_through_the_one_escape` reads tui.py: a new
 `Static`, `Label`, `notify` or `update` that puts a variable into markup
 fails it; escape it, or list a piece whose tags are ours in `OUR_MARKUP`.
+
+**Control characters (#1056, tui.nw `sec:tui-control-characters`)**: taken
+out of the finished lines, not of the texts: `ChatHost.get_line_filters` adds
+`PRINTABLE_LINES`, which every widget's strips pass, so a new dialog needs
+nothing. They have no width, so they leave no mark (`[2J` is what is seen of
+ESC [2J), unlike in the commands, whose `printable` (utils.nw) shows the
+escape. Stored texts are unchanged, and a field gives back its text with
+them. `TestControlCharacters` draws the list, the screens and every dialog
+and looks at the strips; a new dialog needs a row in its table. Not covered:
+what the commands print outside the window, but for the line at the exit on
+followed works (`end_review`, through `printable`).
 
 ## The TUI's keys (#618)
 

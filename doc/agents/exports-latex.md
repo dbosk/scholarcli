@@ -488,7 +488,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
     writes no file. Pending papers have no key.
   - Merge (`merge_cite_keys`, `sec:merge-cite-keys`): union; a key that both
     gave stays with the file's paper, ours gets a new one and a warning names
-    both (`tell_keys_lost`); of two keys of one paper the file's is the key.
+    both (`tell_keys_lost`; in `sessions merge` of a co-author's copy, `of_copy=`,
+    ours stand instead, #820); of two keys of one paper the file's is the key.
     Our keys are followed by the decision object
     (`keyed`, taken at the start of the merge), not by the id, which the merge
     can give to another paper; a record brought back takes its keys along
