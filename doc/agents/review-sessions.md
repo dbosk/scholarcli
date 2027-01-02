@@ -1874,9 +1874,10 @@ the tests (one of 727 characters for the cap and the scrolling);
 
 **The log while the window is open (#575)**: `ChatHost.run_async` (all
 three applications; a test lists them) runs inside `log_held()`: each root
-handler that writes to the terminal is replaced by a `MemoryHandler` and
-writes its records, in order, once the window has closed, also after an
-error. Held, not shown as notices, since a log line may name a verdict that
+handler that writes to the terminal is replaced by a `HeldLines` (a
+`MemoryHandler` that puts each record into words when it comes) and writes
+its records, in order, once the window has closed, also after an error.
+Held, not shown as notices, since a log line may name a verdict that
 blind mode hides. What a thread *prints* goes to Textual's own stream and is
 lost.
 
