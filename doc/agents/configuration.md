@@ -32,7 +32,8 @@ module that reads it. `scholar config` is typerconf's command
   dir 700; a failed copy or an unreadable file is a warning) with the
   lesson's own settings (`lesson-settings.json`) laid over it, and
   `config.json.copied`: an HMAC-SHA256 of each value under a random key
-  per copy (no values). `tutorial_shell_runner` turns SIGHUP/SIGTERM
+  per copy (no values). `screener.name` is left out of the copy
+  (`without_the_learners_name`), so that a lesson prints the same for all. `tutorial_shell_runner` turns SIGHUP/SIGTERM
   into `SystemExit(128+n)` while the shell runs (`ending_on_hangup`,
   old handlers restored), and in a `finally` `keep_lesson_settings`
   keeps only the settings the copy changed (`changed_settings` against
@@ -60,6 +61,7 @@ registry; typerconf raises if an owner declares more or fewer names.
 | `proxy` | `SCHOLAR_PROXY` | `network.PROXY` (validate `validate_proxy`, redact `redact_proxy`); `--proxy` is `PROXY.override(url, "--proxy")` via `set_proxy`; `configured_proxy()` raises `ProxyConfigError` naming the source for an unusable one |
 | `user_agent` | `SCHOLAR_USER_AGENT` | `network.USER_AGENT` (default `default_user_agent`); `network.user_agent` |
 | `max_read` | `SCHOLAR_MAX_READ` | `llmtools.MAX_READ_SETTING` (type `reading_budget`: a whole number above 0, as text or a number written by hand; `3e5` refused as text, taken as a number); `max_read_setting()` raises `SettingError` |
+| `screener.name` | none (a shell hands its variables to agents) | `utils.SCREENER_NAME` (type `name_on_one_line`: `text` with every Unicode space as a plain one; validate `check_screener_name`: one printable line). Read by `cli.screener_name` and `cli.unused_name_words` ALONE, which first check that a person is at the keyboard; no other module may read it (review-sessions.md, "The person's name") |
 | `scopus.view` | `SCOPUS_VIEW` | `providers.SCOPUS_VIEW_SETTING` (`auto`/`complete`/`standard`, lowered); `scopus_view_mode(value)` (an explicit value wins; bad = warning, `auto`) |
 | `pdf.fetch` | `SCHOLAR_PDF_FETCH` | `pdf.PDF_FETCH` (`on`/`off`, lowered, default `on`); `reader_fetch` (`--no-fetch` wins; bad = warning, on). Readers: `sessions grep`, `llm classify`, `llm ask`, `rq --full-text`, `sessions decide -i` |
 | `pdf.order` | `SCHOLAR_PDF_ORDER` | `pdf.PDF_ORDER` (type `pdf_order_text`: routes `s2`, `publisher`, `unpaywall`, each once, stored as `a,b`; default by `proxy_configured()`: `publisher,s2,unpaywall` with a proxy, an unusable one included, `s2,unpaywall,publisher` without); `pdf_order()` (bad = warning, the default) |
