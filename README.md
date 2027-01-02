@@ -215,6 +215,9 @@ does, `O` sorts in reverse, and `B` opens a paper's page in a browser;
 on a paper's screen `J` and `K` show the next and the previous paper,
 `G` enriches it, Enter, Backspace, Space and `-` scroll, and `q`,
 Escape or `i` go back; `ctrl+g` cancels a dialog; F1 lists every key.
+The list gives each paper two lines and cuts a long title or a long list
+of authors with "..."; Enter shows the whole. After a sort the cursor is
+still on the paper it was on.
 
 To decide a few papers yourself in the terminal, for instance when an
 agent asks you about them, add `-i`:
