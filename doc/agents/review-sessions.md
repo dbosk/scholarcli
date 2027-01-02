@@ -623,6 +623,26 @@ so comparing marks would count two marks as agreement and drop or
 miscount the mixed pairs, inflating the agreement. The report's lists of discarded papers by motivation
 (`all_motivations`) still list the mark as a heading.
 
+## A DOI that a person types (#867)
+
+- `scholar.typed_doi(text)` is the one reader: bare, `doi:` (a blank after
+  it too), `doi.org/...` with or without scheme, `dx.`/`www.`; an address's
+  percent-escapes decoded once; case kept; no judgement (what is no DOI
+  comes back stripped). `typed_paper_id(text)` = `doi:` + its lower case,
+  else the text.
+- Every `--doi` is made by `cli.doi_option(help)` (Typer `parser=`), so a
+  command sees only the bare DOI. Never write `typer.Option("--doi")`:
+  `TestTypedDoi.test_every_doi_option_uses_the_one_reader` walks the
+  program and fails. The 14: enrich, pdf (import), llm classify, llm ask,
+  sessions add, chain, decide, explain-miss, relabel, reset, screen,
+  set-abstract, undo, withdraw-decision.
+- Where a DOI or something else may stand: lines of files
+  (`decisions_named_by`), `reconcile --keep-apart`, `notes show`, `prov
+  found-via`, `sessions known`/`sessions check --known` (`_known_doi`), the
+  sources of `pdf` (`extract_doi`). `decisions_by_doi_and_id` keys by
+  `Paper._normalize_doi`.
+- Not a person's: what models name (llmtools' own lookup).
+
 ## Deciding a paper yourself: `sessions decide -i` and the glossary (#561)
 
 **Agents: do not ask the user to decide a paper in the chat.** Give the
