@@ -824,6 +824,8 @@ sessions, undeclared, dropped default) counts as no criterion: a keep
 with `supports-claim` + undeclared `loops` passes, a discard resting on
 undeclared `ec-pop` is refused and told to declare it (neither the
 suggested kind, a guess, nor refusing every undeclared label).
+The helps of `decide`, `screen` and `check-rules` state these rules in the
+same sentences (`TestTheRulesInTheHelp`, #866); a change goes in all three.
 `label_rule_breaches(kinds, status, tags)` -> names from
 `LABEL_RULE_BREACHES` (`keep-with-exclusion`, `keep-without-inclusion`,
 `discard-without-exclusion`; kept-adjacent alone breaks both);
