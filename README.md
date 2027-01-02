@@ -619,6 +619,21 @@ Crossref (`--metadata`); it changes nothing.
 `prov found-via` prints, for each saved session that returned a paper,
 the `scholar search` command that repeats the search. Lesson `enrich-verify-export`.
 
+### Sharing notes with a co-author
+
+```bash
+scholar notes export bo.json
+scholar notes import bo.json
+```
+
+Notes belong to you, not to a session. `notes export` writes all of
+them to a file, and `notes import` adds the notes of such a file to
+yours. When you both have a note on a paper, both texts stay in it:
+yours first, then a line with the file's name, then theirs. Importing a
+file again changes nothing. To restore a backup as it was,
+`notes import FILE --replace` deletes the notes you have; it says how
+many go, and asks.
+
 ## Full texts
 
 ```bash
