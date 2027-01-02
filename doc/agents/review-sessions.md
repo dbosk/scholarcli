@@ -673,7 +673,10 @@ miscount the mixed pairs, inflating the agreement. The report's lists of discard
 - Where a DOI or something else may stand: lines of files
   (`decisions_named_by`), `reconcile --keep-apart`, `notes show`, `prov
   found-via`, `sessions known`/`sessions check --known` (`_known_doi`), the
-  sources of `pdf` (`extract_doi`). `decisions_by_doi_and_id` keys by
+  sources of `pdf` (`extract_doi`), the ids of `llm classify --ids`
+  (`listed_paper_id`) and of `pdf fetch --session` (`session_id_of`).
+  Nothing (empty or blanks) given to `notes show` or `prov found-via`
+  finds nothing. `decisions_by_doi_and_id` keys by
   `Paper._normalize_doi`.
 - Not a person's: what models name (llmtools' own lookup).
 
