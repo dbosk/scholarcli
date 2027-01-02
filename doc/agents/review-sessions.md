@@ -1932,6 +1932,16 @@ Rich's `escape` is right only for what is printed on the terminal
 `Static`, `Label`, `notify` or `update` that puts a variable into markup
 fails it; escape it, or list a piece whose tags are ours in `OUR_MARKUP`.
 
+**Control characters (#1056, tui.nw `sec:tui-control-characters`)**: taken
+out of the finished lines, not of the texts: `ChatHost.get_line_filters` adds
+`PRINTABLE_LINES`, which every widget's strips pass, so a new dialog needs
+nothing. They have no width, so they leave no mark (`[2J` is what is seen of
+ESC [2J), unlike in the commands, whose `printable` (utils.nw) shows the
+escape. Stored texts are unchanged, and a field gives back its text with
+them. `TestControlCharacters` draws the list, the screens and every dialog
+and looks at the strips; a new dialog needs a row in its table. Not covered:
+what the commands print outside the window.
+
 ## The TUI's keys (#618)
 
 tui.nw `sec:abstract-screen` ("The keys follow mutt's"),
