@@ -355,7 +355,14 @@ pre-#195 record tagged `supports-claim, off-topic-false-hit` shows
 `off-topic-false-hit`; records with one category or none print as
 before. The prompt version does not move (it hashes a fixed probe,
 not the session's examples). `sessions show` does not list such
-records.
+records. Those among them with neither an inclusion nor an exclusion label
+(#557; a decision from before the kinds) are warned of when a
+classification starts: `unlabelled_examples_notice(session)` (count, the
+first 3, the `sessions decide` and `sessions labels` commands that mend the
+first), on stderr by `llm classify` (both screens; not with
+`--no-examples`), once a run in the TUI's pane before its first `m` (not in
+blind mode). A discard under an inclusion label only ("supports,
+excluded") is not named.
 
 ### Open themes with `--allow-new-tags` (#872)
 
