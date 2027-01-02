@@ -350,15 +350,16 @@ recordings the refusal cites, integration drift test).
 A keyword search's record cannot show what it missed; a search by
 meaning can check it. `OpenAlexSemanticProvider` (`openalex-semantic`,
 providers.nw `sec:openalex-semantic`; limits from
-https://help.openalex.org/api/semantic-search/: 50 results, 2000
-characters, 1 request/s, one search parameter per request) is one
+https://help.openalex.org/api/semantic-search/: 50 results, 1 request/s,
+1,500 characters, the cap of `search=`
+(https://help.openalex.org/api/searching/; the first page says 2,000, #1049), one search parameter per request) is one
 request `pyalex.Works().similar(q).get(per_page=min(limit, 50))`, no
 paging (`limit` 0 → 50). `default_enabled = False`, `MAX_LIMIT = 50`,
 `RANKED_LIST = True`, quota group `openalex`. It refuses (failed, not
 cached, via the inherited `search()` catch-all) any filter
-(`not filters.is_empty()`) and any question over 2000 characters
-(OpenAlex would truncate, so the recorded question would not be the
-one matched). It returns a `RankedPapers` (list subclass with
+(`not filters.is_empty()`) and any question over `OPENALEX_SEMANTIC_MAX_CHARS`
+(OpenAlex refuses it or truncates it, and then the recorded question would
+not be the one matched). It returns a `RankedPapers` (list subclass with
 `scores` = `relevance_score` per rank and `fetched_at`, UTC ISO); that
 is what the cache stores (`CACHE_VERSION = 3`), so a hit keeps the
 original fetch time; `search()` sets `last_from_cache`. A limiter
@@ -374,7 +375,7 @@ refusal sets `last_error` (else it would read as 0 works).
   otherwise).
 - **CLI search** (`<<refuse what a semantic search cannot do>>`, right
   after provider names are resolved): with `openalex-semantic` it must
-  be the only provider and the query ≤ 2000 (exit 2); the limit is
+  be the only provider and the query ≤ 1,500 (exit 2); the limit is
   lowered to 50 before the search, so the record (and
   `prov found-via`) says `--limit 50`. Filters are refused by
   `<<refuse filters for a semantic search>>` right after the
@@ -401,7 +402,7 @@ refusal sets `last_error` (else it would read as 0 works).
   through `fetch_paper_batch`, see "DOI lookups in batches") fills them
   in; if it fails, nothing is cached and `last_note` ("... matched by
   title and first author only") appears as `note` in the check's
-  text/JSON/evidence (`check_note`). The 2000-character question limit
+  text/JSON/evidence (`check_note`). The 1,500-character question limit
   applies to `openalex` only. Per question one
   provider search (quota pre-check → failed with the limiter's reason),
   then `review.check_against_sessions(papers, sessions, known)` →
@@ -795,6 +796,12 @@ OpenAlex and IEEE (`apikey` in the URL) error logs use it. The OpenAlex
 `/works` probe sends the key as `Authorization: Bearer` (documented,
 as pyalex does); `/rate-limit` keeps the `api_key` parameter (the only
 form documented for it).
+
+**A missing key (#1049).** A keyed provider without its key sends nothing and
+fails the search with `missing_key(VARIABLE, ...)` ("no API key: set
+IEEE_API_KEY"), never `SEARCH_CUT_SHORT`; a lookup by DOI has the same words in
+`last_lookup_declined`. Not cached. `TestSearchWithoutItsKey` goes over every
+registered provider that is not available, so a new keyed one is held to it.
 
 ## Citation answers (`chain_answer`, #377)
 
@@ -1306,7 +1313,8 @@ fewer than two other words are left in the phrase ("learning by", not
 there as documented: `search=` takes 1,500 characters
 (`OPENALEX_SEARCH_MAX`), its exact and title-abstract forms have no such
 limit, so none for a query with `*` or `?`; the advice
-(`openalex_long_query_advice`) also ends the failed search's reason),
+(`openalex_long_query_advice`) also ends the failed search's reason; and for openalex-semantic, whose
+questions have the same limit and no other form),
 `not-in-syntax`). `scholar lint
 "Q" [-p P]... [-f table|json]` / `scholar lint -n SESSION` (current
 records only, each query with its providers, merged records'

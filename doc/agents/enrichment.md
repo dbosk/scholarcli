@@ -126,7 +126,7 @@ account of it.
   target, error)`; the row names `source` exactly as written (case,
   repeats, `HASH:`), blank lines get no row; `fetch_pdfs` takes str or
   `FetchRequest`, `fetch_pdf` also a `Paper` (named by its id). `doi:`
-  (any case) → the DOI by `Paper._normalize_doi`, no session needed;
+  (any case) → the DOI by `typed_doi`, lower case, no session needed;
   `hash:` without `--session` → error row saying to pass it. With
   `--session S` (`reading=True`) all `doi:`/`hash:` sources go through
   ONE `review.drawn_decisions` call (it indexes every decision; one call

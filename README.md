@@ -256,7 +256,8 @@ name adds to it, and a paper found again keeps its decision.
 (capped at 100)"), the order its answer came in and the command that
 repeats it, then the papers by status with their ids. `sessions decide`
 records decisions without the interactive screen; `--source` says who
-decided (`human`, `agent` or `llm`), and a discard needs a tag.
+decided (`human`, `agent` or `llm`). A keep needs an inclusion label and
+a discard an exclusion label (`sessions labels` lists them by kind).
 `sessions resume` opens the review screen (lesson
 `reviewing-in-the-tui`). Its keys follow the mail reader mutt's: `s`
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
