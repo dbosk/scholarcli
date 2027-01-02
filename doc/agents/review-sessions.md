@@ -83,18 +83,24 @@ Every other line of `print_session_details` is a `Text` too
 the highlighter applied as `Console.print` applies it to a string, so
 terminal colours stay); no stored string goes through markup.
 **The person's name (`screener.name`, #821).** `cli.screener_name(by,
-person=True, otherwise=...)` is the one function that gives a command the
+person=True, otherwise=..., from_file=False)` is the one function that gives a command the
 name of the configuration as the default of `--by` (cli.nw
 `sec:screener-name`). It returns `by` when given; the setting only when
 `person`, `terminal_attached()` (stdin AND stdout) and no variable of
 `AGENT_SHELL_VARIABLES` (`CLAUDECODE`, `AI_AGENT`) is set (then one line on
 stderr says so, without the value); and prints `as NAME (from your
-configuration; ...)` on stderr. An agent on a PTY without those variables is
-taken for the person: nothing tells them apart. `unused_name_words()` is the
+configuration; ...)` on stderr. Verdicts `from_file` (`--verdicts-file` of
+decide and screen) may be somebody else's and never get the name: one line on
+stderr says so, decide records no name and screen refuses. `--reasons-file`
+goes with a typed verdict and keeps the name. An agent on a PTY without those
+variables is taken for the person, also Claude Code's in a new window of a
+tmux that the person runs (the window gets the server's environment), and so
+is a script run at the terminal: nothing tells them apart.
+`unused_name_words()` is the
 sentence that existing messages about a missing name add without a terminal
 (decide's warning, the refusals of screen and undo).
 Callers: `sessions decide` (`person=source == "human"`, and `-i`), `screen`
-(`person=as_kind == "human"`), `resume`, `search --review` (no `--by`),
+(`person=as_kind == "human"`), both with `from_file`, `resume`, `search --review` (no `--by`),
 `undo` (only when somebody's name is on the decision; one without a name is
 taken back as before, and the question says "This is a decision without a
 name"), `relabel`, `rescreen --mark`, `retire-search`, `known --add`,

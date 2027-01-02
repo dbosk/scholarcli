@@ -201,17 +201,28 @@ Example (from your configuration; ...)`. A `--by` you give wins, so a
 colleague at your machine gives theirs. The name is never guessed.
 
 It is used only for a person at a terminal: standard input and output must
-both be one. In a pipe, a script or an agent's shell nothing is signed with
-it, and the command does what it does without a name. Scholar cannot always
-tell an agent from a person, though: an agent that works in a terminal of its
-own (as in `tmux`) passes for you, unless its program marks its shells, as
-Claude Code does (`CLAUDECODE` or `AI_AGENT`). So agents should always give
-`--source agent` and a `--by` of their own.
+both be one. In a pipe or an agent's shell nothing is signed with it, and
+the command does what it does without a name. Scholar cannot always tell an
+agent from a person, though:
+
+- An agent that works in a terminal of its own (as in `tmux`) passes for you,
+  unless its program marks its shells, as Claude Code does (`CLAUDECODE` or
+  `AI_AGENT`).
+- So does an agent of Claude Code when it opens a window in a `tmux` that you
+  already run: the window does not get the marks.
+- A script that you run at your terminal counts as you, also one that an
+  agent wrote.
+
+So agents should always give `--source agent` and a `--by` of their own.
+
+A file of verdicts (`--verdicts-file`) is never signed with your stored name,
+since the verdicts may be a colleague's or an agent's. Give `--by` with it,
+also for your own.
 
 | Command | Your name is the default | When, or why not |
 |---|---|---|
-| `sessions decide` | yes | a person's decision, also with `-i`; never with `--source agent` or `llm` |
-| `sessions screen` | yes | only with `--as human` |
+| `sessions decide` | yes | a person's decision, also with `-i`; never with `--source agent` or `llm`, nor with `--verdicts-file` |
+| `sessions screen` | yes | only with `--as human`, and not with `--verdicts-file` |
 | `sessions resume` | yes | the whole review |
 | `search --review` | yes | the whole review (it has no `--by`; `sessions resume` has) |
 | `sessions undo` | yes | a decision without a name is still taken back as one |
