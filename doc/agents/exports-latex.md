@@ -1376,4 +1376,6 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   table is a fragment read without the report).
   `returned_by_a_search` and `audit_hand_sentence` use
   `NON_SEARCH_PROVIDERS`; `audit_databases_sentence` drops `hand` only.
-- The TUI's `prompt_for_report` keeps the standalone default.
+- The TUI's `prompt_for_report` keeps the standalone default, and hands both
+  generators a `Selection` when the reviewer wants the limited list only
+  (#868, review-sessions.md).

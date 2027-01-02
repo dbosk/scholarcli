@@ -657,6 +657,29 @@ so comparing marks would count two marks as agreement and drop or
 miscount the mixed pairs, inflating the agreement. The report's lists of discarded papers by motivation
 (`all_motivations`) still list the mark as a heading.
 
+## A DOI that a person types (#867)
+
+- `scholar.typed_doi(text)` is the one reader: bare, `doi:` (a blank after
+  it too), `doi.org/...` with or without scheme, `dx.`/`www.`; an address's
+  percent-escapes decoded once; case kept; no judgement (what is no DOI
+  comes back stripped). `typed_paper_id(text)` = `doi:` + its lower case,
+  else the text.
+- Every `--doi` is made by `cli.doi_option(help)` (Typer `parser=`), so a
+  command sees only the bare DOI. Never write `typer.Option("--doi")`:
+  `TestTypedDoi.test_every_doi_option_uses_the_one_reader` walks the
+  program and fails. The 14: enrich, pdf (import), llm classify, llm ask,
+  sessions add, chain, decide, explain-miss, relabel, reset, screen,
+  set-abstract, undo, withdraw-decision.
+- Where a DOI or something else may stand: lines of files
+  (`decisions_named_by`), `reconcile --keep-apart`, `notes show`, `prov
+  found-via`, `sessions known`/`sessions check --known` (`_known_doi`), the
+  sources of `pdf` (`extract_doi`), the ids of `llm classify --ids`
+  (`listed_paper_id`) and of `pdf fetch --session` (`session_id_of`).
+  Nothing (empty or blanks) given to `notes show` or `prov found-via`
+  finds nothing. `decisions_by_doi_and_id` keys by
+  `Paper._normalize_doi`.
+- Not a person's: what models name (llmtools' own lookup).
+
 ## Deciding a paper yourself: `sessions decide -i` and the glossary (#561)
 
 **Agents: do not ask the user to decide a paper in the chat.** Give the
@@ -838,6 +861,8 @@ sessions, undeclared, dropped default) counts as no criterion: a keep
 with `supports-claim` + undeclared `loops` passes, a discard resting on
 undeclared `ec-pop` is refused and told to declare it (neither the
 suggested kind, a guess, nor refusing every undeclared label).
+The helps of `decide`, `screen` and `check-rules` state these rules in the
+same sentences (`TestTheRulesInTheHelp`, #866); a change goes in all three.
 `label_rule_breaches(kinds, status, tags)` -> names from
 `LABEL_RULE_BREACHES` (`keep-with-exclusion`, `keep-without-inclusion`,
 `discard-without-exclusion`; kept-adjacent alone breaks both);
@@ -2239,11 +2264,18 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
     for error places; the chosen records feed both the search and the
     fetch count; JSON `begin` has `"limit"` only when given; stderr
     says the selection line only with `--limit`.
-  - Not moved (other headless selections by status/tag, #865 report):
-    `llm sample --kept/--discarded`, `llm synthesize -t THEME`, the
-    screen sheet's `--pending`/`--sample`/tiers, `sessions show`'s
-    lists; the TUI's export key (`generate_csv_report`/
-    `generate_latex_report` from tui.nw) ignores the list's limit.
+  - The report asked for after the TUI (`sessions resume -R`, `search
+    --review -R`; there is no export key): `prompt_for_report(session,
+    app)` asks "Save only these papers?" (default no) when the list was
+    limited, `report_selection(app)` (#868, tui.nw
+    `sec:tui-report-limit`). The status filter joins as its atom
+    (`FILTER_PATTERNS`); a filter without one is named as left out; in
+    blind review nothing is asked and the report is of the whole session.
+  - Not moved, on purpose (#868): `llm sample --kept/--discarded` (two of
+    six conditions of `sample_population`) and `llm synthesize -t THEME`
+    (one pass makes every theme's group). Tests in llm_review.nw hold them
+    to `~s kept ~U` and `~s kept ~Y '^THEME$'`. Nor the screen sheet's
+    `--pending`/`--sample`/tiers and `sessions show`'s lists.
 - Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
   `~t work ~f smith` one, errors, `~B` with the text search's test
   paper and the real cache, `command_limit`/`select_decisions`); tui
