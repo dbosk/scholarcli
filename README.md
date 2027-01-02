@@ -357,7 +357,10 @@ scholar sessions labels my-review split repetition nesting --doi 10.5555/example
 
 `rename` gives a label another name, `merge` makes one label of two, and
 `split` gives the papers that you name (`--doi`, `--paper-id`, or `--ids FILE`)
-another label in place of the one they have; define the new label first.
+another label in place of the one they have; define the new label first. A
+name that was renamed or merged away needs no definition: the split takes it
+back into use with the meaning it had. If another copy of the work keeps the
+old label, the answer names it.
 `--dry-run` shows what would happen. No verdict changes, nor who gave it: the
 numbers of `sessions agreement` stay as they were. What the screeners said, and
 notes and reasons, keep the words that were used, and the command names the

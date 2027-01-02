@@ -142,9 +142,21 @@ had NEW too, `beside` when OLD stays on it), through `labels_as_changed`. The se
 (rename: says the merge command), Scholar's own labels, a category on
 either side, two kinds, a merge that would make a stored verdict read
 otherwise (`read_otherwise_if_merged`), a split to a label without a
-meaning. Way back of a merge: `split NEW OLD --as-before`
+meaning, a merge or split into a dropped default. A split into a FORMER name
+(`former_label`: renamed or merged away) takes the name back into use with its
+old meaning and OLD's kind, and says so ("loops is in use again: MEANING");
+from then on the name means itself (`names_of_now`), while a version that
+lacks the rename still goes through it first. A split names the other copies
+of the work that keep OLD (`copies_left_with`). Way back of a merge: `split NEW OLD --as-before`
 (`merge_to_undo`, `papers_of_merge`): the papers the merge changed that
-still have NEW; refused when OLD is in use again. Not done: the TUI, a
+still have NEW; refused when OLD is in use again; after a merge on no paper it
+gives back meaning and kind alone. **When is a change "since"** (`labels_as_changed`):
+later than the verdict, or earlier and not contradicted by the decision's own
+labels, since a TUI that was open decides without having heard of it
+(`test_a_label_changed_elsewhere_keeps_the_review_s_screening`); so the merge
+also keeps the place of a label that was replaced (`carry_labels`). `sessions
+show` lists two changes of a paper, of more the last "and N earlier"; the
+report leaves out a rename that led back. Not done: the TUI, a
 tool for models, `~Y OLD` in the limit.
 **`scholar sessions reset S (--doi D|--paper-id ID|--source SRC|--all)
 [--dry-run] [--note TEXT] [--by NAME] [--all-copies] [--redo]`** (#248, cli.nw

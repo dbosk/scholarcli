@@ -106,7 +106,9 @@ context (#107). `review.save_session` now:
   calls it too. A session without changes goes through no decision for it
   (`test_a_session_without_changes_pays_nothing`); a rename of a label on
   5,000 of 10,000 papers took 7.7 s, a `define` 5.4 to 6.6 s (2027-01-02, a
-  busy machine). `settle_label_names` ends the save. Tested as pairs
+  busy machine). `settle_label_names` ends the save and follows an undo: a former name given
+since is put right WITH the record of the change (`replay_renames`), so that a
+merge taken back finds the paper. Tested as pairs
   of every change with decide, reset, untag and tag in both save orders
   against the two sequential results (`TestTwoChangesAtOnce`). Two
   processes that rename ONE label differently: both names stay in use and a
