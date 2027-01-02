@@ -378,7 +378,9 @@ seeded random sample of the pending papers the tier leaves out and
 records the draw in the session. Once the sample is screened,
 `sessions tier-sample --report` gives the share of the sampled records
 that bear on the question, with a 95% interval, and a sentence for a
-method section; before that, it gives no rate. Lesson `tiered-search`.
+method section; before that, it gives no rate. `--rest-name "Opus 4.8"`
+also counts the pending papers below the tier that hold a name in title or
+abstract, and prints the command that lists them. Lesson `tiered-search`.
 
 ```bash
 scholar search -n my-review --group counter "q against the claim"
