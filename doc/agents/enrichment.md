@@ -114,7 +114,7 @@ account of it.
   (tested).
 - **Fetch** (#345, pdf.nw `sec:pdf-fetch`/`sec:pdf-text`, cli.nw
   `sec:pdf-fetch-cli`): `scholar pdf fetch [SOURCE ...] [--text] [-f
-  tsv|json]` → `fetch_pdf(source, text=, progress_callback=)` →
+  tsv|json|jsonl]` → `fetch_pdf(source, text=, progress_callback=)` →
   `PDFFetch(source, path, error, text)`, never raises for the source:
   `source_problem` (not `extract_doi` and not an http(s) URL with a
   host → row error "neither a DOI nor an http or https URL", no
@@ -204,12 +204,14 @@ account of it.
   extra argument (...)" on stderr and exits 2 (a `click.UsageError`
   raised in the command exited 1). No argument: stdin lines
   (`fetch_sources_from_stdin`: blank and `#` lines dropped; a terminal
-  is not read); none at all → exit 2, as is a `-f` other than tsv/json
+  is not read); none at all → exit 2, as is a `-f` other than tsv/json/jsonl
   (checked first). Rows in input order, `csv.writer` tab, `\n`, no
   header, flushed per source: source, path or `-`, `OK` | `ERROR:
   reason`, with `--text` the text path or `-` (`fetch_row`); `-f json`
   objects `source, path|null, status OK|ERROR, error|null[, text]`
-  (`fetch_object`), printed at the end. Exit 1 if any row failed (a
+  (`fetch_object`), printed at the end; `-f jsonl` the same objects, one per
+  line, flushed per source like tsv, so a stopped fetch keeps them (#571).
+  Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
   **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
   `fetch_pdf` calls `judge_fetched_text(text_path, works)` =
