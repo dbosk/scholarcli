@@ -2326,11 +2326,11 @@ API, which makes the text of the rows in sight only. Measure with
   with the cursor on the same decision (`held_as`, by `decision_id`), or
   says `ROW_GONE` and returns None. So a key asks for its row ONCE and
   hands it on (`decides_the_work(row, choice)`): a second question after
-  a refusal gets the neighbour. The label dialogs of `T` and `d` carry the
-  decision they were opened for (`still_held`), not the row. `chosen_row()` adds the notice for an
+  a refusal gets the neighbour. Every dialog about one paper carries
+  the decision it was opened for, and its answer goes through `still_held`. `chosen_row()` adds the notice for an
   empty list.
-- Up/Down are `ScrollView`'s bindings (no id); `action_scroll_up/down`
-  move the cursor. A click opens a paper only when press and release are
+- Up/Down are bound in `PaperList` without ids (ListView's words, for
+  F1), else `ScrollView` scrolls with them. A click opens a paper only when press and release are
   on one row (the whole list is one widget, so a drag ends in a click).
   Selecting text with the mouse: `apply_offsets` + `get_selection`.
 - Tests read the list with `listed(app)` (all rows, uncut), `cursor_row`
