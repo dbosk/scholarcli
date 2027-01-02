@@ -120,7 +120,7 @@ import requests
 from scholar import network
 from scholar.ratelimit import RateLimited
 from scholar.cache import get_cache_dir
-from scholar.unpaywall import resolve_pdf_url
+from scholar.unpaywall import cached_pdf_locations, resolve_pdf_url
 from scholar.utils import (
     atomic_write_text,
     command_value,
@@ -4805,7 +4805,8 @@ def download_doi_pdf(
 
     After a refusal (`PDFRefusedError`; `refused` are those met before the call)
     the other open copies are tried: `preprint_urls`, the PDF links of
-    preprints recorded for the work, then OpenAlex's open locations.
+    preprints recorded for the work, then Unpaywall's other copies, then
+    OpenAlex's open locations.
     Without `hint` the message leaves out the import line, for a caller
     that adds lines of its own.  A link that leads to a paper `apart`
     (`review.links_apart`) is not followed, nor an earlier download used that
@@ -4923,6 +4924,17 @@ only by documented, plain HTTP routes:
   ([[preprint_versions]], \cref{sec:version-dedup}), when the source is
   a record (a session id).
   It costs no request to find.
+\item[Unpaywall's other copies] Every copy with a PDF link in
+  Unpaywall's answer for the DOI, of which the route
+  [[Unpaywall]] tried only the best
+  (\url{https://github.com/dbosk/scholarcli/issues/559}).
+  The best copy is often the publisher's, whose host may be the one
+  that refused, while a repository's is further down the list.
+  They are read from the cached answer ([[cached_pdf_locations]]), so
+  they cost no request and come before OpenAlex's; when Unpaywall was
+  not asked, since it is not in the order of routes or there is no
+  contact address, and has no earlier answer in the cache, there are
+  none.
 \item[OpenAlex's open locations] Every location of the work that
   OpenAlex calls open and gives a PDF link for
   ([[get_pdf_locations]], \cref{sec:preprint-lookups} in the providers
@@ -4963,7 +4975,8 @@ that a download does not make.
 \paragraph{Another version.}
 A copy found this way need not be the published version: the arXiv
 location recorded for an SSRN paper is a submitted version.
-OpenAlex says which a location holds, in its [[version]]
+OpenAlex and Unpaywall say which a location holds, in its [[version]],
+with the same words
 (\enquote{Which version this copy holds: [[publishedVersion]],
 [[acceptedVersion]], or [[submittedVersion]]}, the same documentation
 page as above), and a preprint link recorded by deduplication is a
@@ -4971,9 +4984,12 @@ preprint by its origin.
 The copy taken is recorded as any DOI download is
 ([[record_doi_download]]), and the name of the route says which copy
 it is: [[OpenAlex (arXiv, submittedVersion)]], or
-[[a recorded preprint (arxiv.org)]]; a location that OpenAlex gives as
-the published version, or without a version, is named by its host
-alone.
+[[a recorded preprint (arxiv.org)]], or
+[[Unpaywall (repository.example, acceptedVersion)]]; a location that is
+given as the published version, or without a version, is named by its
+host alone.
+One function names them ([[open_location_route]]), so that a copy is
+told as another version by the same rule whichever service knew of it.
 The record also says [[other_version]], which [[pdf fetch]] reports
 (\cref{sec:pdf-fetch}).
 [[sessions grep]] labels such a text as any DOI download,
@@ -4996,7 +5012,8 @@ It is not done, for three reasons.
 The copies come from the same work: an OpenAlex location is a copy
 that OpenAlex itself merged into the work of this DOI, and a recorded
 preprint was linked by the same normalised title and first author's
-surname (\cref{sec:version-dedup}); the candidates of Unpaywall and Semantic
+surname (\cref{sec:version-dedup}); Unpaywall's are the copies it gives
+for the DOI itself; the candidates of Unpaywall and Semantic
 Scholar, which are filed without a check, are no safer.
 The check needs a title, and a fetch by DOI has none: [[pdf fetch]]
 judges its texts without one ([[judge_fetched_text]]).
@@ -5014,19 +5031,29 @@ def refused_hosts(refusals: Iterable["PDFRefusedError"]) -> set[str]:
     return {urlsplit(refusal.refused_at).netloc.lower() for refusal in refusals}
 
 
+def open_location_route(
+    service: str, host: str, version: str | None
+) -> tuple[str, bool]:
+    """The name of the route to the open copy that `service` knows of on
+    `host`, and whether it is another version than the published one."""
+    if version and version != PUBLISHED_VERSION:
+        return f"{service} ({host}, {version})", True
+    return f"{service} ({host})", False
+
+
 def other_open_copies(
     doi: str,
     preprint_urls: Iterable[str] = (),
     refusals: Iterable["PDFRefusedError"] = (),
     progress_callback: Callable[[str], None] | None = None,
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[tuple[str, str, bool]]:
     """
     Yield `(source, url, other_version)` for the open copies of `doi`
-    to try after a refusal: `preprint_urls` first, then OpenAlex's open locations with a
-    PDF link. Links on the hosts of `refusals` are left out, read when
+    to try after a refusal: `preprint_urls` first, then the copies of
+    Unpaywall's cached answer, then OpenAlex's open locations with a PDF
+    link; a link may come twice. Links on the hosts of `refusals` are left out, read when
     each link comes up, so that a list the caller extends counts.
-    Lazy: OpenAlex is asked only when the recorded preprints have been
-    tried.
+    Lazy: OpenAlex is asked only when the others have been tried.
     """
     def wanted(url):
         if urlsplit(url).netloc.lower() in refused_hosts(refusals):
@@ -5037,6 +5064,13 @@ def other_open_copies(
     for url in preprint_urls:
         if wanted(url):
             yield f"a recorded preprint ({urlsplit(url).netloc})", url, True
+    for location in cached_pdf_locations(doi):
+        url = location["pdf_url"]
+        if wanted(url):
+            route, other_version = open_location_route(
+                "Unpaywall", urlsplit(url).netloc, location["version"]
+            )
+            yield route, url, other_version
     from scholar.providers import get_provider
 
     openalex = get_provider("openalex")
@@ -5046,12 +5080,12 @@ def other_open_copies(
         progress_callback("Refused; asking OpenAlex for other open copies...")
     for location in openalex.get_pdf_locations(doi):
         if wanted(location["pdf_url"]):
-            host = location.get("source_name") or "an open location"
-            version = location.get("version")
-            if version and version != PUBLISHED_VERSION:
-                yield f"OpenAlex ({host}, {version})", location["pdf_url"], True
-            else:
-                yield f"OpenAlex ({host})", location["pdf_url"], False
+            route, other_version = open_location_route(
+                "OpenAlex",
+                location.get("source_name") or "an open location",
+                location.get("version"),
+            )
+            yield route, location["pdf_url"], other_version
 <<pdf constants>>=
 PUBLISHED_VERSION = "publishedVersion"
 @
@@ -5307,6 +5341,115 @@ class TestOtherOpenCopies:
       f"`scholar pdf import FILE --doi {SSRN_DOI}`"]
     assert [r.url for r in error.value.refusals] == [SSRN_LINK]
     assert len(self.openalex_asked(hosts)) == 1
+
+  <<other copies of Unpaywall's test methods>>
+@
+
+Unpaywall's other copies are tried on both ways to a PDF, a fetch of a
+DOI and [[pdf fetch --missing]], with the real Unpaywall client and its
+cache.
+Its answer is written in the shape of the client's tests, with invented
+hosts: the best copy is the publisher's, whose link is refused; then a
+second file on the same host, which must not be asked; a dead link; and an
+accepted manuscript in a repository, which delivers.
+Unpaywall is asked once and OpenAlex not at all.
+
+<<other copies of Unpaywall's test methods>>=
+REPOSITORY = "https://repository.example/accepted.pdf"
+DEAD_COPY = "https://archive.example/gone.pdf"
+
+@staticmethod
+def unpaywall(hosts, doi, *locations):
+  best, *_ = copies = [
+    {"url_for_pdf": url, "version": version, "host_type": "repository"}
+    for url, version in locations]
+  hosts.answer(
+    f"https://api.unpaywall.org/v2/{doi}", 200,
+    {"Content-Type": "application/json"},
+    json.dumps({"is_oa": True, "oa_status": "gold",
+                "best_oa_location": best, "oa_locations": copies}).encode())
+
+@staticmethod
+def unpaywall_asked(hosts):
+  return [key for key in hosts.seen if key.startswith("api.unpaywall.org")]
+
+@pytest.fixture(params=["the DOI", "--missing"])
+def fetched(self, request, hosts, monkeypatch):
+  """Fetch SSRN_DOI by Unpaywall, on either way; its outcome."""
+  from scholar import unpaywall
+  from scholar.scholar import Paper
+
+  monkeypatch.setenv("SCHOLAR_EMAIL", "scholar-tests@example.org")
+  monkeypatch.setenv("SCHOLAR_PDF_ORDER", "unpaywall")
+  monkeypatch.setattr(unpaywall._client, "_cache", {})
+  hosts.answer(SSRN_LINK, 403, RECORDED_CLOUDFLARE_HEADERS,
+               RECORDED_CLOUDFLARE_403)
+  hosts.answer(self.DEAD_COPY, 404, {"Content-Type": "text/html"}, b"gone")
+  hosts.serve_pdf(self.REPOSITORY, pdf_document())
+
+  def fetch():
+    if request.param == "the DOI":
+      return fetch_pdf(SSRN_DOI)
+    paper = Paper(title="An Invented Study", authors=["Ada Example"],
+                  doi=SSRN_DOI)
+    return fetch_missing([paper], ("unpaywall",))[0]
+  return fetch
+
+@pytest.mark.parametrize("version, via, other", [
+  ("acceptedVersion",
+   "Unpaywall (repository.example, acceptedVersion)", True),
+  ("publishedVersion", "Unpaywall (repository.example)", False),
+])
+def test_unpaywalls_other_copy_needs_no_request(
+    self, hosts, fetched, version, via, other):
+  self.unpaywall(
+    hosts, SSRN_DOI, (SSRN_LINK, "publishedVersion"),
+    (SSRN_LINK.replace(".pdf", "-v2.pdf"), "submittedVersion"),
+    (self.DEAD_COPY, "submittedVersion"), (self.REPOSITORY, version))
+  outcome = fetched()
+  assert (outcome.error, outcome.via, outcome.other_version) == (
+    None, via, other)
+  assert outcome.path.read_bytes() == pdf_document()
+  assert hosts.seen == [
+    f"api.unpaywall.org/v2/{SSRN_DOI}", "papers.ssrn.com/sol3/6030275.pdf",
+    "archive.example/gone.pdf", "repository.example/accepted.pdf"]
+  assert doi_download_of(SSRN_DOI)[1]["url"] == self.REPOSITORY
+@
+
+When none of them delivers, OpenAlex is asked as before, and a link that
+both know is asked once.
+An answer that was cached before the copies were kept has its one link:
+Unpaywall is not asked again, and OpenAlex is.
+
+<<other copies of Unpaywall's test methods>>=
+def test_openalex_comes_after_unpaywalls_copies(self, hosts, fetched):
+  from test_providers import RECORDED_SSRN_ARXIV_LOCATION
+
+  self.unpaywall(hosts, SSRN_DOI, (SSRN_LINK, "publishedVersion"),
+                 (self.DEAD_COPY, "submittedVersion"))
+  self.work(hosts, SSRN_DOI, self.location(self.DEAD_COPY, "An archive"),
+            RECORDED_SSRN_ARXIV_LOCATION)
+  hosts.serve_pdf(ARXIV_PDF, pdf_document())
+  assert fetched().via == "OpenAlex (arXiv, submittedVersion)"
+  assert hosts.seen[1:] == [
+    "papers.ssrn.com/sol3/6030275.pdf", "archive.example/gone.pdf",
+    f"api.openalex.org/works/https://doi.org/{SSRN_DOI}",
+    "arxiv.org/pdf/2610.29756"]
+
+def test_an_old_answer_of_unpaywall_is_not_asked_again(self, hosts, fetched):
+  from scholar import unpaywall
+
+  unpaywall._client._cache[("oa", SSRN_DOI)] = {
+    "is_oa": True, "oa_status": "gold", "oa_url": None,
+    "pdf_url": SSRN_LINK, "host_type": "publisher",
+    "version": "submittedVersion", "license": None}
+  self.work(hosts, SSRN_DOI)
+  self.unpaywall(hosts, SSRN_DOI, (self.REPOSITORY, None))
+  assert fetched().failure == "refused"
+  assert self.unpaywall_asked(hosts) == []
+  assert hosts.seen == [
+    "papers.ssrn.com/sol3/6030275.pdf",
+    f"api.openalex.org/works/https://doi.org/{SSRN_DOI}"]
 @
 
 \subsection{High-level PDF access}
@@ -11322,7 +11465,8 @@ left without a PDF:
   next route is not asked about a record the last one delivered.
 \item A record that a host refused and that no route delivered goes on
   to the other open copies of its work, the preprint links recorded on
-  the record and OpenAlex's open locations ([[other_open_copies]],
+  the record, the other copies of Unpaywall's cached answer and
+  OpenAlex's open locations ([[other_open_copies]],
   \cref{sec:pdf-other-copies}), as a run with sources does after a
   refusal.
 \item With [[--text]], a record still without a PDF that has a DOI asks
@@ -11885,7 +12029,8 @@ def unpaywall_spelling(doi: str, stored: Iterable[str]) -> str:
 The other open copies are those of a run with sources, chosen by the
 same function, [[other_open_copies]]: the preprint links recorded on
 the record (which are among its known links already, so they come
-back here only when they failed, and are passed over), then OpenAlex's
+back here only when they failed, and are passed over), then the other
+copies that Unpaywall's cached answer names, then OpenAlex's
 open locations of the work, leaving out the hosts that refused this
 record, which the function reads anew for each copy
 (\cref{sec:pdf-other-copies}).  The refusals it reads are the

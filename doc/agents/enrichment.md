@@ -343,7 +343,9 @@ account of it.
   that deliver today): `other_open_copies(doi, preprint_urls,
   refusals)` yields the record's `preprint_versions` PDF links
   (`recorded_preprint_urls`, no request; source "a recorded preprint
-  (<host>)"), then `OpenAlexProvider.get_pdf_locations(doi)` (one
+  (<host>)"), then the copies of Unpaywall's cached answer
+  (`cached_pdf_locations`, no request; source `Unpaywall (<host>[,
+  <version>])`, #559), then `OpenAlexProvider.get_pdf_locations(doi)` (one
   request, provider cache + limiter; source `OpenAlex (<host>,
   <version>)` when OpenAlex's `version` is not `publishedVersion`,
   else `OpenAlex (<host>)`), skipping links tried and hosts that
@@ -355,8 +357,10 @@ account of it.
   `_note_http_error` (cooldown/quota block), the lookup returns [] and
   caches nothing, so it fails safely. **Another version**:
   `record_doi_download(..., other_version)` stores `other_version` in
-  the `.doi.json` (True for recorded preprints and non-published
-  OpenAlex versions); `PDFFetch.via` (the record's `source` when the
+  the `.doi.json` (True for recorded preprints and for non-published
+  versions of OpenAlex's and Unpaywall's other copies, one rule:
+  `open_location_route`; the first Unpaywall link, a candidate, is never
+  marked); `PDFFetch.via` (the record's `source` when the
   path is the DOI's recorded download) and `.other_version`; `pdf
   fetch` JSON `via`, `other_version`, a stderr "Note: ...: the PDF is
   another version of the work, from <via>", and with `--text` the
@@ -991,7 +995,11 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
 `unpaywall.py` mirrors `crossref.py`: a cached per-DOI lookup, **not** a
 search provider (Unpaywall's search endpoint is title-only and its OA data is
 what OpenAlex already serves). `fetch_oa(doi)` returns
-`{is_oa, oa_status, oa_url, pdf_url, host_type, version, license}` or
+`{is_oa, oa_status, oa_url, pdf_url, host_type, version, license,
+pdf_locations}` (`pdf_locations`: every copy with a PDF link, that of
+`pdf_url` first, each with its own `host_type` and `version`, #559; an
+answer cached before lacks it, counts as its one link and is not asked
+again; read with `cached_pdf_locations(doi)`, no request) or
 `None` (undetermined: no DOI, no email, 404, 429, error);
 A record is cached under `doi_key("oa", doi=doi)`, a 404 under the
 spelling asked (`remember_doi_answers`); Unpaywall is asked about
