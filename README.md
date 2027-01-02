@@ -256,7 +256,8 @@ name adds to it, and a paper found again keeps its decision.
 (capped at 100)"), the order its answer came in and the command that
 repeats it, then the papers by status with their ids. `sessions decide`
 records decisions without the interactive screen; `--source` says who
-decided (`human`, `agent` or `llm`), and a discard needs a tag.
+decided (`human`, `agent` or `llm`). A keep needs an inclusion label and
+a discard an exclusion label (`sessions labels` lists them by kind).
 `sessions resume` opens the review screen (lesson
 `reviewing-in-the-tui`). Its keys follow the mail reader mutt's: `s`
 keeps, `d` discards, `e` edits the notes, `o` sorts, `/` searches and
@@ -432,6 +433,39 @@ relevance-ordered answer instead (here 101 to 300, 301 to 1000, after
 Once the samples are screened, `sessions tier-sample --report` says how
 many bearing records each group had left, what the groups together show
 of the whole rest, and which group has the highest share.
+
+## Working on a review together
+
+"I'm out of tokens, can you run this?" The file of a session can be sent to
+a co-author and its copy merged when it comes back:
+
+1. You send the session's file; `scholar sessions list -f json` names its
+   `path`.
+2. Your co-author puts it into their own sessions directory (`scholar
+   sessions show FILE` says which that is) under the name that it has, for the
+   session is found by it (not `my-review (1).json`, as a mail program may
+   save it). They run what you asked for, such as `scholar llm classify
+   my-review`, and send the file back. You can go on with yours meanwhile.
+3. You merge it:
+
+```bash
+scholar sessions merge my-review ~/Downloads/my-review.json --dry-run
+scholar sessions merge my-review ~/Downloads/my-review.json
+```
+
+No verdict is lost. Where both of you decided a paper, a person's verdict
+stands over a machine's, else the later one, and the other is kept in the
+record; the papers of yours that have another outcome now are listed first.
+Your own earlier verdict, from another computer, is kept in the paper's
+history. What you took back or corrected after you sent the file stays so.
+Whatever else came in is named or counted. A label that one of you renamed,
+merged or split is brought to its new name in the other's decisions too. Your
+citation keys do not change. If you both go on, send the merged file back, and
+your co-author puts it in the place of theirs; if they have worked on since,
+they merge it instead, and the citation keys that the command lists stay
+different in the two. Notes, PDFs and the verdicts that a running `scholar
+mcp` has not saved are not in the file. The same command joins what you did on
+two computers.
 
 ## The classifier and second screens
 

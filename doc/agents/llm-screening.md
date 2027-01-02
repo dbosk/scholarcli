@@ -807,7 +807,7 @@ before `paper_id`, #544): empty when unset,
   text holds one, else at `\n`; a final separator starts no entry; no
   `-0` option needed. Each entry via `listed_paper_id`: cut at the
   first tab (so `grep --with-title` lines work), stripped, `hash:`
-  lower-cased, anything else `doi:` + `Paper._normalize_doi` (so
+  lower-cased, anything else `doi:` + `typed_doi` in lower case (so
   `DOI:`, capitals, resolver links, bare DOIs match `Paper.id`).
   `listed_decisions(session, ids, decided=False)` (`ListedPapers`:
   decisions in session order, taken, not_in_session, other_status,
@@ -3279,7 +3279,13 @@ with tools": options, progress, the record file).
   (`\Cite`, `\Citeauthor`), `\citeauthor`,
   `\citeyear` and the `cites` forms with every key group and their
   bracket/parenthesis notes; in Markdown the bracket texts `[Author,
-  Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out) that
+  Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out; a third
+  part without a year, `[Smith, 2021, smithnd]`, only when it is the key of
+  an author named anywhere before it (`is_whole_key`; `see Smith`, `Ek and
+  Smith`) or ends one of the synthesis's own citations (`known=`), since
+  "England" and "appendix" hold an `nd` too, #1047; so an invented key
+  with no year and none of the names, `[Nobody, 2031, madeupnd]`, is not
+  seen) that
   names no paper of the synthesis, or one outside the conversation's
   scope (a section: its papers; the conclusion: all); a quotation
   (`quotation_problems`: `checked_quotes` once, review.nw

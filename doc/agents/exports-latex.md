@@ -488,7 +488,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
     writes no file. Pending papers have no key.
   - Merge (`merge_cite_keys`, `sec:merge-cite-keys`): union; a key that both
     gave stays with the file's paper, ours gets a new one and a warning names
-    both (`tell_keys_lost`); of two keys of one paper the file's is the key.
+    both (`tell_keys_lost`; in `sessions merge` of a co-author's copy, `of_copy=`,
+    ours stand instead, #820); of two keys of one paper the file's is the key.
     Our keys are followed by the decision object
     (`keyed`, taken at the start of the merge), not by the id, which the merge
     can give to another paper; a record brought back takes its keys along
@@ -1375,7 +1376,9 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
   table is a fragment read without the report).
   `returned_by_a_search` and `audit_hand_sentence` use
   `NON_SEARCH_PROVIDERS`; `audit_databases_sentence` drops `hand` only.
-- The TUI's `prompt_for_report` keeps the standalone default.
+- The TUI's `prompt_for_report` keeps the standalone default, and hands both
+  generators a `Selection` when the reviewer wants the limited list only
+  (#868, review-sessions.md).
 
 **Labels renamed, merged and split (#823)** are one sentence of the report after
 the summary's sentences (`label_changes_sentence`, review.nw), only when a change

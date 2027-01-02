@@ -19,6 +19,7 @@ TESTS+=		test_query.py
 TESTS+=		test_textsearch.py
 TESTS+=		test_limit.py
 TESTS+=		test_searching.py
+TESTS+=		test_mergecopy.py
 TESTS+=		test_toolgroups.py
 TESTS+=		test_latexprose.py
 TESTS+=		test_llmtools.py
@@ -98,6 +99,9 @@ test_limit.py: ../src/scholar/limit.nw
 
 test_searching.py: ../src/scholar/searching.nw
 	notangle -R"test [[searching.py]]" $< | cpif $@
+
+test_mergecopy.py: ../src/scholar/mergecopy.nw
+	notangle -R"test [[mergecopy.py]]" $< | cpif $@
 
 test_toolgroups.py: ../src/scholar/toolgroups.nw
 	notangle -R"test [[toolgroups.py]]" $< | cpif $@

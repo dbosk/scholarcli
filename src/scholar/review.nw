@@ -114,7 +114,7 @@ from cachetools import cachedmethod
 
 from scholar.scholar import Paper, SearchFilters, merge_version_of
 from scholar.scholar import VERSION_FIELDS, letters_of, one_paper
-from scholar.scholar import notes_of_lists_from, titles_differ
+from scholar.scholar import notes_of_lists_from, titles_differ, typed_doi
 from scholar.scholar import filters_key, filter_flags
 from scholar.scholar import hits_label, result_outcome, result_via
 from scholar.scholar import search_hits_label, hits_shortfall, stopped_short
@@ -142,7 +142,7 @@ from scholar.utils import (
     atomic_write_text, atomic_write_pieces,
     backup_path, ensure_room, file_lock, json_file_pieces,
     json_file_members, load_json_file, lock_path, LOCK_TIMEOUT, LockNotTaken,
-    rename_into_place, write_unique_file,
+    rename_into_place, write_unique_file, printable,
 )
 
 logger = logging.getLogger(__name__)
@@ -11866,7 +11866,7 @@ def test_a_surname_written_first_is_read(self, add):
     for paper in given:
       add_found_work(session, paper, hand_origin("A tip", self.AT))
   else:
-    session.add_papers_from_snowball(given, "references", ["doi:10.1/s"])
+    snowball(session, given, "references", ["doi:10.1/s"])
   assert [d.paper.authors for d in session.decisions] == [
     ["Ada Lovelace"], ["A. Lovelace"]]
   assert session.decisions[1].paper.id == Paper(
@@ -13308,16 +13308,36 @@ processes that screened the same paper at once each took a snapshot of
 the same verdict, under two ids, and of two snapshots of one verdict
 only one is kept.  Every other record is kept whatever it holds.
 
+In the merge of a co-author's copy ([[of_copy]], \cref{mergecopy-module}) that
+holds also when the snapshot that is held no longer counts, since the verdict
+was replaced later.  Two people who each decide over one machine's call each
+take a snapshot of it; the first merge of their two files keeps one, and puts
+one of the two people's verdicts into the history, by which the snapshot no
+longer counts.  A second merge of the same file then added the other snapshot.
+But a verdict without a time may be another one of the same kind, given after
+the reset, so for that only those that count are asked.  An ordinary save keeps
+the new snapshot.  It meets each file once, so nothing piles up, and the new one
+may be all that counts: after an undo the verdict stands again, and a second
+screen takes a snapshot of it beside the one from before the undo.
+
 <<review data structures>>=
-def unite_screenings(decision: ReviewDecision, records: list) -> None:
+def unite_screenings(decision: ReviewDecision, records: list,
+                     of_copy: bool = False) -> None:
     """Add the screenings `records` to `decision`'s, each once.
 
     A snapshot of a verdict that `decision` already holds a counted
-    snapshot of, under another id, is left out.
+    snapshot of, under another id, is left out; in the merge of a copy
+    (`of_copy`) also where the one held counts no more, if the verdict has a
+    time, or has got another source since (`before_relabel`).
     """
     for record in records:
         if is_valid_screening(record) and record.get("origin") == "decision":
-            held = counted_screenings(decision)
+            held = ([r for r in decision.screenings if is_valid_screening(r)]
+                    if of_copy and record.get("at")
+                    else counted_screenings(decision))
+            if of_copy:
+                held += [{**r, **r["before_relabel"]} for r in held
+                         if r.get("before_relabel")]
             if (record["id"] not in {r["id"] for r in held}
                     and any(r.get("origin") == "decision"
                             and _snapshot_key(r, decision)
@@ -19610,8 +19630,11 @@ holds is not added again, and the first one stays
 session now holds them by ([[current_paper_id]]), since a rename since
 the first run changes the id a new entry stores.
 The tags follow the directions that returned a work, so that a work
-found both ways carries both tags; without [[origins]] they follow
-[[direction]], as before.
+found both ways carries both tags.
+
+[[origins]] was optional until January 2027, for the TUI's keys, which gave
+none: nobody could tell later which paper had led to a work that they added.
+Both ways are one now, and a work without entries cannot be added.
 
 <<snowball methods>>=
 def add_papers_from_snowball(
@@ -19619,7 +19642,7 @@ def add_papers_from_snowball(
     papers: list[Paper],
     direction: str,
     source_paper_ids: list[str],
-    origins: list[list[dict]] | None = None,
+    origins: list[list[dict]],
     min_sources: int = 1,
     outcomes: list[dict] | None = None,
 ) -> int:
@@ -19638,12 +19661,11 @@ def add_papers_from_snowball(
         papers: Papers to add (references or citations).
         direction: "references", "citations" or "both".
         source_paper_ids: IDs of papers that were snowballed from.
-        origins: For each paper, its `origins` entries (`sessions chain`):
-            kept on a new record, added to a held one. Given, the round
-            records the counts below.
-        min_sources: With `origins`, a new paper returned for fewer
-            distinct source papers is counted, not added.
-        outcomes: With `origins`, each provider's stored outcome.
+        origins: For each paper, its `origins` entries (`chain_origin`), at
+            least one: kept on a new record, added to a held one.
+        min_sources: A new paper returned for fewer distinct source papers
+            is counted, not added.
+        outcomes: Each provider's stored outcome.
 
     Returns:
         Count of new papers added (excluding duplicates).
@@ -19651,10 +19673,7 @@ def add_papers_from_snowball(
     papers = [clean_paper_text(paper) for paper in papers]
     matcher = WorkMatcher(self.decisions, self)
     held_works = HeldWorks(self, self.decisions, papers)
-    works = returned_works(
-        papers, origins if origins is not None else [[] for _ in papers],
-        matcher, held_works,
-    )
+    works = returned_works(papers, origins, matcher, held_works)
     existing_ids = {get_paper_id(d.paper) for d in self.decisions}
     counts: Counter = Counter()
     title_only_titles: list[str] = []
@@ -19668,7 +19687,7 @@ def add_papers_from_snowball(
             paper=paper,
             provider="snowball",
             status=DecisionStatus.PENDING,
-            tags=snowball_tags(direction, paper_origins),
+            tags=snowball_tags(paper_origins),
             origins=list(paper_origins),
         )
         self.decisions.append(decision)
@@ -19686,10 +19705,10 @@ def add_papers_from_snowball(
             source_papers=source_paper_ids,
             direction=direction,
             papers_added=added_count,
-            **({} if origins is None else chain_round_counts(
+            **chain_round_counts(
                 len(works), counts, min_sources, outcomes,
                 title_only_titles,
-            )),
+            ),
         ))
 
     return added_count
@@ -19739,7 +19758,7 @@ if by_title_alone or work.title_alone:
     counts["title_only"] += 1
     title_only_titles.append(paper.title)
     continue
-if origins is not None and work.sources < min_sources:
+if work.sources < min_sources:
     counts["left_out"] += 1
     continue
 paper = held_works.with_own_id(paper)
@@ -19810,8 +19829,8 @@ class TestTheLabelOfAChain:
   def session(status, tags, chain=True):
     session = ReviewSession(query="q", providers=["openalex"],
                             timestamp=datetime(2026, 12, 1), name="chain")
-    session.add_papers_from_snowball(
-      [Paper(title="Tracing loops by hand", authors=["Ada Lovelace"],
+    snowball(
+      session, [Paper(title="Tracing loops by hand", authors=["Ada Lovelace"],
              year=2020, doi="10.5555/a")], "both", ["doi:10.5555/seed"])
     session.decisions.append(ReviewDecision(
       paper=Paper(title="Another study of loops", authors=["Alan Turing"],
@@ -19909,14 +19928,12 @@ class TestTheLabelOfAChain:
     generate_latex_report(session, tmp_path / "s.tex")
     assert "Papers Added via Snowballing" in (tmp_path / "s.tex").read_text()
 <<review data structures>>=
-def snowball_tags(direction: str, origins: list[dict]) -> list[str]:
+def snowball_tags(origins: list[dict]) -> list[str]:
     """The tags of a snowballed work: one per direction that returned
-    it, from its `origins` if any, else from `direction`."""
-    directions = {origin.get("direction") for origin in origins} or (
-        set(CHAIN_DIRECTION_NAMES) if direction == "both" else {direction}
-    )
+    it, from its `origins`."""
     return sorted(
-        SNOWBALL_TAGS.get(name, "snowball-cites") for name in directions
+        SNOWBALL_TAGS.get(name, "snowball-cites")
+        for name in {origin.get("direction") for origin in origins}
     )
 
 
@@ -20379,9 +20396,22 @@ def add_origin_once(
     decision.add_origin(origin)
 @
 
-We verify that papers are added correctly and duplicates are handled:
+We verify that papers are added correctly and duplicates are handled.
+Here and elsewhere a test that needs a chain's papers, and not its answers,
+adds them with [[snowball]], as one provider returned all of them for each
+source:
 
 <<test functions>>=
+def snowball(session, papers, direction, sources):
+    """Add `papers` to `session` as found from each of `sources` in
+    `direction`, or both ways; how many were added."""
+    ways = CHAIN_DIRECTION_NAMES if direction == "both" else [direction]
+    return session.add_papers_from_snowball(
+        papers, direction, sources, origins=[
+            [chain_origin(way, source, "s2", "2027-01-01T10:00:00+00:00")
+             for source in sources for way in ways] for _ in papers])
+
+
 class TestSnowballing:
     """Tests for snowballing functionality."""
 
@@ -20399,8 +20429,8 @@ class TestSnowballing:
                   doi="10.1000/ref2"),
         ]
 
-        count = session.add_papers_from_snowball(
-            papers, "references", ["doi:10.1000/source"]
+        count = snowball(
+            session, papers, "references", ["doi:10.1000/source"]
         )
 
         assert count == 2
@@ -20427,8 +20457,8 @@ class TestSnowballing:
                   doi="10.1000/new"),
         ]
 
-        count = session.add_papers_from_snowball(
-            papers, "citations", ["doi:10.1000/source"]
+        count = snowball(
+            session, papers, "citations", ["doi:10.1000/source"]
         )
 
         assert count == 1
@@ -20446,8 +20476,9 @@ class TestSnowballing:
                   doi="10.1000/cit1"),
         ]
 
-        session.add_papers_from_snowball(
-            papers, "citations", ["doi:10.1000/paper1", "doi:10.1000/paper2"]
+        snowball(
+            session, papers, "citations",
+            ["doi:10.1000/paper1", "doi:10.1000/paper2"]
         )
 
         assert len(session.snowball_rounds) == 1
@@ -20704,7 +20735,7 @@ def test_a_form_without_a_doi_goes_with_its_title(self, order, held, tui):
                             for p in (volume, loops) if held])
   forms = [(volume, bare, loops)[i] for i in order]
   if tui:
-    session.add_papers_from_snowball(forms, "references", ["doi:10.1/a"])
+    snowball(session, forms, "references", ["doi:10.1/a"])
   else:
     self._chain(session, [("doi:10.1/a", "s2", "citations", forms)])
   for decision in session.decisions:
@@ -20746,8 +20777,8 @@ def test_forms_with_one_title_get_their_entries_on_one_record(
 def test_the_tui_adds_one_work_in_two_forms_once(self):
   for forms in (self._forms(), self._forms()[::-1]):
     session = self._session()
-    assert session.add_papers_from_snowball(
-      list(forms), "references", ["doi:10.1/a"]) == 1
+    assert snowball(
+      session, list(forms), "references", ["doi:10.1/a"]) == 1
     assert [d.paper.doi for d in session.decisions] == ["10.5555/linked-7"]
 @
 
@@ -24455,7 +24486,7 @@ class TestARecordFoundAgainAfterAnAdoption:
         if way == "add":
           add_found_work(session, returned, hand_origin("A tip", "t"))
         else:
-          session.add_papers_from_snowball([returned], "references", ["x"])
+          snowball(session, [returned], "references", ["x"])
       assert len(session.decisions) == decisions
       [adopted] = [d for d in session.decisions if d.paper.doi]
       assert adopted.status == DecisionStatus.DISCARDED
@@ -24766,7 +24797,7 @@ class TestTheCitationKeyStays:
         if way == "add":
           add_found_work(session, returned, hand_origin("A tip", "t"))
         else:
-          session.add_papers_from_snowball([returned], "references", ["x"])
+          snowball(session, [returned], "references", ["x"])
       save_session(session)
     [decision] = self._load().decisions
     assert decision.status == DecisionStatus.KEPT
@@ -24870,7 +24901,7 @@ class TestANamePutRightIsNoNewWork:
         if way == "add":
           add_found_work(session, returned, hand_origin("A tip", "t"))
         else:
-          session.add_papers_from_snowball([returned], "references", ["x"])
+          snowball(session, [returned], "references", ["x"])
       told = told_renames(session)
       save_session(session)
     with isolated_registry():
@@ -26935,7 +26966,7 @@ class TestNamesakes:
       if way == "add":
         add_found_work(session, paper, hand_origin("A tip", "t"))
       else:
-        session.add_papers_from_snowball([paper], "citations", ["doi:s"])
+        snowball(session, [paper], "citations", ["doi:s"])
       return session
     study = self._paper(title="Another study of loops")
     self._save(self._paper(None), study)
@@ -27218,7 +27249,7 @@ class TestNamesakes:
         sample_id=str(year), seed=7, drawn_at="t", criteria={},
         sessions=["namesakes"], population=1, population_digest="d", size=1,
         papers=[{"paper_id": plain}]))
-      session.add_papers_from_snowball([], "citations", [plain])
+      snowball(session, [], "citations", [plain])
       session.model_notes[str(year)] = {
         "about": "paper", "paper_id": plain, "text": "x"}
     if first_left:
@@ -37517,6 +37548,7 @@ def load_session(
 def read_session_file(
     session_path: Path, *, use_registry: bool = True,
     record_baseline: bool = True, refuse_newer: bool = False,
+    check: Callable[[object], None] | None = None,
 ) -> ReviewSession:
     """
     Read one session file, recording its state as the session's baseline.
@@ -37525,7 +37557,9 @@ def read_session_file(
     `Paper` objects this process already holds for the same ids. With
     `record_baseline=False` no baseline is recorded (the session is
     read only to be merged, never saved). With `refuse_newer` a file
-    of a newer format is refused before its decisions are read.
+    of a newer format is refused before its decisions are read. `check` is
+    called with what the file's JSON holds before anything is made of it, and
+    may raise to refuse it.
 
     Raises:
         SessionFormatTooNew: `refuse_newer` and the file is newer.
@@ -37534,6 +37568,8 @@ def read_session_file(
     try:
         digest = hashlib.sha256()
         data = load_json_file(session_path, digest)
+        if check is not None:
+            check(data)
 
         session = ReviewSession(
             query=data["query"],
@@ -37684,12 +37720,13 @@ def read_session_file(
         repoint_paper_ids(session)
         forget_lookups_let_go(session)
         logger.info("Loaded session with %d papers", len(session.decisions))
-    except (json.JSONDecodeError, KeyError, OSError, ValueError,
-            TypeError) as e:
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError,
+            ValueError) as e:  # a JSONDecodeError is a ValueError
         raise SessionFileError(session_path, e) from e
     warn_about_unknown_sources(session_path, session)
     warn_about_malformed_screenings(session_path, session)
-    warn_about_foreign_name(session_path, session)
+    if check is None:
+        warn_about_foreign_name(session_path, session)
     if record_baseline:
         warn_about_newer_format(session_path, session)
         give_cite_keys(session)
@@ -37720,7 +37757,7 @@ elif stored_id is not None:
     logger.warning(
         "%s: the decision of %s has an identity that is not one or "
         "that another decision has (%r); it is given a new one",
-        session_path, get_paper_id(paper), stored_id,
+        session_path, printable(get_paper_id(paper)), stored_id,
     )
 if isinstance(dec_data.get("paper_id"), str):
     stored_keys[id(decision)] = dec_data["paper_id"]
@@ -42172,7 +42209,7 @@ we would want to honour.
 <<review session functions>>=
 def merge_concurrent_changes(
     session: ReviewSession, on_disk: ReviewSession,
-    hands_stand: bool = False,
+    hands_stand: bool = False, of_copy: "CopyMerge | None" = None,
 ) -> None:
     """Merge into `session` what another process saved in `on_disk`.
 
@@ -42195,11 +42232,22 @@ def merge_concurrent_changes(
     that no decision holds in the end is added again, with a warning
     (`keep_lost_records`). Labels are compared under the names that they have
     now (`bring_to_names_of_now`).
+
+    With `of_copy`, `on_disk` is somebody else's copy of the session, not its
+    file: which of two verdicts stands does not depend on the direction
+    (`copy_verdict_stands`), `session` keeps its citation keys, and `of_copy`
+    gets what a person must be told of.
     """
     <<bring both versions to the names of now>>
     base = session._baseline
     base_states = base.decisions if base else {}
     as_loaded = file_as_loaded(session, on_disk)
+    if as_loaded:
+        for name in ("folded", "retired_decisions"):
+            stands = getattr(session, name)
+            setattr(on_disk, name, {
+                old: new for old, new in getattr(on_disk, name).items()
+                if old in stands})
     before = [(decision, decision.paper) for decision in session.decisions]
     store_told_keys(session)
     at = {decision.decision_id: decision for decision in session.decisions}
@@ -42211,7 +42259,8 @@ def merge_concurrent_changes(
     doi_warnings: list[tuple[Paper, Paper]] = []
     joined: dict[int, ReviewDecision] = {}
     paired, additions = pair_with_file(
-        session, on_disk, gone_copies, absorbed, joined
+        session, on_disk, gone_copies, absorbed, joined,
+        new=of_copy.apart if of_copy is not None else (),
     )
     moved_keys = pair_renamed_file_copies(
         session, gone_copies, paired, additions
@@ -42280,7 +42329,8 @@ def merge_concurrent_changes(
                 decision.add_origin(record)
             for record in theirs.seen_by:
                 decision.add_seen(record)
-            unite_screenings(decision, theirs.screenings)
+            unite_screenings(decision, theirs.screenings,
+                             of_copy=of_copy is not None)
         base_state = base_states.get(
             base_key_of(decision, base) if moved_key is None else moved_key
         )
@@ -42309,7 +42359,7 @@ def merge_concurrent_changes(
     if ours_kept:
         <<give the rename's target the identity of our stale copy>>
     <<give a decision whose identity another holds a free one>>
-    keys_lost = merge_cite_keys(session, on_disk, keyed)
+    keys_lost = merge_cite_keys(session, on_disk, keyed, of_copy)
     settle_rename_cycles(session)
     <<merge the pairs kept apart from disk>>
     apply_tombstones(session, base, paired, kinds)
@@ -42953,7 +43003,8 @@ lighter, lighter_now, gone = theirs, theirs_now, their_off
 redos, lighter_redos = (
     redos_over(decision, side, now)
     for side, now in ((decision, ours_now), (theirs, theirs_now)))
-if their_weight > weight:
+if their_weight > weight or (of_copy is not None and their_weight == weight
+                             and decision.is_decided > theirs.is_decided):
     lighter, lighter_now, gone = replace(decision), ours_now, taken_off
     redos, lighter_redos = lighter_redos, redos
     take_verdict_of(decision, theirs)
@@ -42969,7 +43020,8 @@ if min(weight, their_weight) == VOIDED:
         "the paper's history")
 else:
     problems += carry_labels(
-        decision, replace(lighter, tags=[]) if undone else lighter,
+        decision,
+        replace(lighter, tags=[]) if undone and of_copy is None else lighter,
         loaded[1], gone, kinds, max(weight, their_weight))
 if {weight, their_weight} == {SAME_VERDICT, RESET} and not corrects:
     keep_lost_verdict(decision, lighter)
@@ -43921,7 +43973,7 @@ known without it ([[chain_added]]).
 def test_the_first_spelling_of_a_chains_label(self, two, caplog, label,
                                               verdict_first):
   (decider, _), labeller = two("new"), self.load()
-  labeller.add_papers_from_snowball([self.paper()], "citations", ["10.5555/x"])
+  snowball(labeller, [self.paper()], "citations", ["10.5555/x"])
   labeller.decisions[-1].tags = ["snowball-cite"]
   if label != "added here":
     save_session(labeller)
@@ -45665,22 +45717,28 @@ of this session, which the recovery of a refused save
 person has seen, given before the save by minutes or hours.
 
 <<settle two verdicts given at the same time>>=
-yields = (hands_stand and decision.is_decided
+yields = (copy_verdict_stands(decision, theirs) if of_copy is not None
+          else hands_stand and decision.is_decided
           and not decided_by_hand(decision) and decided_by_hand(theirs))
 lost = replace(decision) if yields else theirs
+if of_copy is not None:
+    of_copy.both.append((decision, as_it_stands(decision), theirs))
 if yields:
     take_verdict_of(decision, theirs)
-where = keep_lost_verdict(decision, lost)
-<<warn that both processes decided the paper>>
+where = keep_lost_verdict(decision, lost, of_copy=of_copy is not None)
+if of_copy is None:
+    <<warn that both processes decided the paper>>
 <<review session functions>>=
 def keep_lost_verdict(decision: ReviewDecision, lost: ReviewDecision,
-                      beside: bool = False) -> str | None:
+                      beside: bool = False, of_copy: bool = False
+                      ) -> str | None:
     """Keep the verdict of `lost`, a version of `decision` that another
     process decided at the same time, now that `decision` holds the one
     that stands: a machine's beside a human's, or, with `beside`,
     whatever stands; any other in the history. Returns where it is in words,
     or None when `lost` gives no verdict, the record has it already, or its
-    human changed their mind in the one that stands."""
+    human changed their mind in the one that stands, which in the merge of a
+    copy (`of_copy`) is kept too."""
     if not lost.is_decided:
         return None
     given = decision_snapshot(lost, "")
@@ -45705,7 +45763,8 @@ def keep_lost_verdict(decision: ReviewDecision, lost: ReviewDecision,
     by, name = stands.get("name"), given["name"]
     by_hand = (decided_by_hand(decision) and decided_by_hand(lost)
                and by is not None and name is not None)
-    if by_hand and by == name and _iso_after(at, given["at"] or at):
+    if by_hand and by == name and not of_copy and _iso_after(
+            at, given["at"] or at):
         return None
     if given["at"] and (not at or _iso_after(given["at"], at)):
         at = given["at"]
@@ -45920,6 +45979,172 @@ class TestTheVerdictThatLoses:
     save_session(ours)
     [beside] = load_session("both").decisions[0].screenings
     assert beside["evidence"] == {"kind": "tools", "sha256": "ab"}
+@
+
+\paragraph{Two people's copies of a session.}
+\label{sec:merge-a-copy}
+[[sessions merge]] (\cref{mergecopy-module}) uses this merge for a file that a
+co-author has worked on for days, not for what another process saved a minute
+ago.  Six rules of the save are then wrong, and the parameter [[of_copy]] of
+[[merge_concurrent_changes]] changes them.
+\begin{description}
+\item[Which verdict stands.]  A save lets the verdict of the session that saves
+  stand, since that is the newest act.  Here it would be that of whoever types
+  the command, so the two co-authors, each bringing the other's copy home, would
+  end with two reviews.  So the rule looks at the verdicts alone
+  ([[copy_verdict_stands]]): a person's, also a call that a person confirmed,
+  stands over a machine's; else the later; else, of the same second or without
+  times, the one that keeps the paper, since a kept paper is read again and a
+  discarded one is not; else the one that sorts last, which means nothing but
+  is the same on both sides.  The other verdict is kept as ever
+  ([[keep_lost_verdict]]).
+\item[Whose citation keys stand.]  A save gives a key to the file's paper, since
+  others may have read the file.  Here others have read, and perhaps cited from,
+  this session (\cref{sec:merge-cite-keys}).
+\item[Who is told.]  A warning in the log names \enquote{another process}.  Here
+  the papers that both decided are what the person ran the command for, so
+  they are collected in [[CopyMerge]], for a list with the most important first.
+\item[What one person said twice.]  Who decides a paper in two windows has
+  changed their mind a minute later, and a save drops the first verdict.  Who
+  keeps a paper on the computer at work and discards it a week later on the one
+  at home may have forgotten the first verdict and its reason.  So it goes into
+  the paper's history, with its time and reason.  It is marked as no other
+  person's, so that nobody becomes two screeners who disagree.
+\item[What an undo left.]  An undo puts back what was before the decision, so
+  where the other side decided the paper, a save leaves out the verdict and the
+  labels of the side that undid: it has them from before.  Over days, and with
+  files merged in between, a verdict can stand there that this session has never
+  seen, and somebody may have put a label on after the undo.  Neither may be
+  lost.  So the labels come in, and [[merge_session_copy]] keeps the verdict
+  where the record does not have it.
+\item[An undo beside a reset.]  Ben takes back that he confirmed a call, and
+  Ann resets the paper.  To a save the two weigh the same, and the session that
+  saves has its way.  Here the one that leaves the paper pending stands, on both
+  sides: the other would put a verdict back that somebody wanted screened again.
+\end{description}
+The rule of the next paragraph, by which a machine's verdict yields to a
+person's on another record of the same paper, is left out: it guards against a
+run that did not see what was decided while it ran, and it looks in one
+direction only.  Here both records keep their verdicts, and
+[[sessions reconcile]] shows them.
+
+<<review data structures>>=
+@dataclass
+class CopyMerge:
+    """What a merge of somebody else's copy of a session found that a person
+    must be told of (`merge_concurrent_changes`).
+
+    `both` has, for each paper that got a verdict on both sides, its decision
+    and the decision as it was here and in the copy. `keys` has each citation
+    key that the copy gives another paper than this session does: the key,
+    the decision of the copy's paper, and that of the paper that has it here.
+    `apart`, which the merge is given, has the `id()` of each decision of the
+    copy on a work that this session does not have, though its DOI is another
+    work's here.
+    """
+    apart: set[int] = field(default_factory=set)
+    both: list[tuple[ReviewDecision, ReviewDecision, ReviewDecision]] = field(
+        default_factory=list)
+    keys: list[tuple[str, ReviewDecision, ReviewDecision]] = field(
+        default_factory=list)
+<<review session functions>>=
+def copy_verdict_stands(ours: ReviewDecision, theirs: ReviewDecision) -> bool:
+    """Whether, of two verdicts on one paper in two copies of a session, that
+    of `theirs` stands. The answer for the two in the other order is the
+    opposite, unless they are one verdict."""
+    def rank(side: ReviewDecision) -> tuple:
+        return (side.is_decided, decided_by_hand(side))
+
+    def tie(side: ReviewDecision) -> tuple:
+        return (side.status == DecisionStatus.KEPT,
+                repr(_snapshot_key(decision_snapshot(side, ""))))
+
+    if rank(ours) != rank(theirs):
+        return rank(theirs) > rank(ours)
+    if later_verdict(theirs, ours) != later_verdict(ours, theirs):
+        return later_verdict(theirs, ours)
+    return tie(theirs) > tie(ours)
+@
+
+Let's verify the rule on the merge itself, with two sessions read from one
+file, for every pair of a person, a person without a name, an agent, the
+classifier and a person who confirmed the classifier's call.  Whoever merges,
+the same verdict stands, and the record has both.
+
+<<test functions>>=
+class TestTwoCopiesDecideAPaper:
+  """Which verdict stands does not depend on who merges (#820)."""
+
+  NAME = "copies"
+  WHO = {
+    "ann": ("human", "ann"), "ben": ("human", "ben"),
+    "nobody": ("human", None), "agent": ("agent", "a-1"),
+    "other agent": ("agent", "a-2"), "model": ("llm", None),
+    "confirmed": ("llm_reviewed", "ann")}
+
+  @pytest.fixture(autouse=True)
+  def _session(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], name=self.NAME,
+      timestamp=datetime(2026, 12, 1), decisions=[ReviewDecision(
+        paper=Paper(title="A paper", authors=["Ada Bell"],
+                    doi="10.5555/two"), provider="openalex")]))
+
+  def decided(self, who, status, minute):
+    """The session as the one who decides the paper has it."""
+    session = read_session_file(
+      session_file_path(load_session(self.NAME)), use_registry=False)
+    [decision] = session.decisions
+    source, name = self.WHO[who]
+    at = minute and f"2026-12-02T10:{minute:02}:00+00:00"
+    decision.status, decision.tags = DecisionStatus(status), [f"t-{who}"]
+    decision.source = ReviewSource(source)
+    if source == "agent":
+      decision.agent_by, decision.agent_decided_at = name, at
+    elif source == "llm":
+      decision.llm_model, decision.llm_decided_at = "m-1", at
+    else:
+      decision.human_by, decision.human_decided_at = name, at
+      if source == "llm_reviewed":
+        decision.llm_model = "m-1"
+        decision.llm_decided_at = "2026-12-02T09:00:00+00:00"
+    return session
+
+  def merged(self, here, there):
+    told = CopyMerge()
+    there._file_digest = None  # no longer the file that both were read from
+    merge_concurrent_changes(here, there, of_copy=told)
+    [decision] = here.decisions
+    return decision, told
+
+  @pytest.mark.parametrize("other", WHO)
+  @pytest.mark.parametrize("one", WHO)
+  def test_the_same_verdict_stands_both_ways(self, one, other, caplog):
+    for minutes in ((1, 2), (2, 1), (1, 1), (None, None), (None, 1),
+                    (1, None)):
+      self.check(one, other, minutes)
+    assert "decided" not in caplog.text
+
+  def check(self, one, other, minutes):
+    ours = [self.decided(one, "kept", minutes[0]) for _ in range(2)]
+    theirs = [self.decided(other, "discarded", minutes[1]) for _ in range(2)]
+    here, told = self.merged(ours[0], theirs[0])
+    there, _ = self.merged(theirs[1], ours[1])
+    assert here.tags == there.tags
+    assert verdict_screener(here) == verdict_screener(there)
+    hands = [who in ("ann", "ben", "nobody", "confirmed")
+             for who in (one, other)]
+    later = (minutes[1] or 0) > (minutes[0] or 0)
+    expected = "discarded" if (
+      hands[1] > hands[0] or hands[0] == hands[1] and later) else "kept"
+    assert here.status.value == there.status.value == expected, minutes
+    [(decision, mine, its)] = told.both
+    assert decision is here
+    assert (mine.status.value, its.status.value) == ("kept", "discarded")
+    for decision in (here, there):
+      assert {r["status"] for r in record_verdicts(decision)} == {
+        "kept", "discarded"}, minutes
 @
 
 \paragraph{A person's verdict on another copy.}
@@ -47219,6 +47444,7 @@ def pair_with_file(
     gone_copies: list[tuple[str, ReviewDecision, bool]] | None = None,
     absorbed: list[tuple[ReviewDecision, ReviewDecision]] | None = None,
     joined: dict[int, ReviewDecision] | None = None,
+    new: Collection[int] = (),
 ) -> tuple[dict[int, ReviewDecision], list[ReviewDecision]]:
     """Pair the decisions of `session` with the copies in `on_disk`.
 
@@ -47241,6 +47467,8 @@ def pair_with_file(
     whose decision id the file holds for another work, or retired, is
     given another decision id. A dict given as `joined` receives where each
     decision of `session` went that is no longer in it (`join_new_copies`).
+    `new` has the `id()` of decisions of `on_disk` that are known to be none of
+    `session`'s: they are added.
     """
     base = session._baseline
     base_states = base.decisions if base else {}
@@ -47251,7 +47479,9 @@ def pair_with_file(
     <<pair the decisions by their identities>>
     disk_by_id: dict[str, list[ReviewDecision]] = {}
     for theirs in on_disk.decisions:
-        if id(theirs) not in settled:
+        if id(theirs) in new:
+            additions.append(theirs)
+        elif id(theirs) not in settled:
             disk_by_id.setdefault(title_id_of(theirs.paper), []).append(
                 theirs
             )
@@ -47972,8 +48202,7 @@ def test_both_works_brought_in_two_orders_are_two_decisions(self):
   late.add_papers_from_snowball(
     [self._paper(2024), self._paper(2020)], "citations", ["doi:s"],
     origins=[[chain_origin("citations", "doi:s", "s2", "u")]] * 2)
-  late.add_papers_from_snowball(
-    [], "citations", [f"{self._paper().id}-2020"])
+  snowball(late, [], "citations", [f"{self._paper().id}-2020"])
   save_session(late)
   session = self._load()
   assert session.snowball_rounds[-1].source_papers == [self._paper().id]
@@ -48451,7 +48680,7 @@ def test_the_doi_of_one_work_and_the_year_of_the_other(self, doi_first):
   from the record was from the record."""
   self._judged(self.JUDGED[0])
   chained = self._load()
-  chained.add_papers_from_snowball([], "citations", [self._paper().id])
+  snowball(chained, [], "citations", [self._paper().id])
   save_session(chained)
   finder, adder = self._load(), self._load()
   [found] = finder.decisions
@@ -51365,7 +51594,8 @@ class TestDecisionIdentities:
     def repeat(data):
       first = data["decisions"][0]["decision_id"]
       data["decisions"][1]["decision_id"] = first
-      data["decisions"][2]["decision_id"] = "not an identity"
+      data["decisions"][2]["decision_id"] = "not an\x1b[2J identity"
+      data["decisions"][2]["paper"]["doi"] = "10.5555/a\x1b[2Jb"
 
     self._rewrite(path, repeat)
     with caplog.at_level("WARNING", logger="scholar.review"):
@@ -51375,6 +51605,7 @@ class TestDecisionIdentities:
     assert identities[1:] == [self._derived(self._paper(2).id, 1),
                               self._derived(self._paper(3).id, 1)]
     assert caplog.text.count("it is given a new one") == 2
+    assert "\x1b" not in caplog.text and "a\\x1b[2jb" in caplog.text
 @
 
 Then the races, in real processes, so that they test the files, the
@@ -52564,8 +52795,9 @@ def pairing_checked(monkeypatch):
   monkeypatch.setattr(review, "assign_decision_ids",
                       lambda session, keys=None: None)
 
-  def checked(session, on_disk, *args):
-    pairing = new(session, on_disk, *args)
+  def checked(session, on_disk, *args, **named):
+    assert not named.get("new")  # a save names none (`CopyMerge.apart`)
+    pairing = new(session, on_disk, *args, **named)
     assert pairing_by_identity(pairing) == pairing_by_identity(
       reference_pair_with_file(session, on_disk))
     checks.append(len(on_disk.decisions))
@@ -52829,6 +53061,12 @@ which [[sessions reconcile]] needs for the identities too: the
 survivor of \#535 also took the identity the fold had retired.  It
 only makes sure that a wrong one cannot change a decision when nothing
 changed.
+
+The same holds for the records of folds.  They only grow when two processes
+save, but the merge of a copy of the session (\cref{mergecopy-module}) takes one
+back for a decision that was given its verdict where the fold did not see it.
+The file as loaded must not bring that record back, or the decision would be
+taken for a stale copy of the one it was folded into.
 
 The digest is the one the identities derived from a file of format~1
 were already named by (\cref{sec:session-format}): SHA-256 of the
@@ -53427,13 +53665,13 @@ def warn_of_lost_doi(
     another process, or this one, had found for it."""
     lost_id = get_paper_id(lost)
     opening = (
-        f"Session {session.name or session.query}: two processes found two "
-        f"DOIs for one paper, {lost.doi} ({lost.title}) and {kept.doi} "
-        f"({kept.title}). It is {kept.doi} now, without what was found with "
-        "the other. ")
+        "Session %s: two processes found two DOIs for one paper, %s (%s) and "
+        "%s (%s). It is %s now, without what was found with the other. ")
+    told = (session.name or session.query, lost.doi, lost.title, kept.doi,
+            kept.title, kept.doi)
     if any(get_paper_id(d.paper) == lost_id for d in session.decisions):
-        logger.warning("%sThe session has the other too, as %s", opening,
-                       lost_id)
+        logger.warning(opening + "The session has the other too, as %s",
+                       *told, lost_id)
         return
     try:
         noted = lost_id in {n.paper_id for n in list_papers_with_notes()}
@@ -53442,7 +53680,7 @@ def warn_of_lost_doi(
     preprints = [doi for doi in (lost.doi, kept.doi)
                  if is_preprint_paper(doi, None)]
     logger.warning(
-        "%s%s%s", opening,
+        opening + "%s%s", *told,
         f"{preprints[0]} is a preprint's, perhaps of the same work"
         if len(preprints) == 1 else
         "If the review should have the other too, add it: scholar sessions "
@@ -53573,7 +53811,7 @@ def test_the_other_work_can_be_added_later(self, way, last):
     if way == "add":
       assert add_found_work(later, work, hand_origin("A tip", "t"))[1]
     elif way == "chain":
-      later.add_papers_from_snowball([work], "citations", ["doi:s"])
+      snowball(later, [work], "citations", ["doi:s"])
   assert sorted(d.paper.doi for d in self._save(later).decisions) == [
     "10.5555/conference", "10.5555/journal"]
 
@@ -53581,8 +53819,8 @@ def test_what_named_the_losing_doi_names_the_paper(self):
   """A chain and a pair kept apart, made while the file had the DOI."""
   last = self._find("journal")
   between = self._save(self._find("conference"))
-  between.add_papers_from_snowball(
-    [Paper(title="Another study", authors=["Alan Turing"], year=2019)],
+  snowball(
+    between, [Paper(title="Another study", authors=["Alan Turing"], year=2019)],
     "citations", ["doi:10.5555/conference"])
   other = between.decisions[1]
   keep_papers_apart(between, "doi:10.5555/conference", other.paper.id, "t")
@@ -53764,7 +54002,7 @@ def test_a_stale_process_leaves_what_names_the_added_work(self):
   add_found_work(later, Paper(
     title=self.TITLE, authors=["Ada Lovelace"], year=2017,
     doi="10.5555/conference"), hand_origin("A tip", "t"))
-  later.add_papers_from_snowball([], "citations", ["doi:10.5555/conference"])
+  snowball(later, [], "citations", ["doi:10.5555/conference"])
   self._save(later)
   third.decisions[0].add_tag("loops")
   session = self._save(third)
@@ -59667,7 +59905,9 @@ the copy was deliberate.  But the user should know that the names
 disagree, because the name the session shows (in [[sessions list]], in
 reports) opens a different file, or none.  The warning names the file,
 the stored name and the file that name maps to.  It comes once per file
-and process, since [[save_session]] re-reads the file on every save.
+and process, since [[save_session]] re-reads the file on every save.  A
+co-author's copy, which is read with a [[check]] (\cref{sec:read-copy}), may be
+called anything: it is never saved.
 
 <<review session functions>>=
 _WARNED_FOREIGN_NAMES: set[tuple[str, str]] = set()
@@ -71729,14 +71969,22 @@ authors, or with a surname that has no letters or digits at all, is filed under
 [[unknown]].
 
 <<review report generation>>=
+def cite_key_name(surname: str) -> str:
+    """Return `surname` as the first part of a citation key has it."""
+    return "".join(c for c in surname.lower() if c.isalnum()) or "unknown"
+
+
 def cite_key_base(paper: Paper) -> str:
     """Return the citation key of `paper` before any collision suffix."""
     surname = author_surname(
         paper.authors[0] or "", paper.surnames) if paper.authors else ""
-    surname = "".join(c for c in surname.lower() if c.isalnum())
     year = "".join(c for c in str(paper.year or "") if c.isalnum())
-    return f"{surname or 'unknown'}{year or 'nd'}"
+    return f"{cite_key_name(surname)}{year or 'nd'}"
 @
+
+The first part has a function of its own because the check of a synthesis asks
+whether a word in a citation begins as a key of that author does
+(\cref{sec:llmtools-citations} in the chapter on the model's tools).
 
 Two papers by different Smiths in the same year need different keys.
 The first one keeps the plain key and later ones get a letter suffix,
@@ -72354,6 +72602,13 @@ different times, or each exported what it had not saved.  Then the key stays
 with the paper that the file has it for.  The other paper, ours, gets a new one,
 and a warning says so ([[tell_keys_lost]]), since a document may have the old one.
 
+A co-author's copy is another matter (\cref{sec:merge-a-copy}): it is this
+session that documents cite from, and the two may have given keys for weeks.
+There ours stand, always, and come first, so that they are the papers' own keys
+and the copy's are aliases.  A paper of the copy whose key is another's here
+gets a new one, and [[CopyMerge]] has it for the list: a document written
+beside the copy cites the wrong work by it.
+
 The same goes for a key that was told here of an undecided paper, which is
 decided now: it is stored before the file's keys come in
 ([[store_told_keys]]), so that its loss is told.
@@ -72395,10 +72650,25 @@ def give_keys_back(
 def merge_cite_keys(
     session: ReviewSession, on_disk: ReviewSession,
     keyed: Mapping[str, ReviewDecision],
+    of_copy: "CopyMerge | None" = None,
 ) -> list[tuple[str, ReviewDecision, ReviewDecision | None]]:
     """Merge the citation keys of `on_disk` into those of `session`, which
     are of its decisions in `keyed`. Returns the keys that the file has for
-    another paper, each with our decision and the file's."""
+    another paper, each with our decision and the file's. With `of_copy`, which
+    gets those, ours stand instead, and none is returned."""
+    if of_copy is not None:
+        session.cite_keys |= {
+            key: decision.decision_id for key, decision in keyed.items()}
+        session.cite_keys |= {
+            key: identity for key, identity in on_disk.cite_keys.items()
+            if key not in session.cite_keys}
+        at = decisions_by_identity(session)
+        of_copy.keys += [
+            (key, at[identity], keyed[key])
+            for key, identity in on_disk.cite_keys.items()
+            if key in keyed and identity in at
+            and at[identity] is not keyed[key]]
+        return []
     session.cite_keys = {
         **on_disk.cite_keys,  # first, as the older ones
         **session.cite_keys,
@@ -74329,8 +74599,6 @@ stand below as in every report: nobody judged a paper anew.
 def label_changes_sentence(session: ReviewSession) -> str:
     """The labels that were renamed, merged or split, and when; empty when
     none was."""
-    said = {"rename": "{0} was renamed to {1}", "merge":
-            "{0} was merged into {1}", "split": "{1} was split off {0}"}
     standing = standing_renames(session.label_changes)
 
     def first_name(change):
@@ -74350,7 +74618,7 @@ def label_changes_sentence(session: ReviewSession) -> str:
         return ""
     return ("The labels were changed during the review, without a new "
             "judgement of any paper: " + "; ".join(
-                said[change["what"]].format(*(
+                LABEL_CHANGES_SAID[change["what"]].format(*(
                     f"\\texttt{{{escape_latex(change[side])}}}"
                     for side in ("from", "to")))
                 + f" ({change['at'][:10]})" for change in changes) + ".")
@@ -74666,14 +74934,18 @@ class TestPapersAddedByAChain:
     if way == "search":
       session.decisions.append(ReviewDecision(paper=found, provider=direction))
       return
-    works, origins = [found], None
-    if way == "chain":
-      ways = CHAIN_DIRECTION_NAMES if direction == "both" else [direction]
-      works, origins = chained_works(
-        [(TestPapersAddedByAChain.SEED, "openalex", each, [found])
-         for each in ways], at)
+    ways = CHAIN_DIRECTION_NAMES if direction == "both" else [direction]
+    works, origins = chained_works(
+      [(TestPapersAddedByAChain.SEED, "openalex", each, [found])
+       for each in ways], at)
     session.add_papers_from_snowball(
       works, direction, [TestPapersAddedByAChain.SEED], origins=origins)
+    if way == "key":  # as the keys left it until 2027
+      session.decisions[-1].origins = []
+      last = session.snowball_rounds[-1]
+      session.snowball_rounds[-1] = SnowballRound(
+        timestamp=last.timestamp, source_papers=last.source_papers,
+        direction=direction, papers_added=last.papers_added)
 
   def told(self, steps, keeps_labels, then_searched=False,
            status=DecisionStatus.KEPT):
@@ -87180,7 +87452,7 @@ whole instead (\cref{sec:known-studies}), since a stored
 <<review report generation>>=
 def _known_doi(known: str) -> str | None:
     """The normalised DOI if `known` is one, else None."""
-    doi = Paper._normalize_doi(known)
+    doi = typed_doi(known).lower()
     return doi if doi.startswith("10.") else None
 
 
@@ -89855,6 +90127,9 @@ synthesis.
 <<review data structures>>=
 LABEL_CHANGE_WORDS = {"rename": "renamed", "merge": "merged",
                       "split": "split", "unmerge": "unmerged"}
+LABEL_CHANGES_SAID = {
+    "rename": "{0} was renamed to {1}", "merge": "{0} was merged into {1}",
+    "split": "{1} was split off {0}", "unmerge": "{1} was taken out of {0} again"}
 RENAMING_CHANGES = ("rename", "merge")
 
 
@@ -90224,8 +90499,8 @@ for mine in standing_renames(ours):
                 and mine not in theirs and other_change not in ours):
             logger.warning(
                 "Session %s: the label %s was renamed to %s here and to %s "
-                "by another process meanwhile; papers may have either, and "
-                "`scholar sessions labels` can merge the two",
+                "by another process meanwhile; papers may have either or "
+                "both, and `scholar sessions labels` can merge the two",
                 session.name or session.query, mine["from"], mine["to"],
                 other_change["to"])
 <<bring both versions to the names of now>>=

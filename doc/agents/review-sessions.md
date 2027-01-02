@@ -657,6 +657,29 @@ so comparing marks would count two marks as agreement and drop or
 miscount the mixed pairs, inflating the agreement. The report's lists of discarded papers by motivation
 (`all_motivations`) still list the mark as a heading.
 
+## A DOI that a person types (#867)
+
+- `scholar.typed_doi(text)` is the one reader: bare, `doi:` (a blank after
+  it too), `doi.org/...` with or without scheme, `dx.`/`www.`; an address's
+  percent-escapes decoded once; case kept; no judgement (what is no DOI
+  comes back stripped). `typed_paper_id(text)` = `doi:` + its lower case,
+  else the text.
+- Every `--doi` is made by `cli.doi_option(help)` (Typer `parser=`), so a
+  command sees only the bare DOI. Never write `typer.Option("--doi")`:
+  `TestTypedDoi.test_every_doi_option_uses_the_one_reader` walks the
+  program and fails. The 14: enrich, pdf (import), llm classify, llm ask,
+  sessions add, chain, decide, explain-miss, relabel, reset, screen,
+  set-abstract, undo, withdraw-decision.
+- Where a DOI or something else may stand: lines of files
+  (`decisions_named_by`), `reconcile --keep-apart`, `notes show`, `prov
+  found-via`, `sessions known`/`sessions check --known` (`_known_doi`), the
+  sources of `pdf` (`extract_doi`), the ids of `llm classify --ids`
+  (`listed_paper_id`) and of `pdf fetch --session` (`session_id_of`).
+  Nothing (empty or blanks) given to `notes show` or `prov found-via`
+  finds nothing. `decisions_by_doi_and_id` keys by
+  `Paper._normalize_doi`.
+- Not a person's: what models name (llmtools' own lookup).
+
 ## Deciding a paper yourself: `sessions decide -i` and the glossary (#561)
 
 **Agents: do not ask the user to decide a paper in the chat.** Give the
@@ -838,6 +861,8 @@ sessions, undeclared, dropped default) counts as no criterion: a keep
 with `supports-claim` + undeclared `loops` passes, a discard resting on
 undeclared `ec-pop` is refused and told to declare it (neither the
 suggested kind, a guess, nor refusing every undeclared label).
+The helps of `decide`, `screen` and `check-rules` state these rules in the
+same sentences (`TestTheRulesInTheHelp`, #866); a change goes in all three.
 `label_rule_breaches(kinds, status, tags)` -> names from
 `LABEL_RULE_BREACHES` (`keep-with-exclusion`, `keep-without-inclusion`,
 `discard-without-exclusion`; kept-adjacent alone breaks both);
@@ -884,7 +909,9 @@ kinds given let the decision pass (decide -i: `rules_refuse` =
 `category_refusal` with `answer_kinds`; review TUI: `decision_refusal`
 with the kinds given), and Escape skips one label keeping earlier
 answers; no kind given -> nothing declared, the refusal shown (PR #803
-review). Not asked (no retry): `;`, `C`, the review TUI's
+review). A label skipped is not asked again by the `retry` of the same
+decision (`skipped_kinds`, #806); the next key press asks it again.
+Not asked (no retry): `;`, `C`, the review TUI's
 blind verdict, `ctrl+t` edit of a proposal. Never a guessed kind
 (`suggested_label_kind` is not used). **A keep over a discard keeps an
 undeclared label silently no more (#800)**: `undeclared_kept_lines(
@@ -1862,13 +1889,24 @@ title; with `max-height: 100%` alone it lost its bottom border at
 the tests (one of 727 characters for the cap and the scrolling);
 `TestDecideInTheTUI.drive` takes a `size`.
 
+**The log while the window is open (#575)**: `ChatHost.run_async` (all
+three applications; a test lists them) runs inside `log_held()`: each root
+handler that writes to the terminal is replaced by a `HeldLines` (a
+`MemoryHandler` that puts each record into words when it comes) and writes
+its records, in order, once the window has closed, also after an error.
+Held, not shown as notices, since a log line may name a verdict that
+blind mode hides. What a thread *prints* goes to Textual's own stream and is
+lost.
+
 Screens too small for the tag dialog (#655; tui.nw "Screens too small
 for the dialog"): `fit_checklist` first calls `shed_chrome`, which
 sheds `SHED_ORDER` (field-margin, keys -> `SHORT_KEYS` "Enter: done;
 Escape: cancel", box, title) while `chrome_rows` (the dialog with the
 list at one label and the box at one line, title and keys measured by
 `wrapped_lines` at the dialog's width, the field `FIELD_ROWS` 3) is
-taller than the screen; if even all shed does not fit, the dialog is
+taller than the screen (the field's margin counted as `FIELD_MARGIN`
+whether shed or not, else two fittings take turns for ever, #1052); if
+even all shed does not fit, the dialog is
 hidden and `#tag-too-small` says "The screen is too small for this
 dialog: it needs N lines and has M. Escape cancels; a larger window
 shows the dialog." While it shows, the focus is None (Textual drops
@@ -1911,6 +1949,17 @@ Rich's `escape` is right only for what is printed on the terminal
 `test_text_reaches_markup_through_the_one_escape` reads tui.py: a new
 `Static`, `Label`, `notify` or `update` that puts a variable into markup
 fails it; escape it, or list a piece whose tags are ours in `OUR_MARKUP`.
+
+**Control characters (#1056, tui.nw `sec:tui-control-characters`)**: taken
+out of the finished lines, not of the texts: `ChatHost.get_line_filters` adds
+`PRINTABLE_LINES`, which every widget's strips pass, so a new dialog needs
+nothing. They have no width, so they leave no mark (`[2J` is what is seen of
+ESC [2J), unlike in the commands, whose `printable` (utils.nw) shows the
+escape. Stored texts are unchanged, and a field gives back its text with
+them. `TestControlCharacters` draws the list, the screens and every dialog
+and looks at the strips; a new dialog needs a row in its table. Not covered:
+what the commands print outside the window, but for the line at the exit on
+followed works (`end_review`, through `printable`).
 
 ## The TUI's keys (#618)
 
@@ -2255,11 +2304,18 @@ side: tui.nw `sec:tui-limit`. Mutt's manual = installed NeoMutt
     for error places; the chosen records feed both the search and the
     fetch count; JSON `begin` has `"limit"` only when given; stderr
     says the selection line only with `--limit`.
-  - Not moved (other headless selections by status/tag, #865 report):
-    `llm sample --kept/--discarded`, `llm synthesize -t THEME`, the
-    screen sheet's `--pending`/`--sample`/tiers, `sessions show`'s
-    lists; the TUI's export key (`generate_csv_report`/
-    `generate_latex_report` from tui.nw) ignores the list's limit.
+  - The report asked for after the TUI (`sessions resume -R`, `search
+    --review -R`; there is no export key): `prompt_for_report(session,
+    app)` asks "Save only these papers?" (default no) when the list was
+    limited, `report_selection(app)` (#868, tui.nw
+    `sec:tui-report-limit`). The status filter joins as its atom
+    (`FILTER_PATTERNS`); a filter without one is named as left out; in
+    blind review nothing is asked and the report is of the whole session.
+  - Not moved, on purpose (#868): `llm sample --kept/--discarded` (two of
+    six conditions of `sample_population`) and `llm synthesize -t THEME`
+    (one pass makes every theme's group). Tests in llm_review.nw hold them
+    to `~s kept ~U` and `~s kept ~Y '^THEME$'`. Nor the screen sheet's
+    `--pending`/`--sample`/tiers and `sessions show`'s lists.
 - Tests: test_limit.py (parser, matcher, mutt's examples 4.6 and the
   `~t work ~f smith` one, errors, `~B` with the text search's test
   paper and the real cache, `command_limit`/`select_decisions`); tui
