@@ -1152,6 +1152,22 @@ define LABEL MEANING --kind inclusion`." Each line built on `label_line`
 use (`label_listing`, `label_listing_lines`: categories, themes,
 "Criteria on kept papers" (#812), motivations, "Defined, not in use")
 stays the `decide -i` glossary and the JSON's `labels`.
+`rename OLD NEW`, `merge OLD NEW` and `split OLD NEW` (#823) are in
+session-corrections.md; the listing says "formerly loops, until DATE by
+NAME: MEANING" and "split off loops DATE" under the label of now
+(`label_histories`; JSON entries have `history`, a list of
+`label_changes`). **Old names** (`labels_of_now`, `label_renamed_line`:
+"loops is called repetition since DATE."): every entry point that takes a
+label reads a name that was renamed or merged as the name of now, and says
+so once per run and name, on stderr (`labels_given_now`): decide, screen,
+their files, `classify --tag` and `--exclude-tag`, a classifier's answer,
+`synthesize --themes`, `export --theme`, `themes show` (per session: "In S,
+loops is called repetition.", `theme` in its JSON), the TUI's tag dialog, `scholar mcp`
+(in the answer, `renamed_told`; not to a blind agent that may not see the
+name). `define`/`undefine`/`kind`/`accept`/`reject` of an old name is refused
+with that line. One test over all: `TestAnOldNameIsUnderstood`, which reads the
+options that take a label from the command tree: a new one fails it until it
+has a row.
 `define LABEL MEANING [--kind K]`, `undefine LABEL`, `kind LABEL K`,
 `drop LABEL`, `restore LABEL` (positional words after S); `--kind` goes
 with `define` or `--from` only (gives every label of the file the kind).

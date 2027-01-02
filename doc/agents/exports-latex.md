@@ -1379,3 +1379,8 @@ fixture has a quoted query, a `[`-row, `ĸ`, `CO₂`, a ligature. About
 - The TUI's `prompt_for_report` keeps the standalone default, and hands both
   generators a `Selection` when the reviewer wants the limited list only
   (#868, review-sessions.md).
+
+**Labels renamed, merged and split (#823)** are one sentence of the report after
+the summary's sentences (`label_changes_sentence`, review.nw), only when a change
+still leads to a label of now; the audit table and the CSVs have no column for
+it. A screening in an export keeps the words that the screener used.

@@ -118,6 +118,46 @@ advice after the list goes by the reason. Screenings keep the label, as what
 one person said then; `review_screening_of` does not compare it.
 Pending papers lose it. A scholar from before drops the record on its save,
 not the untagging. `sessions decide --untag` stays a decision.
+**A label renamed, merged or split** (#823, review.nw `sec:label-changes`
+and `sec:change-label`, cli.nw `sec:labels-renamed`): `scholar sessions
+labels S rename OLD NEW`, `merge OLD NEW`, `split OLD NEW --doi|--paper-id|
+--ids FILE`, each `[--by NAME] [--dry-run]`; copy `pre-labels` before.
+The papers of a split go through `decisions_chosen` (a DOI of two papers is
+refused, exit 2) and `read_paper_ids` (`--ids`, as `llm classify`).
+`change_label(session, what, old, new, at=, by=, decisions=, undoes=)` is
+the one function. Changed: the tags of every decision (pending too, in
+place), `label_meanings`, `label_kinds`, `synthesis_sections`, an open or
+rejected proposal of OLD (a merge closes it). Kept as said: screenings,
+snapshots, `resets`, notes, reasons, kept copies. Only told, with the
+command that edits it: research context, other labels' meanings. The
+verdict is not touched (status, source, `human_*`, times), so agreement
+and conflicts give the same numbers
+(`test_agreement_is_the_same_after_a_label_changed`); the two comparisons
+that ask "did this decision change since" read the record
+(`labels_removed`: `{"label", "to", "at", "because": "renamed"|"merged"|
+"split"|"unmerged", "by"?, "both"?, "beside"?}`: `both` when the paper
+had NEW too, `beside` when OLD stays on it), through `labels_as_changed`. The session's list is
+`label_changes`: `[{"what", "from", "to", "at", "by"?, "meaning"?, "kind"?,
+"undoes"?}]`, where `meaning` and `kind` are OLD's. Refused: NEW in use
+(rename: says the merge command), Scholar's own labels, a category on
+either side, two kinds, a merge that would make a stored verdict read
+otherwise (`read_otherwise_if_merged`), a split to a label without a
+meaning, a merge or split into a dropped default. A split into a FORMER name
+(`former_label`: renamed or merged away) takes the name back into use with its
+old meaning and OLD's kind, and says so ("loops is in use again: MEANING");
+from then on the name means itself (`names_of_now`), while a version that
+lacks the rename still goes through it first. A split names the other copies
+of the work that keep OLD (`copies_left_with`). Way back of a merge: `split NEW OLD --as-before`
+(`merge_to_undo`, `papers_of_merge`): the papers the merge changed that
+still have NEW; refused when OLD is in use again; after a merge on no paper it
+gives back meaning and kind alone. **When is a change "since"** (`labels_as_changed`):
+later than the verdict, or earlier and not contradicted by the decision's own
+labels, since a TUI that was open decides without having heard of it
+(`test_a_label_changed_elsewhere_keeps_the_review_s_screening`); so the merge
+also keeps the place of a label that was replaced (`carry_labels`). `sessions
+show` lists two changes of a paper, of more the last "and N earlier"; the
+report leaves out a rename that led back. Not done: the TUI, a
+tool for models, `~Y OLD` in the limit.
 **`scholar sessions reset S (--doi D|--paper-id ID|--source SRC|--all)
 [--dry-run] [--note TEXT] [--by NAME] [--all-copies] [--redo]`** (#248, cli.nw
 `sec:sessions-reset`, review.nw `sec:reset-decision`) sets decided

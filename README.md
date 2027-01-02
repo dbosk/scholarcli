@@ -232,7 +232,7 @@ abstracts (`--abstracts-file`). Give `--by` with them, also for your own.
 | `sessions known` | yes | with `--add` |
 | `sessions set-abstract` | yes | who found the abstract; not with `--abstracts-file` |
 | `sessions add` | yes | who found the work |
-| `sessions labels` | yes | with `--untag` |
+| `sessions labels` | yes | with `--untag`, `rename`, `merge` and `split` |
 | `sessions reconcile` | yes | with `--keep-apart` |
 | `sessions reset` | yes | without `--batch`; with it the name selects whose decisions are reset |
 | `llm ask` | no | the name decides what the model is told |
@@ -339,10 +339,39 @@ nothing). `sessions labels` lists the
 labels in use with their meanings and edits the session's glossary,
 then lists what models proposed and their notes: `accept LABEL`,
 `reject LABEL` or `define LABEL MEANING` answers a proposal, `dismiss
-ID` removes a note;
+ID` removes a note ("When themes change" below renames, merges and splits
+labels);
 with shell completion installed, Tab after `--tag` offers the session's
 labels (in zsh and fish with their meanings), only those that fit when
 `--keep` or `--discard` is already on the line.
+
+#### When themes change
+
+Themes are built while you read, so their names change. Three commands change
+a label on every paper of a session at once:
+
+```bash
+scholar sessions labels my-review rename loops repetition --by alice
+scholar sessions labels my-review merge iteration repetition --by alice
+scholar sessions labels my-review split repetition nesting --doi 10.5555/example.3
+```
+
+`rename` gives a label another name, `merge` makes one label of two, and
+`split` gives the papers that you name (`--doi`, `--paper-id`, or `--ids FILE`)
+another label in place of the one they have; define the new label first. A
+name that was renamed or merged away needs no definition: the split takes it
+back into use with the meaning it had. If another copy of the work keeps the
+old label, the answer names it.
+`--dry-run` shows what would happen. No verdict changes, nor who gave it: the
+numbers of `sessions agreement` stay as they were. What the screeners said, and
+notes and reasons, keep the words that were used, and the command names the
+places where the old name still stands. `sessions labels` shows what each
+label was called before. The old name is still understood wherever you, an
+agent or a model gives it. Each answer ends with the command that takes the
+change back; for a merge that is `split repetition iteration --as-before`.
+Scholar's own labels, such as `supports-claim`, keep their names.
+
+#### Taking a decision back
 
 A decision of an earlier run is taken back with a command, for one paper
 at a time and only if it is your own:
@@ -378,7 +407,9 @@ seeded random sample of the pending papers the tier leaves out and
 records the draw in the session. Once the sample is screened,
 `sessions tier-sample --report` gives the share of the sampled records
 that bear on the question, with a 95% interval, and a sentence for a
-method section; before that, it gives no rate. Lesson `tiered-search`.
+method section; before that, it gives no rate. `--rest-name "Opus 4.8"`
+also counts the pending papers below the tier that hold a name in title or
+abstract, and prints the command that lists them. Lesson `tiered-search`.
 
 ```bash
 scholar search -n my-review --group counter "q against the claim"
@@ -429,11 +460,14 @@ stands over a machine's, else the later one, and the other is kept in the
 record; the papers of yours that have another outcome now are listed first.
 Your own earlier verdict, from another computer, is kept in the paper's
 history. What you took back or corrected after you sent the file stays so.
-Whatever else came in is named or counted. Your citation keys do not change. If you both go on, send the merged file back, and your co-author puts
-it in the place of theirs; if they have worked on since, they merge it instead,
-and the citation keys that the command lists stay different in the two. Notes,
-PDFs and the verdicts that a running `scholar mcp` has not saved are not in the
-file. The same command joins what you did on two computers.
+Whatever else came in is named or counted. A label that one of you renamed,
+merged or split is brought to its new name in the other's decisions too. Your
+citation keys do not change. If you both go on, send the merged file back, and
+your co-author puts it in the place of theirs; if they have worked on since,
+they merge it instead, and the citation keys that the command lists stay
+different in the two. Notes, PDFs and the verdicts that a running `scholar
+mcp` has not saved are not in the file. The same command joins what you did on
+two computers.
 
 ## The classifier and second screens
 

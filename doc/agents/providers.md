@@ -339,8 +339,11 @@ counts words itself. Lint: unreadable + `provider-code` finding for
 every provider whose registered instance has `CHECKS_TILDES`
 (`tilde_refusal_findings`); `phrase-proximity` feature listed only
 where the Phrase cell names `"..."~N` (`PHRASE_PROXIMITY_CELL`,
-`ProviderSyntax.phrase_proximity`: OpenAlex only; S2 bulk reads it too
-per providers.nw `sec:s2-operators`, but its row was left as it was).
+`ProviderSyntax.phrase_proximity`: OpenAlex and, since #551, S2, whose bulk
+search documents `~N` as the term distance after a phrase and the edit
+distance after a word, providers.nw `sec:s2-operators`; documented, never
+tried). An unreadable `word~N` gets s2's `edit_distance` fact as a
+`provider-documentation` finding (`edit_distance_findings`).
 Tests: query.nw `TestOpenAlexTildes`, `TestQueryTokens`; providers.nw
 `TestOpenAlexProximity` (replays, refusals, a test reading the
 recordings the refusal cites, integration drift test).
@@ -1182,7 +1185,7 @@ filled from `proximity`/`spellings`/`documented`). `syntax` renders
 them (`syntax_boolean_cells`/`syntax_feature_cells` in cli.nw);
 `TestSyntaxTablesPinned` holds the rows and fails on any cell
 change, so a correction to a row is a deliberate change to both
-`syntax` and the lint (changed three times: OpenAlex's Notes, #393; its
+`syntax` and the lint (s2's `~N`, #551; before: OpenAlex's Notes, #393; its
 Wildcards cell `✓ * ? (exact)` and wildcards note, #412; its Phrase
 cell `"..." "..."~N`, the stemming note's `--exact` and a proximity
 note, #524). OpenAlex's
@@ -1273,8 +1276,8 @@ it never changed a result).
 A group's alternatives are an OR level's operands, else its content
 inside parens/field, so they match when the group is left alone as a
 wrapper. `lint_query(structure, providers)` → `QueryFinding`s (kinds
-`unreadable` (followed only by the `minus` findings, read from the
-scanner's tokens: a leading `-` is what makes such a query unreadable;
+`unreadable` (followed only by the `minus`, `~N` and refusal findings, read
+from the scanner's tokens: a leading `-` is what makes such a query unreadable;
 `lint` prints them under the reason, exit still 1), `groups`,
 `one-alternative` (not for restrictions),
 `adjacent-or` (terms next to each other beside OR; with providers it

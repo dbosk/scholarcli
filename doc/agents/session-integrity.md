@@ -96,6 +96,30 @@ context (#107). `review.save_session` now:
   baseline written by this version has the `label_kinds` field, so the
   version before refuses it (`baseline_from_data` wants exactly its own
   fields), as for every field added later.
+  Labels renamed, merged and split (#823, review.nw `sec:names-in-merge`):
+  `label_changes` is united (`united_label_changes`; in the baseline codec,
+  saved only when not empty), and `bring_to_names_of_now(session, other)`
+  brings ours, the file and the baseline to the names of now BEFORE anything
+  is compared, each by the changes it lacks (`changes_lacked`), so a rename
+  is no difference. Called first in `merge_concurrent_changes` and in
+  `take_up_label_book` (`scholar mcp`), and in `settle_ids` (`sessions
+  merge`); every new merge of two versions calls it too. A session without changes goes through no decision for it
+  (`test_a_session_without_changes_pays_nothing`); a rename of a label on
+  5,000 of 10,000 papers took 7.7 s, a `define` 5.4 to 6.6 s (2027-01-02, a
+  busy machine). On the papers of a split, or of a merge taken back, these
+  stand in order among the renames (`changes_of_parted`, read from the
+  decisions' `labels_removed`), so a split followed by a rename or merge of
+  what is left comes out right beside an unsaved decision. What can still be
+  wrong is the label (never none) of a split-off paper whose unsaved decision
+  was given under a former name, or by an agent of a `scholar mcp` that took
+  up the names alone (`LabelBook` has no decisions) before its save.
+  `settle_label_names` ends the save and follows an undo: a former name given
+  since is put right WITH the record of the change (`replay_renames`), so that
+  a merge taken back finds the paper. Tested as pairs
+  of every change with decide, reset, untag and tag in both save orders
+  against the two sequential results (`TestTwoChangesAtOnce`). Two
+  processes that rename ONE label differently: both names stay in use and a
+  line says to merge them.
   The models' `label_proposals` and `model_notes` (#583,
   review-sessions.md "Labels and notes models propose") are merged by
   the same function per key against `SessionBaseline.label_proposals`
@@ -1106,9 +1130,19 @@ file, and every command that opens the session says that it waits.
   decision (`parted_decision`): both have the same verdict, so that is it; the
   oldest that both have had since, standing or taken back (`verdicts_since`);
   one that the other has in its history as a screening
-  (`form_it_went_on_from`); the earlier of two by one named person
-  (`own_earlier_verdict`); else both decided. A verdict is compared in every
-  form that it has had before a relabel (`forms_of`, `cleared_forms`,
+  (`form_it_went_on_from`); one whose giver, a person or an agent by name, has
+  given a later one on the other side, which stands there or did
+  (`own_earlier_verdict`: `sessions decide` keeps nothing of a screener's own
+  earlier verdict; not a classifier's, which decides pending papers only, so
+  two verdicts of one model are two runs; `corrections_in`: a relabel record
+  there names a verdict that was then replaced so; `labels_when_given`: a label
+  put on the old one since comes in; two agents of one name look the same, so
+  `MergedCopy.old` names each such verdict of the copy); else both decided. The
+  labels of a record are compared under the names that they have got since in
+  either version (`names_of_now_for`): a record keeps the words that were said,
+  and a pending paper has no label whose change it could record. A
+  verdict is compared in every form that it has had before a relabel
+  (`forms_of`, `cleared_forms`,
   `before_relabel`), without its labels: a verdict relabelled from human to
   agent and then reset must not come back as a person's from a copy sent
   before (`TestACorrectedSource`, through the real commands). Values
@@ -1138,7 +1172,12 @@ file, and every command that opens the session says that it waits.
   verdict, now or in its history, that the survivor lacks comes back under its
   own id (its tombstone and retirement go). A save whose file is as it was
   loaded does not bring such a record back (`as_loaded` in
-  `merge_concurrent_changes`).
+  `merge_concurrent_changes`). Inside it the two are brought to the names of
+  now for their labels (`bring_to_names_of_now`, #823): after the ids agree,
+  since a split is replayed by decision id, and before the folds are weighed,
+  since those compare labels (`TestLabelsChangedSince`). `label_changes` is
+  on the made baseline, and the report lists the changes that came
+  (`MergedCopy.label_changes`).
 - **What may come in** (`read_copy`): `read_session_file(check=)` with a table
   in the shape of the file (`SESSION`, `misfit`, `refuse_foreign_types`): a new
   field whose wrong type would break a command goes into it. Whatever the merge
