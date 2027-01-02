@@ -3276,7 +3276,11 @@ with tools": options, progress, the record file).
   (`\Cite`, `\Citeauthor`), `\citeauthor`,
   `\citeyear` and the `cites` forms with every key group and their
   bracket/parenthesis notes; in Markdown the bracket texts `[Author,
-  Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out) that
+  Year]` split on `;`, a trailing `, p. N`/`, pp. ...` left out; a third
+  part without a year, `[Smith, 2021, smithnd]`, only when it is the key of
+  the author named first (`is_whole_key`) or the citation is one of the
+  synthesis's own (`known=`), since "England" and "appendix" hold an `nd`
+  too, #1047) that
   names no paper of the synthesis, or one outside the conversation's
   scope (a section: its papers; the conclusion: all); a quotation
   (`quotation_problems`: `checked_quotes` once, review.nw
