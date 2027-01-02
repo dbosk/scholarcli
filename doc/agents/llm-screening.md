@@ -2976,7 +2976,10 @@ llm_review.nw `sec:synthesis-themes`; cli.nw `llm synthesize`'s
   that sentence). The theme cache key adds each paper's
   `synthesis_themes` (`_theme_cache_key(label_kinds=)`), since the kinds
   decide those lines: a kind declared between runs writes the section
-  anew. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
+  anew. So does a theme renamed, merged or split (#823), for the sections
+  that hold a paper with it, and no other
+  (`test_a_renamed_theme_costs_the_sections_that_say_it`): the model is
+  shown every theme of a section's papers, so no narrower key is right. `SYNTHESIS_CACHE_VERSION` v5 -> v6 (prompts changed,
   keys hash papers and tags only; key-stability rule unchanged,
   exports-latex.md); v6 -> v7 with #815/#812, defensive: the keys hash
   the papers' tags, now folded, so an entry keyed by `Tracing` is a

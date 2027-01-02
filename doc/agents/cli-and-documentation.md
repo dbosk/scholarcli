@@ -385,8 +385,7 @@ no decision reviewed by a person, the uniform and the rank samples from
 different searches, agents and `llm classify` never on the same
 records. `procedure.tex` gained the steps "An open question or a
 claim", "Context, criteria and themes" (links to `llm context`,
-`sessions labels`, `llm themes`; Scholar cannot yet merge labels,
-#823), "Decide what to extract", "Try the criteria first" and "Check
+`sessions labels` with `rename`/`merge`/`split`, #823, `llm themes`), "Decide what to extract", "Try the criteria first" and "Check
 who screened" (after the tier); "Screen in tiers" looks up the tier's
 abstracts first and imports a round's verdicts at once; "Sample the
 rest" says what the report by rank is for and when one uniform sample

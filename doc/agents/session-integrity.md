@@ -96,6 +96,21 @@ context (#107). `review.save_session` now:
   baseline written by this version has the `label_kinds` field, so the
   version before refuses it (`baseline_from_data` wants exactly its own
   fields), as for every field added later.
+  Labels renamed, merged and split (#823, review.nw `sec:names-in-merge`):
+  `label_changes` is united (`united_label_changes`; in the baseline codec,
+  saved only when not empty), and `bring_to_names_of_now(session, other)`
+  brings ours, the file and the baseline to the names of now BEFORE anything
+  is compared, each by the changes it lacks (`changes_lacked`), so a rename
+  is no difference. Called first in `merge_concurrent_changes` and in
+  `take_up_label_book` (`scholar mcp`); every new merge of two versions
+  calls it too. A session without changes goes through no decision for it
+  (`test_a_session_without_changes_pays_nothing`); a rename of a label on
+  5,000 of 10,000 papers took 7.7 s, a `define` 5.4 to 6.6 s (2027-01-02, a
+  busy machine). `settle_label_names` ends the save. Tested as pairs
+  of every change with decide, reset, untag and tag in both save orders
+  against the two sequential results (`TestTwoChangesAtOnce`). Two
+  processes that rename ONE label differently: both names stay in use and a
+  line says to merge them.
   The models' `label_proposals` and `model_notes` (#583,
   review-sessions.md "Labels and notes models propose") are merged by
   the same function per key against `SessionBaseline.label_proposals`

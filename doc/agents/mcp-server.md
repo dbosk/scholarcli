@@ -205,6 +205,12 @@ told; journal first).
   classify`'s too. The agent is told once (`lose`, `beaten_for`). The same note
   when the label is taken as a journal is put in.
 
+**A label renamed or merged while the server runs** (#823): told as
+"renamed to X: old" / "merged into X: old" (`label_changes(before, after,
+renamed)`), an agent's own proposal stays the agent's under the new name, and
+the old name in a call is read as the new one, with one line in the answer. A
+blind agent is told neither of a name that it is not shown.
+
 **The author's answers reach the running server (`sec:mcp-author`).** The saver
 thread looks at the file's state twice a second (`look_at_the_file`,
 `FileWatch`); if another process saved, `read_label_book` reads the four label

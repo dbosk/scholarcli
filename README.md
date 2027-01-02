@@ -283,10 +283,36 @@ nothing). `sessions labels` lists the
 labels in use with their meanings and edits the session's glossary,
 then lists what models proposed and their notes: `accept LABEL`,
 `reject LABEL` or `define LABEL MEANING` answers a proposal, `dismiss
-ID` removes a note;
+ID` removes a note ("When themes change" below renames, merges and splits
+labels);
 with shell completion installed, Tab after `--tag` offers the session's
 labels (in zsh and fish with their meanings), only those that fit when
 `--keep` or `--discard` is already on the line.
+
+#### When themes change
+
+Themes are built while you read, so their names change. Three commands change
+a label on every paper of a session at once:
+
+```bash
+scholar sessions labels my-review rename loops repetition --by alice
+scholar sessions labels my-review merge iteration repetition --by alice
+scholar sessions labels my-review split repetition nesting --doi 10.5555/example.3
+```
+
+`rename` gives a label another name, `merge` makes one label of two, and
+`split` gives the papers that you name (`--doi`, `--paper-id`, or `--ids FILE`)
+another label in place of the one they have; define the new label first.
+`--dry-run` shows what would happen. No verdict changes, nor who gave it: the
+numbers of `sessions agreement` stay as they were. What the screeners said, and
+notes and reasons, keep the words that were used, and the command names the
+places where the old name still stands. `sessions labels` shows what each
+label was called before. The old name is still understood wherever you, an
+agent or a model gives it. Each answer ends with the command that takes the
+change back; for a merge that is `split repetition iteration --as-before`.
+Scholar's own labels, such as `supports-claim`, keep their names.
+
+#### Taking a decision back
 
 A decision of an earlier run is taken back with a command, for one paper
 at a time and only if it is your own:
