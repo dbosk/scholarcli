@@ -13245,16 +13245,27 @@ processes that screened the same paper at once each took a snapshot of
 the same verdict, under two ids, and of two snapshots of one verdict
 only one is kept.  Every other record is kept whatever it holds.
 
+That holds also when the snapshot that is held no longer counts, since the
+verdict was replaced later.  Two people who each decide over one machine's call
+each take a snapshot of it; the first merge of their two files
+(\cref{mergecopy-module}) keeps one, and puts one of the two people's verdicts
+into the history, by which the snapshot no longer counts.  A second merge of the
+same file then added the other snapshot.  But a verdict without a time may be
+another one of the same kind, given after the reset, so for that only those that
+count are asked.
+
 <<review data structures>>=
 def unite_screenings(decision: ReviewDecision, records: list) -> None:
     """Add the screenings `records` to `decision`'s, each once.
 
-    A snapshot of a verdict that `decision` already holds a counted
-    snapshot of, under another id, is left out.
+    A snapshot of a verdict that `decision` already holds a snapshot of,
+    under another id, is left out; where the verdict has no time, only a
+    counted snapshot is asked.
     """
     for record in records:
         if is_valid_screening(record) and record.get("origin") == "decision":
-            held = counted_screenings(decision)
+            held = ([r for r in decision.screenings if is_valid_screening(r)]
+                    if record.get("at") else counted_screenings(decision))
             if (record["id"] not in {r["id"] for r in held}
                     and any(r.get("origin") == "decision"
                             and _snapshot_key(r) == _snapshot_key(record)
@@ -37444,6 +37455,7 @@ def load_session(
 def read_session_file(
     session_path: Path, *, use_registry: bool = True,
     record_baseline: bool = True, refuse_newer: bool = False,
+    check: Callable[[object], None] | None = None,
 ) -> ReviewSession:
     """
     Read one session file, recording its state as the session's baseline.
@@ -37452,7 +37464,9 @@ def read_session_file(
     `Paper` objects this process already holds for the same ids. With
     `record_baseline=False` no baseline is recorded (the session is
     read only to be merged, never saved). With `refuse_newer` a file
-    of a newer format is refused before its decisions are read.
+    of a newer format is refused before its decisions are read. `check` is
+    called with what the file's JSON holds before anything is made of it, and
+    may raise to refuse it.
 
     Raises:
         SessionFormatTooNew: `refuse_newer` and the file is newer.
@@ -37461,6 +37475,8 @@ def read_session_file(
     try:
         digest = hashlib.sha256()
         data = load_json_file(session_path, digest)
+        if check is not None:
+            check(data)
 
         session = ReviewSession(
             query=data["query"],
@@ -37610,12 +37626,13 @@ def read_session_file(
         repoint_paper_ids(session)
         forget_lookups_let_go(session)
         logger.info("Loaded session with %d papers", len(session.decisions))
-    except (json.JSONDecodeError, KeyError, OSError, ValueError,
-            TypeError) as e:
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError,
+            ValueError) as e:  # a JSONDecodeError is a ValueError
         raise SessionFileError(session_path, e) from e
     warn_about_unknown_sources(session_path, session)
     warn_about_malformed_screenings(session_path, session)
-    warn_about_foreign_name(session_path, session)
+    if check is None:
+        warn_about_foreign_name(session_path, session)
     if record_baseline:
         warn_about_newer_format(session_path, session)
         give_cite_keys(session)
@@ -42094,7 +42111,7 @@ we would want to honour.
 <<review session functions>>=
 def merge_concurrent_changes(
     session: ReviewSession, on_disk: ReviewSession,
-    hands_stand: bool = False,
+    hands_stand: bool = False, of_copy: "CopyMerge | None" = None,
 ) -> None:
     """Merge into `session` what another process saved in `on_disk`.
 
@@ -42116,10 +42133,21 @@ def merge_concurrent_changes(
     last saved it (`file_as_loaded`) no decision takes anything. A record
     that no decision holds in the end is added again, with a warning
     (`keep_lost_records`).
+
+    With `of_copy`, `on_disk` is somebody else's copy of the session, not its
+    file: which of two verdicts stands does not depend on the direction
+    (`copy_verdict_stands`), `session` keeps its citation keys, and `of_copy`
+    gets what a person must be told of.
     """
     base = session._baseline
     base_states = base.decisions if base else {}
     as_loaded = file_as_loaded(session, on_disk)
+    if as_loaded:
+        for name in ("folded", "retired_decisions"):
+            stands = getattr(session, name)
+            setattr(on_disk, name, {
+                old: new for old, new in getattr(on_disk, name).items()
+                if old in stands})
     before = [(decision, decision.paper) for decision in session.decisions]
     store_told_keys(session)
     at = {decision.decision_id: decision for decision in session.decisions}
@@ -42229,7 +42257,7 @@ def merge_concurrent_changes(
     if ours_kept:
         <<give the rename's target the identity of our stale copy>>
     <<give a decision whose identity another holds a free one>>
-    keys_lost = merge_cite_keys(session, on_disk, keyed)
+    keys_lost = merge_cite_keys(session, on_disk, keyed, of_copy)
     settle_rename_cycles(session)
     <<merge the pairs kept apart from disk>>
     apply_tombstones(session, base, paired, kinds)
@@ -42839,9 +42867,11 @@ if min(weight, their_weight) == VOIDED:
         "the paper's history")
 else:
     problems += carry_labels(
-        decision, replace(lighter, tags=[]) if undone else lighter,
+        decision,
+        replace(lighter, tags=[]) if undone and of_copy is None else lighter,
         loaded[1], gone, kinds, max(weight, their_weight))
-if {weight, their_weight} == {SAME_VERDICT, RESET} and not corrects:
+if ({weight, their_weight} == {SAME_VERDICT, RESET} and not corrects
+        or undone and of_copy is not None):
     keep_lost_verdict(decision, lighter)
 if corrects:
     stands_now = theirs_now if lighter_now is ours_now else ours_now
@@ -45535,13 +45565,17 @@ of this session, which the recovery of a refused save
 person has seen, given before the save by minutes or hours.
 
 <<settle two verdicts given at the same time>>=
-yields = (hands_stand and decision.is_decided
+yields = (copy_verdict_stands(decision, theirs) if of_copy is not None
+          else hands_stand and decision.is_decided
           and not decided_by_hand(decision) and decided_by_hand(theirs))
 lost = replace(decision) if yields else theirs
+if of_copy is not None:
+    of_copy.both.append((decision, as_it_stands(decision), theirs))
 if yields:
     take_verdict_of(decision, theirs)
 where = keep_lost_verdict(decision, lost)
-<<warn that both processes decided the paper>>
+if of_copy is None:
+    <<warn that both processes decided the paper>>
 <<review session functions>>=
 def keep_lost_verdict(decision: ReviewDecision, lost: ReviewDecision,
                       beside: bool = False) -> str | None:
@@ -45790,6 +45824,161 @@ class TestTheVerdictThatLoses:
     save_session(ours)
     [beside] = load_session("both").decisions[0].screenings
     assert beside["evidence"] == {"kind": "tools", "sha256": "ab"}
+@
+
+\paragraph{Two people's copies of a session.}
+\label{sec:merge-a-copy}
+[[sessions merge]] (\cref{mergecopy-module}) uses this merge for a file that a
+co-author has worked on for days, not for what another process saved a minute
+ago.  Four rules of the save are then wrong, and the parameter [[of_copy]] of
+[[merge_concurrent_changes]] changes them.
+\begin{description}
+\item[Which verdict stands.]  A save lets the verdict of the session that saves
+  stand, since that is the newest act.  Here it would be that of whoever types
+  the command, so the two co-authors, each bringing the other's copy home, would
+  end with two reviews.  So the rule looks at the verdicts alone
+  ([[copy_verdict_stands]]): a person's, also a call that a person confirmed,
+  stands over a machine's; else the later; else, of the same second or without
+  times, the one that keeps the paper, since a kept paper is read again and a
+  discarded one is not; else the one that sorts last, which means nothing but
+  is the same on both sides.  The other verdict is kept as ever
+  ([[keep_lost_verdict]]).
+\item[Whose citation keys stand.]  A save gives a key to the file's paper, since
+  others may have read the file.  Here others have read, and perhaps cited from,
+  this session (\cref{sec:merge-cite-keys}).
+\item[Who is told.]  A warning in the log names \enquote{another process}.  Here
+  the papers that both decided are what the person ran the command for, so
+  they are collected in [[CopyMerge]], for a list with the most important first.
+\item[What an undo left.]  An undo puts back what was before the decision, so
+  where the other side decided the paper, a save leaves out the verdict and the
+  labels of the side that undid: it has them from before.  Over days, and with
+  files merged in between, a verdict can stand there that this session has never
+  seen, and somebody may have put a label on after the undo.  Neither may be
+  lost.  So the labels come in, and the verdict is kept where the record does
+  not have it.
+\end{description}
+The rule of the next paragraph, by which a machine's verdict yields to a
+person's on another record of the same paper, is left out: it guards against a
+run that did not see what was decided while it ran, and it looks in one
+direction only.  Here both records keep their verdicts, and
+[[sessions reconcile]] shows them.
+
+<<review data structures>>=
+@dataclass
+class CopyMerge:
+    """What a merge of somebody else's copy of a session found that a person
+    must be told of (`merge_concurrent_changes`).
+
+    `both` has, for each paper that got a verdict on both sides, its decision
+    and the decision as it was here and in the copy. `keys` has each citation
+    key that the copy gives another paper than this session does: the key,
+    the decision of the copy's paper, and that of the paper that has it here.
+    """
+    both: list[tuple[ReviewDecision, ReviewDecision, ReviewDecision]] = field(
+        default_factory=list)
+    keys: list[tuple[str, ReviewDecision, ReviewDecision]] = field(
+        default_factory=list)
+<<review session functions>>=
+def copy_verdict_stands(ours: ReviewDecision, theirs: ReviewDecision) -> bool:
+    """Whether, of two verdicts on one paper in two copies of a session, that
+    of `theirs` stands. The answer for the two in the other order is the
+    opposite, unless they are one verdict."""
+    def rank(side: ReviewDecision) -> tuple:
+        return (side.is_decided, decided_by_hand(side))
+
+    def tie(side: ReviewDecision) -> tuple:
+        return (side.status == DecisionStatus.KEPT,
+                repr(_snapshot_key(decision_snapshot(side, ""))))
+
+    if rank(ours) != rank(theirs):
+        return rank(theirs) > rank(ours)
+    if later_verdict(theirs, ours) != later_verdict(ours, theirs):
+        return later_verdict(theirs, ours)
+    return tie(theirs) > tie(ours)
+@
+
+Let's verify the rule on the merge itself, with two sessions read from one
+file, for every pair of a person, a person without a name, an agent, the
+classifier and a person who confirmed the classifier's call.  Whoever merges,
+the same verdict stands, and the record has both.
+
+<<test functions>>=
+class TestTwoCopiesDecideAPaper:
+  """Which verdict stands does not depend on who merges (#820)."""
+
+  NAME = "copies"
+  WHO = {
+    "ann": ("human", "ann"), "ben": ("human", "ben"),
+    "nobody": ("human", None), "agent": ("agent", "a-1"),
+    "other agent": ("agent", "a-2"), "model": ("llm", None),
+    "confirmed": ("llm_reviewed", "ann")}
+
+  @pytest.fixture(autouse=True)
+  def _session(self, tmp_path, monkeypatch):
+    monkeypatch.setenv("SCHOLAR_DATA_DIR", str(tmp_path))
+    save_session(ReviewSession(
+      query="q", providers=["openalex"], name=self.NAME,
+      timestamp=datetime(2026, 12, 1), decisions=[ReviewDecision(
+        paper=Paper(title="A paper", authors=["Ada Bell"],
+                    doi="10.5555/two"), provider="openalex")]))
+
+  def decided(self, who, status, minute):
+    """The session as the one who decides the paper has it."""
+    session = read_session_file(
+      session_file_path(load_session(self.NAME)), use_registry=False)
+    [decision] = session.decisions
+    source, name = self.WHO[who]
+    at = minute and f"2026-12-02T10:{minute:02}:00+00:00"
+    decision.status, decision.tags = DecisionStatus(status), [f"t-{who}"]
+    decision.source = ReviewSource(source)
+    if source == "agent":
+      decision.agent_by, decision.agent_decided_at = name, at
+    elif source == "llm":
+      decision.llm_model, decision.llm_decided_at = "m-1", at
+    else:
+      decision.human_by, decision.human_decided_at = name, at
+      if source == "llm_reviewed":
+        decision.llm_model = "m-1"
+        decision.llm_decided_at = "2026-12-02T09:00:00+00:00"
+    return session
+
+  def merged(self, here, there):
+    told = CopyMerge()
+    there._file_digest = None  # no longer the file that both were read from
+    merge_concurrent_changes(here, there, of_copy=told)
+    [decision] = here.decisions
+    return decision, told
+
+  @pytest.mark.parametrize("other", WHO)
+  @pytest.mark.parametrize("one", WHO)
+  def test_the_same_verdict_stands_both_ways(self, one, other, caplog):
+    for minutes in ((1, 2), (2, 1), (1, 1), (None, None), (None, 1),
+                    (1, None)):
+      self.check(one, other, minutes)
+    assert "decided" not in caplog.text
+
+  def check(self, one, other, minutes):
+    ours = [self.decided(one, "kept", minutes[0]) for _ in range(2)]
+    theirs = [self.decided(other, "discarded", minutes[1]) for _ in range(2)]
+    here, told = self.merged(ours[0], theirs[0])
+    there, _ = self.merged(theirs[1], ours[1])
+    assert here.tags == there.tags
+    assert verdict_screener(here) == verdict_screener(there)
+    hands = [who in ("ann", "ben", "nobody", "confirmed")
+             for who in (one, other)]
+    later = (minutes[1] or 0) > (minutes[0] or 0)
+    expected = "discarded" if (
+      hands[1] > hands[0] or hands[0] == hands[1] and later) else "kept"
+    assert here.status.value == there.status.value == expected, minutes
+    [(decision, mine, its)] = told.both
+    assert decision is here
+    assert (mine.status.value, its.status.value) == ("kept", "discarded")
+    changed_mind = (
+      self.WHO[one][1] == self.WHO[other][1] in ("ann", "ben")
+      and None not in minutes and minutes[0] != minutes[1])
+    for decision in (here, there):
+      assert {r["status"] for r in record_verdicts(decision)} == (
+        {expected} if changed_mind else {"kept", "discarded"}), minutes
 @
 
 \paragraph{A person's verdict on another copy.}
@@ -52699,6 +52888,12 @@ survivor of \#535 also took the identity the fold had retired.  It
 only makes sure that a wrong one cannot change a decision when nothing
 changed.
 
+The same holds for the records of folds.  They only grow when two processes
+save, but the merge of a copy of the session (\cref{mergecopy-module}) takes one
+back for a decision that was given its verdict where the fold did not see it.
+The file as loaded must not bring that record back, or the decision would be
+taken for a stale copy of the one it was folded into.
+
 The digest is the one the identities derived from a file of format~1
 were already named by (\cref{sec:session-format}): SHA-256 of the
 text as read, with universal newlines, not of the bytes on disk (they
@@ -53296,13 +53491,13 @@ def warn_of_lost_doi(
     another process, or this one, had found for it."""
     lost_id = get_paper_id(lost)
     opening = (
-        f"Session {session.name or session.query}: two processes found two "
-        f"DOIs for one paper, {lost.doi} ({lost.title}) and {kept.doi} "
-        f"({kept.title}). It is {kept.doi} now, without what was found with "
-        "the other. ")
+        "Session %s: two processes found two DOIs for one paper, %s (%s) and "
+        "%s (%s). It is %s now, without what was found with the other. ")
+    told = (session.name or session.query, lost.doi, lost.title, kept.doi,
+            kept.title, kept.doi)
     if any(get_paper_id(d.paper) == lost_id for d in session.decisions):
-        logger.warning("%sThe session has the other too, as %s", opening,
-                       lost_id)
+        logger.warning(opening + "The session has the other too, as %s",
+                       *told, lost_id)
         return
     try:
         noted = lost_id in {n.paper_id for n in list_papers_with_notes()}
@@ -53311,7 +53506,7 @@ def warn_of_lost_doi(
     preprints = [doi for doi in (lost.doi, kept.doi)
                  if is_preprint_paper(doi, None)]
     logger.warning(
-        "%s%s%s", opening,
+        opening + "%s%s", *told,
         f"{preprints[0]} is a preprint's, perhaps of the same work"
         if len(preprints) == 1 else
         "If the review should have the other too, add it: scholar sessions "
@@ -59530,7 +59725,9 @@ the copy was deliberate.  But the user should know that the names
 disagree, because the name the session shows (in [[sessions list]], in
 reports) opens a different file, or none.  The warning names the file,
 the stored name and the file that name maps to.  It comes once per file
-and process, since [[save_session]] re-reads the file on every save.
+and process, since [[save_session]] re-reads the file on every save.  A
+co-author's copy, which is read with a [[check]] (\cref{sec:read-copy}), may be
+called anything: it is never saved.
 
 <<review session functions>>=
 _WARNED_FOREIGN_NAMES: set[tuple[str, str]] = set()
@@ -72215,6 +72412,13 @@ different times, or each exported what it had not saved.  Then the key stays
 with the paper that the file has it for.  The other paper, ours, gets a new one,
 and a warning says so ([[tell_keys_lost]]), since a document may have the old one.
 
+A co-author's copy is another matter (\cref{sec:merge-a-copy}): it is this
+session that documents cite from, and the two may have given keys for weeks.
+There ours stand, always, and come first, so that they are the papers' own keys
+and the copy's are aliases.  A paper of the copy whose key is another's here
+gets a new one, and [[CopyMerge]] has it for the list: a document written
+beside the copy cites the wrong work by it.
+
 The same goes for a key that was told here of an undecided paper, which is
 decided now: it is stored before the file's keys come in
 ([[store_told_keys]]), so that its loss is told.
@@ -72256,10 +72460,25 @@ def give_keys_back(
 def merge_cite_keys(
     session: ReviewSession, on_disk: ReviewSession,
     keyed: Mapping[str, ReviewDecision],
+    of_copy: "CopyMerge | None" = None,
 ) -> list[tuple[str, ReviewDecision, ReviewDecision | None]]:
     """Merge the citation keys of `on_disk` into those of `session`, which
     are of its decisions in `keyed`. Returns the keys that the file has for
-    another paper, each with our decision and the file's."""
+    another paper, each with our decision and the file's. With `of_copy`, which
+    gets those, ours stand instead, and none is returned."""
+    if of_copy is not None:
+        session.cite_keys |= {
+            key: decision.decision_id for key, decision in keyed.items()}
+        session.cite_keys |= {
+            key: identity for key, identity in on_disk.cite_keys.items()
+            if key not in session.cite_keys}
+        at = decisions_by_identity(session)
+        of_copy.keys += [
+            (key, at[identity], keyed[key])
+            for key, identity in on_disk.cite_keys.items()
+            if key in keyed and identity in at
+            and at[identity] is not keyed[key]]
+        return []
     session.cite_keys = {
         **on_disk.cite_keys,  # first, as the older ones
         **session.cite_keys,
