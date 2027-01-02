@@ -122,6 +122,8 @@ not the untagging. `sessions decide --untag` stays a decision.
 and `sec:change-label`, cli.nw `sec:labels-renamed`): `scholar sessions
 labels S rename OLD NEW`, `merge OLD NEW`, `split OLD NEW --doi|--paper-id|
 --ids FILE`, each `[--by NAME] [--dry-run]`; copy `pre-labels` before.
+The papers of a split go through `decisions_chosen` (a DOI of two papers is
+refused, exit 2) and `read_paper_ids` (`--ids`, as `llm classify`).
 `change_label(session, what, old, new, at=, by=, decisions=, undoes=)` is
 the one function. Changed: the tags of every decision (pending too, in
 place), `label_meanings`, `label_kinds`, `synthesis_sections`, an open or
