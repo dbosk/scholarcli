@@ -1,0 +1,1952 @@
+\chapter{Bringing a co-author's copy home}
+\label{mergecopy-module}
+
+\enquote{I'm out of tokens, can you run this?}  Ann sends Ben the file of her
+session, Ben runs [[scholar llm classify]] on it with his key, or screens the
+papers that he knows best, and sends the file back.  Meanwhile Ann has gone on
+with hers.  The same happens without a co-author: a laptop and a desktop, or a
+synchronised folder that leaves a \enquote{conflicted copy}.  Until
+\url{https://github.com/dbosk/scholarcli/issues/820} one of the two files had to
+be thrown away.  [[scholar sessions merge]] brings the copy into the session.
+
+Scholar merges two states of a session at every save already
+(\cref{sec:session-integrity}), and this chapter does not do it a second
+way: it calls [[merge_concurrent_changes]].  But that merge is told apart by
+what it knows.  A process that saves knows what the file held when it was
+loaded, its \emph{baseline}, so a paper that is pending here and decided in the
+file was decided meanwhile.  Of two files that come together after a week there
+is no such record.  Without a baseline the merge lets this session stand
+everywhere, and says nothing: a verdict of Ben's on a paper that is pending at
+Ann's does not come in, and one that contradicts hers vanishes.  That is the
+worst that this command could do, so most of the chapter is about where the
+baseline comes from.
+\begin{description}
+\item[What the two were] (\cref{sec:parted}) a baseline is made from the two
+  sessions themselves, since a decision records its history.
+\item[Is this a copy of it?] (\cref{sec:read-copy}) the file came by mail, so it
+  is checked before anything is believed: it must be this session's, and its
+  fields of the right types.
+\item[The merge] (\cref{sec:merge-copy}) [[merge_session_copy]], under the lock
+  of the session's file, and its trial, which writes nothing.
+\item[What a person must be told] (\cref{sec:copy-report}) [[MergedCopy]]: first
+  the papers whose outcome changed here, then the rest.
+\end{description}
+The command and what it prints are in the CLI's chapter
+(\cref{sec:sessions-merge}).
+
+<<[[mergecopy.py]]>>=
+"""
+Bring a co-author's copy of a session home (`scholar sessions merge`).
+
+`merge_session_copy` merges a file, a copy of a session that somebody else has
+worked on, into the session, and returns a `MergedCopy`: what came in, what
+both sides decided, and what differs. No record says what the two were when
+they parted, so `parted_baseline` makes it from their histories.
+"""
+<<mergecopy imports>>
+
+logger = logging.getLogger(review.__name__)
+
+<<mergecopy constants>>
+<<mergecopy classes>>
+<<mergecopy functions>>
+<<mergecopy imports>>=
+import contextlib
+import hashlib
+import logging
+import os
+import re
+import threading
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from scholar import review
+from scholar.review import (
+    CopyMerge, DecisionStatus, ReviewDecision, ReviewSession,
+    SessionBaseline, SessionFileError, SessionFormatTooNew, SessionNotSaved,
+)
+from scholar.scholar import two_works_under_one_doi
+<<test [[mergecopy.py]]>>=
+"""Tests for bringing a co-author's copy of a session home."""
+import contextlib
+import json
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from scholar import review
+from scholar.mergecopy import *
+from scholar.review import (
+  DecisionStatus, ReviewDecision, ReviewSession, ReviewSource, SearchRecord,
+  SessionFileError, SessionFormatTooNew, SessionNotSaved, SynthesisSection,
+  change_paper, record_verdicts, reset_decision, save_session,
+)
+from scholar.scholar import Paper, isolated_registry
+
+<<mergecopy test helpers>>
+<<mergecopy test functions>>
+@
+
+The tests have two machines, each a data directory, and one session that Ann
+starts and sends.  What either does to it is done to a session read from that
+machine's file and saved there, so the files that are merged are those that
+scholar writes.
+
+<<mergecopy test helpers>>=
+NAME = "team"
+
+
+def at(minute):
+  return f"2026-12-02T10:{minute:02}:00+00:00"
+
+
+def study(n, **fields):
+  return Paper(**{"title": f"Invented study {n}", "authors": [f"Ada Bell{n}"],
+                  "year": 2000 + n, "doi": f"10.5555/inv.{n}",
+                  "abstract": f"Abstract {n}.", **fields})
+
+
+class Machine:
+  """Somebody's computer: a data directory with their file of the session."""
+
+  def __init__(self, directory, monkeypatch):
+    self.directory, self.monkeypatch = directory, monkeypatch
+
+  def here(self):
+    self.monkeypatch.setenv("SCHOLAR_DATA_DIR", str(self.directory))
+
+  @property
+  def path(self):
+    self.here()
+    return review._get_sessions_dir() / f"{NAME}.json"
+
+  def load(self):
+    self.here()
+    with isolated_registry():
+      return review.read_session_file(self.path, use_registry=False)
+
+  @contextlib.contextmanager
+  def work(self):
+    """The session, saved at the end as a command would."""
+    with isolated_registry():
+      session = review.read_session_file(self.path, use_registry=False)
+      yield session
+      save_session(session)
+
+  def decide(self, n, who, status, minute, *tags, source="human"):
+    with self.work() as session:
+      give(paper_of(session, n), who, status, minute, *tags, source=source,
+           session=session)
+
+  def send(self, other):
+    path = self.path
+    shutil.copy(path, other.path)
+
+  def merge(self, other, **options):
+    path = other.path if isinstance(other, Machine) else other
+    self.here()
+    with isolated_registry():
+      return merge_session_copy(NAME, str(path), **options)
+
+
+def paper_of(session, n):
+  [decision] = [d for d in session.decisions
+                if d.paper.title == f"Invented study {n}"]
+  return decision
+
+
+def give(decision, who, status, minute, *tags, source="human", session=None):
+  from scholar.cli import record_verdicts as record
+  record([decision], lambda _: (DecisionStatus(status), list(tags) or ["t"]),
+         source=source, untag=[], by=who, at=at(minute),
+         reason=f"Because {who} says so.", session=session)
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch):
+  """Ann's and Ben's machines, with one session of five papers on both."""
+  ann, ben = (Machine(tmp_path / who, monkeypatch) for who in ("ann", "ben"))
+  ann.here()
+  with isolated_registry():
+    save_session(ReviewSession(
+      query="invented", providers=["openalex"], name=NAME,
+      timestamp=datetime(2026, 12, 1), decisions=[
+        ReviewDecision(paper=study(n), provider="openalex")
+        for n in range(1, 6)]))
+  ann.send(ben)
+  return ann, ben
+
+
+def state(machine):
+  """What a reader of the review would call its decisions: of each paper its
+  verdict, who gave it, its labels and every verdict it has had."""
+  return sorted(
+    (d.paper.title, d.status.value, sorted(d.tags), d.source.value,
+     *(str(review.verdict_screener(d)[name]) for name in ("name", "at")),
+     sorted((r["kind"], str(r["name"]), r["status"], str(r["at"]))
+            for r in record_verdicts(d)))
+    for d in machine.load().decisions)
+@
+
+
+\section{What the two were when they parted}
+\label{sec:parted}
+
+Three kinds of things are in a session.  A \emph{decision} keeps its history:
+the verdicts that others replaced, the resets, the labels that were taken off.
+So two versions of a decision mostly say which of them went on from the other.
+\emph{Papers, searches, samples and snowball rounds} are only ever added, and
+the merge unites them whatever the baseline says.  \emph{The rest}, the
+research context, the glossary, the known studies and such, have one value and
+no history.
+
+For a decision that both have, [[parted_decision]] finds the state that they
+parted from:
+\begin{description}
+\item[Both have the same verdict.]  Nobody decided since, and the baseline is
+  the verdict with the labels that both have, so a label that only one has was
+  put on since.  One that was taken off with a record
+  ([[labels_removed]]) was there before.
+\item[One has the other's verdict in its history.]  It went on from it, and the
+  other did nothing, or put on a label.  So that verdict is the baseline.
+  This tells Ben's reset of Ann's verdict from a paper that Ben never saw
+  decided: the reset holds the verdict.
+\item[Else] both decided, or one is pending and the other was decided since.
+  The baseline is a pending paper with what both have: the resets, the
+  labels.
+\end{description}
+Such a baseline errs on the side of \enquote{both decided}, which costs a line
+in the list and keeps both verdicts; the other error, to take a verdict for
+old, would lose one.  One thing cannot be seen: a person who changes their own
+mind leaves no trace of the first verdict (\cref{sec:replaced-verdicts}), so the
+paper counts as decided by both, by the same person, and the later stands.
+
+Two notions need care.  A verdict is the same verdict if its labels differ, for
+labels are put on and taken off afterwards; but a verdict \emph{without a time}
+is compared with its labels, since old ones often have neither time nor name
+and would all be one.  And the source of a verdict may have been corrected on
+one side ([[sessions relabel]]).  That side also had the verdict as it was, and
+the other may have reset or replaced just that, so a side is compared in each
+of the forms from before a correction that the other does not know
+([[forms_of]]).
+
+<<mergecopy functions>>=
+def verdict_key(record: dict, labels: bool = False) -> tuple:
+    """What makes the verdicts of two snapshots one, with or without the
+    `labels`."""
+    return review._snapshot_key(record if labels else {**record, "tags": ()})
+
+
+def earlier_verdicts(decision: ReviewDecision) -> Iterator[dict]:
+    """Every verdict that the record of `decision` shows to be older than
+    the one that it has now, as a snapshot: those that were reset or
+    replaced, as recorded and as corrected since, its screenings, and its own
+    from before its source was put right."""
+    for reset in decision.resets:
+        for version in (reset, review.as_first_recorded(reset)):
+            if (found := review.reset_verdict(decision, version)) is not None:
+                yield found
+    yield from filter(review.is_valid_screening, decision.screenings)
+    for version in forms_of(decision)[1:]:
+        yield review.decision_snapshot(version, "")
+
+
+def forms_of(
+    decision: ReviewDecision, known: list[dict] = []
+) -> list[ReviewDecision]:
+    """`decision` and, newest first, as it was before each correction of its
+    source that is not one of the relabel records `known`."""
+    forms = [decision]
+    for record in sorted(decision.relabelled, reverse=True,
+                         key=lambda record: str(record.get("at") or "")):
+        if record not in known:
+            forms.append(review.before_relabel(forms[-1], record))
+    return forms
+
+
+def form_it_went_on_from(
+    ahead: ReviewDecision, behind: ReviewDecision
+) -> tuple[ReviewDecision, list[str]] | None:
+    """The form of `behind` whose verdict is in the history of `ahead`, and
+    the labels that it has there, or None."""
+    if not behind.is_decided:
+        return None
+    history = list(earlier_verdicts(ahead))
+    for form in forms_of(behind, ahead.relabelled):
+        given = review.decision_snapshot(form, "")
+        for found in history:
+            if verdict_key(found, True) == verdict_key(given, True) or (
+                    given["at"] and verdict_key(found) == verdict_key(given)):
+                return form, list(found["tags"] or ())
+    return None
+@
+
+Each can have the other's verdict in its history.  Ben confirmed a machine's
+call and took that back again: the call stands in his version, and in Ann's it
+is what was confirmed.  The record of the undo tells that his is the later
+([[took_back]]).  Without it Ann's merge would put back what Ben undid.  Where
+Ann reset the same confirmed call instead, the verdict that Ben's undo left is
+in her history, and the paper is pending: somebody screens it again, which is
+the safe side.
+
+<<mergecopy functions>>=
+def took_back(ahead: ReviewDecision, behind: ReviewDecision) -> bool:
+    """Whether the verdict of `behind` was undone in `ahead`, by a record
+    that `behind` does not have."""
+    known = {review.reset_key(reset) for reset in behind.resets}
+    undone = [
+        verdict_key(found) for reset in ahead.resets
+        if review.is_undone(reset) and review.reset_key(reset) not in known
+        and (found := review.reset_verdict(ahead, reset)) is not None]
+    return any(verdict_key(review.decision_snapshot(form, "")) in undone
+               for form in forms_of(behind, ahead.relabelled))
+@
+
+The labels that both had when they parted are those that both have, and those
+that one has and the other took off with a record which the first does not know.
+A label that was taken off and put on again on the same side says nothing of the
+other side.
+
+<<mergecopy functions>>=
+def shared_labels(
+    tags: list[str], others: list[str],
+    decision: ReviewDecision, other: ReviewDecision,
+) -> list[str]:
+    """Of the labels `tags` of `decision` and `others` of `other`, those that
+    both had when they parted, in order."""
+    off = {tag for side, beside in ((decision, other), (other, decision))
+           for tag in review.labels_taken_off(side, beside.labels_removed)
+           if tag not in side.tags}
+    return [tag for tag in dict.fromkeys([*tags, *others])
+            if tag in off or tag in tags and tag in others]
+
+
+def parted_decision(
+    ours: ReviewDecision, theirs: ReviewDecision
+) -> ReviewDecision:
+    """The decision that `ours` and `theirs`, two versions of one decision,
+    both come from, as far as they tell."""
+    if review.decision_state(ours) == review.decision_state(theirs):
+        return ours
+    shared = {
+        "resets": in_both(ours.resets, theirs.resets, review.reset_key),
+        "relabelled": in_both(ours.relabelled, theirs.relabelled, repr)}
+    tags = shared_labels(ours.tags, theirs.tags, ours, theirs)
+    if ours.is_decided and theirs.is_decided and (
+            verdict_key(review.decision_snapshot(ours, ""))
+            == verdict_key(review.decision_snapshot(theirs, ""))):
+        return replace(theirs, **shared, tags=tags,
+                       is_example=ours.is_example and theirs.is_example)
+    from_ours, from_theirs = (
+        form_it_went_on_from(theirs, ours), form_it_went_on_from(ours, theirs))
+    if from_ours and from_theirs:
+        if took_back(ours, theirs):
+            from_ours = None
+        elif took_back(theirs, ours):
+            from_theirs = None
+        elif verdict_key(review.decision_snapshot(from_ours[0], "")) == (
+                verdict_key(review.decision_snapshot(from_theirs[0], ""))):
+            from_ours = None  # both went on from one verdict
+    if (from_ours is None) != (from_theirs is None):
+        behind, ahead = (theirs, ours) if from_ours is None else (ours, theirs)
+        form, labels = from_ours or from_theirs
+        return replace(form, **shared, tags=shared_labels(
+            behind.tags, labels, behind, ahead))
+    noted = {} if ours.is_decided or theirs.is_decided else {
+        name: value for name, value in {
+            **review.llm_audit_of(ours), **review.agent_audit_of(ours),
+            **review.human_record_of(ours)}.items()
+        if value == getattr(theirs, name)}
+    return ReviewDecision(
+        paper=ours.paper, provider=ours.provider, tags=tags, **shared, **noted)
+
+
+def in_both(ours: list[dict], theirs: list[dict], key) -> list[dict]:
+    """The records of `ours` that `theirs` has too, compared by `key`."""
+    held = {key(record) for record in theirs}
+    return [record for record in ours if key(record) in held]
+@
+
+A decision that only one side has was added since, and needs no baseline: the
+merge adds it.  But one that the other side folded into another of the same
+work ([[retired_decisions]]) was there, and would come back as a copy.  It
+counts as loaded, and the fold holds, if each verdict that it has or had is in
+the history of the one it went into.  If not, it was decided after they parted,
+and then it must come back, for no fold may take a verdict that it never saw;
+[[sessions reconcile]] shows the two.
+
+So before the two are compared they must agree on which decision an id names
+([[settle_ids]]).  A decision that comes back is retired no longer, or the merge
+would give it a new id, and each later merge of the same file another.  And a
+paper can have one id here and another in the copy: both added it since, or Ann
+and Ben folded the same two records in opposite directions, so that each retired
+the other's survivor.  It is one decision, and the copy's gets the id that it
+has here, by which Ann's citation keys and sheets name it.
+
+The other way round, one id can name two papers.  Two editorials by one editor,
+without a DOI, have the same paper id where each is alone, and so the same
+decision id, which is made from it.  If Ann has added that of 1990 and Ben that
+of 2010, the merge would see one decision whose paper was changed, and a
+verdict of Ben's on a paper that Ann has.  So the papers of the copy are first
+given the ids that they would get if they were added here ([[part_namesakes]],
+by the rule of every other way into a session, [[with_own_id]]).
+
+The other values have no history.  What both sides have alike is the baseline,
+so what only one has comes in, and what differs counts as changed by both: the
+merge keeps ours.  That brings back what one side has removed, which cannot be
+told from what the other has added.  The command names each such thing and how
+to remove it again, for a thing too many is seen and one too few is not.
+
+The state of the \emph{papers} is left out.  Where titles or abstracts differ,
+nobody can tell who put them right.  The merge then keeps ours, fills in what is
+empty here, and the command counts what differs.  The paper id that a paper had
+is needed, though, for a decision that was renamed on one side, when its DOI was
+found.
+
+A baseline can also be handed in ([[merge_session_copy]]): should sessions one
+day record the version they came from
+(\url{https://github.com/dbosk/scholarcli/issues/1051}), that version is the
+better baseline.
+
+<<mergecopy functions>>=
+def parted_baseline(
+    session: ReviewSession, copy: ReviewSession
+) -> SessionBaseline:
+    """What `session` and `copy`, two copies of a session, were when they
+    parted, as far as they tell, for `merge_concurrent_changes`."""
+    decisions: dict[str, tuple] = {}
+    ids: dict[str, str] = {}
+
+    def know(one: ReviewDecision, then: ReviewDecision, paper_id: str):
+        decisions[one.decision_id] = review.decision_state(then)
+        ids[one.decision_id] = paper_id
+
+    held = {d.decision_id: d for d in copy.decisions}
+    for ours in session.decisions:
+        if (theirs := held.get(ours.decision_id)) is not None:
+            know(ours, parted_decision(ours, theirs),
+                 parted_paper_id(session, ours, theirs))
+    for side, other in ((session, copy), (copy, session)):
+        at_other = {d.decision_id: d for d in other.decisions}
+        for decision in side.decisions:
+            if (decision.decision_id in at_other
+                    or decision.decision_id not in other.retired_decisions):
+                continue
+            survivor = review.retired_id_target(
+                other, decision.decision_id, at_other)
+            if survivor is not None and folded_with_its_verdict(
+                    decision, survivor):
+                know(decision, decision, review.get_paper_id(decision.paper))
+    mine, its = (SessionBaseline.of(side) for side in (session, copy))
+
+    def alike(name: str) -> dict:
+        others = getattr(its, name)
+        return {key: value for key, value in getattr(mine, name).items()
+                if key in others and others[key] == value}
+
+    marks = {
+        name: {key: value if value == getattr(its, name)[key] else None
+               for key, value in getattr(mine, name).items()
+               if key in getattr(its, name)}
+        for name in ("retired", "groups")}
+    return SessionBaseline(
+        decisions=decisions, decision_ids=ids,
+        record_keys=mine.record_keys & its.record_keys,
+        research_context=(session.research_context if session.research_context
+                          == copy.research_context else None),
+        synthesis_sections=(mine.synthesis_sections if mine.synthesis_sections
+                            == its.synthesis_sections else ()),
+        **marks, **{name: alike(name) for name in (
+            "known_studies", "label_meanings", "label_kinds",
+            "label_proposals", "model_notes", "kept_apart")})
+
+
+def parted_paper_id(
+    session: ReviewSession, ours: ReviewDecision, theirs: ReviewDecision
+) -> str:
+    """The paper id that the decision of `ours` and `theirs` had when they
+    parted: ours, unless `session` has renamed theirs to it since."""
+    our_id, their_id = (
+        review.get_paper_id(side.paper) for side in (ours, theirs))
+    renamed = our_id in review.rename_chain(session.renamed, their_id)
+    return their_id if renamed else our_id
+
+
+def settle_ids(session: ReviewSession, copy: ReviewSession) -> None:
+    """Make `session` and `copy` agree on which decision an id names, before
+    the two are merged.
+
+    A paper that is under one id here and another in the copy gets the one it
+    has here. A decision with a verdict that its fold on the other side never
+    saw is retired no longer.
+    """
+    part_namesakes(session, copy)
+    held = [{d.decision_id for d in side.decisions}
+            for side in (session, copy)]
+    ours, theirs = (
+        {paper_id: found[0] for paper_id, found in by_paper_id(side).items()
+         if len(found) == 1 and found[0].decision_id not in elsewhere}
+        for side, elsewhere in ((session, held[1]), (copy, held[0])))
+    exchange_ids(copy, {
+        theirs[paper_id].decision_id: ours[paper_id].decision_id
+        for paper_id in ours.keys() & theirs.keys()})
+    for side, other in ((session, copy), (copy, session)):
+        at_other = {d.decision_id: d for d in other.decisions}
+        for decision in side.decisions:
+            if (decision.decision_id in at_other
+                    or decision.decision_id not in other.retired_decisions):
+                continue
+            survivor = review.retired_id_target(
+                other, decision.decision_id, at_other)
+            if survivor is None or not folded_with_its_verdict(
+                    decision, survivor):
+                del other.retired_decisions[decision.decision_id]
+                other.folded.pop(review.get_paper_id(decision.paper), None)
+
+
+def part_namesakes(session: ReviewSession, copy: ReviewSession) -> None:
+    """Give each paper of `copy` without a DOI the id that its work has in
+    `session`, or is to have beside the namesakes there, and a decision id
+    of its own where a namesake here has that one."""
+    here, by_id = review.decisions_by_identity(session), by_paper_id(session)
+    by_title: dict[str, list[ReviewDecision]] = {}
+    for ours in session.decisions:
+        by_title.setdefault(
+            review.title_id_of(ours.paper), []).append(ours)
+    named: dict[str, str] = {}
+    for theirs in copy.decisions:
+        old_id = review.get_paper_id(theirs.paper)
+        others = by_title.get(review.title_id_of(theirs.paper))
+        if theirs.paper.doi or not others:
+            continue
+        theirs.paper = review.with_own_id(
+            session, theirs.paper, others, by_id)
+        new_id = review.get_paper_id(theirs.paper)
+        if new_id != old_id:
+            named[old_id] = new_id
+        ours = here.get(theirs.decision_id)
+        if (any(ours is other for other in others)
+                and review.get_paper_id(ours.paper) != new_id):
+            exchange_ids(copy, {theirs.decision_id: (
+                by_id[new_id][0].decision_id if new_id in by_id
+                else review.free_decision_id(
+                    review.session_identity(session), new_id,
+                    {*here, *session.retired_decisions,
+                     *copy.retired_decisions,
+                     *(d.decision_id for d in copy.decisions)}))})
+        others.append(theirs)
+    if named:
+        review.replace_paper_ids(
+            copy, lambda paper_id: named.get(paper_id, paper_id))
+
+
+def by_paper_id(session: ReviewSession) -> dict[str, list[ReviewDecision]]:
+    """The decisions of `session` by the id of their paper."""
+    found: dict[str, list[ReviewDecision]] = {}
+    for decision in session.decisions:
+        found.setdefault(
+            review.get_paper_id(decision.paper), []).append(decision)
+    return found
+
+
+def exchange_ids(copy: ReviewSession, ids: dict[str, str]) -> None:
+    """Let each decision id in `ids` and the one it maps to change places in
+    all of `copy`, whether a decision has them, or has had them."""
+    now = {**ids, **{new: old for old, new in ids.items()}}
+    for decision in copy.decisions:
+        decision.decision_id = now.get(
+            decision.decision_id, decision.decision_id)
+    held = {d.decision_id for d in copy.decisions}
+    copy.retired_decisions = {
+        now.get(old, old): now.get(new, new)
+        for old, new in copy.retired_decisions.items()
+        if now.get(old, old) not in held}
+    copy.cite_keys = {key: now.get(identity, identity)
+                      for key, identity in copy.cite_keys.items()}
+
+
+def folded_with_its_verdict(
+    decision: ReviewDecision, survivor: ReviewDecision
+) -> bool:
+    """Whether the decision that `decision` was folded into, `survivor`, has
+    what it says: each verdict that it has or had and, if it has none now, each
+    label."""
+    if not decision.is_decided and not set(decision.tags) <= set(
+            survivor.tags):
+        return False
+    known = [verdict_key(given, labels) for given in every_verdict(survivor)
+             for labels in (False, True)]
+    return all(verdict_key(given, not given["at"]) in known
+               for given in every_verdict(decision))
+
+
+def every_verdict(decision: ReviewDecision) -> list[dict]:
+    """The records of the verdicts that `decision` has in its history and of
+    the one that stands."""
+    return [*earlier_verdicts(decision), *(
+        [review.decision_snapshot(decision, "")]
+        if decision.is_decided else [])]
+@
+
+
+\section{Is the file a copy of this session?}
+\label{sec:read-copy}
+
+The file came from another machine, so nothing about it is taken for granted.
+It is read by the reader of every session ([[read_session_file]]) and never
+written to, and the session's own name in it is not used for a path.  Before
+the reader sees them, the types of its fields are checked against a table.  The
+reader takes what an old scholar wrote, and so it also takes a glossary whose
+meanings are numbers or labels that are one string, which then fail far from
+here, when the session is written or shown: by then they would be in Ann's
+file.  The table has the fields and what they hold, and nothing of how they
+hang together.
+
+<<mergecopy classes>>=
+class CopyRefused(Exception):
+    """A file that is no copy of the session it is to be merged into."""
+<<mergecopy constants>>=
+TEXT, NUMBER = (str, type(None)), (int, float, type(None))
+RECORDS = (list, dict)  # a list of objects
+TEXTS = (list, str)
+SESSION_TYPES = {
+    "query": str, "name": TEXT, "providers": TEXTS, "timestamp": str,
+    "research_context": TEXT, "search_records": RECORDS,
+    "snowball_rounds": RECORDS, "llm_samples": RECORDS,
+    "tier_samples": RECORDS, "known_studies": RECORDS,
+    "synthesis_sections": RECORDS, "decisions": RECORDS,
+    "label_meanings": (dict, str), "label_kinds": (dict, str),
+    "label_proposals": (dict, dict), "model_notes": (dict, dict),
+    "folded": (dict, str), "renamed": (dict, str),
+    "kept_apart": (dict, dict), "retired_decisions": (dict, TEXT),
+    "cite_keys": (dict, str),
+}
+DECISION_TYPES = {
+    "paper": dict, "provider": str, "status": str, "source": TEXT,
+    "tags": TEXTS, "is_example": (bool, type(None)),
+    "llm_confidence": NUMBER, "classifier_confidence": NUMBER,
+    **dict.fromkeys((
+        "llm_model", "llm_decided_at", "llm_reason", "llm_batch",
+        *review.AGENT_AUDIT_FIELDS, *review.HUMAN_AUDIT_FIELDS), TEXT),
+    **dict.fromkeys((
+        "resets", "relabelled", "labels_removed", "screenings",
+        "screen_refusals", "abstract_set", "abstract_fetched", "origins",
+        "seen_by", "same_id_copies"), RECORDS),
+}
+PAPER_TYPES = {
+    "title": str, "authors": TEXTS, "year": (int, type(None)), "doi": TEXT,
+    "abstract": TEXT, "venue": TEXT, "url": TEXT, "pdf_url": TEXT,
+}
+RECORD_TYPES = {"query": str, "provider": str, "group": TEXT}
+<<mergecopy functions>>=
+def refuse_foreign_types(data: dict) -> None:
+    """Raise `ValueError` naming the first field of the session file's `data`
+    that does not hold what scholar writes there."""
+    def check(held: dict, types: dict, where: str) -> None:
+        for name, kind in types.items():
+            value = held.get(name)
+            if value is None and name not in ("title", "query"):
+                continue  # an older scholar left it out
+            outer, inner = kind, None
+            if kind is RECORDS or isinstance(kind, tuple) and kind[0] in (
+                    list, dict):
+                outer, inner = kind
+            values = value.values() if isinstance(value, dict) else value
+            if not isinstance(value, outer) or inner is not None and not all(
+                    isinstance(item, inner) for item in values):
+                raise ValueError(f"{where} has a {name} of another type")
+
+    if not isinstance(data, dict):
+        raise ValueError("it holds no session")
+    check(data, SESSION_TYPES, "the session")
+    for record in data.get("search_records") or []:
+        check(record, RECORD_TYPES, "a search")
+        if record.get("group"):
+            review.check_group_name(record["group"])
+    for number, decision in enumerate(data.get("decisions") or [], start=1):
+        check(decision, DECISION_TYPES, f"decision {number}")
+        check(decision.get("paper") or {}, PAPER_TYPES,
+              f"the paper of decision {number}")
+@
+
+A citation key goes into a [[\cite]] and a [[.bib]], where it is not escaped, as
+scholar makes keys of letters and digits only ([[cite_key_base]]).  One of
+another shape is not scholar's.  It is left out, the paper gets a new key, and
+the command says how many were.
+
+The file must be a copy of this very session.  Names do not tell: two sessions
+are called [[review]] on two machines.  What tells is who issued the ids of the
+decisions ([[decision_ids_issued]], \cref{sec:session-format}), for a copy has
+that from the session and nothing else has.  For another session the message
+says what the two are and how many papers they share, so that the person sees
+which file they meant.
+
+A file that a scholar from before decision ids has written is refused too, in
+other words.  Its ids are made when it is read, from the text of the file, so
+they fit those of the session only when nothing was changed in it since.  To
+open and save it with a newer scholar does not help then, as a test below shows:
+the ids made there are made from the changed text too.  Such a file is known by
+the name of its issue, and by having most of its papers in common with the
+session.  What helps is that the
+co-author gets the session again, with a newer scholar.
+
+<<mergecopy constants>>=
+CITE_KEY_SHAPE = re.compile(r"[^\W_]+")
+MUCH_LARGER, LARGE = 10, 1_000_000_000  # times the session's file, and bytes
+<<mergecopy functions>>=
+def find_copy(file: str) -> Path:
+    """The path of `file`, a path or a name in the sessions directory."""
+    path = Path(file).expanduser()
+    if not path.exists() and path.name == file:
+        path = review._get_sessions_dir() / file
+    return path
+
+
+def read_copy(session: ReviewSession, path: Path) -> tuple[ReviewSession, int]:
+    """The copy of `session` in the file `path`, and how many of its citation
+    keys were left out since scholar makes none of their shape.
+
+    Raises:
+        SessionFileError: It cannot be read, or holds what scholar does not
+            write; `SessionFormatTooNew` when a newer scholar wrote it.
+        CopyRefused: It is not a copy of `session`.
+    """
+    own = review.session_file_path(session)
+
+    def check(data) -> None:
+        if isinstance(data, dict) and review.UNSAVED_KEY in data:
+            raise CopyRefused(
+                f"{path} is what a refused save kept. Put it in with: "
+                f"scholar sessions recover {path}")
+        refuse_foreign_types(data)
+
+    try:
+        size = path.stat().st_size
+        if own.exists() and os.path.samefile(own, path):
+            raise CopyRefused(f"{path} is the file of the session itself.")
+        if not path.is_file():
+            raise IsADirectoryError("not a file")
+    except OSError as error:
+        raise SessionFileError(path, error) from error
+    if size > max(LARGE, MUCH_LARGER * own.stat().st_size):
+        raise CopyRefused(
+            f"{path} has {size:,} bytes, more than {MUCH_LARGER} times the "
+            "session, and is not read.")
+    copy = review.read_session_file(
+        path, use_registry=False, record_baseline=False, refuse_newer=True,
+        check=check)
+    refuse_another_session(session, copy, path)
+    shaped = {key: identity for key, identity in copy.cite_keys.items()
+              if CITE_KEY_SHAPE.fullmatch(key)}
+    left_out = len(copy.cite_keys) - len(shaped)
+    copy.cite_keys = shaped
+    return copy, left_out
+
+
+def refuse_another_session(
+    session: ReviewSession, copy: ReviewSession, path: Path
+) -> None:
+    """Raise `CopyRefused` unless the decision ids of `copy`, read from
+    `path`, were issued with those of `session`."""
+    if copy._ids_issued == session._ids_issued:
+        return
+    here, there = (
+        {review.get_paper_id(d.paper) for d in side.decisions}
+        for side in (session, copy))
+    if not review.stores_identities(copy) or (
+            copy._ids_issued.startswith("derived-")
+            and len(here & there) > len(there) / 2):
+        raise CopyRefused(
+            f"{path} was changed by a scholar that gives decisions no "
+            "ids, so nobody can tell which of its decisions are this "
+            "session's. Upgrade scholar where it was made and send the "
+            "session there again. What was decided in this file must be "
+            "decided again in that copy.")
+    raise CopyRefused(
+        f"{path} is another session, not a copy of this one: it is "
+        f"{copy.name!r}, of the query {copy.query!r}, with {len(there)} "
+        f"papers; this is {session.name!r}, of the query {session.query!r}, "
+        f"with {len(here)}. They have {len(here & there)} papers in common.")
+@
+
+
+Let's verify that no such file comes in, each broken in one way.  Whatever is
+wrong with it, Ann gets one of the errors that the command knows, and her own
+file and its directory are as they were.
+
+<<mergecopy test functions>>=
+def put(*path, value):
+  """A change of a session file's data: `value` at `path`."""
+  def change(data):
+    *way, last = path
+    for step in way:
+      data = data[step]
+    data[last] = value
+  change.__name__ = f"{'.'.join(map(str, path))}={str(value)[:20]!r}"
+  return change
+
+
+DEEP = "[" * 200_000
+BROKEN = [
+  "", "null", "[]", "3", '{"format": 2}', "{", DEEP, "\x00\x01", *(
+    put(*path, value=value) for *path, value in [
+      ("decisions", None, 3), ("decisions", 0, []), ("decisions", 0, None),
+      ("decisions", 0, "paper", "a title"), ("decisions", 0, "paper", None),
+      ("decisions", 0, "tags", "methods"), ("decisions", 0, "tags", [1]),
+      ("decisions", 0, "status", "perhaps"), ("decisions", 0, "status", []),
+      ("decisions", 0, "resets", ["x"]), ("decisions", 0, "screenings", 7),
+      ("decisions", 0, "human_by", 7), ("decisions", 0, "paper", "title", None),
+      ("decisions", 0, "paper", "title", 7),
+      ("decisions", 0, "paper", "authors", [7]),
+      ("decisions", 0, "paper", "year", "x"), ("query", 7),
+      ("research_context", 7), ("research_context", {"a": 1}),
+      ("label_meanings", {"a": 7}), ("label_meanings", ["a"]),
+      ("renamed", {"a": 7}), ("folded", ["a"]), ("kept_apart", {"a": "b"}),
+      ("cite_keys", {"a": 7}), ("search_records", [7]),
+      ("search_records", 7), ("timestamp", "yesterday"), ("timestamp", 7)]
+    if path[-1] is not None)]
+
+
+class TestIsItACopy:
+  """What may come in at all (#820)."""
+
+  @staticmethod
+  def refused(ann, file, error):
+    """The words that `file` is refused with; nothing of Ann's has changed."""
+    before = {path: path.read_bytes() for path in ann.path.parent.iterdir()
+              if path.suffix != ".lock"}
+    with pytest.raises(error) as found:
+      ann.merge(file)
+    assert before == {
+      path: path.read_bytes() for path in ann.path.parent.iterdir()
+      if path.suffix != ".lock"}
+    return " ".join(str(found.value).split())
+
+  @staticmethod
+  def change(machine, change):
+    data = json.loads(machine.path.read_text())
+    change(data)
+    machine.path.write_text(json.dumps(data))
+
+  @pytest.mark.parametrize(
+    "broken", BROKEN, ids=lambda b: getattr(b, "__name__", repr(b)[:12]))
+  def test_a_broken_file(self, two, broken):
+    ann, ben = two
+    ben.decide(1, "ben", "kept", 10)
+    if callable(broken):
+      self.change(ben, broken)
+    else:
+      ben.path.write_text(broken)
+    self.refused(ann, ben, SessionFileError)
+
+  def test_a_file_that_is_no_file(self, two, tmp_path):
+    ann, _ = two
+    for file in (tmp_path / "missing.json", tmp_path):
+      assert str(file) in self.refused(ann, file, SessionFileError)
+    assert "the session itself" in self.refused(ann, ann.path, CopyRefused)
+    link = tmp_path / "link.json"
+    link.symlink_to(ann.path)
+    assert "the session itself" in self.refused(ann, link, CopyRefused)
+
+  def test_a_file_of_a_newer_scholar(self, two):
+    ann, ben = two
+    self.change(ben, put("format", value=99))
+    self.refused(ann, ben, SessionFormatTooNew)
+
+  def test_what_a_refused_save_kept(self, two):
+    ann, ben = two
+    self.change(ben, put(review.UNSAVED_KEY, value={}))
+    assert "scholar sessions recover" in self.refused(ann, ben, CopyRefused)
+
+  def test_a_huge_file(self, two, monkeypatch):
+    import scholar.mergecopy
+    ann, ben = two
+    monkeypatch.setattr(scholar.mergecopy, "LARGE", 10)
+    self.change(ben, put("research_context",
+                         value="x" * 20 * ann.path.stat().st_size))
+    assert "more than 10 times" in self.refused(ann, ben, CopyRefused)
+
+  def test_another_session(self, two):
+    """Two people who each made a session of the same name and query."""
+    ann, ben = two
+    ben.path.unlink()
+    with isolated_registry():
+      save_session(ReviewSession(
+        query="other", providers=["dblp"], name=NAME,
+        timestamp=datetime(2026, 12, 1), decisions=[
+          ReviewDecision(paper=study(n), provider="dblp") for n in (1, 2, 9)]))
+    words = self.refused(ann, ben, CopyRefused)
+    assert "another session" in words and "'other'" in words
+    assert "with 3 papers" in words and "2 papers in common" in words
+
+  @staticmethod
+  def as_before_ids(data):
+    data["format"] = 1
+    for name in ("decision_ids_issued", "retired_decisions", "cite_keys"):
+      data.pop(name, None)
+    for decision in data["decisions"]:
+      decision.pop("decision_id", None)
+
+  @pytest.mark.parametrize("opened_since", [False, True])
+  def test_a_file_from_before_decision_ids(self, two, opened_since):
+    """An old scholar changed it; that a new one saved it since is no help:
+    the ids it gave are not those of the session."""
+    ann, ben = two
+    self.change(ann, self.as_before_ids)
+    ann.send(ben)
+    ann.decide(2, "ann", "kept", 5)
+    self.change(ben, put("decisions", 0, "status", value="kept"))
+    if opened_since:
+      ben.decide(2, "ben", "kept", 10)
+    words = self.refused(ann, ben, CopyRefused)
+    assert "gives decisions no ids" in words
+
+  def test_a_file_from_before_decision_ids_that_nobody_changed_there(
+      self, two):
+    """Then the ids made from its text are those of the session."""
+    ann, ben = two
+    self.change(ann, self.as_before_ids)
+    ann.send(ben)
+    ann.decide(2, "ann", "kept", 5)
+    ben.decide(3, "ben", "kept", 5)
+    ann.merge(ben)
+    assert paper_of(ann.load(), 3).human_by == "ben"
+
+  def test_citation_keys_of_another_shape(self, two):
+    ann, ben = two
+    ben.decide(1, "ben", "kept", 10)
+    self.change(ben, lambda data: data.update(cite_keys={
+      r"x}\input{y": identity for identity in data["cite_keys"].values()}))
+    assert ann.merge(ben).keys_left_out == 1
+    assert list(ann.load().cite_keys) == ["bell12001"]
+@
+
+
+\section{The merge}
+\label{sec:merge-copy}
+
+[[merge_session_copy]] holds the lock of the session's file from the reading to
+the save, as [[reconcile_session]] does, so what it reports is what it wrote.
+The trial does the same in memory.  The merge is made with the parted baseline
+as the session's own, and the save after it with the baseline that the file
+was read with: for the save, the session has changed since it was read, and the
+changes are what the merge brought.
+
+A copy of the session's file is kept before the save, labelled
+[[pre-merge]], for the [[.bak]] is replaced by the next save, and a person may
+only see after a day's screening that the wrong file came in.  If the save is
+refused nothing has changed, so neither that copy nor the file that a refused
+save keeps (\cref{sec:session-lock}) is left: the merge can be run again.
+
+Whether anything came in is asked of the text that a save would write, not of
+the lists of \cref{sec:copy-report}.  A list can forget something; the text
+cannot.  The order of the entries in a table of the file means nothing, and two
+files that say the same may have it different, so the tables are sorted first.
+
+Both sessions are in memory at once, and the save reads the file again.  For
+two files of 26\,MB, with 10,000 invented papers of which each side had decided
+6,000, the process took 301\,MB at most, against 201\,MB for a load and a save
+of one of them, and 38 seconds against 7 on a busy machine (January 2027).
+
+<<mergecopy functions>>=
+def text_digest(session: ReviewSession) -> str:
+    """The digest of the text that a save of `session` would write, if it
+    sorted the tables in it."""
+    digest = hashlib.sha256()
+    for piece in review.json_file_pieces({
+            name: dict(sorted(value.items())) if isinstance(value, dict)
+            else value
+            for name, value in review.session_file_data(session).items()}):
+        digest.update(piece)
+    return digest.hexdigest()
+
+
+def merge_session_copy(
+    name: str, file: str, *, dry_run: bool = False,
+    parted: SessionBaseline | None = None,
+) -> "MergedCopy":
+    """Merge `file`, a copy of the saved session `name` that somebody else
+    has worked on, into the session, and tell what came of it.
+
+    `name` is a session argument (`resolve_session_argument`); `file` a path
+    or a name in the sessions directory, which is read only. With `dry_run`
+    nothing is written. `parted` is what the two were when they parted, where
+    that is known; else it is made from them (`parted_baseline`).
+
+    Raises:
+        FileNotFoundError: There is no session `name`.
+        SessionFileError: One of the two cannot be read.
+        CopyRefused: `file` is not a copy of the session.
+        SessionNotSaved: The save was refused; nothing has changed.
+    """
+    session = review.load_session_argument(
+        name, strict=True, refuse_newer=True)
+    if session is None:
+        raise FileNotFoundError(f"Session not found: {name}")
+    path = find_copy(file)
+    with (contextlib.nullcontext(session) if dry_run
+          else review.locked_session(session)) as session:
+        copy, keys_left_out = read_copy(session, path)
+        loaded = session._baseline
+        before = text_digest(session)
+        settle_ids(session, copy)
+        report = MergedCopy.begin(session, copy, path, keys_left_out)
+        session._baseline = parted or parted_baseline(session, copy)
+        with told_of_the_copy(report.told):
+            review.merge_concurrent_changes(
+                session, copy, of_copy=report.merge)
+            review.give_cite_keys(session)
+        session._baseline = loaded
+        report.changed = text_digest(session) != before
+        report.finish(session, copy)
+        if report.changed and not dry_run:
+            report.kept = review.keep_copy_before_run(session, "pre-merge")
+            try:
+                review.save_session(session)
+            except SessionNotSaved as error:
+                review.drop_kept_file(error)
+                if report.kept is not None:
+                    report.kept.unlink(missing_ok=True)
+                raise
+    return report
+@
+
+The merge warns of a dozen things in the log as it goes, in functions that it
+shares with the save: a label that does not fit the verdict that stands, a DOI
+that both sides found differently, a paper brought back.  A person who merges
+two files must read these, but they speak of \enquote{another process}.  To
+hand the words down through all those functions would put a parameter that only
+this command uses into every one.  So the messages are taken as they come, from
+this thread only, and their templates say \enquote{the copy}; what is filled in,
+titles and labels, is never touched.  They are collected also when the program
+was asked to be quiet, since here they are the answer and no log.
+
+<<mergecopy constants>>=
+WORDS_OF_A_COPY = (
+    ("Session %s: ", ""), ("this process and another", "this session and the "
+                           "copy"),
+    ("another process", "the copy"), ("two processes", "this session and the "
+                                      "copy"),
+    ("this process", "this session"), (" meanwhile", ""),
+)
+<<mergecopy functions>>=
+@contextlib.contextmanager
+def told_of_the_copy(told: list[str]) -> Iterator[None]:
+    """Add the warnings of this thread's merge to `told`, in the words of two
+    copies of a session, instead of logging them."""
+    thread = threading.get_ident()
+
+    def take(record: logging.LogRecord) -> bool:
+        if record.thread != thread or record.levelno < logging.WARNING:
+            return True
+        template, values = str(record.msg), record.args
+        if template.startswith(WORDS_OF_A_COPY[0][0]):
+            values = values[1:]
+        for words, others in WORDS_OF_A_COPY:
+            template = template.replace(words, others)
+        message = template % values if values else template
+        message = message[:1].upper() + message[1:]
+        if message not in told:
+            told.append(message)
+        return False
+
+    level = logger.level
+    logger.addFilter(take)
+    if not logger.isEnabledFor(logging.WARNING):
+        logger.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        logger.removeFilter(take)
+        logger.setLevel(level)
+@
+
+Let's verify the two directions first.  Ann and Ben each do one thing to the
+same paper, or nothing, after a start that both have; then each brings the
+other's file home.  Both must end with the same decisions, no verdict may be
+missing, and doing it again must change nothing.  The things are those that a
+person or a model can do to a decision, in every pair and both orders, over six
+starts: a paper that is pending, one that a person decided, one that a machine
+decided, one that was decided and reset, a machine's call that a person
+confirmed, and a person's decision that another person replaced.  Each case is
+a paper of one session, so one merge tries them all.  The result must also be
+that of a merge that is handed the session as Ann sent it, which is what the
+parted baseline stands in for.
+
+That no verdict is missing is asked of all that the record holds, also what it
+does not count (a decision taken back).  The one exception is a person who
+decided on both sides: there the earlier verdict is no longer theirs
+(\cref{sec:merge-lost-verdicts}), and the report has the pair.
+
+<<mergecopy test functions>>=
+ACTS = ("nothing", "keeps", "discards", "agent discards", "agent keeps",
+        "model keeps", "confirms", "resets", "labels", "label off",
+        "relabels", "undoes", "screens", "marks an example",
+        "resets and keeps", "declares a redo")
+STARTS = ("pending", "person", "agent", "reset", "confirmed", "replaced")
+
+
+def take_back(decision, who, minute):
+  """Reset the paper; a person's verdict under that person's name."""
+  by = decision.human_by if review.decided_by_hand(decision) else who
+  reset_decision(decision, at(minute), by=by, by_the_decider=True)
+
+
+def act(session, decision, what, who, minute, start_label):
+  """Let `who` do `what` to the paper of `decision`, where it can be done."""
+  now, decided = at(minute), decision.is_decided
+  if what in ("keeps", "discards"):
+    give(decision, who, {"keeps": "kept"}.get(what, "discarded"), minute,
+         f"by-{who}", session=session)
+  elif what.startswith("agent"):
+    give(decision, f"{who}-agent", {
+      "agent keeps": "kept"}.get(what, "discarded"), minute, f"agent-{who}",
+      source="agent", session=session)
+  elif what == "model keeps" and not decided:
+    decision.status, decision.tags = DecisionStatus.KEPT, [f"model-{who}"]
+    decision.source, decision.llm_model = ReviewSource.LLM_UNREVIEWED, "m"
+    decision.llm_decided_at = now
+  elif what == "confirms" and decided and decision.source.is_unreviewed:
+    give(decision, who, decision.status.value, minute, *decision.tags,
+         session=session)
+  elif what == "resets" and decided:
+    take_back(decision, who, minute)
+  elif what == "declares a redo" and decided and (
+      decision.source.is_unreviewed):
+    reset_decision(decision, now, by=who, redo=True)
+  elif what == "resets and keeps" and decided:
+    take_back(decision, who, minute)
+    give(decision, who, "kept", minute + 1, f"again-{who}", session=session)
+  elif what == "labels":
+    decision.add_tag(f"label-{who}")
+  elif what == "label off":
+    review.take_label_off(session, start_label, now, because="rejected",
+                          by=who)
+  elif what == "relabels" and decided and (
+      decision.source is ReviewSource.HUMAN):
+    review.relabel_source(decision, ReviewSource.AGENT_UNREVIEWED, now,
+                          by=who)
+  elif what == "undoes" and review.decided_by_hand(decision):
+    before, _ = review.state_before(decision)
+    review.undo_decision(decision, before, now, by=decision.human_by,
+                         screens=review.screens_of_the_act(decision))
+  elif what == "screens":
+    review.record_screening(decision, review.new_screening(
+      kind="human", status="discarded", tags=["seen"], name=who, at=now,
+      recorded_at=now, reason="Off topic."))
+  elif what == "marks an example" and decided:
+    decision.is_example = True
+
+
+def verdicts_held(decision):
+  """Every verdict in the record of `decision`, as its status and time."""
+  held = [d for d in (decision,) if d.is_decided]
+  return {(d.status.value, review.verdict_screener(d)["at"]) for d in held} | {
+    (record["status"], record["at"]) for record in (
+      *(filter(None, (review.reset_verdict(decision, reset)
+                      for reset in decision.resets))),
+      *decision.screenings)}
+
+
+def stored(machine):
+  """The decisions as the file has them, by the title of their paper."""
+  return {d["paper"]["title"]: d
+          for d in json.loads(machine.path.read_text())["decisions"]}
+
+
+def changes(before, after):
+  """What differs of each decision, for a message that can be read."""
+  return [(title, {name: (one.get(name), after[title].get(name))
+                   for name in {*one, *after[title]}
+                   if one.get(name) != after[title].get(name)})
+          for title, one in before.items() if one != after[title]]
+
+
+class TestBothDirections:
+  """Whoever brings whose copy home, the review is the same (#820)."""
+
+  CASES = [(start, anns, bens, order) for start in STARTS for anns in ACTS
+           for bens in ACTS for order in ((10, 20), (20, 10))]
+
+  @pytest.fixture
+  def both(self, two):
+    """Ann's and Ben's files after all cases, each of a paper of its own."""
+    ann, ben = two
+    with ann.work() as session:
+      session.decisions = [
+        ReviewDecision(paper=study(
+          n, title=f"{' / '.join(map(str, case))}", year=2020),
+          provider="openalex") for n, case in enumerate(self.CASES)]
+      for n, (case, decision) in enumerate(
+          zip(self.CASES, session.decisions)):
+        if case[0] == "pending":
+          continue
+        give(decision, "start", "kept", 1, f"start-{n}", "other",
+             source="agent" if case[0] in ("agent", "confirmed") else "human",
+             session=session)
+        if case[0] == "reset":
+          take_back(decision, "start", 2)
+        elif case[0] == "confirmed":
+          act(session, decision, "confirms", "second", 2, None)
+        elif case[0] == "replaced":
+          act(session, decision, "discards", "second", 2, None)
+    ann.send(ben)
+    ann.sent = review.SessionBaseline.of(ann.load())
+    for machine, who, place in ((ann, "ann", 1), (ben, "ben", 2)):
+      with machine.work() as session:
+        for n, (case, decision) in enumerate(
+            zip(self.CASES, session.decisions)):
+          act(session, decision, case[place], who, case[3][place - 1],
+              f"start-{n}")
+    return ann, ben
+
+  def test_every_pair_of_acts(self, both):
+    ann, ben = both
+    sides = {ann: ann.path.read_bytes(), ben: ben.path.read_bytes()}
+    there = [verdicts_held(one) | verdicts_held(other) for one, other in zip(
+      ann.load().decisions, ben.load().decisions)]
+    results = []
+    for home, other in ((ann, ben), (ben, ann)):
+      for machine, data in sides.items():
+        machine.path.write_bytes(data)
+      report = home.merge(other)
+      assert other.path.read_bytes() == sides[other]
+      merged, first = home.path.read_bytes(), stored(home)
+      again = home.merge(other)
+      assert changes(first, stored(home)) == []
+      assert not again.changed and home.path.read_bytes() == merged
+      one_person = {
+        decision.paper.title for decision, ours, theirs in report.merge.both
+        if ours.human_by is not None and ours.human_by == theirs.human_by}
+      assert [
+        (decision.paper.title, given - verdicts_held(decision))
+        for given, decision in zip(there, home.load().decisions)
+        if given - verdicts_held(decision)
+        and decision.paper.title not in one_person] == []
+      results.append(state(home))
+      for machine, data in sides.items():
+        machine.path.write_bytes(data)
+      home.merge(other, parted=ann.sent)
+      unlike = [now for now, known in zip(results[-1], state(home))
+                if now != known]
+      assert {(start, *sorted(acts)) for start, *acts, _ in (
+        now[0].split(" / ") for now in unlike)} == {
+          (start, "resets", "undoes") for start in ("confirmed", "replaced")}
+      assert {status for _, status, *_ in unlike} == {"pending"}
+    assert [pair for pair in zip(*results) if pair[0] != pair[1]] == []
+@
+
+What has no history is brought together one kind at a time.  Each side adds
+something, and both change one thing.  The other direction gives each the
+other's addition too; of what both changed, each keeps its own, which the
+report says.
+
+<<mergecopy test functions>>=
+class TestWhatElseASessionHolds:
+  """Papers, searches, labels, keys and texts of two copies (#820)."""
+
+  @staticmethod
+  def add(machine, who, *numbers):
+    """What `who` does to all that has no history."""
+    with machine.work() as session:
+      session.decisions += [
+        ReviewDecision(paper=study(n), provider="dblp") for n in numbers]
+      session.search_records += [
+        SearchRecord(query=f"by {who}", provider="dblp"),
+        SearchRecord(query="by both", provider="dblp")]
+      session.label_meanings |= {f"of-{who}": f"{who}'s.", "both": f"As {who}."}
+      session.label_kinds |= {f"of-{who}": "theme"}
+      session.known_studies += [
+        review.KnownStudy(doi=study(n).doi, title=None, why=f"{who} knows")
+        for n in numbers]
+      session.research_context = f"Why?\nAs {who} asks."
+      session.synthesis_sections = [SynthesisSection(f"{who}'s", ("t",))]
+
+  def test_both_add(self, two):
+    ann, ben = two
+    self.add(ann, "ann", 7, 9)
+    self.add(ben, "ben", 8, 9)
+    for home, other, who, whose, new in (
+        (ann, ben, "ann", "ben", 8), (ben, ann, "ben", "ann", 7)):
+      report = home.merge(other)
+      session = home.load()
+      titles = [d.paper.title for d in session.decisions]
+      assert len(titles) == len(set(titles)) == 8
+      assert sorted(r.query for r in session.search_records) == [
+        "by ann", "by ben", "by both"]
+      assert session.label_meanings == {
+        "of-ann": "ann's.", "of-ben": "ben's.", "both": f"As {who}."}
+      assert set(session.label_kinds) == {"of-ann", "of-ben"}
+      assert len(session.known_studies) == 3
+      assert session.research_context == f"Why?\nAs {who} asks."
+      assert [x.name for x in session.synthesis_sections] == [f"{who}'s"]
+      if home is ann:
+        assert [d.paper.title for d in report.new_papers] == [
+          f"Invented study {new}"]
+        assert report.new_searches == [f"by {whose} (dblp)"]
+        assert [what for what, _ in report.only_theirs] == [
+          f"the label of-{whose} in the glossary",
+          "the known study 10.5555/inv.8"]
+      differ = {d.name: (d.ours, d.theirs) for d in report.differences}
+      assert differ["The research context"] == (
+        f"Why?\nAs {who} asks.", f"Why?\nAs {whose} asks.")
+      assert differ["The meaning of the label both"] == (
+        f"As {who}.", f"As {whose}.")
+      assert report.told == [
+        "The copy saved a grouping of the synthesis, replaced by this one: "
+        f"{whose}'s (t)"]
+      before = home.path.read_bytes()
+      again = home.merge(other)
+      assert not again.changed and home.path.read_bytes() == before
+
+  def test_what_is_in_one_copy_only_and_a_context_that_is_empty_here(
+      self, two):
+    ann, ben = two
+    self.add(ben, "ben", 8)
+    report = ann.merge(ben)
+    assert ann.load().research_context == "Why?\nAs ben asks."
+    assert [x.name for x in ann.load().synthesis_sections] == ["ben's"]
+    assert report.differences == []
+
+  def test_citation_keys(self, two):
+    """Ben's paper gets another key here, and is found by his as well."""
+    ann, ben = two
+    for machine, title, who in ((ann, "One", "ann"), (ben, "Two", "ben")):
+      with machine.work() as session:
+        session.decisions.append(ReviewDecision(
+          paper=study(8, title=title, doi=f"10.5555/{who}"), provider="p"))
+        give(session.decisions[-1], who, "kept", 10, session=session)
+    hers, his = (dict(machine.load().cite_keys) for machine in two)
+    assert list(hers) == list(his) == ["bell82008"]
+    report = ann.merge(ben)
+    assert report.keys_changed == [("bell82008", "Two", "bell82008a", "One")]
+    session = ann.load()
+    assert session.cite_keys.items() >= hers.items()
+    assert len(session.cite_keys) == 2
+    ann.send(ben)
+    assert ben.load().cite_keys == session.cite_keys
+
+  def test_a_doi_found_on_one_side(self, two):
+    """One record, renamed in one copy and decided in the other."""
+    ann, ben = two
+    with ann.work() as session:
+      session.decisions.append(
+        ReviewDecision(paper=study(8, doi=None), provider="p"))
+    for finder, decider, who in ((ann, ben, "ben"), (ben, ann, "ann")):
+      home = ann.path.read_bytes()
+      ann.send(ben)
+      with finder.work() as session:
+        change_paper(session, paper_of(session, 8), study(8))
+      decider.decide(8, who, "kept", 10)
+      files = [machine.path.read_bytes() for machine in two]
+      ends = []
+      for one, other in (two, two[::-1]):
+        for machine, data in zip(two, files):
+          machine.path.write_bytes(data)
+        one.merge(other)
+        found = paper_of(one.load(), 8)
+        assert (found.paper.doi, found.human_by) == (study(8).doi, who)
+        ends.append(state(one))
+      assert ends[0] == ends[1]
+      ann.path.write_bytes(home)
+
+  def test_a_fold_on_one_side(self, two):
+    """A copy that one side folded does not come back, decided or not; one
+    that was decided where the fold did not see it does."""
+    ann, ben = two
+    with ann.work() as session:
+      session.decisions += [
+        ReviewDecision(paper=study(n, doi=None), provider="p")
+        for n in (1, 2, 3)]
+      give(session.decisions[-1], "ann", "kept", 1, session=session)
+    ann.send(ben)
+    ann.here()
+    with isolated_registry():
+      assert len(review.reconcile_session(NAME)) == 3
+    with ben.work() as session:
+      [bare] = [d for d in session.decisions
+                if d.paper.title == "Invented study 2" and not d.paper.doi]
+      give(bare, "ben", "discarded", 10, session=session)
+    files = [machine.path.read_bytes() for machine in two]
+    for home, other in (two, two[::-1]):
+      for machine, data in zip(two, files):
+        machine.path.write_bytes(data)
+      report = home.merge(other)
+      assert report.copies_left
+      decisions = home.load().decisions
+      assert sorted(d.paper.title[-1] for d in decisions) == list("122345")
+      assert paper_of(home.load(), 3).human_by == "ann"
+      assert [d.status.value for d in decisions
+              if d.paper.title[-1] == "2"].count("discarded") == 1
+
+  def test_a_trial_tells_the_same_and_writes_nothing(self, two):
+    ann, ben = two
+    self.add(ann, "ann", 7)
+    self.add(ben, "ben", 8)
+    ann.decide(1, "ann", "kept", 10)
+    ben.decide(1, "ben", "discarded", 20)
+    def files():
+      return {path.name: path.read_bytes()
+              for path in ann.path.parent.iterdir() if path.suffix != ".lock"}
+    def told(report):
+      return [str(getattr(report, name)) for name in (
+        "came_in", "outcomes", "labels", "differences", "only_theirs",
+        "told", "new_searches", "fields", "changed")]
+    before = files()
+    trial = ann.merge(ben, dry_run=True)
+    assert files() == before and trial.kept is None and trial.changed
+    merged = ann.merge(ben)
+    assert told(trial) == told(merged)
+    assert merged.kept.exists() and ".pre-merge-" in merged.kept.name
+    assert [(now.status.value, was.status.value)
+            for now, was in merged.outcomes] == [("discarded", "kept")]
+
+  def test_a_refused_save_leaves_nothing(self, two, monkeypatch):
+    ann, ben = two
+    ben.decide(1, "ben", "kept", 10)
+    before = {path: path.read_bytes() for path in ann.path.parent.iterdir()
+              if path.suffix != ".lock"}
+    def full(path, *_, **__):
+      raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patched:
+      patched.setattr(review, "atomic_write_pieces", full)
+      with pytest.raises(SessionNotSaved):
+        ann.merge(ben)
+    assert before == {
+      path: path.read_bytes() for path in ann.path.parent.iterdir()
+      if path.suffix != ".lock"}
+
+  def test_what_the_merge_warns_of_is_said_of_two_copies(self, two, caplog):
+    """Ann resets what Ben decides again; the words are of two people."""
+    ann, ben = two
+    ann.decide(1, "start", "kept", 1, source="agent")
+    ann.send(ben)
+    with ann.work() as session:
+      reset_decision(paper_of(session, 1), by="ann", at=at(10))
+    ben.decide(1, "ben", "discarded", 20)
+    caplog.clear()
+    [told] = ann.merge(ben).told
+    assert "process" not in told and "set back to pending" in told
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+@
+
+Files merged in between, and folds and DOIs on one side only, leave more than
+one step can.  In the first two tests Ben undid Ann's decision, while on Ann's
+machine Dan decided the paper; then Ben got Cy's verdict, which Ann has never
+seen, or put a label on.  In the third Ben took a label off and put it on
+again, in the fourth Ann folded a record that Ben has decided since.  In the
+fifth both added one paper, and Ann found its DOI later: her citation key must
+go on naming her decision, by the id that it has here.  The last two have each
+added one of two namesakes without a DOI, which stay two, and one of two works
+under one DOI.
+
+<<mergecopy test functions>>=
+class TestWhatOneStepDoesNotShow:
+  """Undone verdicts, folds and papers under two ids (#820)."""
+
+  @pytest.fixture
+  def undone(self, two):
+    """Ann's decision on a paper, undone by Ben and replaced by Dan's."""
+    ann, ben = two
+    ann.decide(1, "ann", "discarded", 1)
+    ann.send(ben)
+    with ben.work() as session:
+      act(session, paper_of(session, 1), "undoes", "ben", 5, None)
+    ann.decide(1, "dan", "discarded", 20)
+    return two
+
+  def test_a_verdict_after_an_undo_is_not_lost(self, undone):
+    ann, ben = undone
+    ben.decide(1, "cy", "kept", 3)  # older than the undo, and merged later
+    ann.merge(ben)
+    decision = paper_of(ann.load(), 1)
+    assert decision.human_by == "dan"
+    assert ("kept", at(3)) in verdicts_held(decision)
+
+  def test_a_label_after_an_undo_is_not_lost(self, undone):
+    ann, ben = undone
+    with ben.work() as session:
+      paper_of(session, 1).add_tag("label-ben")
+    ann.merge(ben)
+    decision = paper_of(ann.load(), 1)
+    assert decision.human_by == "dan" and "label-ben" in decision.tags
+
+  def test_a_label_taken_off_and_put_on_again_comes_in(self, two):
+    ann, ben = two
+    with ben.work() as session:
+      paper_of(session, 1).add_tag("label-ben")
+      act(session, paper_of(session, 1), "label off", "ben", 2, "label-ben")
+      paper_of(session, 1).add_tag("label-ben")
+    for _ in range(2):
+      ann.merge(ben)
+      assert paper_of(ann.load(), 1).tags == ["label-ben"]
+
+  def test_a_fold_takes_no_verdict_that_it_never_saw(self, two):
+    ann, ben = two
+    with ann.work() as session:
+      session.decisions.append(ReviewDecision(
+        paper=study(1, doi=None), provider="dblp"))
+    ann.send(ben)
+    copy_id = ann.load().decisions[-1].decision_id
+    ann.here()
+    with isolated_registry():
+      assert review.reconcile_session(NAME)
+    assert copy_id in ann.load().retired_decisions
+    with ben.work() as session:
+      give(session.decisions[-1], "ben", "kept", 5, session=session)
+    for _ in range(2):
+      ann.merge(ben)
+      session = ann.load()
+      assert copy_id not in session.retired_decisions
+      [back] = [d for d in session.decisions if d.decision_id == copy_id]
+      assert back.human_by == "ben"
+
+  def test_one_paper_under_two_ids_keeps_the_id_it_has_here(self, two):
+    ann, ben = two
+    with ann.work() as session:
+      session.decisions.append(ReviewDecision(
+        paper=study(9, doi=None), provider="dblp"))
+      give(session.decisions[-1], "ann", "kept", 1, session=session)
+    with ann.work() as session:
+      change_paper(session, session.decisions[-1], study(9))
+    with ben.work() as session:
+      session.decisions.append(ReviewDecision(
+        paper=study(9), provider="dblp"))
+      give(session.decisions[-1], "ben", "kept", 2, session=session)
+    for machine in two:
+      with machine.work() as session:
+        review.give_cite_keys(session)
+    here = ann.load().decisions[-1].decision_id
+    keys = ann.load().cite_keys
+    assert here in keys.values()
+    ann.merge(ben)
+    session = ann.load()
+    [decision] = [d for d in session.decisions
+                  if d.paper.title == "Invented study 9"]
+    assert decision.decision_id == here and session.cite_keys == keys
+
+  @pytest.mark.parametrize("years", [
+    ((1990,), (2010,)), ((1990, 2010), (2010, 1990)),
+    ((1990,), (2010, 1990)), ((1990, 2010), (2010,))])
+  def test_namesakes_stay_two_papers(self, two, years):
+    def editorials(machine):
+      return sorted((d.paper.year, *sorted(verdicts_held(d)))
+                    for d in machine.load().decisions
+                    if d.paper.title == "Editorial")
+    for n, machine in enumerate(two):
+      for year in years[n]:
+        with machine.work() as session:
+          session.decisions.append(ReviewDecision(paper=review.with_own_id(
+            session, study(9, title="Editorial", doi=None, year=year,
+                           abstract=None)), provider="dblp"))
+        with machine.work() as session:
+          give(session.decisions[-1], f"p{n}", "kept", year % 100 // 2 + n,
+               session=session)
+    sides = {machine: machine.path.read_bytes() for machine in two}
+    for home, other in (two, two[::-1]):
+      for machine, data in sides.items():
+        machine.path.write_bytes(data)
+      held = {}
+      for year, *verdicts in editorials(home) + editorials(other):
+        held.setdefault(year, set()).update(verdicts)
+      home.merge(other)
+      assert editorials(home) == sorted(
+        (year, *sorted(verdicts)) for year, verdicts in held.items())
+      merged = home.path.read_bytes()
+      assert not home.merge(other).changed
+      assert home.path.read_bytes() == merged
+
+  def test_another_work_under_the_same_doi_is_told(self, two):
+    ann, ben = two
+    titles = "Oceans of ink", "A theory of sharks"
+    for machine, title, author in zip(two, titles, ("Kim Lund", "Eva Dahl")):
+      with machine.work() as session:
+        session.decisions.append(ReviewDecision(
+          paper=study(9, title=title, authors=[author]), provider="dblp"))
+    [told] = ann.merge(ben).told
+    assert titles[1] in told and titles[0] in told and "not in this" in told
+@
+
+One step each is not a life.  So three people also work at random, each on
+their own machine: they decide, label, reset and relabel, add papers and
+searches, find DOIs, fold copies, define labels, and bring each other's files
+home in any order, more than once.  After each merge nothing of either side may
+be missing, nobody's own citation keys may have changed, no paper may be there
+twice that was not before, and the merge done again must change nothing.  In the
+end each brings the two others' files home, and then again, since the files
+have changed by then; now all three must have the same decisions.
+
+<<mergecopy test functions>>=
+class TestLivesAtRandom:
+  """Random work on three copies, and merges in between (#820)."""
+
+  PEOPLE = ("ann", "ben", "cy")
+  STEPS, LIVES = 60, 12
+
+  def step(self, rng, machine, who, minute):
+    """Something that `who` does to their session; its words for the log."""
+    what = rng.choice([*ACTS[1:], "add", "add", "bare", "doi", "search",
+                       "define", "known", "fold", "context"])
+    n = rng.randrange(1, 12)
+    if what == "fold":
+      machine.here()
+      with isolated_registry():
+        return f"{who} folds {len(review.reconcile_session(NAME))}"
+    with machine.work() as session:
+      held = {d.paper.title: d for d in session.decisions}
+      title = f"Invented study {n}"
+      if what == "add" and title not in held or what == "bare":
+        fields = {"doi": None} if what == "bare" else {}
+        if not any(d.paper.title == title and d.paper.doi == (
+            study(n, **fields).doi) for d in session.decisions):
+          session.decisions.append(ReviewDecision(
+            paper=study(n, **fields), provider="dblp"))
+      elif what == "doi":
+        for decision in session.decisions:
+          if not decision.paper.doi and not any(
+              d.paper.doi == study(n).doi for d in session.decisions) and (
+              decision.paper.title == title):
+            change_paper(session, decision, study(n))
+      elif what == "search":
+        session.search_records.append(SearchRecord(
+          query=f"{who} {minute}", provider="dblp"))
+      elif what == "define":
+        session.label_meanings[f"label-{who}"] = f"As {who} said {minute}."
+      elif what == "known":
+        from scholar.review import KnownStudy
+        if all(k.doi != study(n).doi for k in session.known_studies):
+          session.known_studies.append(KnownStudy(
+            doi=study(n).doi, title=None, why=f"{who} says so"))
+      elif what == "context":
+        session.research_context = f"As {who} puts it at {minute}."
+      elif title in held:
+        when = rng.choice([minute, minute - 1])
+        act(session, held[title], what, who, when, f"label-{who}")
+    return f"{who} {what} {n} at {minute}"
+
+  @staticmethod
+  def holds(machine):
+    """What may not be lost: the verdicts of each work, the works, the
+    searches, the labels with a meaning and the known studies."""
+    session = machine.load()
+    verdicts = {}
+    for decision in session.decisions:
+      verdicts.setdefault(decision.paper.title, set()).update(
+        verdicts_held(decision))
+    return (
+      {(title, *verdict) for title, held in verdicts.items()
+       for verdict in held},
+      {(title,) for title in verdicts},
+      {record.key for record in session.search_records},
+      set(session.label_meanings), {s.key for s in session.known_studies})
+
+  @staticmethod
+  def keys(machine):
+    session = machine.load()
+    by_id = review.decisions_by_identity(session)
+    return {key: by_id[identity].paper.title
+            for key, identity in session.cite_keys.items()
+            if identity in by_id}
+
+  def bring_home(self, home, other, log):
+    both = [one | two for one, two in zip(
+      self.holds(home), self.holds(other))]
+    keys = self.keys(home)
+    counts = [len({d.decision_id for d in side.load().decisions})
+              for side in (home, other)]
+    report = home.merge(other)
+    steps = "; ".join(log)
+    one_person = {
+      decision.paper.title for decision, ours, theirs in report.merge.both
+      if ours.human_by is not None and ours.human_by == theirs.human_by}
+    for before, now in zip(both, self.holds(home)):
+      lost = {item for item in before - now if item[0] not in one_person}
+      assert not lost, f"{lost}: {steps}"
+    now = self.keys(home)
+    assert {key: now.get(key) for key in keys} == keys, steps
+    decisions = home.load().decisions
+    ids = {d.decision_id for d in decisions}
+    assert len(ids) == len(decisions) <= sum(counts), steps
+    merged, first = home.path.read_bytes(), stored(home)
+    again = home.merge(other)
+    assert changes(first, stored(home)) == [], steps
+    assert not again.changed and home.path.read_bytes() == merged, steps
+    return report
+
+  @pytest.mark.parametrize("seed", range(LIVES))
+  def test_nothing_is_lost_and_all_agree(self, two, tmp_path, monkeypatch,
+                                         seed):
+    import random
+    rng = random.Random(seed)
+    machines = [*two, Machine(tmp_path / "cy", monkeypatch)]
+    two[0].send(machines[2])
+    log = []
+    for minute in range(1, self.STEPS):
+      n = rng.randrange(3)
+      if rng.random() < 0.15:
+        other = rng.choice([m for m in range(3) if m != n])
+        log.append(f"{self.PEOPLE[n]} merges {self.PEOPLE[other]}'s")
+        self.bring_home(machines[n], machines[other], log)
+      else:
+        log.append(self.step(rng, machines[n], self.PEOPLE[n], minute))
+    for _ in range(2):
+      for n, home in enumerate(machines):
+        for other in machines:
+          if other is not home:
+            log.append(f"{self.PEOPLE[n]} merges at the end")
+            self.bring_home(home, other, log)
+    ends = [state(machine) for machine in machines]
+    assert ends[0] == ends[1] == ends[2], "; ".join(log)
+@
+
+
+\section{What a person must be told}
+\label{sec:copy-report}
+
+After the merge Ann wants to know, in this order: of which papers her own
+outcome has changed; what came in; what both decided, and whose stands; what
+differs otherwise and which was kept; and what came back that she may have
+removed.  [[MergedCopy]] has each as data, for the command to print.  Nearly all
+of it is found by comparing the session with what it was before, and not by
+counting in the merge, so that it also holds for what the merge does in ways
+that this chapter does not know.
+
+<<mergecopy classes>>=
+@dataclass
+class Difference:
+    """A thing that differs between the two: its `name`, this session's
+    `ours`, which was kept, and the copy's `theirs`."""
+    name: str
+    ours: str
+    theirs: str
+
+
+@dataclass
+class MergedCopy:
+    """What merging the file `path` into the session `session` did or, in a
+    trial, would do (`merge_session_copy`).
+
+    `outcomes`: the papers decided here whose outcome is another now, each
+    with the decision as it was. `came_in`: the verdicts of the copy that
+    stand now and did not before. `new_papers`, `new_searches` and `labels`
+    (how many papers each label was put on). `both`: the papers decided on
+    both sides, as `CopyMerge.both`. `differences`: what has one value, and
+    had two. `fields`: of each field of a paper that differs, the papers.
+    `only_theirs`: what only the copy had and could have been removed here,
+    each in words and with the command that removes it. `keys_changed`: the
+    papers of the copy that have another citation key here: the key there,
+    the paper, the key here, and the paper that the key is of here.
+    `told`: what else the merge warns of. `copies_left`: whether records are
+    left that `sessions reconcile` would join. `changed`: whether the merge
+    changes the session at all; `kept`: the copy of its file from before.
+    """
+    path: Path
+    session: str
+    keys_left_out: int = 0
+    merge: CopyMerge = field(default_factory=CopyMerge)
+    outcomes: list[tuple[ReviewDecision, ReviewDecision]] = field(
+        default_factory=list)
+    came_in: list[ReviewDecision] = field(default_factory=list)
+    new_papers: list[ReviewDecision] = field(default_factory=list)
+    new_searches: list[str] = field(default_factory=list)
+    labels: Counter = field(default_factory=Counter)
+    labels_off: Counter = field(default_factory=Counter)
+    differences: list[Difference] = field(default_factory=list)
+    fields: dict[str, list[str]] = field(default_factory=dict)
+    only_theirs: list[tuple[str, str]] = field(default_factory=list)
+    keys_changed: list[tuple[str, str, str, str]] = field(
+        default_factory=list)
+    told: list[str] = field(default_factory=list)
+    copies_left: bool = False
+    changed: bool = False
+    kept: Path | None = None
+    _was: dict[int, ReviewDecision] = field(default_factory=dict, repr=False)
+    _searches: set[tuple] = field(default_factory=set, repr=False)
+    _marks: dict[tuple, tuple] = field(default_factory=dict, repr=False)
+    _values: dict[str, dict] = field(default_factory=dict, repr=False)
+    _studies: set[str] = field(default_factory=set, repr=False)
+
+    <<merged copy methods>>
+@
+
+Of a paper, the command names the fields that a person reads and may have put
+right.  Two that differ only in that one is empty do not differ: the merge fills
+the gap.
+
+<<mergecopy constants>>=
+FIELDS_COMPARED = ("title", "authors", "year", "venue", "abstract")
+<<merged copy methods>>=
+@classmethod
+def begin(
+    cls, session: ReviewSession, copy: ReviewSession, path: Path,
+    keys_left_out: int,
+) -> "MergedCopy":
+    """Note how the two are before the merge, which changes both."""
+    report = cls(path, review.session_argument(session),
+                 keys_left_out=keys_left_out)
+    report._was = {id(decision): review.as_it_stands(decision)
+                   for decision in session.decisions}
+    report._searches = {record.key for record in session.search_records}
+    report._marks = {record.key: (record.group, record.retired)
+                     for record in session.search_records}
+    report._values = {
+        name: dict(getattr(session, name)) for name in (
+            "label_meanings", "label_kinds", "kept_apart",
+            "label_proposals", "model_notes")}
+    report._studies = {study.key for study in session.known_studies}
+    held = {d.decision_id: d.paper for d in copy.decisions}
+    for decision in session.decisions:
+        ours, theirs = decision.paper, held.get(decision.decision_id)
+        for name in FIELDS_COMPARED if theirs is not None else ():
+            one, other = getattr(ours, name), getattr(theirs, name)
+            if one and other and one != other:
+                report.fields.setdefault(name, []).append(ours.title)
+    return report
+
+def finish(self, session: ReviewSession, copy: ReviewSession) -> None:
+    """Compare `session`, which has `copy` merged into it, with what it was
+    (`begin`)."""
+    for decision in session.decisions:
+        was = self._was.get(id(decision))
+        if was is None:
+            self.new_papers.append(decision)
+            was = ReviewDecision(paper=decision.paper, provider="")
+        self._compare(decision, was)
+    self.new_searches = [
+        f"{record.query} ({record.provider})"
+        for record in session.search_records
+        if record.key not in self._searches]
+    self._compare_keys(session)
+    self._compare_values(session, copy)
+    self._compare_works(session, copy)
+    self.copies_left = bool(review.foldable_copies(session))
+
+def _compare(self, decision: ReviewDecision, was: ReviewDecision) -> None:
+    """Note what became of the verdict and the labels of one paper."""
+    if was.is_decided and decision.status != was.status:
+        self.outcomes.append((decision, was))
+    mine, its = (verdict_key(review.decision_snapshot(side, ""))
+                 for side in (was, decision))
+    if decision.is_decided and mine != its:
+        self.came_in.append(decision)
+    elif decision.status == was.status:
+        self.labels.update(
+            tag for tag in decision.tags if tag not in was.tags)
+        self.labels_off.update(
+            tag for tag in was.tags if tag not in decision.tags)
+
+def _compare_keys(self, session: ReviewSession) -> None:
+    """Note the papers whose citation key in the copy is another's here."""
+    if not self.merge.keys:
+        return
+    keys = review.session_cite_keys(session)
+    for key, decision, holder in self.merge.keys:
+        if id(decision) in keys.by_decision:
+            self.keys_changed.append((
+                key, decision.paper.title, keys[decision],
+                holder.paper.title))
+@
+
+A wrong DOI can stand on two works, and where Ann has added one of them and Ben
+the other, the merge, as any save, takes the two for one paper under that id.
+Ben's paper is then not in the session, and its verdict is with Ann's.  It takes
+a mistake in the data and a coincidence, but a paper that is missing must not be
+missing in silence.
+
+<<merged copy methods>>=
+def _compare_works(
+    self, session: ReviewSession, copy: ReviewSession
+) -> None:
+    """Tell of the papers of the copy that are not here, since another work
+    has their DOI here."""
+    here = by_paper_id(session)
+    for theirs in copy.decisions:
+        held = here.get(review.get_paper_id(theirs.paper), ())
+        if held and all(two_works_under_one_doi(ours.paper, theirs.paper)
+                        for ours in held):
+            self.told.append(
+                f"The copy has {theirs.paper.title} under the DOI "
+                f"{theirs.paper.doi}, which {held[0].paper.title} has here. "
+                "It was taken for that paper, so it is not in this session, "
+                "and what the copy says of it is with that paper. One of the "
+                "DOIs is wrong")
+@
+
+The values without a history are compared one kind at a time, since each is
+changed by a command of its own, which the person needs who wants the copy's
+value instead, or wants to be rid of what came back.
+
+<<merged copy methods>>=
+def _compare_values(
+    self, session: ReviewSession, copy: ReviewSession
+) -> None:
+    """Note the values that differ, and those that only the copy had."""
+    name = review.shlex.quote(self.session)
+
+    def differ(what: str, ours, theirs) -> None:
+        if theirs and ours != theirs:
+            self.differences.append(
+                Difference(what, str(ours or "none"), str(theirs)))
+
+    differ("The research context", session.research_context,
+           copy.research_context)
+    for what, values in (("The meaning of the label", "label_meanings"),
+                         ("The kind of the label", "label_kinds")):
+        ours = getattr(session, values)
+        for label, theirs in getattr(copy, values).items():
+            differ(f"{what} {label}", ours.get(label), theirs)
+            if label not in self._values[values] and (
+                    values == "label_meanings"
+                    or label not in copy.label_meanings):
+                self.only_theirs.append((
+                    f"the label {label} in the glossary",
+                    f"scholar sessions labels {name} undefine "
+                    f"{review.shlex.quote(label)}"))
+    studies = {study.key: study for study in session.known_studies}
+    for study in copy.known_studies:
+        if study.key not in self._studies:
+            self.only_theirs.append((
+                f"the known study {study.label}",
+                f"scholar sessions known {name} --remove "
+                f"{review.shlex.quote(study.doi or study.title or '')}"))
+        elif study.key in studies:
+            differ(f"Why {study.label} is a known study",
+                   studies[study.key].why, study.why)
+    for key, record in copy.kept_apart.items():
+        if key not in self._values["kept_apart"]:
+            for one, other in review.apart_pairs(record):
+                self.only_theirs.append((
+                    f"that {one} and {other} are two works",
+                    f"scholar sessions reconcile {name} --keep-apart "
+                    f"{review.shlex.quote(one)} {review.shlex.quote(other)} "
+                    "--undo"))
+    self._compare_searches(session, copy, differ)
+
+def _compare_searches(self, session, copy, differ) -> None:
+    """Note the searches of both whose group or retirement differs, or came
+    from the copy."""
+    now = {record.key: record for record in session.search_records}
+    for theirs in copy.search_records:
+        if theirs.key not in self._marks:
+            continue
+        ours, (group, retired) = now.get(theirs.key), self._marks[theirs.key]
+        if ours is None:
+            continue
+        words = f"{theirs.query} ({theirs.provider})"
+        name = review.shlex.quote(self.session)
+        differ(f"The group of the search {words}", ours.group, theirs.group)
+        if theirs.group and not group:
+            self.only_theirs.append((
+                f"the group {theirs.group} of the search {words}",
+                f"scholar sessions group-search {name} --record "
+                f"{theirs.record_id} --clear"))
+        if theirs.retired and not retired:
+            self.only_theirs.append((
+                f"that the search {words} is retired",
+                f"scholar sessions retire-search {name} --record "
+                f"{theirs.record_id} --undo"))
+@

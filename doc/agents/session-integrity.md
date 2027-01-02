@@ -1096,6 +1096,51 @@ is the journal of a `scholar mcp` whose agents write (mcp-server.md). It holds
 what agents recorded, not a session; `sessions recover` takes it as it takes a kept
 file, and every command that opens the session says that it waits.
 
+**A co-author's copy** (`sessions merge S FILE [--dry-run]`, #820,
+`mergecopy.nw`, cli.nw `sec:sessions-merge`). It calls
+`merge_concurrent_changes` with `of_copy=CopyMerge()` and a baseline made for it:
+
+- **Why a baseline must be made.** Nothing records what two files were when
+  they parted, and without a baseline the merge lets this session stand in
+  silence. `parted_baseline(session, copy)` makes it from the histories of each
+  decision (`parted_decision`): both have the same verdict, so that is it; one
+  has the other's in its history (`form_it_went_on_from`, also in the form from
+  before a relabel), so the other did nothing; else both decided. Values
+  without a history: what is alike is the baseline, so an addition of either
+  side comes in and what differs stays ours. Nothing proves a removal, so what
+  only the copy has comes back and is listed with the command that removes it.
+  `merge_session_copy(..., parted=BASELINE)` takes a better one (#1051); the
+  tests hand in the true ancestor and get the same decisions.
+- **What `of_copy` changes in the merge** (review.nw `sec:merge-a-copy`):
+  `copy_verdict_stands` (a person's over a machine's, else the later, else a
+  fixed rule; the same whoever merges); home's citation keys stand, also those
+  of retired ids (`merge_cite_keys`); what an undo left (a verdict, labels) comes in;
+  nothing is logged as "another process" (`told_of_the_copy` reworks the rest).
+- **Ids** (`settle_ids`, before the merge): DOI-less papers of the copy first
+  get the ids they would get if added here (`part_namesakes`, `with_own_id`),
+  and a decision id of their own where a namesake here has that one; a paper
+  under two ids (added on both sides, or folded in opposite directions) gets
+  home's (`exchange_ids`); a decision that one side folded while it has a
+  verdict, now or in its history, that the survivor lacks comes back under its
+  own id (its tombstone and retirement go). A save whose file is as it was
+  loaded does not bring such a record back (`as_loaded` in
+  `merge_concurrent_changes`).
+- **What may come in** (`read_copy`): `read_session_file(check=)` with a table
+  of field types (`refuse_foreign_types`); only a file whose
+  `decision_ids_issued` is the session's (`CopyRefused`, exit 2). A file that a
+  scholar from before decision ids *changed* cannot be merged, also when a new
+  one has saved it since: its ids are made from the changed text.
+- **What is said** (`MergedCopy`): first the papers decided here with another
+  outcome now; most is found by comparing the session with what it was.
+  `changed` compares the text a save would write, tables sorted. Nothing new:
+  nothing is written. Before the save a `pre-merge` copy; a refused save leaves
+  neither it nor a kept file.
+- **Tests**: every pair of 16 acts over 4 starts in both directions, and random
+  lives of three people (`TestLivesAtRandom`): nothing lost, home's keys
+  unchanged, a second merge changes nothing, all end with one set of decisions.
+  Two files of 26 MB (10,000 papers): 301 MB at most, 38 s on a busy machine.
+- It is no tool for models or agents, on purpose.
+
 **Listing and deleting copies**
 (`sessions copies`, #871, review.nw `sec:session-copies-listed`, cli.nw
 `sec:sessions-copies`): `review.session_copies()` recognises copies by

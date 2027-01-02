@@ -15,6 +15,7 @@ SRC_TEX+=	../src/scholar/preprint.tex
 SRC_TEX+=	../src/scholar/pdf.tex
 SRC_TEX+=	../src/scholar/notes.tex
 SRC_TEX+=	../src/scholar/review.tex
+SRC_TEX+=	../src/scholar/mergecopy.tex
 SRC_TEX+=	../src/scholar/llm_review.tex
 SRC_TEX+=	../src/scholar/agreement.tex
 SRC_TEX+=	../src/scholar/query.tex
