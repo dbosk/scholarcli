@@ -216,8 +216,8 @@ agent from a person, though:
 So agents should always give `--source agent` and a `--by` of their own.
 
 A file of verdicts (`--verdicts-file`) is never signed with your stored name,
-since the verdicts may be a colleague's or an agent's. Give `--by` with it,
-also for your own.
+since the verdicts may be a colleague's or an agent's. Neither is a file of
+abstracts (`--abstracts-file`). Give `--by` with them, also for your own.
 
 | Command | Your name is the default | When, or why not |
 |---|---|---|
@@ -230,7 +230,7 @@ also for your own.
 | `sessions rescreen` | yes | with `--mark` |
 | `sessions retire-search` | yes | who retired the search |
 | `sessions known` | yes | with `--add` |
-| `sessions set-abstract` | yes | who found the abstract |
+| `sessions set-abstract` | yes | who found the abstract; not with `--abstracts-file` |
 | `sessions add` | yes | who found the work |
 | `sessions labels` | yes | with `--untag` |
 | `sessions reconcile` | yes | with `--keep-apart` |
