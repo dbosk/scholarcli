@@ -1110,8 +1110,10 @@ file, and every command that opens the session says that it waits.
   given a later one on the other side, which stands there or did
   (`own_earlier_verdict`: `sessions decide` keeps nothing of a screener's own
   earlier verdict; not a classifier's, which decides pending papers only, so
-  two verdicts of one model are two runs); else both decided. A verdict is compared in every
-  form that it has had before a relabel (`forms_of`, `cleared_forms`,
+  two verdicts of one model are two runs; `corrections_in`: a relabel record
+  there names a verdict that was then replaced so; `labels_when_given`: a label
+  put on the old one since comes in); else both decided. A verdict is compared
+  in every form that it has had before a relabel (`forms_of`, `cleared_forms`,
   `before_relabel`), without its labels: a verdict relabelled from human to
   agent and then reset must not come back as a person's from a copy sent
   before (`TestACorrectedSource`, through the real commands). Values
