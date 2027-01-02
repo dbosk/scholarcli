@@ -1137,7 +1137,10 @@ file, and every command that opens the session says that it waits.
   two verdicts of one model are two runs; `corrections_in`: a relabel record
   there names a verdict that was then replaced so; `labels_when_given`: a label
   put on the old one since comes in; two agents of one name look the same, so
-  `MergedCopy.old` names each such verdict of the copy); else both decided. A
+  `MergedCopy.old` names each such verdict of the copy); else both decided. The
+  labels of a record are compared under the names that they have got since in
+  either version (`names_of_now_for`): a record keeps the words that were said,
+  and a pending paper has no label whose change it could record. A
   verdict is compared in every form that it has had before a relabel
   (`forms_of`, `cleared_forms`,
   `before_relabel`), without its labels: a verdict relabelled from human to
