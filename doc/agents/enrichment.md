@@ -114,7 +114,7 @@ account of it.
   (tested).
 - **Fetch** (#345, pdf.nw `sec:pdf-fetch`/`sec:pdf-text`, cli.nw
   `sec:pdf-fetch-cli`): `scholar pdf fetch [SOURCE ...] [--text] [-f
-  tsv|json]` → `fetch_pdf(source, text=, progress_callback=)` →
+  tsv|json|jsonl]` → `fetch_pdf(source, text=, progress_callback=)` →
   `PDFFetch(source, path, error, text)`, never raises for the source:
   `source_problem` (not `extract_doi` and not an http(s) URL with a
   host → row error "neither a DOI nor an http or https URL", no
@@ -204,12 +204,16 @@ account of it.
   extra argument (...)" on stderr and exits 2 (a `click.UsageError`
   raised in the command exited 1). No argument: stdin lines
   (`fetch_sources_from_stdin`: blank and `#` lines dropped; a terminal
-  is not read); none at all → exit 2, as is a `-f` other than tsv/json
+  is not read); none at all → exit 2, as is a `-f` other than tsv/json/jsonl
   (checked first). Rows in input order, `csv.writer` tab, `\n`, no
   header, flushed per source: source, path or `-`, `OK` | `ERROR:
   reason`, with `--text` the text path or `-` (`fetch_row`); `-f json`
   objects `source, path|null, status OK|ERROR, error|null[, text]`
-  (`fetch_object`), printed at the end. Exit 1 if any row failed (a
+  (`fetch_object`), printed at the end; `-f jsonl` the same objects, one per
+  line (U+0085, U+2028, U+2029 escaped), flushed per source like tsv, so a
+  stopped fetch keeps them (#571); with `--missing` every format prints all
+  rows at the end, since `fetch_missing` goes route by route.
+  Exit 1 if any row failed (a
   text not written counts, path kept). Progress on stderr.
   **Text check** (#410, pdf.nw `sec:pdf-fetch-check`): with `--text`
   `fetch_pdf` calls `judge_fetched_text(text_path, works)` =
@@ -341,11 +345,14 @@ account of it.
   that deliver today): `other_open_copies(doi, preprint_urls,
   refusals)` yields the record's `preprint_versions` PDF links
   (`recorded_preprint_urls`, no request; source "a recorded preprint
-  (<host>)"), then `OpenAlexProvider.get_pdf_locations(doi)` (one
+  (<host>)"), then the copies of Unpaywall's cached answer
+  (`cached_pdf_locations`, no request; source `Unpaywall (<host>[,
+  <version>])`, #559), then `OpenAlexProvider.get_pdf_locations(doi)` (one
   request, provider cache + limiter; source `OpenAlex (<host>,
   <version>)` when OpenAlex's `version` is not `publishedVersion`,
   else `OpenAlex (<host>)`), skipping links tried and hosts that
-  refused (`refused_hosts`, re-read per copy). Budget: without
+  refused (`refused_hosts`, re-read per copy; hosts compared by
+  `link_host`: no `www.`, no default port). Budget: without
   `OPENALEX_API_KEY` this spends the per-address daily budget (the
   #524/#527 recordings: `X-RateLimit-Limit-USD: 0.1`, a filtered list
   request cost 0.0001, a search 0.001; a one-work lookup's cost was
@@ -353,8 +360,10 @@ account of it.
   `_note_http_error` (cooldown/quota block), the lookup returns [] and
   caches nothing, so it fails safely. **Another version**:
   `record_doi_download(..., other_version)` stores `other_version` in
-  the `.doi.json` (True for recorded preprints and non-published
-  OpenAlex versions); `PDFFetch.via` (the record's `source` when the
+  the `.doi.json` (True for recorded preprints and for non-published
+  versions of OpenAlex's and Unpaywall's other copies, one rule:
+  `open_location_route`; the first Unpaywall link, a candidate, is never
+  marked); `PDFFetch.via` (the record's `source` when the
   path is the DOI's recorded download) and `.other_version`; `pdf
   fetch` JSON `via`, `other_version`, a stderr "Note: ...: the PDF is
   another version of the work, from <via>", and with `--text` the
@@ -409,7 +418,8 @@ account of it.
   `protection` None (Cloudflare challenge, Akamai denial, Client
   Challenge page and login form, with any status, are stops)
   is retried, once per link per run (`retried`), never on a host in
-  `stopped`; a retry that fails in any way (403, login page, unreadable)
+  `stopped` (`link_host`); a retry that fails in any way (403, login
+  page, unreadable)
   `stop_at`s the refusing host and re-raises the refusal with
   `retried` = the retry's reason ("...; once more with the given
   User-Agent: ..."). The landing page gets the same retry
@@ -989,7 +999,11 @@ pdf.nw `sec:pdf-fetch-missing`, cli.nw `sec:pdf-fetch-missing-cli`.
 `unpaywall.py` mirrors `crossref.py`: a cached per-DOI lookup, **not** a
 search provider (Unpaywall's search endpoint is title-only and its OA data is
 what OpenAlex already serves). `fetch_oa(doi)` returns
-`{is_oa, oa_status, oa_url, pdf_url, host_type, version, license}` or
+`{is_oa, oa_status, oa_url, pdf_url, host_type, version, license,
+pdf_locations}` (`pdf_locations`: every copy with a PDF link, that of
+`pdf_url` first, each with its own `host_type` and `version`, #559; an
+answer cached before lacks it, counts as its one link and is not asked
+again; read with `cached_pdf_locations(doi)`, no request) or
 `None` (undetermined: no DOI, no email, 404, 429, error);
 A record is cached under `doi_key("oa", doi=doi)`, a 404 under the
 spelling asked (`remember_doi_answers`); Unpaywall is asked about

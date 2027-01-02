@@ -40,8 +40,9 @@ From the response we keep a small, stable subset:
   landing page [[url]], its direct [[url_for_pdf]] when one is known, the
   [[host_type]] (publisher or repository), the [[version]]
   (published, accepted, or submitted), and the [[license]].
-\item[ [[oa_locations]] ] Every known copy, which we scan only as a fallback
-  for a PDF link when the best location has none.
+\item[ [[oa_locations]] ] Every known copy, of which we keep those with a
+  PDF link: one of them stands in when the best location has none, and the
+  others are tried when the host of the first refuses the download.
 \end{description}
 
 Unpaywall is a per-DOI lookup, not a search engine: its title-search endpoint
@@ -272,7 +273,10 @@ def fetch_oa(self, doi: str | None) -> dict | None:
     """Return open-access metadata for ``doi``, or ``None`` if undetermined.
 
     On an HTTP 200 response, returns a dict with ``is_oa``, ``oa_status``,
-    ``oa_url``, ``pdf_url``, ``host_type``, ``version`` and ``license``.
+    ``oa_url``, ``pdf_url``, ``host_type``, ``version``, ``license`` and
+    ``pdf_locations`` (every copy with a PDF link, the one of ``pdf_url``
+    first; an answer cached before #559 lacks it).
+
     Returns ``None`` when the DOI is missing, no contact email is
     configured, the DOI is not found, the request is rate-limited, or it
     fails. The last two set `last_lookup_error` to the reason.
@@ -475,6 +479,11 @@ class TestFetchOA:
             "host_type": "repository",
             "version": "submittedVersion",
             "license": "cc-by",
+            "pdf_locations": [{
+                "pdf_url": "https://arxiv.org/pdf/1234",
+                "host_type": "repository",
+                "version": "submittedVersion",
+            }],
         }
 
     def test_closed_work_is_checked_not_unknown(self):
@@ -798,6 +807,19 @@ the best location's [[url]], falling back to its landing page: it is the
 address to send a human to, complementing [[pdf_url]], which is the address
 to send a download to.
 
+The other copies with a PDF link are kept too, in [[pdf_locations]], each with
+its own [[host_type]] and [[version]]
+(\url{https://github.com/dbosk/scholarcli/issues/559}).
+The best copy is often the publisher's, and some publishers refuse automated
+downloads, so a repository's copy further down the list can be the only one
+that is ever had; dropped here, it could only be learnt of by asking again.
+The list has the copy of [[pdf_url]] first, then the others in Unpaywall's
+order, each link once, since the best location is one of [[oa_locations]] as
+well.
+The [[version]] and [[host_type]] beside [[pdf_url]] are still those of the
+best copy, which need not be the one that the link leads to; the list says
+which copy has which.
+
 The [[oa_status]] vocabulary is Unpaywall's and, as far as their data format
 documents, always present.  We still guard against its absence with a
 fallback derived from [[is_oa]], so a malformed record degrades to a coarse
@@ -809,21 +831,27 @@ def _normalize_oa(data: dict) -> dict:
     """Flatten an Unpaywall DOI object into the fields Scholar keeps."""
     is_oa = bool(data.get("is_oa"))
     best = data.get("best_oa_location") or {}
-    pdf_url = best.get("url_for_pdf")
-    if not pdf_url:
-        for location in data.get("oa_locations") or []:
-            if location.get("url_for_pdf"):
-                pdf_url = location["url_for_pdf"]
-                break
+    with_pdf = {}
+    for location in [best, *(data.get("oa_locations") or [])]:
+        if location.get("url_for_pdf"):
+            with_pdf.setdefault(location["url_for_pdf"], location)
     return {
         "is_oa": is_oa,
         "oa_status": data.get("oa_status")
         or ("open" if is_oa else "closed"),
         "oa_url": best.get("url") or best.get("url_for_landing_page"),
-        "pdf_url": pdf_url,
+        "pdf_url": next(iter(with_pdf), None),
         "host_type": best.get("host_type"),
         "version": best.get("version"),
         "license": best.get("license"),
+        "pdf_locations": [
+            {
+                "pdf_url": url,
+                "host_type": location.get("host_type"),
+                "version": location.get("version"),
+            }
+            for url, location in with_pdf.items()
+        ],
     }
 @
 
@@ -849,6 +877,26 @@ class TestNormalizeOA:
         assert result["pdf_url"] == "https://repo.example/paper.pdf"
         assert result["oa_url"] == "https://publisher.example/landing"
 
+    def test_every_copy_with_a_pdf_is_kept(self):
+        """The best copy's link first, each link once, its own version."""
+        def copy(host_type, version, url):
+            return {"host_type": host_type, "version": version,
+                    "url_for_pdf": url}
+
+        best = copy("publisher", "publishedVersion", "https://pub.example/a")
+        accepted = copy("repository", "acceptedVersion", "https://r.example/b")
+        result = _normalize_oa({
+            "is_oa": True, "best_oa_location": best,
+            "oa_locations": [
+                accepted, best, copy("repository", "submittedVersion", None),
+                copy("repository", None, "https://s.example/c")],
+        })
+        assert result["pdf_url"] == "https://pub.example/a"
+        assert [tuple(kept.values()) for kept in result["pdf_locations"]] == [
+            ("https://pub.example/a", "publisher", "publishedVersion"),
+            ("https://r.example/b", "repository", "acceptedVersion"),
+            ("https://s.example/c", "repository", None)]
+
     def test_missing_status_degrades_to_open_or_closed(self):
         assert _normalize_oa({"is_oa": True})["oa_status"] == "open"
         assert _normalize_oa({})["oa_status"] == "closed"
@@ -856,6 +904,7 @@ class TestNormalizeOA:
     def test_empty_record_has_no_links(self):
         result = _normalize_oa({})
         assert result["pdf_url"] is None
+        assert result["pdf_locations"] == []
         assert result["oa_url"] is None
         assert result["is_oa"] is False
 @
@@ -1082,13 +1131,35 @@ this.
 <<module-level oa interface>>=
 def cached_pdf_link(doi: str | None) -> str | None:
     """The PDF link a cached answer names for `doi`, without a request."""
-    if not doi:
-        return None
-    key = cached_doi_key(_client._cache, *OA_KEY, doi=doi)
+    return next((copy["pdf_url"] for copy in cached_pdf_locations(doi)), None)
+@
+
+The link is the first of the copies that the answer names, which
+[[cached_pdf_locations]] gives: after a refusal the PDF module tries the
+others (\cref{sec:pdf-other-copies} in that module), and since the answer is
+in the cache by then, they cost no request.
+An answer cached before \#559 has no list.
+It counts as having its one link and is not asked again: a cache may hold
+the answers for thousands of works, and the other copies matter only for the
+few whose host refuses.
+The version of that one link is not known, since the [[version]] beside it is
+the best copy's.
+
+<<module-level oa interface>>=
+def cached_pdf_locations(doi: str | None) -> list[dict]:
+    """The copies with a PDF link that a cached answer names for `doi`, the
+    best first, without a request.
+
+    Each has `pdf_url`, `host_type` and `version`, the last two None when
+    they are not known.
+    """
+    key = cached_doi_key(_client._cache, *OA_KEY, doi=doi) if doi else None
     answer = _client._cache.get(key) if key else None
-    if isinstance(answer, dict) and answer.get("pdf_url"):
-        return answer["pdf_url"]
-    return None
+    if not isinstance(answer, dict) or not answer.get("pdf_url"):
+        return []
+    return answer.get("pdf_locations") or [
+        {"pdf_url": answer["pdf_url"], "host_type": None, "version": None}
+    ]
 @
 
 Let's check a cached answer, its lower-case spelling, an answer without
@@ -1110,6 +1181,18 @@ class TestCachedPdfLink:
             assert cached_pdf_link("10.5555/closed") is None
             assert cached_pdf_link("10.5555/unknown") is None
             assert cached_pdf_link(None) is None
+
+    def test_an_old_answer_has_its_one_copy(self, monkeypatch):
+        old = {"is_oa": True, "oa_status": "gold", "version": "x",
+               "pdf_url": "https://oa.example/x.pdf"}
+        monkeypatch.setitem(_client._cache, ("oa", "10.5555/x"), old)
+        with patch.object(_client._session, "get",
+                          side_effect=AssertionError("asked")):
+            assert fetch_oa("10.5555/X") == old
+            assert cached_pdf_locations("10.5555/X") == [
+                {"pdf_url": "https://oa.example/x.pdf", "host_type": None,
+                 "version": None}]
+            assert cached_pdf_locations("10.5555/unknown") == []
 @
 
 The readers of a model's paper ask for the known links of a record

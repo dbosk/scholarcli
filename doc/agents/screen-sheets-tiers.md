@@ -90,6 +90,21 @@ Part of the documents of a double screen (screenings-agreement.md,
   per decision (`link_places_data`, ranked links only, key absent
   otherwise). CSV: `best_rank`, `providers_count` (databases) after `provider`
   (both in `CSV_NUMERIC_COLUMNS`).
+- **Names below the tier** (#436, llm_review.nw `sec:rest-names`, cli.nw
+  `sec:sheet-rest-names`): `--rest-name NAME` (repeatable; one alias,
+  `RestNameOption`) of `sessions export -f screen-sheet --pending <tier>`
+  (with or without `--rest-sample`, `--dry-run`) and of `sessions
+  tier-sample` (below the tier of each draw, once per rule, as pending now,
+  not limited to the draw's years or group). `names_below_tier(session,
+  rule data, names)` -> `NamesBelowTier` (`lines()`, `data()`): the papers
+  of `pending_papers` outside the tier whose stored title or abstract holds
+  a name, by `read_grep_options` with the name as one phrase (`*` may end
+  it; an inner quote is refused); places by `relevance_place`, the best 5
+  shown; papers without an abstract and without a match counted apart; the
+  `sessions grep --in title,abstract --status pending -l` that lists them
+  (it knows no tier: "(and N of the tier)"). Key `rest_names` in
+  `BASE-tier.json` and in `tier-sample -f json`. Changes neither tier nor
+  draw. Exit 2 without `--pending` or a tier, or on an unreadable name.
 - **Sample of the rest** (#315, cli.nw `sec:rest-sample-sheet`,
   `sec:sessions-tier-sample`; review.nw `sec:tier-sample-record`;
   llm_review.nw `sec:tier-sample`): `sessions export S -f screen-sheet
